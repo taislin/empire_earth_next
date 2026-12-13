@@ -13,6 +13,8 @@ struct World {
     allies: Vec<u64>,
     patrols: Vec<u64>,
     wonders: Vec<u64>,
+    results: Vec<(Vec<u8>, Vec<u8>)>,
+    dumps: Vec<(u64, Vec<u8>)>,
     warnings: Vec<std::ffi::CString>,
     saved: Option<Box<EeUnitsPlayerSaved>>,
     answers: Vec<(i32, Option<u64>, Option<i64>, i64)>,
@@ -137,6 +139,12 @@ impl RestHost for World {
     }
     fn class_name(&mut self, _: u64, _: i32) -> Vec<u8> {
         b"Archer".to_vec()
+    }
+    fn chat_result(&mut self, title: &[u8], line: &[u8]) {
+        self.results.push((title.to_vec(), line.to_vec()));
+    }
+    fn dump_text(&mut self, file: u64, text: &[u8]) {
+        self.dumps.push((file, text.to_vec()));
     }
     fn names(&mut self, _: u64) -> (Vec<u8>, Vec<u8>) {
         (b"Ann".to_vec(), b"Rome".to_vec())
@@ -273,7 +281,7 @@ fn a_game_result_is_announced_once_for_another_player() {
     let mut w = World::default();
     set_game_result(&mut w, 1, 1);
     set_game_result(&mut w, 1, 1);
-    assert_eq!(w.calls.iter().filter(|c| c.0 == EE_UNITS_PLAYER_BODY_CHAT_RESULT).count(), 1);
+    assert_eq!(w.results.len(), 1);
     assert_eq!(w.saved.as_deref().unwrap().mGameResult, 1);
     set_game_result(&mut w, 1, 0);
     assert_eq!(w.saved.as_deref().map_or(0, |s| s.mGameResult), 0);
@@ -424,7 +432,8 @@ fn a_herd_dies_from_its_last_unit_and_the_dump_lists_what_is_there() {
     dump_media(&mut w, 1, 0x500);
     assert_eq!(w.calls.iter().filter(|c| c.0 == EE_UNITS_PLAYER_BODY_DUMP_COUNT).count(), 1);
     // the title, then each warning
-    assert_eq!(w.calls.iter().filter(|c| c.0 == EE_UNITS_PLAYER_BODY_DUMP_TEXT).count(), 3);
+    assert_eq!(w.dumps.len(), 3);
+    assert_eq!(w.dumps[1..], [(0x500, b"\t\tone".to_vec()), (0x500, b"\t\ttwo".to_vec())]);
 }
 
 #[test]
@@ -448,7 +457,8 @@ fn a_color_and_its_shade() {
 fn a_computer_players_result_names_its_civilization() {
     let mut w = World::default();
     announce_result(&mut w, 1, true);
-    assert_eq!(w.ops(), vec![EE_UNITS_PLAYER_BODY_IS_HUMAN, EE_UNITS_PLAYER_BODY_CHAT_RESULT]);
+    assert_eq!(w.ops(), vec![EE_UNITS_PLAYER_BODY_IS_HUMAN]);
+    assert_eq!(w.results.len(), 1);
     let line = format_s(b"Player '%s' is victorious! 100%%", b"Rome - (Ann)");
     assert_eq!(line, b"Player 'Rome - (Ann)' is victorious! 100%");
 }

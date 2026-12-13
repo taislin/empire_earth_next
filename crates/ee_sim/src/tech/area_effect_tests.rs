@@ -311,3 +311,21 @@ fn the_checksum_sums_the_bits_as_long() {
     assert_eq!(scale(&mut Host::default()), 1.0);
     assert_eq!(radius(&mut Host::default().answer(EeAreaEffectOp::OwnerScale, true, 0, 2.5), &template(1)), 10.0);
 }
+
+#[test]
+fn clearing_generated_effects_leaves_incoming_effects_in_order() {
+    use UnitEffectList::{Affecting, Generated};
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<EeAreaEffectList>();
+    assert_send_sync::<EeAreaEffectManagerFields>();
+    let mut unit = crate::world::unit_fields::EeUnitsComplexUnitFields::default();
+    let first = AreaEffectHandle::from_raw(41).unwrap();
+    let second = AreaEffectHandle::from_raw(51).unwrap();
+    Generated.get_mut(&mut unit).items.push(first);
+    Affecting.get_mut(&mut unit).items.extend([second, first]);
+    Generated.get_mut(&mut unit).clear();
+    assert!(unit.mAreaEffects.is_empty());
+    assert_eq!(Affecting.get(&unit).items(), [second, first]);
+    assert_eq!(unit.mAffectingAreaEffects.items(), [second, first]);
+    assert_eq!(AreaEffectHandle::from_raw(0), None);
+}

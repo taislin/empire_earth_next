@@ -60,8 +60,6 @@ pub const EE_UNITS_UCB_REPLACE_UNIT: i32 = 1120;
 pub const EE_UNITS_UCB_TURN_GATE_PART: i32 = 1121;
 /// complex unit `a`'s `SetTransformation(the transformation at b, true)`
 pub const EE_UNITS_UCB_SET_TRANSFORMATION_OF: i32 = 1122;
-/// complex unit `a`'s `SetGateDirection(b)`
-pub const EE_UNITS_UCB_SET_GATE_DIRECTION_OF: i32 = 1123;
 /// unit `a`'s `GetComplexUnit()->GetPosition(f[0..3])`
 pub const EE_UNITS_UCB_POSITION_OF: i32 = 1124;
 /// `f[0] = ::gWorld.GetMap()->mTerrainMesh.GetMeshZ(f[0], f[1])`
@@ -112,8 +110,6 @@ pub const EE_UNITS_UCB_PLAYER_UNITS_OF_TYPE: i32 = 1146;
 pub const EE_UNITS_UCB_COMPLEX_FIELD: i32 = 1147;
 /// complex unit `a`'s `SetColor(b != 0 ? the highlight : the normal colour)`
 pub const EE_UNITS_UCB_SET_COLOR: i32 = 1148;
-/// complex unit `a`'s `SetIsTinted(b != 0)`
-pub const EE_UNITS_UCB_SET_TINTED: i32 = 1149;
 /// complex unit `a`'s `mIsTinted`
 pub const EE_UNITS_UCB_IS_TINTED: i32 = 1150;
 /// `EEDoesWallGateFitOnUnit(complex unit a, b's low 32 bits, b's high 32 bits, unit vector c)`
@@ -122,12 +118,6 @@ pub const EE_UNITS_UCB_FIT_ON_UNIT: i32 = 1151;
 pub const EE_UNITS_UCB_PLAYER_ID_FIELD: i32 = 1152;
 /// `::gWorld.GetMap()->GetTile(b, c)`
 pub const EE_UNITS_UCB_MAP_TILE: i32 = 1153;
-/// tile `a`'s `mUnits`
-pub const EE_UNITS_UCB_TILE_NODES: i32 = 1154;
-/// node `a`'s `mUnit`
-pub const EE_UNITS_UCB_GATE_NODE_UNIT: i32 = 1155;
-/// node `a`'s `mNext`
-pub const EE_UNITS_UCB_GATE_NODE_NEXT: i32 = 1156;
 /// unit `a`'s `mUnitClass->mIsWall && mHitPoints > 0 && mTileNode != NULL && GetComplexUnit()->mIsTinted`
 pub const EE_UNITS_UCB_TINTED_WALL: i32 = 1157;
 /// `ee_units_uu_square_ring_tiles(b's low, high 32 bits, c, tile vector a)`
@@ -191,9 +181,6 @@ const U_BUILD_SIDE: i64 = 1;
 const U_HIGHLIGHT_UNITS: i64 = 2;
 const U_HIGHLIGHT_SIDES: i64 = 3; // ..=6
 const U_CLEAR_UNITS: i64 = 7;
-/// the AI host's wall gate test (ai_host.rs)
-#[cfg(not(test))]
-const U_AI_GATE: i64 = 8;
 const T_BUILD_TILES: i64 = 0;
 const T_FIT_TILES: i64 = 1;
 const T_RING_TILES: i64 = 2;
@@ -218,21 +205,13 @@ fn list<H: UcHost + ?Sized>(s: &mut S<'_, H>, v: u64) -> Vec<u64> {
 }
 
 /// Replaces a piece: the new owner and class, turned for the gate (its action), the gate direction kept.
-fn replace_piece<H: UcHost + ?Sized>(
-    s: &mut S<'_, H>,
-    old: u64,
-    player: i64,
-    class: u64,
-    direction: i64,
-    index: i64,
-) -> u64 {
-    let piece = s.abc(EE_UNITS_UCB_REPLACE_UNIT, old, player, class as i64) as u64;
+fn turn_piece<H: UcHost + ?Sized>(s: &mut S<'_, H>, piece: u64, direction: i64, index: i64) -> u64 {
     let mut t = GeTransformation::IDENTITY;
     s.location_matrix(EE_UNITS_UCB_LOCATION_MATRIX_OF, piece, &mut t.m);
     let action = s.h.uc_typed(UcTypedOp::TurnGatePart { class: s.class, unit: s.unit, m: &mut t.m, direction, index });
     s.ab(EE_UNITS_UCB_SET_TRANSFORMATION_OF, piece, addr(&mut t.m) as i64);
     s.ab(EE_UNITS_UCB_SET_ANIMATION_OF, piece, action);
-    s.ab(EE_UNITS_UCB_SET_GATE_DIRECTION_OF, piece, direction);
+    s.h.edit_unit(piece, UnitEdit::GateDirection(direction as u32));
     piece
 }
 
@@ -284,7 +263,8 @@ pub fn build_gate<H: UcHost + ?Sized>(h: &mut H, tile: [i32; 2], player: i32, te
             health = ratio;
         }
         let id = s.a(EE_UNITS_UCB_PLAYER_ID, p);
-        gate.push(replace_piece(&mut s, wall, id, class, i64::from(direction), j as i64));
+        let piece = s.abc(EE_UNITS_UCB_REPLACE_UNIT, wall, id, class as i64) as u64;
+        gate.push(turn_piece(&mut s, piece, i64::from(direction), j as i64));
     }
     let mut post4 = [0.0f32; 3];
     let mut post0 = [0.0f32; 3];
@@ -327,17 +307,6 @@ pub fn build_gate<H: UcHost + ?Sized>(h: &mut H, tile: [i32; 2], player: i32, te
 /// head to `EEReplaceUnit`) does nothing, where both recursed until the stack overflowed. A gate with all five
 /// pieces is unchanged.
 pub fn gate_replaced<H: UcHost + ?Sized>(h: &mut H, class: u64, gate: u64, unit: u64) {
-    thread_local! {
-        static REPLACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    if REPLACING.with(|r| r.replace(true)) {
-        return;
-    }
-    gate_replaced_pieces(h, class, gate, unit);
-    REPLACING.with(|r| r.set(false));
-}
-
-fn gate_replaced_pieces<H: UcHost + ?Sized>(h: &mut H, class: u64, gate: u64, unit: u64) {
     let mut s = S { h, class, unit: 0 };
     let mut taken: Vec<u64> = Vec::with_capacity(4);
     let new_class = s.a(EE_UNITS_UCB_UNIT_CLASS_OF, unit) as u64;
@@ -355,7 +324,12 @@ fn gate_replaced_pieces<H: UcHost + ?Sized>(h: &mut H, class: u64, gate: u64, un
         }
         taken.push(old);
         let id = s.a(EE_UNITS_UCB_UNIT_PLAYER_ID, unit);
-        pieces[i as usize] = replace_piece(&mut s, old, id, new_class, direction, i);
+        let piece = s.h.replace_gate_child(crate::units::uu_body::Replacement {
+            unit: old,
+            player: i64::from(id as u32),
+            class: new_class,
+        });
+        pieces[i as usize] = turn_piece(&mut s, piece, direction, i);
     }
     link(&mut s, &pieces);
     let start = |s: &mut S<'_, H>, piece: u64, action: i64| {
@@ -412,8 +386,7 @@ pub fn clear_gate_highlights<H: UcHost + ?Sized>(h: &mut H, player: u64, kind: i
             continue;
         }
         s.ab(EE_UNITS_UCB_SET_COLOR, wall, 0);
-        s.ab(EE_UNITS_UCB_SET_TINTED, wall, 0);
-        s.ab(EE_UNITS_UCB_SET_GATE_DIRECTION_OF, wall, 0);
+        s.h.edit_unit(wall, UnitEdit::GateAppearance { tinted: false, direction: 0 });
     }
 }
 
@@ -443,8 +416,7 @@ pub fn highlight_gate_walls<H: UcHost + ?Sized>(h: &mut H, player: u64, kind: i6
                 let wall = s.a(EE_UNITS_UCB_COMPLEX_FIELD, side[middle]) as u64;
                 if s.a(EE_UNITS_UCB_IS_TINTED, wall) == 0 {
                     s.ab(EE_UNITS_UCB_SET_COLOR, wall, 1);
-                    s.ab(EE_UNITS_UCB_SET_TINTED, wall, 1);
-                    s.ab(EE_UNITS_UCB_SET_GATE_DIRECTION_OF, wall, d as i64 + 1);
+                    s.h.edit_unit(wall, UnitEdit::GateAppearance { tinted: true, direction: d as u32 + 1 });
                 }
             }
         }
@@ -461,13 +433,10 @@ pub fn find_gate_wall<H: UcHost + ?Sized>(h: &mut H, tile: [i32; 2]) -> Option<i
     if t == 0 {
         return None;
     }
-    let mut node = s.a(EE_UNITS_UCB_TILE_NODES, t) as u64;
-    while node != 0 {
-        let u = s.a(EE_UNITS_UCB_GATE_NODE_UNIT, node) as u64;
+    for u in s.h.snapshot_units(t) {
         if u != 0 && s.a(EE_UNITS_UCB_TINTED_WALL, u) != 0 {
             return Some(s.a(EE_UNITS_UCB_GATE_DIRECTION_OF, u));
         }
-        node = s.a(EE_UNITS_UCB_GATE_NODE_NEXT, node) as u64;
     }
     None
 }
@@ -490,13 +459,10 @@ pub fn nearest_target_building<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: 
             if t == 0 {
                 continue;
             }
-            let mut node = s.a(EE_UNITS_UCB_TILE_NODES, t) as u64;
-            while node != 0 {
-                let u = s.a(EE_UNITS_UCB_GATE_NODE_UNIT, node) as u64;
+            for u in s.h.snapshot_units(t) {
                 if u != 0 && s.a(EE_UNITS_UCB_TARGET_BUILDING, u) != 0 {
                     return u;
                 }
-                node = s.a(EE_UNITS_UCB_GATE_NODE_NEXT, node) as u64;
             }
         }
     }
@@ -593,31 +559,58 @@ pub mod game {
     use super::*;
     use crate::units::uc_body::game::uc_host;
 
-    struct GameG;
+    #[derive(Default)]
+    struct GameG {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
+
+    /// Give the body the caller's tile buffer, preserving append order across nested calls.
+    pub(crate) fn collect_surrounding(objects: (u64, u64), corners: i64, append: bool, tiles: &mut Vec<[i32; 2]>) {
+        let mut host = GameG::default();
+        host.scratch.surrounding = std::mem::take(tiles);
+        gate_surrounding(&mut host, objects.0, objects.1, 1, corners, append);
+        *tiles = host.scratch.surrounding;
+    }
 
     impl UcHost for GameG {
+        fn replace_gate_child(&mut self, request: crate::units::uu_body::Replacement) -> u64 {
+            crate::units::uu_body::game::replace_gate_child(request)
+        }
+
+        fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+            crate::units::host_fwd::with_tile(tile, crate::world::Tile::unit_snapshot).unwrap_or_default()
+        }
+
         #[allow(clippy::too_many_arguments)]
         fn uc(&mut self, op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
             if let Some(v) = crate::units::tech_cases::ucb(op, unit, a, b) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Buildings, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Buildings,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the body runs inside the C++ function that handed over its live objects
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
     /// Safe handle-based entry point for Rust callers (excluding `EE_UNITS_UCB_DO_FIND_GATE_WALL`).
     pub(crate) fn call(stmt: i32, objs: [u64; 3], args: [i64; 2], f: f32) -> i64 {
         debug_assert_ne!(stmt, EE_UNITS_UCB_DO_FIND_GATE_WALL);
-        run(&mut GameG, stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
+        run(&mut GameG::default(), stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
     }
 
     /// The gates' and buildings' body `what` (`EE_UNITS_UCB_DO_*`): `class` and `unit` the member's, `a` an object
@@ -630,7 +623,7 @@ pub mod game {
         f: f32,
         out_dir: Option<&mut i32>,
     ) -> i64 {
-        let r = run(&mut GameG, what, objs.0, objs.1, args.0, args.1, args.2, f);
+        let r = run(&mut GameG::default(), what, objs.0, objs.1, args.0, args.1, args.2, f);
         if what != EE_UNITS_UCB_DO_FIND_GATE_WALL {
             return r;
         }
@@ -643,12 +636,15 @@ pub mod game {
         1
     }
 
-    /// The AI's wall gate test's unit list (the gate bodies' ninth: was a fresh `new std::vector<EEUnit*>` in
-    /// Empire Earth.cpp's VecUnitsNew until game core round 26), emptied.
-    pub fn ai_gate_units() -> u64 {
-        let v = crate::units::uc_scratch_view::gate_units(U_AI_GATE as usize);
-        crate::units::uc_scratch_view::with_unit_list(v, |list| list.clear());
-        v
+    /// The nested fit body has its own tile lists. Only the selected walls
+    /// cross the call boundary, including any incoming contents for tracing.
+    pub(crate) fn fit(tile: [i32; 2], direction: i32, kind: u32, walls: &mut Vec<u64>) -> bool {
+        let mut host = GameG::default();
+        let slot = 1;
+        std::mem::swap(host.scratch.gate_units(slot), walls);
+        let fits = wall_gate_fit(&mut host, tile, direction, i64::from(kind), slot);
+        std::mem::swap(host.scratch.gate_units(slot), walls);
+        fits
     }
 }
 

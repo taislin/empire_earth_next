@@ -13,6 +13,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 /// The host: one op with up to three arguments (pointers and values as `i64`) and its answer.
 pub trait UiHost {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64;
+
+    /// Release an owned chat payload when the HUD has gone away. Replay hosts carry only numbers.
+    fn discard_chat(&mut self, _entry: usize) {}
 }
 
 // ---- the thread messages' ops (`ee_screenscpp_ui_message`)
@@ -69,7 +72,7 @@ pub const EE_SCREENS_UI_OP_SET_UPDATING: u32 = 24;
 pub const EE_SCREENS_UI_OP_SET_QUITTING: u32 = 25;
 /// `this->LoadSavedGame(a)`.
 pub const EE_SCREENS_UI_OP_LOAD_SAVED_GAME: u32 = 26;
-/// The posted event a: `ProcessEvent(NULL, b)`, then its `Dereference`.
+/// Consume the posted event identified by queue key a and dispatch it with entity b.
 pub const EE_SCREENS_UI_OP_PROCESS_EVENT: u32 = 27;
 /// `gGraphics->PostPause() == kErrorOK`.
 pub const EE_SCREENS_UI_OP_GFX_POST_PAUSE: u32 = 28;
@@ -383,6 +386,7 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
         }
         0x418 => {
             if !h.has_main() {
+                h.0.discard_chat(p1 as usize);
                 return;
             }
             h.lock(SCREENS_UI_LOCK_UI);
@@ -844,7 +848,7 @@ pub fn handle_event(
                     let mut key = [0u8; 8];
                     key[..n.min(8)].copy_from_slice(&ev.text[at..at + n.min(8)]);
                     if !matches!(key[0], b'\t' | 0x1b | 8 | b'\r') {
-                        h.a(EE_SCREENS_UI_EV_TRANSLATED_KEY, key.as_ptr() as i64);
+                        h.a(EE_SCREENS_UI_EV_TRANSLATED_KEY, i64::from_le_bytes(key));
                     }
                     if n == 0 {
                         break;

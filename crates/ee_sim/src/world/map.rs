@@ -93,6 +93,11 @@ impl Tile {
         &self.units
     }
 
+    /// Copy the unit handles in traversal order before callbacks can change the tile.
+    pub fn unit_snapshot(&self) -> Vec<u64> {
+        self.units().to_vec()
+    }
+
     /// True if no units are on this tile.
     #[inline]
     pub fn is_units_empty(&self) -> bool {
@@ -288,10 +293,8 @@ pub struct Map {
     pub terrain: crate::terrain::TerrainField,
     /// The renderer's per-map state (its terrain's: textures, colours, the visible frame), opaque to the simulation.
     pub render: MapRenderSlot,
-    /// Coloured tile rectangles (`mColoredRectangles`).
-    pub colored_rectangles: Vec<EeMapColoredRectangle>,
-    /// Coloured rectangles critical section handle (`*mut EeCxxCriticalSection` stored as `usize`; 0 = null).
-    colored_rectangles_lock: usize,
+    /// Shared by terrain updates and the graphics snapshot.
+    pub colored_rectangles: std::sync::Mutex<Vec<EeMapColoredRectangle>>,
     /// Continent outline tile runs (`mTileRuns`).
     pub tile_runs: Vec<EeMapTileRun>,
     /// Legacy `mL1955EC` member (zeroed on construct).
@@ -318,8 +321,7 @@ impl Map {
             effect_regions: 0,
             terrain: crate::terrain::TerrainField::default(),
             render: MapRenderSlot::default(),
-            colored_rectangles: Vec::new(),
-            colored_rectangles_lock: 0,
+            colored_rectangles: std::sync::Mutex::default(),
             tile_runs: Vec::new(),
             l1955ec: 0,
         }
@@ -536,89 +538,28 @@ impl Map {
         self.effect_regions = handle;
     }
 
-    #[inline]
-    pub fn colored_rectangles_lock_handle(&self) -> usize {
-        self.colored_rectangles_lock
-    }
-
-    #[inline]
-    pub fn set_colored_rectangles_lock_handle(&mut self, handle: usize) {
-        self.colored_rectangles_lock = handle;
-    }
-}
-
-/// Snapshot cursor over a [`Tile`]'s unit list for legacy `FIRST_NODE` / `NODE_UNIT` / `NODE_NEXT`
-/// op handlers, replacing raw `TileUnitNode` linked lists and `NODE_POOL`.
-///
-/// Uses a fixed 128-slot ring buffer so early loop breaks never leak and mutations to `tile.units`
-/// during iteration cannot invalidate the cursor.
-pub mod tile_cursor {
-    use std::sync::Mutex;
-
-    use super::Tile;
-
-    const SLOTS: usize = 4096;
-
-    struct Ring {
-        slots: Vec<Vec<u64>>,
-        next: usize,
-    }
-
-    impl Ring {
-        const fn new() -> Self {
-            Self { slots: Vec::new(), next: 0 }
-        }
-    }
-
-    static RING: Mutex<Ring> = Mutex::new(Ring::new());
-
-    /// Starts a cursor over `tile`'s units in H5 order, or returns `0` if empty.
-    pub fn first(tile: &Tile) -> u64 {
-        let units = tile.units();
-        if units.is_empty() {
-            return 0;
-        }
-        let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        if ring.slots.is_empty() {
-            ring.slots.resize_with(SLOTS, Vec::new);
-        }
-        let slot = ring.next & (SLOTS - 1);
-        ring.next = ring.next.wrapping_add(1);
-        ring.slots[slot].clear();
-        ring.slots[slot].extend_from_slice(units);
-        (slot as u64 + 1) << 32
-    }
-
-    /// Returns the unit handle at `cursor` (`0` if invalid or `0`).
-    pub fn unit(cursor: u64) -> u64 {
-        if cursor == 0 {
-            return 0;
-        }
-        let slot = ((cursor >> 32) as usize).wrapping_sub(1);
-        let idx = (cursor & 0xFFFF_FFFF) as usize;
-        let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        ring.slots.get(slot).and_then(|v| v.get(idx).copied()).unwrap_or(0)
-    }
-
-    /// Advances `cursor` to the next unit, or returns `0` at the end.
-    pub fn next(cursor: u64) -> u64 {
-        if cursor == 0 {
-            return 0;
-        }
-        let slot = ((cursor >> 32) as usize).wrapping_sub(1);
-        let next_idx = ((cursor & 0xFFFF_FFFF) as usize).wrapping_add(1);
-        let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        if ring.slots.get(slot).is_some_and(|v| next_idx < v.len()) {
-            ((slot as u64 + 1) << 32) | (next_idx as u64)
-        } else {
-            0
-        }
+    /// Remove expired highlights and copy the live ones in drawing order.
+    pub fn colored_rectangle_snapshot(&self) -> Vec<EeMapColoredRectangle> {
+        let mut active = self.colored_rectangles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|rectangle| rectangle.mOpacity != 0.0);
+        active.iter().rev().copied().collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_drop_expired_highlights_without_reversing_stored_order() {
+        let map = Map::default();
+        let rect = |opacity| EeMapColoredRectangle { mOpacity: opacity, ..Default::default() };
+        map.colored_rectangles.lock().unwrap().extend([rect(0.5), rect(0.0), rect(1.0)]);
+        let expected = [rect(1.0), rect(0.5)];
+        assert_eq!(map.colored_rectangle_snapshot(), expected);
+        assert_eq!(map.colored_rectangle_snapshot(), expected);
+        assert_eq!(*map.colored_rectangles.lock().unwrap(), [rect(0.5), rect(1.0)]);
+    }
 
     #[test]
     fn tile_unit_list_preserves_h5_prepend_order() {
@@ -640,6 +581,22 @@ mod tests {
 
         t.remove_all_units();
         assert!(t.is_units_empty());
+    }
+
+    #[test]
+    fn tile_walk_survives_mutations_and_nested_walks() {
+        let mut tile = Tile::default();
+        tile.add_unit_raw(4);
+        tile.add_unit_raw(7);
+        let outer = tile.unit_snapshot();
+        tile.remove_unit_raw(7);
+        tile.add_unit_raw(8);
+        for _ in 0..4097 {
+            assert_eq!(tile.unit_snapshot(), [8, 4]);
+        }
+        tile.remove_all_units();
+        assert!(tile.unit_snapshot().is_empty());
+        assert_eq!(outer, [7, 4]);
     }
 
     #[test]

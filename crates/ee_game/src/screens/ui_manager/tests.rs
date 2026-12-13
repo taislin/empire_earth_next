@@ -1,26 +1,21 @@
 use super::legacy::*;
 use super::*;
 
-/// Every op with its arguments (the records at c read as words) and an answer from a closure.
+/// Every op with its arguments, recorded words and an answer from a closure.
 struct Log<F: FnMut(u32, i64, i64) -> i64> {
     ops: Vec<(u32, i64, i64, Vec<u32>)>,
     answer: F,
 }
 
-/// The record at c as 32-bit words (`ADD_LIKE`, `MOVE`, `SET_PLAYER`), else nothing.
-fn record(op: u32, c: i64) -> Vec<u32> {
-    let words = match op {
-        EE_SCREENS_UM_OP_ADD_LIKE => core::mem::size_of::<EeScreensManagerControl>() / 4,
-        EE_SCREENS_UM_OP_MOVE => core::mem::size_of::<EeScreensManagerMove>() / 4,
-        EE_SCREENS_UM_OP_SET_PLAYER => core::mem::size_of::<EeScreensManagerPlayer>() / 4,
-        _ => 0,
-    };
-    (0..words).map(|i| unsafe { *(c as *const u32).add(i) }).collect()
+impl<F: FnMut(u32, i64, i64) -> i64> UiHost for Log<F> {
+    fn op(&mut self, op: u32, a: i64, b: i64, _c: i64) -> i64 {
+        self.record(op, a, b, Vec::new())
+    }
 }
 
-impl<F: FnMut(u32, i64, i64) -> i64> UiHost for Log<F> {
-    fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        self.ops.push((op, a, b, record(op, c)));
+impl<F: FnMut(u32, i64, i64) -> i64> RecordHost for Log<F> {
+    fn record(&mut self, op: u32, a: i64, b: i64, words: Vec<u32>) -> i64 {
+        self.ops.push((op, a, b, words));
         (self.answer)(op, a, b)
     }
 }
@@ -84,11 +79,24 @@ struct Replay {
 }
 
 impl UiHost for Replay {
-    fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+    fn op(&mut self, op: u32, a: i64, b: i64, _c: i64) -> i64 {
+        self.record(op, a, b, Vec::new())
+    }
+}
+
+impl EditorHost for Replay {
+    fn set_player(&mut self, p: EditorPlayer) {
+        let flags = u32::from_le_bytes([p.is_local as u8, p.is_ready as u8, p.name as u8, 0]);
+        self.record(EE_SCREENS_UM_OP_SET_PLAYER, 0, 0, vec![p.slot, p.color, p.kind, p.starting_citizens, flags]);
+    }
+}
+
+impl RecordHost for Replay {
+    fn record(&mut self, op: u32, a: i64, b: i64, words: Vec<u32>) -> i64 {
         let (line, at) = (self.line, self.at);
         let want = self.ops.get(at).unwrap_or_else(|| panic!("line {line}: extra op {op}"));
         assert_eq!((op, a, b), (want.0, want.1, want.2), "line {line}: op {at}");
-        assert_eq!(record(op, c), want.4, "line {line}: op {at}'s record");
+        assert_eq!(words, want.4, "line {line}: op {at}'s record");
         self.at += 1;
         let result = want.3;
         if op == EE_SCREENS_UM_OP_LOAD_DATABASE {

@@ -3,10 +3,9 @@
 //! round 5). One "order" line per order message a human player's units run, as it executes in the lockstep (the
 //! same in multiplayer and replays), and one "select" line when a human's selection changes. It reads the message's
 //! record (its members by wire index, ee_netmsg records.rs) and the units through the world views; it changes
-//! nothing. The C++ keeps one host call: a class's or a technology's name (`EECPNextClassName`, `EECPNextTechName`).
+//! nothing. Names come from the player's own database. Only the completed line goes to the game.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use crate::netmsg::records::record_member;
 use crate::world::{GroupView, PlayerView, UnitView, WorldRead};
@@ -298,18 +297,18 @@ pub fn order_line(ty: u8, m: &dyn OrderRecord, w: &mut dyn OrderWorld, time: u64
 }
 
 /// `EEPhysicsLogSelection`'s line, when player `id`'s selection changed since its last one.
-pub fn select_line(last: &mut Vec<String>, id: u64, w: &mut dyn OrderWorld, time: u64) -> Option<String> {
+/// Read the unit list before borrowing history, since class lookups may access the world.
+fn select_line(last: &mut Vec<String>, id: u64, units: &str, time: u64) -> Option<String> {
     if id >= 64 {
         return None;
     }
-    let units = units(w);
     if last.len() < 64 {
         last.resize(64, String::new());
     }
     if last[id as usize] == units {
         return None;
     }
-    last[id as usize].clone_from(&units);
+    units.clone_into(&mut last[id as usize]);
     Some(format!("EE-GAME {time} p{id} select{units}\n"))
 }
 
@@ -321,18 +320,18 @@ struct Game<'t> {
     group: Option<GroupView<'t>>,
 }
 
-fn name(tech: u8, key: i64) -> String {
+fn name(player: PlayerView<'_>, tech: u8, key: i64) -> String {
     let mut b = [0u8; 256];
-    let n = (crate::host::game().ee_units_order_log_host)(tech, key, &mut b).min(b.len());
+    let n = crate::ai::names_db::name_copy(player.player().ai_session(), tech, key, &mut b);
     String::from_utf8_lossy(&b[..n]).into_owned()
 }
 
 impl OrderWorld for Game<'_> {
     fn class_name(&mut self, t: i64) -> String {
-        name(0, t)
+        name(self.player, 0, t)
     }
     fn tech_name(&mut self, tech: i64) -> String {
-        name(1, tech)
+        name(self.player, 1, tech)
     }
     fn target(&mut self, id: i64) -> Option<(i64, u64, i64, i64)> {
         let u = UnitView::by_id(self.t, id as u32)?;
@@ -357,8 +356,6 @@ impl OrderWorld for Game<'_> {
     }
 }
 
-static LAST: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 /// `EEPhysicsLogOrder` (`select` 0) and `EEPhysicsLogSelection` (1), while a game log is open (the C++ asks): the line
 /// for a human `player`'s message of type
 /// `ty` (its `EEMRecord::mRecord` bytes, or empty for a message that is not a record) at game time `time`;
@@ -377,20 +374,14 @@ pub fn ee_units_order_log(player: u64, group: u64, ty: u8, bytes: &[u8], time: u
         let mut w = Game { t, player: p, group };
         let id = u64::from(p.id());
         if select != 0 {
-            select_line(
-                &mut LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-                id,
-                &mut w,
-                u64::from(time),
-            )
+            let selected = units(&mut w);
+            super::notes::with(|d| select_line(&mut d.last_selection, id, &selected, u64::from(time)))
         } else {
             order_line(ty, &Wire { ty, record: bytes }, &mut w, u64::from(time), id)
         }
     });
     if let Some(line) = line {
-        let mut text = line.into_bytes();
-        text.push(0);
-        (crate::host::game().ee_units_order_log_host)(2, 0, &mut text);
+        (crate::host::game().ee_game_log_line)(line.split('\0').next().unwrap_or_default().as_bytes());
     }
 }
 

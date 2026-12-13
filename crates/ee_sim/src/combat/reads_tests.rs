@@ -522,8 +522,8 @@ impl QueryHost for Plain {
 
 #[test]
 fn plain_reads_come_from_the_unit_store() {
-    use crate::combat::store::tests::{put_player, put_unit};
-    put_unit(EeCombatStoredUnit {
+    let mut world = crate::World::new();
+    world.combat_records.put_unit(EeCombatStoredUnit {
         object: 61,
         player: 0x500,
         id: 900_061,
@@ -544,10 +544,10 @@ fn plain_reads_come_from_the_unit_store() {
         built: 1,
         ..Default::default()
     });
-    put_player(0x500, 3, &[1, 4]);
+    world.combat_records.put_player(0x500, 3, &[1, 4]);
     let mut host = Plain { asked: Vec::new() };
     {
-        let mut h = Stored::new(&mut host);
+        let mut h = Stored::with_world(&mut host, &world);
         assert_eq!(h.read(EE_COMBAT_Q_TILE_X, 61, 0), 9, "the store's");
         assert_eq!(h.read(EE_COMBAT_Q_HIT_POINTS, 61, 0), (-3i32) as u32);
         assert_eq!(h.position(61).x, 7.5);
@@ -570,7 +570,7 @@ fn plain_reads_come_from_the_unit_store() {
     }
     assert!(host.asked.is_empty(), "no host read: {:?}", host.asked);
     {
-        let mut h = Stored::new(&mut host);
+        let mut h = Stored::with_world(&mut host, &world);
         // a read the store does not mirror, no record, no table, no handle: the host's
         assert_eq!(h.read(EE_COMBAT_Q_LINE_OF_SIGHT, 61, 0), 2.0f32.to_bits());
         assert_eq!(h.read(EE_COMBAT_Q_TILE_X, 63, 0), 5);
@@ -587,8 +587,8 @@ fn plain_reads_come_from_the_unit_store() {
 #[test]
 fn the_damage_reads_and_the_complex_unit_come_from_the_unit_store() {
     use crate::combat::damage::{EE_COMBAT_Q_CLOAK_TIMER, EE_COMBAT_Q_HERD, EE_COMBAT_Q_RESOURCE_AMOUNT};
-    use crate::combat::store::tests::put_unit;
     use crate::combat::store::{EE_COMBAT_STORED_COMPLEX_OTHER, EE_COMBAT_STORED_COMPLEX_SELF};
+    let mut world = crate::World::new();
     let unit = |object, complex| EeCombatStoredUnit {
         object,
         id: object as u32,
@@ -599,11 +599,11 @@ fn the_damage_reads_and_the_complex_unit_come_from_the_unit_store() {
         resource_amount: 175,
         ..Default::default()
     };
-    put_unit(unit(71, EE_COMBAT_STORED_COMPLEX_SELF));
-    put_unit(unit(72, EE_COMBAT_STORED_COMPLEX_NONE));
-    put_unit(unit(73, EE_COMBAT_STORED_COMPLEX_OTHER));
+    world.combat_records.put_unit(unit(71, EE_COMBAT_STORED_COMPLEX_SELF));
+    world.combat_records.put_unit(unit(72, EE_COMBAT_STORED_COMPLEX_NONE));
+    world.combat_records.put_unit(unit(73, EE_COMBAT_STORED_COMPLEX_OTHER));
     let mut host = Plain { asked: Vec::new() };
-    let mut h = Stored::new(&mut host);
+    let mut h = Stored::with_world(&mut host, &world);
     assert_eq!(h.read(EE_COMBAT_Q_RESOURCE_AMOUNT, 71, 0), 175);
     assert_eq!(h.read(EE_COMBAT_Q_HERD, 71, 0), 1);
     assert_eq!(h.read(EE_COMBAT_Q_CLOAK_TIMER, 71, 0), 0xffff_fff0);
@@ -616,9 +616,9 @@ fn the_damage_reads_and_the_complex_unit_come_from_the_unit_store() {
 
 #[test]
 fn the_stats_reads_come_from_the_stats_table() {
-    use crate::combat::store::tests::{put_stats, put_unit};
     use crate::combat::store::EeCombatStoredStats;
-    put_stats(
+    let mut world = crate::World::new();
+    world.combat_records.put_stats(
         0x8800,
         EeCombatStoredStats {
             scale: 1.25f32.to_bits(),
@@ -639,11 +639,11 @@ fn the_stats_reads_come_from_the_stats_table() {
         stats,
         ..Default::default()
     };
-    put_unit(unit(81, 0x8800));
-    put_unit(unit(82, 0));
+    world.combat_records.put_unit(unit(81, 0x8800));
+    world.combat_records.put_unit(unit(82, 0));
     let mut host = Plain { asked: Vec::new() };
     {
-        let mut h = Stored::new(&mut host);
+        let mut h = Stored::with_world(&mut host, &world);
         assert_eq!(h.read(EE_COMBAT_Q_MAX_HIT_POINTS, 81, 0), 420);
         assert_eq!(h.read(EE_COMBAT_Q_STATS_SCALE, 81, 0), 1.25f32.to_bits());
         assert_eq!(h.read(EE_COMBAT_Q_FIRE_OVER_WALLS, 81, 0), 1);
@@ -658,24 +658,24 @@ fn the_stats_reads_come_from_the_stats_table() {
     }
     assert!(host.asked.is_empty(), "no host read: {:?}", host.asked);
     // no record (a test's store without the unit): the host's
-    let mut h = Stored::new(&mut host);
+    let mut h = Stored::with_world(&mut host, &world);
     assert_eq!(h.read(EE_COMBAT_Q_RANGE, 83, 0), 1);
 }
 
 #[test]
 fn the_heal_range_test_takes_the_class_range_and_the_stored_positions() {
-    use crate::combat::store::tests::put_unit;
+    let mut world = crate::World::new();
     let at = |object, x: f32, y: f32| EeCombatStoredUnit {
         object,
         object_kind: EE_COMBAT_STORED_COMPLEX_UNIT,
         location: [x.to_bits(), y.to_bits(), 0],
         ..Default::default()
     };
-    put_unit(at(91, 0.0, 0.0));
-    put_unit(at(92, 3.0, 4.0));
+    world.combat_records.put_unit(at(91, 0.0, 0.0));
+    world.combat_records.put_unit(at(92, 3.0, 4.0));
     // the Plain host's heal range: 1 (its default answer): 5 * 5 is outside
     let mut host = Plain { asked: Vec::new() };
-    assert!(!heal_in_range(&mut Stored::new(&mut host), 91, 92));
+    assert!(!heal_in_range(&mut Stored::with_world(&mut host, &world), 91, 92));
     assert_eq!(host.asked, vec![EE_COMBAT_Q_HEAL_RANGE], "the range is the host's, the positions the store's");
     // within_range's own rule over the same distance
     let d = Ge3DPoint { x: 0.0, y: 0.0, z: 0.0 }.distance_to_squared(Ge3DPoint { x: 3.0, y: 4.0, z: 0.0 });

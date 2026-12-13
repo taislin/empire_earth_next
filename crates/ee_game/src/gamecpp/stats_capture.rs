@@ -104,7 +104,7 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
 /// `EwPhysicsSeed` case).
 pub(crate) fn physics_seed() -> u32 {
     let physics = super::globals::get!(gPhysics) as *const crate::physics::EePhysicsObject;
-    super::records::ref_of(physics).random[0]
+    super::records::ref_of(physics).random.seed
 }
 
 #[cfg(test)]

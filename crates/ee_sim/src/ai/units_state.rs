@@ -1,7 +1,7 @@
 //! The per-unit Lua interface's state (`EECPUnitsState`, EECPNextUnits.cpp before; docs/AI_LUA_UNITS.md): the
 //! held set, the events, the swap forwarding, the enemy memory, the reflex switches, the per-step limits, the danger
-//! layers (threat, lost, influence) and the route over their cells, and the save block's state. Rust owns it; the C++
-//! holds it as `EEComputerPlayer::mUnitsState` (a `*mut UnitsState`) and calls `units_ffi`.
+//! layers (threat, lost, influence) and the route over their cells, and the save block's state. The world owns
+//! each state. The computer player holds a generational key in `EEComputerPlayer::mUnitsState`.
 //!
 //! Everything here is plain data and arithmetic: the game's reads come in as arguments (`units_game.rs` reads them
 //! through the world views). Values keep the C++'s `long` (`c_long`: 32 bits on Windows), and the containers keep the
@@ -56,6 +56,23 @@ pub const MAX_REMEMBERED: usize = 4000;
 /// The micro step's period (game ms).
 pub const MICRO_MS: i32 = 250;
 pub const MICRO_BUDGET: i64 = 300_000;
+pub const MICRO_NONE: i32 = i32::MAX;
+
+/// A changed micro deadline and whether to run the script on this tick.
+/// Preserve the original cadence across a late tick without replaying missed calls.
+pub(super) fn micro_step(previous: i32, now: i32) -> Option<(i32, bool)> {
+    if previous == MICRO_NONE {
+        return None;
+    }
+    let mut deadline = if previous < 0 { now.wrapping_add(MICRO_MS) } else { previous };
+    if now < deadline {
+        return (deadline != previous).then_some((deadline, false));
+    }
+    while deadline <= now {
+        deadline += MICRO_MS;
+    }
+    Some((deadline, true))
+}
 /// A swap's forwarding entry lives 10 minutes.
 pub const FORWARD_MS: i32 = 600_000;
 
@@ -97,6 +114,42 @@ pub struct DangerMark {
 pub struct UnitsStateId {
     index: u32,
     gen: u32,
+}
+
+impl super::CpHandle {
+    /// State lookup, including players under construction before slot assignment.
+    pub(super) fn units_key(self, world: &crate::World) -> Option<UnitsStateId> {
+        world
+            .player_by_handle(self.0)
+            .expect("ee_sim::cp: null player handle")
+            .computer()
+            .expect("ee_sim::cp: player is not a computer player")
+            .objects
+            .mUnitsState
+    }
+
+    /// Install the arena entry and its key in the same exclusive world borrow.
+    pub(super) fn ensure_units(self, world: &mut crate::World) -> UnitsStateId {
+        if let Some(key) = self.units_key(world) {
+            return key;
+        }
+        let key = world.ai_units_states_mut().insert(UnitsState::default());
+        world.player_by_handle_mut(self.0).unwrap().computer_mut().unwrap().objects.mUnitsState = Some(key);
+        key
+    }
+
+    /// The caller releases any route references after leaving the world borrow.
+    pub(super) fn remove_units(self, world: &mut crate::World) -> Option<UnitsState> {
+        let key = world
+            .player_by_handle_mut(self.0)
+            .expect("ee_sim::cp: null player handle")
+            .computer_mut()
+            .expect("ee_sim::cp: player is not a computer player")
+            .objects
+            .mUnitsState
+            .take()?;
+        world.ai_units_states_mut().remove(key)
+    }
 }
 
 impl UnitsStateId {
@@ -253,6 +306,21 @@ pub enum Layer {
 }
 
 impl UnitsState {
+    /// Sort by distance and then id. A negative limit returns every match.
+    pub fn sort_results(&mut self, limit: i32) -> usize {
+        self.sorted.sort();
+        let n = self.sorted.len();
+        usize::try_from(limit).map_or(n, |cap| n.min(cap))
+    }
+
+    /// Copy just the ids for the next Lua writes so no borrow spans the calls.
+    pub fn copy_result_ids(&self, start: usize, ids: &mut [i32]) {
+        let end = start + ids.len();
+        for (dst, entry) in ids.iter_mut().zip(&self.sorted[start..end]) {
+            *dst = entry.id;
+        }
+    }
+
     /// `EECPUnitsForward`: a swapped unit's id followed (8 steps at most).
     pub fn forward_id(&self, mut id: i32) -> i32 {
         for _ in 0..8 {
@@ -838,6 +906,57 @@ impl UnitsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn units_state_follows_player_placement_and_rejects_freed_keys() {
+        let mut world = crate::World::new();
+        let cp = crate::ai::CpHandle(world.register_unplaced_player(Box::new(crate::world::Player::new_computer())));
+        assert!(cp.units_key(&world).is_none());
+        let key = cp.ensure_units(&mut world);
+        world.ai_units_states_mut().get_mut(key).unwrap().held.insert(42);
+        world.install_player_from_handle(crate::ids::PlayerId::new(1).unwrap(), cp.0);
+        assert_eq!(cp.ensure_units(&mut world), key);
+        assert!(cp.remove_units(&mut world).unwrap().held.contains(&42));
+        assert!(cp.units_key(&world).is_none());
+        assert!(cp.remove_units(&mut world).is_none());
+        assert_ne!(cp.ensure_units(&mut world), key);
+        assert!(world.ai_units_states().get(key).is_none());
+    }
+
+    #[test]
+    fn sorted_ids_keep_ties_and_limits_across_lua_batches() {
+        let mut state = UnitsState {
+            sorted: (1..=140).rev().map(|id| EeAiUnitsSortEntry { key: i64::from(id % 2), id }).collect(),
+            ..Default::default()
+        };
+        let expected: Vec<i32> = (2..=140).step_by(2).chain((1..=140).step_by(2)).collect();
+        for (limit, count) in [(-1, 140), (0, 0), (63, 63), (64, 64), (65, 65), (131, 131), (200, 140)] {
+            assert_eq!(state.sort_results(limit), count);
+            let mut ids = vec![0; count];
+            for (k, chunk) in ids.chunks_mut(64).enumerate() {
+                state.copy_result_ids(k * 64, chunk);
+            }
+            assert_eq!(ids, expected[..count]);
+        }
+    }
+
+    #[test]
+    fn micro_clock_waits_for_first_deadline_and_keeps_the_original_phase() {
+        assert_eq!(micro_step(-1, 17), Some((267, false)));
+        assert_eq!(micro_step(267, 266), None);
+        assert_eq!(micro_step(267, 267), Some((517, true)));
+        assert_eq!(micro_step(517, 1031), Some((1267, true)));
+        assert_eq!(micro_step(MICRO_NONE, 1031), None);
+    }
+
+    #[test]
+    fn micro_clock_resumes_on_the_saved_deadline() {
+        let state = UnitsState { micro_next: 911, ..UnitsState::default() };
+        let mut resumed = UnitsState::default();
+        assert!(resumed.load(&state.save()));
+        assert_eq!(micro_step(resumed.micro_next, 910), None);
+        assert_eq!(micro_step(resumed.micro_next, 911), Some((1161, true)));
+    }
 
     #[test]
     fn forward_follows_eight_steps() {

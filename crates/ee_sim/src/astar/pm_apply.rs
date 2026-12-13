@@ -7,9 +7,17 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-// (170 was the request's path set: request.rs)
-/// map `h1`'s `GetClosestTile` of the point of float bits (`i0`, `i1`) -> (`i0`, `i1`)
-pub const EE_PATH_CLOSEST_TILE: i32 = 171;
+pub(super) fn tile_center((x, y): (i32, i32)) -> ee_base::math::types::Ge3DPoint {
+    ee_base::math::types::Ge3DPoint { x: x as f32 + 0.5, y: y as f32 + 0.5, z: 0.0 }
+}
+
+pub(super) fn clamp(map: &crate::world::Map, tile: (i32, i32)) -> (i32, i32) {
+    if map.tile(i64::from(tile.0), i64::from(tile.1)).is_some() {
+        tile
+    } else {
+        map.terrain.closest_tile_to_point(tile_center(tile))
+    }
+}
 
 /// `kGoalLocation`, `kGoalAttackUnit`; `kActionPrepareToMove`
 #[cfg_attr(test, allow(dead_code))]
@@ -63,8 +71,6 @@ mod game {
     use crate::units::goal_obj;
     use crate::units::waypoints as wp;
     use crate::world::{UnitView, WorldRead};
-
-    type Raw<'a> = &'a mut dyn FnMut(i32, &mut EePathIo) -> i64;
 
     fn token() -> WorldRead {
         // SAFETY: the manager's calls run on the simulation thread, which holds the world
@@ -197,28 +203,6 @@ mod game {
             io.i[2] = i64::from(at[1].to_bits());
         }
         wp::host(wp::EE_UNITS_WP_QUEUE_LENGTH, unit, 0)
-    }
-
-    /// `ClampTile(map, tile)`: a tile off the map moved to the map's tile closest to its center (`map` 0: the
-    /// world's).
-    #[allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
-    pub fn clamp(raw: Raw<'_>, map: u64, x: i64, y: i64) -> (i64, i64) {
-        let (map, on) = crate::world::game_hooks::with_world(|w| {
-            let Some(m) = w.map() else { return (map, false) };
-            let h = if map != 0 { map } else { m.as_handle() };
-            (h, h == m.as_handle() && m.tile(x, y).is_some())
-        });
-        if on {
-            return (x, y);
-        }
-        let (fx, fy) = ((x as i32) as f32 + 0.5, (y as i32) as f32 + 0.5);
-        // the point (x, y, 0) as a GE3DPoint in i2.. (three floats); the C++ writes the tile's `long`s at i0, i1
-        let mut io = EePathIo::default();
-        io.h[1] = map;
-        io.i[2] = i64::from(fx.to_bits()) | (i64::from(fy.to_bits()) << 32);
-        raw(EE_PATH_CLOSEST_TILE, &mut io);
-        // the host wrote a `long` at the low 32 bits of i0 and i1
-        (i64::from(io.i[0] as i32), i64::from(io.i[1] as i32))
     }
 }
 

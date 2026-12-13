@@ -1,4 +1,4 @@
-//! Minimap control state, world texture refresh and input handling.
+//! Minimap control state and input handling.
 
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
 
@@ -8,11 +8,6 @@ use crate::screens::mini_map::*;
 
 /// A transformation's 2D entries (m00 m01 m03 m10 m11 m13), as `EEUIMiniMapMatrix` took them.
 pub(super) const MM_ENTRIES: [(u32, u32); 6] = [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 3)];
-
-/// The unit layer is shared by the GPU minimap and the CPU fallback.
-pub(crate) fn refresh_world(c: &mut impl Cpp) {
-    c.mm_update_world_texture();
-}
 
 fn scaled_point(c: &mut impl Cpp, mouse: Ge2DPoint, origin: Ge2DPoint, scale: (f32, f32), press: bool) -> Ge2DPoint {
     let bounds = GeRectangle {
@@ -69,8 +64,8 @@ pub(crate) fn hud_target(
 }
 
 /// Recompute the bounds and transformation when a map is installed.
-pub(crate) fn update_map(c: &mut impl Cpp, minimap: usize) {
-    if minimap == 0 {
+pub(crate) fn update_map(c: &mut impl Cpp, installed: bool) {
+    if !installed {
         return;
     }
     let mut u = EeScreensMiniMapUpdate {
@@ -80,19 +75,19 @@ pub(crate) fn update_map(c: &mut impl Cpp, minimap: usize) {
         ..Default::default()
     };
     for (k, (row, column)) in MM_ENTRIES.into_iter().enumerate() {
-        u.map_to_pixel[k] = c.mm_update_map_to_pixel(minimap, row, column);
+        u.map_to_pixel[k] = c.mm_update_map_to_pixel(row, column);
     }
     update(&mut u);
     c.mm_set_bounds(u.bounds[0], u.bounds[1], u.bounds[2], u.bounds[3]);
-    c.mm_set_transformation(minimap);
+    c.mm_set_transformation();
 }
 
 #[cfg(not(test))]
 pub(crate) mod ffi {
     use crate::screens::game_cpp::Ffi;
 
-    pub fn ee_screens_mm_update(minimap: usize) {
-        super::update_map(&mut Ffi, minimap)
+    pub fn ee_screens_mm_update() {
+        super::update_map(&mut Ffi, crate::rts::minimap::installed())
     }
 }
 

@@ -139,17 +139,14 @@ fn player_state(h: &mut impl CheatSweepHost, r: &mut Payload, p: &PlayerView<'_>
 }
 
 /// CHEF: after line `text`, every player's state and the camera.
-fn effect(h: &mut impl CheatSweepHost, text: &str) {
+fn effect(h: &mut impl CheatSweepHost, world: Option<WorldView<'_>>, text: &str) {
     let mut r = Payload::default();
     r.0.extend_from_slice(text.as_bytes());
     r.u32(0);
-    {
-        let t = crate::gamecpp::records::world_read();
-        if let Some(w) = WorldView::global(&t) {
-            for i in 0..w.num_players() as usize {
-                if let Some(p) = w.player(i) {
-                    player_state(h, &mut r, &p);
-                }
+    if let Some(w) = world {
+        for i in 0..w.num_players() as usize {
+            if let Some(p) = w.player(i) {
+                player_state(h, &mut r, &p);
             }
         }
     }
@@ -158,19 +155,15 @@ fn effect(h: &mut impl CheatSweepHost, text: &str) {
     capture::commit(tag(b"CHEF"), &r.0);
 }
 
-/// The local player's id (`gWorld.GetCurrentPlayer()->mPlayerID`).
-fn local_player() -> i32 {
-    let t = crate::gamecpp::records::world_read();
-    WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.id() as i32)
-}
-
 /// The sweep (the caller checks there are cheat codes).
 pub fn capture_cheat_sweep(h: &mut impl CheatSweepHost) {
     if !capture::ee_app_capture_active() {
         return;
     }
     let enabled = h.set_enabled(true);
-    let local = local_player();
+    let t = crate::gamecpp::records::world_read();
+    let world = WorldView::global(&t);
+    let local = world.and_then(|w| w.current_player()).map_or(0, |p| p.id() as i32);
     for l in &CHEAT_LINES {
         let (code, parameter) = h.parse(l.text);
         let mut r = Payload::default();
@@ -184,12 +177,12 @@ pub fn capture_cheat_sweep(h: &mut impl CheatSweepHost) {
         if l.other >= 0 {
             h.apply(CheatCall { code, player: l.other, parameter });
         }
-        effect(h, l.text);
+        effect(h, world, l.text);
     }
     // a code applied with cheats off does nothing
     h.set_enabled(false);
     h.apply(CheatCall { code: 5, player: local, parameter: 0 });
-    effect(h, "(cheats off) atm");
+    effect(h, world, "(cheats off) atm");
     h.set_enabled(enabled);
 }
 

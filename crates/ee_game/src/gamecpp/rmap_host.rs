@@ -3,7 +3,7 @@
 //! conversions (a float as its bits).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_void;
 
 use ee_base::fs::spec::{EeFsString, TempSpec};
 use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj};
@@ -14,7 +14,6 @@ use ee_sim::units::cu_body::EE_UNITS_CU_DO_SET_BUILT;
 use super::db_media::{self, EeGameCliff, EeGameTerrain};
 use super::map_more as mx;
 use super::records as rec;
-use super::P;
 
 /// `ee_sim`'s exports that are absent from its test build
 /// cbindgen:ignore
@@ -69,7 +68,7 @@ fn push_bytes(sink: i64, bytes: &[u8]) {
 
 fn push_ustring_obj(sink: i64, s: &EeUStringObj) {
     if let Some(r) = s.as_record() {
-        if !r.string.is_null() {
+        if !r.as_ptr().is_null() {
             push_bytes(sink, r.text_bytes());
         }
     }
@@ -89,16 +88,14 @@ pub(crate) fn create_random_map(
     start_epoch: i32,
     players: &[usize],
     local_index: u32,
-    generator: *const c_char,
+    generator: &[u8],
     seed: u32,
     map: usize,
     out_location: &mut [f32; 3],
 ) -> i32 {
     let mut world = RmapWorld { map, players_ptr: players.as_ptr(), players_len: players.len() };
-    // SAFETY: live generator C string
-    let generator_bytes = super::cstr_bytes(generator);
     let world_arg = ee_sim::rmap::object::World { context: core::ptr::from_mut(&mut world) as usize, map, start_epoch };
-    ee_sim::rmap::object::create_random_map_by_name(world_arg, local_index, generator_bytes, seed, out_location)
+    ee_sim::rmap::object::create_random_map_by_name(world_arg, local_index, generator, seed, out_location)
 }
 
 /// The answer to the random map's operation `op` (`p` the world it makes the map in, an `RmapWorld*`, or the object
@@ -193,8 +190,10 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
         O::MapTileUnit => rts().mF1955F4.to_bits() as i64,
         O::MeshZ => terrain().z(x, y).to_bits() as i64,
         O::ClassName => {
-            let name_addr = super::records::at_head_mut::<ee_sim::world::UnitClass>(p, 0).name_rec_addr() as P;
-            push_ustring_obj(a[0], super::records::at_head_mut::<EeUStringObj>(name_addr, 0));
+            let name = super::records::ref_of(super::records::class_ptr(p)).name_ustring();
+            if !name.as_ptr().is_null() {
+                push_bytes(a[0], name.text_bytes());
+            }
             0
         }
         O::ClassIsLandCitizen => {
@@ -230,11 +229,9 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             push_ustring_obj(a[0], &super::records::at_head_mut::<EeGameTerrain>(p, 0).members.mName);
             0
         }
-        O::TerrainUnitCount => super::records::at_head_mut::<EeGameTerrain>(p, 0).members.mUnitClassCount as i64,
+        O::TerrainUnitCount => super::records::at_head_mut::<EeGameTerrain>(p, 0).members.mUnitClasses.len() as i64,
         O::TerrainUnitClass => {
-            let classes = super::records::at_head_mut::<EeGameTerrain>(p, 0).members.mUnitClasses;
-            *super::records::at_head_mut::<i32>(classes as P, (a[0] as u32 as usize) * core::mem::size_of::<i32>())
-                as i64
+            super::records::at_head_mut::<EeGameTerrain>(p, 0).members.mUnitClasses[a[0] as u32 as usize] as i64
         }
         O::TerrainAmbientChance => db_media::terrain_ambient_chance(a[0] as u32 as i32) as i64,
         O::CliffCount => db_media::cliff_count() as i64,
@@ -259,10 +256,6 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             path.extend_from_slice(super::records::ref_of(startup(true)).bytes());
             path.extend_from_slice(b"Data\\Random Map Scripts\\");
             push_bytes(a[0], &path);
-            0
-        }
-        O::DebugOut => {
-            ee_base::error::debug_out(super::cstr_bytes(a[0] as *const c_char));
             0
         }
         O::FindNew => {

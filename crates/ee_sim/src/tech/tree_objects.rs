@@ -11,7 +11,6 @@
 use crate::ids::{TechNodeId, TechTreeId};
 use crate::tech::nodes::{EeTechNodeFields, EeTechTreeFields};
 use crate::tech::store::{self, TechNodeData};
-use crate::tech::tech_ids;
 
 /// A new node (`epoch`: an epoch, with its lists): the constructors' values, no data, tree or button.
 pub fn node_new(epoch: bool) -> TechNodeId {
@@ -101,10 +100,9 @@ impl EeTechTreeFields {
     }
     /// `EETechTree::Get`: the node (or epoch) of an id in its epoch (`EETechTreeEpochOf`), or None.
     pub fn get(&self, id: i32) -> Option<TechNodeId> {
-        crate::world::game_hooks::with_world(|w| {
-            let epoch = tech_ids::epoch_of_in(&w.tech_node_epochs, id);
+        crate::tech::store::with(|s| {
+            let epoch = s.epochs.epoch_of(id);
             let e = self.epoch(epoch as i64)?;
-            let s = w.tech();
             if s.node_data(e).is_some_and(|d| d.fields.mID == id) {
                 Some(e)
             } else {

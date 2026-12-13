@@ -671,10 +671,6 @@ pub fn local_time() -> PlatDateTime {
     imp::get_local_time()
 }
 
-pub unsafe fn PlatGetLocalTime(out: *mut PlatDateTime) {
-    *out = imp::get_local_time();
-}
-
 pub fn PlatTimeWallClock100ns() -> u64 {
     imp::wall_clock_100ns()
 }

@@ -1,62 +1,42 @@
-//! `extern "C"` for the game's UI manager (`ui_manager.rs`). The host is `ee_screenscpp_ui_manager`
-//! (`User Interface Thread/EEUIManager.cpp`) on the host's record of one call (the manager and the names).
-
-use core::ffi::c_void;
-
+//! Game manager initialization and editor setup.
+use crate::screens::game_cpp::Ffi;
 use crate::screens::ui15a_direct;
 use crate::screens::ui_manager;
+use crate::screens::ui_manager_calls::ManagerCall;
 use crate::screens::ui_objects::{self, EeScreensUiManagerFields};
 use crate::screens::ui_thread::UiHost;
 
-struct ManagerHost(*mut c_void);
-
-impl UiHost for ManagerHost {
-    fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        if op == ui_manager::EE_SCREENS_UM_OP_FORMS {
-            crate::screens::ui_objects_ffi::manager_forms();
-            return 0;
-        }
-        // the cases that are Rust's over the C++ shims (ui_manager_calls.rs), else the C++ host
-        if let Some(r) =
-            crate::screens::ui_manager_calls::call(&mut crate::screens::game_cpp::Ffi, self.0 as usize, op, a, c)
-        {
-            return r;
-        }
+impl UiHost for ManagerCall {
+    fn op(&mut self, op: u32, a: i64, _b: i64, _c: i64) -> i64 {
         match op {
-            ui_manager::EE_SCREENS_UM_OP_MUSIC => {
-                ui15a_direct::um_music(self.0);
-                0
+            ui_manager::EE_SCREENS_UM_OP_FORMS => crate::screens::ui_objects_ffi::manager_forms(),
+            ui_manager::EE_SCREENS_UM_OP_MUSIC => ui15a_direct::um_music(),
+            ui_manager::EE_SCREENS_UM_OP_CITIZENS => {
+                return crate::screens::uit_lobby::world_long(
+                    ee_data::world_constants::EEWorldConstant::kWorldStartingCitizensDefault as u32,
+                )
             }
-            ui_manager::EE_SCREENS_UM_OP_CITIZENS => crate::screens::uit_lobby::world_long(
-                ee_data::world_constants::EEWorldConstant::kWorldStartingCitizensDefault as u32,
-            ),
-            _ => {
-                let _ = (b, c);
-                0
-            }
+            _ => return self.dispatch(&mut Ffi, op, a).unwrap_or_default(),
         }
+        0
     }
 }
 
-/// `EEUIManager`'s constructor's work after its base, on the host's call record `call`.
-pub fn ee_screens_ui_manager_construct(call: *mut c_void) {
-    ui_manager::construct(&mut ManagerHost(call));
+impl ui_manager::EditorHost for ManagerCall {
+    fn set_player(&mut self, player: ui_manager::EditorPlayer) {
+        self.install_player(&mut Ffi, player);
+    }
 }
 
-/// Register the manager and initialize its members.
-///
-/// # Safety
-/// `rec` is the live manager's record base.
-pub unsafe fn ee_screens_ui_manager_new(rec: *mut EeScreensUiManagerFields) {
-    // SAFETY: the contract
-    unsafe { ui_objects::ee_screens_ui_manager_fields(rec) };
-    let mut call = crate::screens::hud_fields::EeScreensManagerCallObjects { mManager: rec.cast() };
-    ee_screens_ui_manager_construct(core::ptr::from_mut(&mut call).cast::<c_void>());
+/// Publish the record before constructor callbacks can look it up.
+pub(super) fn new_manager() -> *mut EeScreensUiManagerFields {
+    let rec = ui_objects::new_manager();
+    ui_manager::construct(&mut ManagerCall::new(rec as usize));
+    rec
 }
 
-/// `EEUIManager::StartScenarioEditor` on the host's call record `call`.
-pub fn ee_screens_ui_manager_start_editor(call: *mut c_void) {
-    ui_manager::start_scenario_editor(&mut ManagerHost(call));
+pub(crate) fn start_editor(manager: usize) {
+    ui_manager::start_scenario_editor(&mut ManagerCall::new(manager));
 }
 
 // ---- the UI thread's calls of other units' functions whose bodies are Rust (UI round 16: the shim list names these

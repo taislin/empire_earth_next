@@ -146,7 +146,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(false) => PLAT_EVENT_RESTORED,
             WindowEvent::Resized(size) => {
                 window::resized(size);
-                out.data.size = PlatSizeData { width: size.width as i32, height: size.height as i32 };
+                out.data = PlatSizeData { width: size.width as i32, height: size.height as i32 }.into();
                 PLAT_EVENT_RESIZED
             }
             _ => PLAT_EVENT_NONE,

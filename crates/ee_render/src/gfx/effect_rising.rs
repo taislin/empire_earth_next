@@ -224,7 +224,7 @@ pub struct EeGfxEffect3DHost {
     /// the volcano's `BuildModel` (0xfe79d) over the record's mesh lists (`count` points and heights): the image's
     /// colours and cone heights and the mesh (`volcano.rs`), the model made and referenced, the centre's height, the
     /// placement, the radius and the texture; its result
-    pub volcano_build: fn(context: *mut c_void, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32,
+    pub volcano_build: fn(context: *mut c_void, points: &mut [Ge3DPoint], heights: &mut [f32]) -> i32,
     /// the terrain the farm's meshes follow (`gWorld.mMap->mTerrainMesh`)
     pub farm_terrain: fn(context: *mut c_void) -> EeGfxFarmTerrain,
     /// the tile of the farm's first drop site (`EEGetFarmDropSites`); false when it has none
@@ -409,7 +409,7 @@ pub trait Effect3DHost {
         0xffff_ffff
     }
     /// the tests' hosts that make no volcano build nothing
-    fn volcano_build(&mut self, _points: *mut Ge3DPoint, _heights: *mut f32, _count: u32) -> i32 {
+    fn volcano_build(&mut self, _points: &mut [Ge3DPoint], _heights: &mut [f32]) -> i32 {
         0
     }
     fn volcano_model(&mut self) -> EeGfxModel {
@@ -676,8 +676,8 @@ impl Effect3DHost for &EeGfxEffect3DHost {
     fn tracer_target_id(&mut self) -> u32 {
         self.ask().tracer_target_id()
     }
-    fn volcano_build(&mut self, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32 {
-        (self.volcano_build)(self.context, points, heights, count)
+    fn volcano_build(&mut self, points: &mut [Ge3DPoint], heights: &mut [f32]) -> i32 {
+        (self.volcano_build)(self.context, points, heights)
     }
     fn volcano_model(&mut self) -> EeGfxModel {
         self.ask().volcano_model()

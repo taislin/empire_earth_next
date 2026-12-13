@@ -46,3 +46,41 @@ fn targets_fall_back_to_the_town() {
     assert_eq!(target_of(1, 1, 9, 8, 7, 6), 6);
     assert_eq!(target_of(1, 2, 9, 0, 7, 6), 6);
 }
+
+#[test]
+fn production_uses_list_order_and_rechecks_the_current_arena() {
+    use crate::ids::{ClassId, StatsHandle};
+    use crate::world::{unit::Unit, unit_class::UnitClass, unit_class_upgrade::UnitClassUpgrade};
+    let mut world = crate::World::new();
+    let class_id = ClassId::new(4);
+    let class = UnitClass::new();
+    let handle = class.as_handle();
+    world.unit_classes_mut().insert(class_id, class);
+    let mut armed = UnitClassUpgrade::new(Some(class_id));
+    armed.fields.mAttack = 10.0;
+    let stats = world.register_upgrade(armed);
+    let mut insert = |id| {
+        let mut u = Box::new(Unit::new(true));
+        u.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        u.rts.mUnitID = id;
+        u.unit.mUnitClass = Some(class_id);
+        let (uid, h) = world.units_mut().insert(u, true);
+        world.units_mut().get_mut(uid).unwrap().unit.mComplexUnit = Some(uid);
+        (uid, h)
+    };
+    let (first, head) = insert(12);
+    let (second, tail) = insert(11);
+    let (last, _) = insert(10);
+    world.units_mut().get_mut(first).unwrap().rts.mNext = Some(second);
+    let unit = world.units_mut().get_mut(second).unwrap();
+    unit.rts.mNext = Some(last);
+    unit.unit.mStats = StatsHandle::from_u64(stats);
+    let mut player = crate::world::Player::new();
+    player.objects.mFirstUnit = crate::units::player_objects::UnitPtrHandle::from_raw(head as usize);
+    let p = PlayerView::from_player(&player);
+    assert_eq!(produced_unit(&world, p, handle, 10), Some((tail, true)));
+    assert_eq!(produced_unit(&world, p, handle, 11), Some((head, false)));
+    assert_eq!(produced_unit(&world, p, handle, 12), None);
+    world.units_mut().remove(second);
+    assert_eq!(produced_unit(&world, p, handle, 10), Some((head, false)));
+}

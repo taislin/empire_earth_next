@@ -30,7 +30,7 @@ const EE_GFX_FILL_TYPE_PATH_POINT: u64 = 0xdf;
 const EE_GFX_FILL_ACTION_DEAD: u32 = 6003;
 
 /// `EERenderShadow` (ee/EERenderLists.h), field for field (the C++ static_asserts every offset).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EeGfxFillObject {
     pub location: [f32; 3],
     /// `EEGraphicObject*` (the C++ sets it before the fill)
@@ -760,7 +760,7 @@ impl EeGfxUnitOpacityFacts {
 /// `GetUnitOpacity`: a unit's opacity this frame (the see-through modes, its own fade, a land building fading in
 /// front of the near clipping plane) and whether it is drawn translucent.
 #[allow(clippy::too_many_arguments)]
-fn unit_opacity_from_facts(
+pub fn unit_opacity_from_facts(
     facts: &EeGfxUnitOpacityFacts,
     show_hidden: i32,
     in_cinematic: bool,
@@ -807,23 +807,4 @@ fn unit_opacity_from_facts(
         (result, *opacity) = crate::gfx::view::near_fade(viewport, point, radius, scale, result, *opacity);
     }
     result
-}
-
-/// `GetUnitOpacity` (EERenderObject.cpp) through Rust from pre-read [`EeGfxUnitOpacityFacts`].
-///
-/// # Safety
-/// `viewport`, `host` and `opacity` are valid pointers.
-pub unsafe fn ee_gfx_fill_unit_opacity(
-    facts: &EeGfxUnitOpacityFacts,
-    show_hidden: i32,
-    in_cinematic: bool,
-    orthographic: bool,
-    viewport: *const crate::ge::viewport::GeViewport,
-    host: *const EeGfxOpacityHost,
-    opacity: *mut f32,
-) -> bool {
-    // SAFETY: the function's contract
-    unsafe {
-        unit_opacity_from_facts(facts, show_hidden, in_cinematic, orthographic, &*viewport, &*host, &mut *opacity)
-    }
 }

@@ -12,19 +12,10 @@ use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, Mesh};
 
-/// `GEColor`'s storage: red, green, blue.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[repr(C)]
-pub struct EeGfxColor {
-    pub red: f32,
-    pub green: f32,
-    pub blue: f32,
-}
+pub use ee_base::math::types::GeColor as EeGfxColor;
 
-impl EeGfxColor {
-    fn scaled(self, s: f32) -> EeGfxColor {
-        EeGfxColor { red: self.red * s, green: self.green * s, blue: self.blue * s }
-    }
+fn scaled(color: EeGfxColor, s: f32) -> EeGfxColor {
+    EeGfxColor { red: color.red * s, green: color.green * s, blue: color.blue * s }
 }
 
 /// `GETextureCoordinate`'s storage.
@@ -129,7 +120,7 @@ pub fn glow_sprite(
     let mut dim = fog;
     dim *= alpha * brightness;
     let (points, normal) = camera_quad(position, rotation, size, camera_yaw, camera_pitch);
-    EeGfxEffectQuad { color: color.scaled(dim), normal, points, coords: SQUARE, opacities: [1.0; 4] }
+    EeGfxEffectQuad { color: scaled(color, dim), normal, points, coords: SQUARE, opacities: [1.0; 4] }
 }
 
 /// `AddGroundSprite`'s (one opacity) and `AddGroundQuad`'s (one per corner) quad: the colour by the brightness.
@@ -142,7 +133,7 @@ pub fn ground_sprite(
     brightness: f32,
 ) -> EeGfxEffectQuad {
     let (points, normal) = ground_quad(position, rotation, size);
-    EeGfxEffectQuad { color: color.scaled(brightness), normal, points, coords: SQUARE, opacities }
+    EeGfxEffectQuad { color: scaled(color, brightness), normal, points, coords: SQUARE, opacities }
 }
 
 /// `AddBlendedSprite`'s quad: camera-facing, the colour by the brightness, the alpha at every corner.
@@ -158,7 +149,7 @@ pub fn blended_sprite(
     camera_pitch: f32,
 ) -> EeGfxEffectQuad {
     let (points, normal) = camera_quad(position, rotation, size, camera_yaw, camera_pitch);
-    EeGfxEffectQuad { color: color.scaled(brightness), normal, points, coords: SQUARE, opacities: [alpha; 4] }
+    EeGfxEffectQuad { color: scaled(color, brightness), normal, points, coords: SQUARE, opacities: [alpha; 4] }
 }
 
 /// `AddGroundStrip`'s quad: upright from `from` to `to`, `height` tall above the line between them, textured from
@@ -197,7 +188,7 @@ pub fn ground_strip(
         EeGfxTexCoord { u: u1, v: v1 },
         EeGfxTexCoord { u: origin.u, v: v1 },
     ];
-    EeGfxEffectQuad { color: color.scaled(brightness), normal, points, coords, opacities: [alpha; 4] }
+    EeGfxEffectQuad { color: scaled(color, brightness), normal, points, coords, opacities: [alpha; 4] }
 }
 
 /// A plane model's mesh (four vertices, two triangles): standing (the 2D effects' quad, facing -y) or on the ground.

@@ -122,16 +122,27 @@ impl EeCpFields {
         deathmatch: bool,
         random: &mut dyn FnMut(i32, i32) -> i32,
     ) {
-        let (mut minutes, low, high);
+        let (lo, hi) = self.attack_interval();
+        self.apply_attack_time(time, epochs, deathmatch, random(lo, hi));
+    }
+
+    pub(super) fn attack_interval(&self) -> (i32, i32) {
+        if self.mIsStarted {
+            (self.mAttackFrequencyMin, self.mAttackFrequencyMax)
+        } else {
+            (self.mInitialAttackDelayMin, self.mInitialAttackDelayMax)
+        }
+    }
+
+    pub(super) fn apply_attack_time(&mut self, time: u32, epochs: i32, deathmatch: bool, mut minutes: i32) {
+        let (low, high);
         if !self.mIsStarted {
-            minutes = random(self.mInitialAttackDelayMin, self.mInitialAttackDelayMax) as i32;
             minutes = minutes.wrapping_add((self.mInitialAttackDelayPerEpoch as i32).wrapping_mul(epochs as i32));
             let scale = if deathmatch { self.dm_initial_attack_modifier() } else { self.attack_delay_modifier() };
             minutes = float_to_long(scale * minutes as f32);
             low = self.mAttackDelayFloor as i32;
             high = self.mAttackDelayCeiling as i32;
         } else {
-            minutes = random(self.mAttackFrequencyMin, self.mAttackFrequencyMax) as i32;
             minutes = minutes.wrapping_add(float_to_long(self.mAttackFrequencyPerEpoch * epochs as f32));
             let scale = if deathmatch { self.dm_attack_frequency_modifier() } else { self.attack_frequency_modifier() };
             minutes = float_to_long(scale * minutes as f32);

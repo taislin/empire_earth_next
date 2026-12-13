@@ -9,7 +9,7 @@ fn a_paused_unit_only_counts_its_hold() {
     assert_eq!(steps, 0);
     assert!(!h.has(EE_UNITS_UC_IS_FOUNDATION));
     assert!(!h.has(EE_UNITS_UC_GET_VELOCITY));
-    assert!(!h.has(EE_UNITS_UC_SET_NEXT_FRAME));
+    assert!(!h.edits.iter().any(|e| matches!(e.2, UnitEdit::AnimationFrame { .. })));
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn a_running_unit_steps_its_frames_and_sets_the_next() {
         .answer(EE_UNITS_UC_MODEL_LAST_FRAME, 9)
         .answer(EE_UNITS_UC_MODEL_LOOPS, 1);
     animate(&mut h, 1, 2);
-    assert!(h.has(EE_UNITS_UC_SET_NEXT_FRAME));
+    assert!(h.edits.iter().any(|e| matches!(e.2, UnitEdit::AnimationFrame { .. })));
     assert!(!h.has(EE_UNITS_UC_IS_FOUNDATION));
 }
 
@@ -82,7 +82,7 @@ fn turrets_aim_at_a_simple_target_tile() {
 fn the_trail_timer_counts_down_then_fires() {
     let mut h = Mock::default().answer(EE_UNITS_UC_TRAIL_TIMER, 30).answer(EE_UNITS_UC_TICK_MS, 100);
     update_trail(&mut h, 1, 2);
-    assert_eq!(h.args(EE_UNITS_UC_SET_TRAIL_TIMER), [(0, 0, 0)]);
+    assert!(h.edited(2, UnitEdit::TrailTimer(0)));
     let mut h = Mock::default();
     update_trail(&mut h, 1, 2);
     assert_eq!(h.ops()[1..], [EE_UNITS_UC_TRAIL_EFFECT_ON, EE_UNITS_UC_RESET_TRAIL_TIMER]);
@@ -119,6 +119,7 @@ fn ripples_appear_only_under_water() {
         .float(EE_UNITS_UC_TILE_HEIGHT_OF, [-1.0, 0.0, 0.0, 0.0])
         .float(EE_UNITS_UC_TAG_POINT_AT, [1.0, 2.0, -0.5, 0.0]);
     create_ripples(&mut h, 1, 2);
+    assert_eq!(h.args(EE_UNITS_UC_TAG_POINT_AT), [(3, 0, 0), (3, 1, 0)]);
     assert_eq!(h.count(EE_UNITS_UC_RIPPLE_EFFECT_AT), 2);
     let mut h = Mock::default().answer(EE_UNITS_UC_RIPPLE_TAGS, 3).answer(EE_UNITS_UC_TAGS_SIZE, 2);
     create_ripples(&mut h, 1, 2);
@@ -140,7 +141,7 @@ fn a_garrison_heals_each_due_tick_and_refreshes_the_panel() {
     heal_garrison(&mut h, 1, 2);
     assert_eq!(h.count(EE_UNITS_UC_SET_HIT_POINTS_OF), 2);
     assert!(h.has(EE_UNITS_UC_RESET_GROUP_PANEL));
-    assert_eq!(h.args(EE_UNITS_UC_SET_REGENERATION_TIMER), [(0, 3, 0)]);
+    assert!(h.edited(2, UnitEdit::RegenerationTimer(3)));
 }
 
 #[test]
@@ -162,7 +163,7 @@ fn regeneration_sets_the_hit_points_and_the_timer() {
     regenerate(&mut h, 1, 2);
     assert_eq!(h.args(EE_UNITS_UC_SET_HIT_POINTS_SELF), [(0, 9, 0)]);
     assert!(!h.has(EE_UNITS_UC_RESET_GROUP_PANEL));
-    assert_eq!(h.args(EE_UNITS_UC_SET_REGENERATION_TIMER), [(0, 4, 0)]);
+    assert!(h.edited(2, UnitEdit::RegenerationTimer(4)));
 }
 
 #[test]
@@ -179,4 +180,72 @@ fn a_placed_unit_joins_the_region_of_its_tile() {
     let mut h = Mock::default().answer(EE_UNITS_UC_TILE_NODE, 1).answer(EE_UNITS_UC_IS_PATH_MARKER, 1);
     region(&mut h, 1, 2, true);
     assert!(h.regions.is_empty());
+}
+
+#[test]
+fn animation_snapshot_matches_statement_inputs_and_survives_unit_changes() {
+    use crate::ids::{ClassId, StatsHandle};
+    use crate::world::unit_class_fields::GraphicObjectHandle;
+    use crate::world::{Unit, UnitClass, UnitClassUpgrade};
+    let mut world = crate::World::new();
+    let id = ClassId::new(2);
+    let mut base = UnitClass::new();
+    base.fields.mMaxVelocity = 6.0;
+    base.fields.mMaxAngularVelocity = 3.0;
+    let class = world.unit_classes_mut().insert(id, base);
+    let mut stats = UnitClassUpgrade::new(Some(id));
+    stats.fields.mCanFireOverWalls = true;
+    stats.links.mModel = GraphicObjectHandle::from_raw(47);
+    let stats = world.register_upgrade(stats);
+    let mut u = Unit::new(true);
+    u.unit.mStats = StatsHandle::from_u64(stats);
+    u.complex.mAnimation = 8;
+    u.complex.mAnimationTime = 17;
+    u.complex.mVelocity = 4.5;
+    u.complex.mAngularVelocity.yaw = -2.0;
+    u.physical_model.frame = 7;
+    let mut g = ee_data::tables::graphic_object_default();
+    g.mIsSpeedScaled[8] = true;
+    g.mLoops[8] = true;
+    g.mSharesFrames[8] = true;
+    g.mHoldTimes[8] = 150;
+    g.mStartFrames[8] = 6;
+    g.mLastFrames[8] = 11;
+    g.mFrameCounts[8] = 6;
+    g.mFrameTimes[8] = 50;
+    g.mSound1Frames[8] = 8;
+    g.mSound2Frames[8] = 10;
+    for paused in [false, true] {
+        u.complex.mIsAnimationPaused = paused;
+        let snapshot = AnimationSnapshot::read(&world, &u, class, 100).unwrap();
+        assert_eq!(snapshot.model, 47);
+        u.complex.mIsAnimationPaused = !paused;
+        let mut h = Mock::default()
+            .answer(EE_UNITS_UC_ANIMATION, 8)
+            .answer(EE_UNITS_UC_ANIMATION_TIME, 17)
+            .answer(EE_UNITS_UC_TICK_MS, 100)
+            .answer(EE_UNITS_UC_FRAME, 7)
+            .answer(EE_UNITS_UC_PAUSED, i64::from(paused))
+            .answer(EE_UNITS_UC_CAN_FIRE_OVER_WALLS, 1)
+            .answer(EE_UNITS_UC_MODEL_LOOPS, 1)
+            .answer(EE_UNITS_UC_MODEL_SPEED_SCALED, 1)
+            .answer(EE_UNITS_UC_MODEL_SHARES_FRAMES, 1)
+            .answer(EE_UNITS_UC_MODEL_HOLD_TIME, 150)
+            .answer(EE_UNITS_UC_MODEL_START_FRAME, 6)
+            .answer(EE_UNITS_UC_MODEL_LAST_FRAME, 11)
+            .answer(EE_UNITS_UC_MODEL_FRAME_COUNT, 6)
+            .answer(EE_UNITS_UC_MODEL_FRAME_TIME, 50)
+            .answer(EE_UNITS_UC_MODEL_SOUND1_FRAME, 8)
+            .answer(EE_UNITS_UC_MODEL_SOUND2_FRAME, 10)
+            .float(EE_UNITS_UC_GET_VELOCITY, [4.5; 4])
+            .float(EE_UNITS_UC_MAX_VELOCITY, [6.0; 4])
+            .float(EE_UNITS_UC_YAW_VELOCITY, [-2.0; 4])
+            .float(EE_UNITS_UC_MAX_ANGULAR_VELOCITY, [3.0; 4]);
+        assert_eq!(snapshot.input(&g), animation_fields(&mut S { h: &mut h, class, unit: 1 }));
+    }
+    u.complex.mIsFoundation = true;
+    assert!(AnimationSnapshot::read(&world, &u, class, 100).is_none());
+    u.complex.mIsFoundation = false;
+    world.remove_upgrade(stats);
+    assert!(AnimationSnapshot::read(&world, &u, class, 100).is_none());
 }

@@ -128,7 +128,7 @@ pub mod game {
 
     /// The complex doppelganger's or complex unit's body `what` (`EE_UNITS_DOPX_DO_*`) on `object`.
     pub fn ee_units_dop_more(what: i32, object: u64, b: i64, c: i64) -> i64 {
-        run(&mut Game, what, object, b, c)
+        run(&mut Game::default(), what, object, b, c)
     }
 }
 

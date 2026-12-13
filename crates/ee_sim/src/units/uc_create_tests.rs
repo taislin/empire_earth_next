@@ -137,7 +137,9 @@ fn a_shot_is_created_where_the_launch_puts_it_and_armed() {
     assert!(h.has(EE_UNITS_UC_WORLD_CREATION_EFFECT_ON));
     assert_eq!(h.args(EE_UNITS_UC_SET_GOAL), [(91, 92, 0)]);
     assert!(h.has(EE_UNITS_UC_GET_VELOCITY));
-    assert!(h.at(EE_UNITS_UC_SET_HEIGHT_OF) < h.at(EE_UNITS_UC_LAUNCH_PROJECTILE));
+    assert!(h.edits.iter().any(|&(pos, target, edit)| pos <= h.at(EE_UNITS_UC_LAUNCH_PROJECTILE)
+        && target == 91
+        && matches!(edit, UnitEdit::Height(_))));
     assert_eq!(h.args(EE_UNITS_UC_LAUNCH_PROJECTILE)[0].0, 30);
     assert!(!h.has(EE_UNITS_UC_CLOSEST_TILE));
 }
@@ -154,7 +156,7 @@ fn a_carried_cargo_is_launched_instead_of_a_new_shot() {
 
 #[test]
 fn without_a_turret_part_the_turret_launch_is_a_plain_shot() {
-    let mut h = Mock::default().answer(EE_UNITS_UC_FIND_TURRET_PART, 1).answer(EE_UNITS_UC_GET_TILE, 1);
+    let mut h = Mock::default().answer(EE_UNITS_UC_FIND_TURRET_PART, -1).answer(EE_UNITS_UC_GET_TILE, 1);
     launch_from_turret(&mut h, 1, 2, 0, [1.0, 2.0, 0.0]);
     assert!(h.has(EE_UNITS_UC_TAG_LIST));
     assert_eq!(h.args(EE_UNITS_UC_CHAIN_CAPTURE)[0].0, TAG_CBLS);
@@ -162,7 +164,7 @@ fn without_a_turret_part_the_turret_launch_is_a_plain_shot() {
 
 #[test]
 fn the_turret_launch_fires_from_the_part() {
-    let mut h = Mock::default().answer(EE_UNITS_UC_TURRET_PART, 2).answer(EE_UNITS_UC_CREATE_AT_BY, 90);
+    let mut h = Mock::default().answer(EE_UNITS_UC_FIND_TURRET_PART, 2).answer(EE_UNITS_UC_CREATE_AT_BY, 90);
     launch_from_turret(&mut h, 1, 2, 0, [1.0, 2.0, 0.0]);
     assert_eq!(h.args(EE_UNITS_UC_TURRET_ANGLE), [(0, 2, 0)]);
     assert_eq!(h.args(EE_UNITS_UC_CHAIN_CAPTURE)[0].0, TAG_CBLT);
@@ -234,16 +236,11 @@ fn a_created_unit_is_set_up_in_order() {
     base_unit_created(&mut h, 1, 2);
     assert_eq!(
         h.ops(),
-        [
-            EE_UNITS_UC_SET_HEAL_SEARCH_TIMER,
-            EE_UNITS_UC_SET_FULL_HIT_POINTS,
-            EE_UNITS_UC_SET_FULL_LAST_HIT_POINTS,
-            EE_UNITS_UC_STOP,
-            EE_UNITS_UC_SET_AMMUNITION,
-            EE_UNITS_UC_SET_BEHAVIOR,
-            EE_UNITS_UC_START_ACTION,
-            EE_UNITS_UC_CLASS_ACTION_CHANGED,
-        ]
+        [EE_UNITS_UC_SET_FULL_HIT_POINTS, EE_UNITS_UC_STOP, EE_UNITS_UC_START_ACTION, EE_UNITS_UC_CLASS_ACTION_CHANGED]
+    );
+    assert_eq!(
+        h.edits,
+        [(0, 2, UnitEdit::HealDelayFrom(1)), (1, 2, UnitEdit::RememberMaxHitPoints), (2, 2, UnitEdit::LoadoutFrom(1))]
     );
 }
 
@@ -259,4 +256,21 @@ fn the_launch_tags_are_ee_combat_tags() {
     // EE_COMBAT_TAG(a, b, c, d) = a | b << 8 | c << 16 | d << 24
     assert_eq!(TAG_CBLS, 0x534c_4243);
     assert_eq!(TAG_CBLT, 0x544c_4243);
+}
+
+#[test]
+fn transform_chains_are_owned_by_each_launch() {
+    let identity = flatten(&GeTransformation::IDENTITY);
+    let mut lift = identity;
+    lift[11] = 2.0;
+    let mut mock =
+        Mock { launch_tag: Some(TagChain { point: [0.0, 0.0, 3.0], transforms: vec![lift] }), ..Default::default() };
+    let mut first = EeCombatLaunchIn { location: identity, point_count: 1, scale: 1.0, ..Default::default() };
+    let result = chained_launch(&mut mock, 1, &mut first, 0, TAG_CBLS);
+    assert_eq!(result.launch[11], 5.0);
+    assert_eq!(first.chain, 1);
+    let mut second = EeCombatLaunchIn { location: identity, scale: 1.0, ..Default::default() };
+    let result = chained_launch(&mut mock, 1, &mut second, -1, TAG_CBLS);
+    assert_eq!(result.launch[11], 0.5);
+    assert_eq!(second.chain, 0);
 }

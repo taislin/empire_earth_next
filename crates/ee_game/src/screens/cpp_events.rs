@@ -36,7 +36,6 @@ pub(crate) fn event_args<C: Cpp>(c: &mut C, event: u32, a: usize, b: usize, form
 
 use crate::screens::editor_events::SeeEventRef;
 use crate::screens::game_event::{event_new, Event};
-use core::ffi::c_void;
 
 #[derive(Debug)]
 struct ScreenEvent {
@@ -44,9 +43,9 @@ struct ScreenEvent {
     args: [usize; 2],
 }
 
-pub(crate) fn screen_event(code: u32, a: usize, b: usize) -> *mut c_void {
+pub(crate) fn screen_event(code: u32, a: usize, b: usize) -> usize {
     if code == 0 {
-        return core::ptr::null_mut();
+        return 0;
     }
     event_new(3, code, ScreenEvent { code, args: [a, b] })
 }
@@ -55,19 +54,29 @@ pub(crate) fn screen_event(code: u32, a: usize, b: usize) -> *mut c_void {
 #[cfg(not(test))]
 pub(crate) fn dispatch_nav_event(code: u32) {
     let event = ScreenEvent { code, args: [0; 2] };
-    // SAFETY: model-backed screens handle events without a native form or control.
-    unsafe { event.process(core::ptr::null_mut(), core::ptr::null_mut()) };
+    event.process(0, 0);
 }
 
 impl Event for ScreenEvent {
-    unsafe fn process(&self, form: *mut c_void, entity: *mut c_void) -> i32 {
+    fn process(&self, form: usize, entity: usize) -> i32 {
         #[cfg(not(test))]
         {
+            // A shortcut may outlive removal of the form it was bound to.
+            let owner = if form == 0 {
+                None
+            } else {
+                let Some(owner) = super::world_form::get(form as *mut _) else { return 0 };
+                Some(owner)
+            };
+            if self.code == EE_SCREENS_EV_LOAD_UNIT
+                && owner.as_ref().map(|o| o.id()) != Some(crate::iced_ui::FORM_MAIN_GAME)
+            {
+                return 0;
+            }
             let [a, b] = self.args;
-            match event_args(&mut crate::screens::game_cpp::Ffi, self.code, a, b, form as usize) {
+            match event_args(&mut crate::screens::game_cpp::Ffi, self.code, a, b, form) {
                 Some(result) => result,
-                // SAFETY: the host supplies the live form and entity.
-                None => unsafe { crate::screens::menus_ffi::ee_screens_event(self.code, form, entity) },
+                None => crate::screens::menus_ffi::ee_screens_event(self.code, form, entity),
             }
         }
         #[cfg(test)]
@@ -82,7 +91,7 @@ impl Event for ScreenEvent {
 pub(crate) struct ScenarioEvent(pub(crate) Option<SeeEventRef>);
 
 impl Event for ScenarioEvent {
-    unsafe fn process(&self, _: *mut c_void, entity: *mut c_void) -> i32 {
+    fn process(&self, _: usize, entity: usize) -> i32 {
         #[cfg(not(test))]
         if let Some(event) = &self.0 {
             return crate::screens::editor_whole_ffi::ee_screens_see_process(event, entity);
@@ -109,20 +118,16 @@ mod tests {
 
     #[test]
     fn a_screen_event_owns_its_arguments_and_zero_has_no_event() {
-        assert!(screen_event(0, 10, 1).is_null());
-        let raw = screen_event(EE_SCREENS_EV_HOT_KEY, 10, 1);
-        // SAFETY: the constructor gives us the only reference, released after the assertions.
-        unsafe {
-            // Read the two diagnostic words exactly as presentation_bridge.c does.
-            assert_eq!(raw.cast::<u8>().add(0x14).cast::<u32>().read_unaligned(), 3);
-            assert_eq!(raw.cast::<u8>().add(0x18).cast::<u32>().read_unaligned(), EE_SCREENS_EV_HOT_KEY);
-            let fields = &*raw.cast::<crate::screens::game_event::Record>();
-            let event = fields.handler::<ScreenEvent>().unwrap();
-            assert_eq!(event.code, EE_SCREENS_EV_HOT_KEY);
-            assert_eq!(event.args, [10, 1]);
-            assert!(fields.handler::<ScenarioEvent>().is_none());
-            ee_base::util::refcount::release(raw);
-        }
+        assert_eq!(screen_event(0, 10, 1), 0);
+        let handle = screen_event(EE_SCREENS_EV_HOT_KEY, 10, 1);
+        let fields = crate::screens::game_event::lookup(handle).unwrap();
+        assert_eq!(fields.diagnostics(), (3, EE_SCREENS_EV_HOT_KEY));
+        let event = fields.handler::<ScreenEvent>().unwrap();
+        assert_eq!(event.code, EE_SCREENS_EV_HOT_KEY);
+        assert_eq!(event.args, [10, 1]);
+        assert!(fields.handler::<ScenarioEvent>().is_none());
+        crate::screens::game_event::release(handle);
+        assert!(crate::screens::game_event::lookup(handle).is_none());
     }
 
     #[test]

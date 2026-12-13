@@ -136,6 +136,39 @@ struct Rec {
 }
 
 impl EditorFormHost for Rec {
+    fn new_scroll(&mut self) -> usize {
+        self.log.push("basics".into());
+        0x100
+    }
+
+    fn handle(&mut self, request: EditorHandle<'_>) -> usize {
+        let (op, code) = match request {
+            EditorHandle::Tab { group, index, .. } => {
+                self.log.push(format!("Tab {group} at {}", *index));
+                *index += 3;
+                self.next += 1;
+                return 0x200 + self.next;
+            }
+            EditorHandle::Unit(id) => return if id == u32::MAX { 0 } else { 0x1000 + id as usize },
+            EditorHandle::QuickAction => ("QuickAction", 0),
+            EditorHandle::ScreenEvent(code) => ("ScreenEvent", code as i32),
+            EditorHandle::SaveTriggers => ("SeeEvent", EE_SCREENS_SEE_SAVE_TRIGGERS_ONLY as i32),
+            EditorHandle::LoadThread(_) => ("LoadThread", 0),
+            EditorHandle::Record { .. } => return 0,
+        };
+        self.next += 1;
+        self.log.push(format!("{op} {:?} -> {:#x}", [code, 0, 0, 0], 0x200 + self.next));
+        0x200 + self.next
+    }
+
+    fn scenario_text(&mut self, _: i32, _: usize, _: bool) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn write_trigger_report(&mut self, text: &[u8]) {
+        self.log.push(String::from_utf8_lossy(text).into_owned());
+    }
+
     fn post_initial_tab(&mut self, _tab: &EditorTab) -> bool {
         false
     }
@@ -155,39 +188,7 @@ impl SeplHost for Rec {
     }
 
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        let out = |v: usize| unsafe { *(p[0] as *mut usize) = v };
         match op {
-            EE_SCREENS_SEFM_OP_BASICS => {
-                let words = unsafe { core::slice::from_raw_parts_mut(p[0] as *mut usize, 2) };
-                for (k, w) in words.iter_mut().enumerate() {
-                    *w = 0x100 + k;
-                }
-                self.log.push("basics".into());
-                return 0;
-            }
-            EE_SCREENS_SEFM_OP_TAB_GROUP => {
-                let index = unsafe { &mut *(p[2] as *mut u32) };
-                self.log.push(format!("{op} {} at {}", i[0], *index));
-                *index += 3;
-                self.next += 1;
-                out(0x200 + self.next);
-                return 0;
-            }
-            EE_SCREENS_SEFM_OP_QUICK_ACTION
-            | EE_SCREENS_SEFM_OP_SCREEN_EVENT
-            | EE_SCREENS_SEFM_OP_SEE_EVENT
-            | EE_SCREENS_SEFM_OP_LOAD_THREAD
-                if p[0] != 0 =>
-            {
-                self.next += 1;
-                self.log.push(format!("{op} {:?} -> {:#x}", i, 0x200 + self.next));
-                out(0x200 + self.next);
-                return 0;
-            }
-            EE_SCREENS_SEFM_OP_RESOLVE => {
-                out(if i[0] as u32 == u32::MAX { 0 } else { 0x1000 + i[0] as usize });
-                return 0;
-            }
             EE_SCREENS_SEFM_OP_MOUSE => {
                 *f = [71.0, 93.0, 0.0, 0.0];
                 return 0;
@@ -218,7 +219,7 @@ fn build_makes_the_controls_in_order() {
     assert!(!log.contains("803 ["));
     assert_eq!(form.snapshot().brush_start, Some(4));
     assert!(!h.log.iter().any(|entry| entry.starts_with("805 ")));
-    assert!(log.contains("806 0 at 12") && log.contains("806 6 at 30"));
+    assert!(log.contains("Tab 0 at 12") && log.contains("Tab 6 at 30"));
     let start = form.snapshot().toolbar_start.unwrap();
     assert_eq!(start, 33);
     let rows = (start..start + TOOLBAR_ROWS).map(|index| ToolbarRow::at(start, index).unwrap()).collect::<Vec<_>>();
@@ -233,7 +234,6 @@ fn build_makes_the_controls_in_order() {
     assert_eq!(form.get(EE_SCREENS_SEFM_CURRENT_TAB), 0);
     assert_ne!(form.quick_action.load(Ordering::Relaxed), 0);
     assert_eq!(form.get(EE_SCREENS_SEFM_EDGE_SCROLL), 0x100);
-    assert_eq!(form.get(EE_SCREENS_SEFM_POLL), 0x101);
     assert!(form.snapshot().entity_group_enabled);
     assert!(h.log.last().unwrap().contains("[4, 0, 0, 0]"), "Map tab loaded");
     // Nine shortcuts, including Ctrl+S on release and the three-phase rotate gesture.
@@ -259,7 +259,7 @@ fn build_makes_the_controls_in_order() {
     assert_ne!(events[2], 0);
     assert_eq!(h.shortcuts[8].0, 1);
     assert_eq!(h.shortcuts[8].2, [ctrl, EE_SCREENS_SEFM_KEY_SHIFT]);
-    assert!(log.contains("812 [17, 0, 0, 0]"));
+    assert!(log.contains("SeeEvent [17, 0, 0, 0]"));
 }
 
 /// `SelectTab`: the full view entered for the player tab, the old group left and its controls disabled, the new

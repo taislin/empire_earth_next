@@ -1,11 +1,12 @@
 //! Shared command gameplay operations. The HUD resolves button and tech identities by slot.
 
+use super::hud_direct::FormCallHead;
 use crate::screens::game_cpp::Cpp;
 use crate::screens::status_button::*;
 
 /// One button op (`op` without `EE_SCREENS_MF_OP_SB`; `cc` the io's first number); 0 for an op the host does not
 /// know, as the C++'s.
-pub(crate) fn call(c: &mut impl Cpp, rec: usize, op: u32, a: i64, b: i64, _cc: i64) -> i64 {
+pub(crate) fn call(c: &mut impl Cpp, rec: &mut FormCallHead, op: u32, a: i64, b: i64, _cc: i64) -> i64 {
     match op {
         EE_SCREENS_SB_OP_MAIN_GROUP => main_group_refill(c, a == 0),
         EE_SCREENS_SB_OP_UNIT_POWER => {
@@ -62,7 +63,7 @@ pub(crate) fn call(c: &mut impl Cpp, rec: usize, op: u32, a: i64, b: i64, _cc: i
 }
 
 /// The help text's pieces into the record's text (`EE_SCREENS_SB_TEXT_*` a): its length, -1 without a hot key.
-fn help_text(c: &mut impl Cpp, rec: usize, a: i64, b: i64) -> i64 {
+fn help_text(c: &mut impl Cpp, rec: &mut FormCallHead, a: i64, b: i64) -> i64 {
     match a {
         EE_SCREENS_SB_TEXT_STRING => c.sbt_text_string(rec, b),
         EE_SCREENS_SB_TEXT_UPGRADE_NAME => c.sbt_text_upgrade_name(rec, b),

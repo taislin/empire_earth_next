@@ -4,10 +4,11 @@
 //! tile's units and the removal composed in `editor_seax.rs`.
 
 use core::ffi::c_void;
+use ee_base::math::types::GeRectangle;
 
 use crate::screens::editor_actions::{
     apply_click, apply_lasso, click_execute, lasso_in_rectangle, rotate_selection, PaintRef, SePaintKind, SeaHost,
-    SeuHost, EE_SCREENS_SEU_MESSAGE_RECTANGLE,
+    SeuHost,
 };
 use crate::screens::editor_seax;
 use crate::screens::editor_seax_ffi::{self, Seax};
@@ -19,8 +20,7 @@ impl SeaHost for Host {
         if let Some(r) = editor_seax::sea(&mut Seax, op, i, f) {
             return r;
         }
-        let (null, op) = (core::ptr::null_mut(), editor_seax::EE_SCREENS_SEAX_SEA + op);
-        unsafe { editor_seax_ffi::host(op, null, null, core::ptr::null_mut(), i.as_mut_ptr(), f.as_mut_ptr()) as i32 }
+        editor_seax_ffi::host(editor_seax::EE_SCREENS_SEAX_SEA + op, 0, 0, None, i, f) as i32
     }
     fn tile_units(&mut self, x: i32, y: i32) -> Vec<(usize, bool)> {
         editor_seax::tile_units(&mut Seax, x, y)
@@ -61,13 +61,12 @@ impl SeuHost for Selection {
         if let Some(r) = editor_seax::seu(&mut Seax, op, unit, a, f) {
             return r;
         }
-        let (mut i, mut f) = ([0i32; 8], [f, 0.0, 0.0, 0.0]);
-        let (p, q) = (unit as *mut c_void, a as *mut c_void);
+        let (i, mut f) = ([0i32; 8], [f, 0.0, 0.0, 0.0]);
         let op = editor_seax::EE_SCREENS_SEAX_SEU + op;
-        unsafe { editor_seax_ffi::host(op, p, q, core::ptr::null_mut(), i.as_mut_ptr(), f.as_mut_ptr()) as usize }
+        editor_seax_ffi::host(op, unit, a as usize, None, &i, &mut f) as usize
     }
-    fn pick(&mut self, rectangle: usize, unit_type: i32) -> Vec<u32> {
-        editor_seax::pick(&mut Seax, rectangle, unit_type)
+    fn pick(&mut self, rectangle: GeRectangle, unit_type: i32) -> Vec<u32> {
+        crate::gamecpp::picker::pick_ids(&rectangle, true, core::ptr::null_mut(), unit_type)
     }
 }
 
@@ -76,10 +75,8 @@ pub fn ee_screens_seu_click(message: *mut c_void) {
     apply_click(&mut Selection, message as usize);
 }
 
-/// `EESEAMouseClick::Execute`: the click at the mouse made into the action's message and the action (`action`, an
-/// `EEAction*`: the `EEAMouseClick`) posted; nothing while rotating.
-pub fn ee_screens_seu_click_execute(action: *mut c_void, rotating: u8) {
-    click_execute(&mut Selection, action as usize, rotating != 0);
+pub fn ee_screens_seu_click_execute(rotating: bool) -> usize {
+    click_execute(&mut Selection, rotating)
 }
 
 /// `EESEALasso::Virtual4`: the lasso's message (an `EEMSelectUnits*`) applied over its rectangle and released.
@@ -87,14 +84,14 @@ pub fn ee_screens_seu_lasso_message(message: *mut c_void) {
     if message.is_null() {
         return;
     }
-    let rectangle = Selection.op(EE_SCREENS_SEU_MESSAGE_RECTANGLE, message as usize, 0, 0.0);
+    let rectangle = crate::gamecpp::mrecord::rectangle(message as usize);
     apply_lasso(&mut Selection, message as usize, rectangle);
 }
 
-/// `EESEALasso::SelectInRectangle`: the selected units in the rectangle (a `GERectangle*`) deselected, the action
+/// `EESEALasso::SelectInRectangle`: the selected units in the rectangle deselected, the action
 /// (`action`, an `EEAction*`) posted.
-pub fn ee_screens_seu_lasso_in_rectangle(action: *mut c_void, rectangle: *const c_void) {
-    lasso_in_rectangle(&mut Selection, action as usize, rectangle as usize);
+pub fn ee_screens_seu_lasso_in_rectangle(action: usize, rectangle: GeRectangle) {
+    lasso_in_rectangle(&mut Selection, action, rectangle);
 }
 
 /// `EESEARotateUnits::Virtual4`.

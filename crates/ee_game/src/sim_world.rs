@@ -5,21 +5,24 @@
 //! ([`read_lock`] / [`read_unlock`]) or exclusive write guard ([`write_lock`] / [`write_unlock`])
 //! around their frame, UI, preload, or physics-tick scope; transitional hooks ([`with_world`] and
 //! [`with_world_mut`]) assert in debug builds that the calling thread holds a [`WorldCell`] guard while
-//! [`WorldHeld`](ee_sim::world::game_hooks::WorldHeld) enforces non-reentrant leaf borrows and the
-//! inner `Mutex<World>` serializes transitional leaf mutations made under shared UI/session read scopes.
-//!
-//! Once `EeAreaEffectList` moves from `*mut EeCxxAreaEffect` to typed `AreaEffectId`s (`World: Sync`),
-//! `WorldCell`'s inner `world: Mutex<World>` can be borrowed directly under `gate` without per-closure mutex takes.
+//! [`WorldAccess`] rejects nested leaf borrows. The inner mutex serializes transitional leaf mutations
+//! made under shared UI/session read scopes.
 
 use std::cell::Cell;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-#[cfg(not(test))]
+use ee_sim::world::game_hooks::WorldAccess;
 use ee_sim::World;
-#[cfg(test)]
-use ee_sim::World;
+
+/// Reentry reaches the owner's borrow check instead of blocking on a mutex
+/// already held by the same thread. Other threads still wait for the callback.
+type WorldStore = parking_lot::ReentrantMutex<WorldAccess>;
+
+fn owned_world() -> WorldStore {
+    WorldStore::new(WorldAccess::new(World::new()))
+}
 
 #[derive(Default)]
 struct GateState {
@@ -91,7 +94,7 @@ impl RwGate {
 pub struct WorldCell {
     gate: RwGate,
     #[cfg(not(test))]
-    world: Mutex<World>,
+    world: WorldStore,
     lock_ready: AtomicBool,
     enforce_guard: AtomicBool,
     #[cfg(not(test))]
@@ -103,7 +106,7 @@ impl WorldCell {
         Self {
             gate: RwGate::new(),
             #[cfg(not(test))]
-            world: Mutex::new(World::new()),
+            world: owned_world(),
             lock_ready: AtomicBool::new(false),
             enforce_guard: AtomicBool::new(false),
             #[cfg(not(test))]
@@ -271,6 +274,17 @@ fn in_render_draw_pass() -> bool {
     IN_RENDER_DRAW_PASS.with(Cell::get)
 }
 
+/// State requests retain all draw-pass and guard checks. Recording requests
+/// clone only the independent session handle while under the reentrant lock.
+#[cfg(not(test))]
+pub(crate) fn read_request(caller: &'static Location<'static>, request: ee_sim::world::game_hooks::ReadRequest<'_>) {
+    use ee_sim::world::game_hooks::ReadRequest;
+    match request {
+        ReadRequest::State(f) => with_world_at(caller, f),
+        ReadRequest::Recording(slot) => *slot = Some(cell().world.lock().recording()),
+    }
+}
+
 /// Runs `f` with shared read access to the game's [`World`], tracking `caller` for nesting checks.
 #[cfg(not(test))]
 pub fn with_world_at<R>(caller: &'static Location<'static>, f: impl FnOnce(&World) -> R) -> R {
@@ -282,9 +296,7 @@ pub fn with_world_at<R>(caller: &'static Location<'static>, f: impl FnOnce(&Worl
         !guard_enforced() || is_locked_on_current_thread(),
         "entered World hook without holding WorldCell read or write guard at {caller}"
     );
-    let _held = ee_sim::world::game_hooks::WorldHeld::enter(caller);
-    let guard = cell().world.lock().unwrap_or_else(|e| e.into_inner());
-    f(&guard)
+    cell().world.lock().read(caller, f)
 }
 
 /// Runs `f` with exclusive mutable access to the game's [`World`], tracking `caller` for nesting checks.
@@ -298,12 +310,12 @@ pub fn with_world_mut_at<R>(caller: &'static Location<'static>, f: impl FnOnce(&
         !guard_enforced() || is_locked_on_current_thread(),
         "entered World hook without holding WorldCell read or write guard at {caller}"
     );
-    let _held = ee_sim::world::game_hooks::WorldHeld::enter(caller);
     let c = cell();
-    let mut guard = c.world.lock().unwrap_or_else(|e| e.into_inner());
-    let out = f(&mut guard);
-    c.has_teams.store(guard.has_teams(), Ordering::Release);
-    out
+    c.world.lock().write(caller, |world| {
+        let out = f(world);
+        c.has_teams.store(world.has_teams(), Ordering::Release);
+        out
+    })
 }
 
 /// The unit tests (no hooks registered): ee_sim's own fallback World, so that ee_game's accesses and ee_sim's reach
@@ -493,6 +505,43 @@ mod tests {
     fn recursive_write_lock_panics() {
         let _w = ScopedWrite::new();
         write_lock();
+    }
+
+    #[test]
+    fn a_world_rejects_nested_reads_and_writes_and_recovers_after_unwind() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let world = owned_world();
+        let outer = Location::caller();
+        let inner = Location::caller();
+        for write in [false, true] {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                world.lock().read(outer, |_| {
+                    if write {
+                        world.lock().write(inner, |_| ());
+                    } else {
+                        world.lock().read(inner, |_| ());
+                    }
+                });
+            }));
+            let panic = result.unwrap_err().downcast::<String>().unwrap();
+            assert!(panic.contains(&format!("inner at {inner}, outer already held at {outer}")));
+            world.lock().write(outer, World::clear);
+        }
+    }
+
+    #[test]
+    fn world_borrows_are_local_to_the_owner_and_exclusive_between_threads() {
+        let first = owned_world();
+        let second = owned_world();
+        let caller = Location::caller();
+        first.lock().write(caller, |_| {
+            second.lock().read(caller, |_| ());
+            std::thread::scope(|scope| {
+                scope.spawn(|| assert!(first.try_lock().is_none()));
+            });
+        });
+        assert!(first.try_lock().is_some());
     }
 
     #[test]

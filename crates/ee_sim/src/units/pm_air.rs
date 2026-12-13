@@ -365,9 +365,7 @@ pub(crate) fn heli_collide(c: &mut Ctx, _k: Kind, u: EeUnitsPmUnit) {
             if tile == 0 {
                 continue;
             }
-            let mut node = c.h.tile_unit_first(tile);
-            while node != 0 {
-                let unit = c.h.tile_unit(node);
+            for unit in c.h.tile_units(tile) {
                 let other = if unit == u.obj { 0 } else { c.h.unit_complex(unit) };
                 if other != 0 && c.h.flies_over(unit) {
                     let o = c.h.view(other);
@@ -375,7 +373,6 @@ pub(crate) fn heli_collide(c: &mut Ctx, _k: Kind, u: EeUnitsPmUnit) {
                         break 'tiles;
                     }
                 }
-                node = c.h.tile_unit_next(node);
             }
         }
     }

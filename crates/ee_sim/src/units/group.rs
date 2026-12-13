@@ -617,16 +617,15 @@ pub fn build_wall(
     if ids.is_empty() {
         return;
     }
-    let (pieces, count) = host.wall_plan(player, technology, start, end);
+    let pieces = host.wall_plan(player, technology, start, end);
     host.group_ids(group, &mut ids);
     if !ids.is_empty() {
         let index = host.random(0, ids.len() as i32 - 1);
         host.play_acknowledgement(player, group, index);
     }
-    if count > 0 {
-        host.wall_build(group, pieces);
+    if !pieces.is_empty() {
+        host.wall_build(group, &pieces);
     }
-    host.wall_release(pieces);
 }
 
 /// `kActionUnloadTransport` (ee/EEUnitAction.h)
@@ -1442,10 +1441,10 @@ mod tests {
     #[test]
     fn build_wall_makes_the_original_calls_in_order() {
         let (player, selection) = (r(0x500), r(0x600));
-        let pieces = r(0x7700);
         let bits = [1.5f32.to_bits(), 2.5f32.to_bits(), 9.5f32.to_bits(), 2.5f32.to_bits()];
-        for count in [3usize, 0] {
-            let mut host = MockHost { wall_pieces: count, ..Default::default() };
+        for pieces in [vec![31, 8, 31], vec![]] {
+            let count = pieces.len();
+            let mut host = MockHost { wall_pieces: pieces.clone(), ..Default::default() };
             host.groups.insert(0x600, vec![0x0100_0001, 0x0100_0002, 0x0100_0003]);
             host.fills.insert(0, vec![0x0100_0001, 0x0100_0002, 0x0100_0003]);
             host.citizens = vec![0x0100_0001, 0x0100_0003];
@@ -1464,7 +1463,6 @@ mod tests {
             if count > 0 {
                 expected.push(Call::WallBuild(group, pieces));
             }
-            expected.push(Call::WallRelease(pieces));
             assert_eq!(host.calls, expected, "{count} pieces");
         }
         // no citizen left: pending, kept, nothing planned

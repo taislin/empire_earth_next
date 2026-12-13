@@ -1,63 +1,49 @@
-//! The data pre-loading thread's bodies (`EEDataPreLoading`, world lane round 1): its loop, its messages, the queue it
-//! holds while queueing, the media loads and the game's load. The C++ class's members are the record
-//! [`EePreloadFields`] (its thread and events, Rust objects of ee_base ts, which this module drives directly since game
-//! core round 26) and its one-statement posts; the queue and the two flags are Rust's (one pre-loader per game). Each
-//! remaining C++ call is one operation ([`EePreloadCpp`]) answered by a one-statement case of `ee_preloadcpp`
-//! (`src/Empire Earth/Data Pre-Loading Thread/EEDataPreLoading.cpp`).
+//! The data pre-loading thread's queue and media loader. The scheduler owns the
+//! worker registration. The preloader and its waiters share its events. The
+//! opaque gDataPreLoading value identifies the active worker but is never read
+//! as a pointer to a mutable record.
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use ee_base::ts::{
-    ee_ts_event_free, ee_ts_thread_free, ee_ts_thread_set_priority, EeTsEvent, EeTsThread, PlatHost, SCHEDULER,
-};
+use ee_base::ts::{EeTsThread, PlatHost, ScopedEvent, SCHEDULER};
 use ee_base::util::fp;
 
 use crate::gamecpp::globals;
-use crate::rts::{EeCxxTsEvent, EeCxxTsThread};
 
-/// `EEDataPreLoading`'s members (the class's record base since game core round 26): the thread and its three events.
-#[repr(C)]
-#[allow(non_snake_case)]
-pub struct EePreloadFields {
-    pub mThread: *mut EeCxxTsThread,
-    pub mThreadCreated: *mut EeCxxTsEvent,
-    pub mThreadDone: *mut EeCxxTsEvent,
-    pub mMessageQueueDone: *mut EeCxxTsEvent,
+struct Preloader {
+    thread: Arc<EeTsThread>,
+    created: ScopedEvent,
+    done: ScopedEvent,
+    queue_done: ScopedEvent,
+    stopping: AtomicBool,
 }
 
-/// The pre-loader's members.
-fn fields<'a>(p: P) -> &'a mut EePreloadFields {
-    crate::gamecpp::records::at_head_mut(p, 0)
+static WORKER: Mutex<Option<Arc<Preloader>>> = Mutex::new(None);
+
+fn worker() -> Option<Arc<Preloader>> {
+    WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The pre-loader's thread.
-fn thread(p: P) -> *const EeTsThread {
-    fields(p).mThread.cast()
-}
-
-fn thread_ref<'a>(p: P) -> &'a EeTsThread {
-    crate::gamecpp::records::at_head_mut(fields(p).mThread as usize, 0)
-}
-
-/// The event `which`: 0 `mThreadCreated`, 1 `mThreadDone`, 2 `mMessageQueueDone`.
-fn event<'a>(p: P, which: i64) -> &'a mut *mut EeCxxTsEvent {
-    let f = fields(p);
-    match which {
-        0 => &mut f.mThreadCreated,
-        1 => &mut f.mThreadDone,
-        _ => &mut f.mMessageQueueDone,
+pub(crate) fn post(message: u32, first: usize, second: usize) {
+    let slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(loader) = slot.as_ref().filter(|loader| !loader.stopping.load(Ordering::Relaxed)) {
+        loader.thread.post(&PlatHost, message, first as *mut c_void, second as *mut c_void, true);
     }
 }
 
-fn event_ref<'a>(p: P, which: i64) -> &'a EeTsEvent {
-    crate::gamecpp::records::at_head_mut(*event(p, which) as usize, 0)
-}
-
-/// `TSEvent::Set` of the event `which`.
-fn event_set(p: P, which: i64) {
-    event_ref(p, which).set(&PlatHost);
+pub(crate) fn shutdown() {
+    let loader = {
+        let slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(loader) = slot.as_ref() else { return };
+        if !loader.stopping.swap(true, Ordering::Relaxed) {
+            loader.thread.post(&PlatHost, MESSAGE_QUIT, null_mut(), null_mut(), true);
+        }
+        Arc::clone(loader)
+    };
+    loader.done.wait(&PlatHost, WAIT_INFINITE);
 }
 
 /// `kTSWaitInfinite` (`PLAT_WAIT_INFINITE`)
@@ -92,7 +78,7 @@ fn player_media(_player: P, _unit_type: i64, _media_op: i32) {
 }
 
 /// `EEDataPreLoading::LoadGameErrorDone`: tells the user interface that loading the game failed once the error box is closed.
-extern "C" fn load_game_error_done(_form: *mut c_void) {
+fn load_game_error_done(_: &[u8]) {
     crate::screens::ui_objects::ui_post(0x430, null_mut(), null_mut());
 }
 
@@ -128,11 +114,11 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 
 /// `HandleMessage`: quit, queueing on and the flush, a unit class's or a technology's media (un)loaded, the game
 /// loaded, the queue's end reported.
-fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
+fn handle_message(message: u32, parameter1: usize, parameter2: usize) {
     match message {
         MESSAGE_QUIT => state().quit = true,
         MESSAGE_START_QUEUEING => state().queueing = true,
-        MESSAGE_FLUSH_QUEUE => flush_queue(p),
+        MESSAGE_FLUSH_QUEUE => flush_queue(),
         MESSAGE_LOAD_CLASS | MESSAGE_UNLOAD_CLASS => {
             crate::gamecpp::world_write_lock(true);
             let player = crate::gamecpp::records::g_player(parameter1 as isize as usize);
@@ -182,24 +168,28 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
             }
             crate::gamecpp::world_write_lock(false);
         }
-        MESSAGE_LOAD_GAME => load_game(p, parameter1 != 0, parameter2 != 0),
-        MESSAGE_QUEUE_DONE => event_set(p, 2),
+        MESSAGE_LOAD_GAME => {
+            if let Some(loader) = worker() {
+                load_game(&loader.thread, parameter1 != 0, parameter2 != 0);
+            }
+        }
+        MESSAGE_QUEUE_DONE => {
+            if let Some(loader) = worker() {
+                loader.queue_done.set(&PlatHost);
+            }
+        }
         _ => {}
     }
 }
 
 /// `LoadGame`: the game world built from the current game options with the load progress, then loaded reported to
 /// the host; on failure the game exits and shows the error.
-fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
-    let mut error = ee_base::ustring::EeUWideStringObj::new();
-    // SAFETY: `gWorld.mLobbyOptions` is live; the pre-loader's thread is live (this runs on it)
-    let (options, priority) = unsafe {
-        let options =
-            crate::gamecpp::global_objects::new_game_options_copy(crate::gamecpp::records::lobby_options_ptr());
-        let priority = (*thread(p)).priority(&ee_base::ts::PlatHost);
-        ee_ts_thread_set_priority(thread(p), PRIORITY_ABOVE_NORMAL);
-        (options, priority)
-    };
+fn load_game(thread: &EeTsThread, skip_game_media: bool, clear_world: bool) {
+    let error = crate::gamecpp::wstr::WStr::new();
+    let options = crate::gamecpp::global_objects::copy_lobby_options();
+    let options = crate::gamecpp::OwnedPtr::new(options, crate::gamecpp::global_objects::delete_game_options);
+    let priority = thread.priority(&PlatHost);
+    thread.set_priority(&PlatHost, PRIORITY_ABOVE_NORMAL);
     // TEST ONLY: the fixture's start hold (the loading screen as it opens: no progress, no status yet)
     #[cfg(feature = "test_profile")]
     crate::fixture::scene::wait_load_hold(crate::fixture::scene::LoadPoint::Start);
@@ -215,11 +205,8 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         crate::gamecpp::records::g_fields().mLoadingSavedGame = true;
     }
     let state = crate::gamecpp::global_objects::gGameState.as_mut_ptr().cast();
-    let created = crate::gamecpp::state::ee_gamecpp_state_create(
-        state,
-        options as *mut c_void,
-        core::ptr::from_mut(&mut error).cast(),
-    );
+    let created =
+        crate::gamecpp::state::ee_gamecpp_state_create(state, options.0 as *mut c_void, error.0 as *mut c_void);
     crate::gamecpp::world_write_lock(false);
     if created {
         if clear_world {
@@ -273,7 +260,7 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
             ee_sim::message_ids::EEMessageID::kMessageStartLoadingResponse as u8,
             &values,
         );
-        net.local_input(response as *mut c_void, SLOT_NONE);
+        net.local_input(response, SLOT_NONE);
         if net.is_client() {
             crate::gamecpp::session_objs::with_client_tail(
                 crate::gamecpp::globals::get!(gCommunications) as usize,
@@ -282,47 +269,41 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         }
     } else {
         crate::gamecpp::utilities::ee_gamecpp_exit_game();
-        crate::gamecpp::server_direct::error_display_at(
-            0,
-            core::ptr::from_ref(&error).cast(),
-            null_mut(),
+        crate::gamecpp::server_direct::error_display(
+            &crate::gamecpp::wstr::bytes(error.0),
             Some(load_game_error_done),
-            None,
             true,
         );
     }
-    // SAFETY: live thread; local error string; `options` allocated by `new_game_options_copy` above
-    unsafe {
-        ee_ts_thread_set_priority(thread(p), priority);
-        error.free();
-        crate::gamecpp::global_objects::delete_game_options(options);
-    }
+    thread.set_priority(&PlatHost, priority);
+    drop(error);
+    drop(options);
 }
 
 /// `FlushQueue`: queueing off, every queued message handled in order, the queue emptied.
-fn flush_queue(p: P) {
+fn flush_queue() {
     let queue = {
         let mut s = state();
         s.queueing = false;
         std::mem::take(&mut s.queue)
     };
     for (message, parameter1, parameter2) in queue {
-        handle_message(p, message, parameter1, parameter2);
+        handle_message(message, parameter1, parameter2);
     }
 }
 
 /// `QueueMessage`: a message held for later; the flush message handles the queue now.
-fn queue_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
+fn queue_message(message: u32, parameter1: usize, parameter2: usize) {
     if message == MESSAGE_FLUSH_QUEUE {
-        flush_queue(p);
+        flush_queue();
     } else {
         state().queue.push((message, parameter1, parameter2));
     }
 }
 
 /// One `Receive` of the thread: its result, the message and the two parameters.
-fn receive(p: P) -> (i64, u32, usize, usize) {
-    let (result, taken) = thread_ref(p).receive(&PlatHost, &SCHEDULER);
+fn receive(thread: &EeTsThread) -> (i64, u32, usize, usize) {
+    let (result, taken) = thread.receive(&PlatHost, &SCHEDULER);
     match taken {
         Some(m) => (result as i64, m.message, m.parameter1 as usize, m.parameter2 as usize),
         None => (result as i64, 0, 0, 0),
@@ -330,14 +311,14 @@ fn receive(p: P) -> (i64, u32, usize, usize) {
 }
 
 /// `Main`: the thread drains its messages (queueing or handling each, 1 ms apart) until told to quit.
-pub fn ee_preload_main(p: *mut c_void) -> u32 {
-    let p = p as P;
-    receive(p);
-    event_set(p, 0);
+fn ee_preload_main(_: *mut c_void) -> u32 {
+    let Some(loader) = worker() else { return 0 };
+    receive(&loader.thread);
+    loader.created.set(&PlatHost);
     fp::ee_util_fp_set_precision(FP_PRECISION_53);
     while !state().quit {
         loop {
-            let (result, message, parameter1, parameter2) = receive(p);
+            let (result, message, parameter1, parameter2) = receive(&loader.thread);
             if fp::ee_util_fp_precision() != FP_PRECISION_53 {
                 fp::ee_util_fp_set_precision(FP_PRECISION_53);
             }
@@ -346,9 +327,9 @@ pub fn ee_preload_main(p: *mut c_void) -> u32 {
             }
             if result == 0 {
                 if state().queueing {
-                    queue_message(p, message, parameter1, parameter2);
+                    queue_message(message, parameter1, parameter2);
                 } else {
-                    handle_message(p, message, parameter1, parameter2);
+                    handle_message(message, parameter1, parameter2);
                 }
             }
             ee_base::plat_core::time::PlatSleep(1);
@@ -357,7 +338,7 @@ pub fn ee_preload_main(p: *mut c_void) -> u32 {
             }
         }
     }
-    event_set(p, 1);
+    loader.done.set(&PlatHost);
     0
 }
 
@@ -365,50 +346,50 @@ pub fn ee_preload_start_queueing() {
     state().queueing = true;
 }
 
-/// The pre-loader made (`fresh`) or destroyed: the flags cleared, the queued messages dropped.
-/// The constructor's body: the three events, the queue reset, the thread made at `priority` and waited for, then
-/// named.
-pub fn ee_preload_construct(p: *mut c_void, priority: i32) {
-    let p = p as P;
+/// Publish the worker before its first receive. The worker takes the same
+/// mutex at startup. No scheduler or event wait holds this mutex.
+pub fn ee_preload_construct(priority: i32) -> *mut c_void {
     let verify = |ok: bool, line: i64| crate::gamecpp::gameops_direct::verify(0, &[i64::from(ok), line], &[]);
-    for (which, line) in [(0, 55), (1, 56), (2, 57)] {
-        // `TSScheduler::CreateEvent(event) == keseOK`
-        let made = match EeTsEvent::create(&PlatHost, true) {
-            Ok(ev) => {
-                *event(p, which) = Box::into_raw(ev).cast();
-                0
-            }
-            Err(code) => code,
-        };
-        verify(made == 0, line);
-    }
+    let event = |line| {
+        let event = ScopedEvent::create(true);
+        verify(event.is_ok(), line);
+        event
+    };
+    let Ok(created) = event(55) else { return null_mut() };
+    let Ok(done) = event(56) else { return null_mut() };
+    let Ok(queue_done) = event(57) else { return null_mut() };
     ee_preload_reset();
-    // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
-    let thread_slot: &mut *mut EeTsThread =
-        crate::gamecpp::records::at_head_mut(core::ptr::from_mut(&mut fields(p).mThread) as usize, 0);
-    let made = SCHEDULER.create_rust_thread_into(&PlatHost, thread_slot, ee_preload_main, p as *mut c_void, 0, false);
-    let prio_ok = thread_ref(p).set_priority(&PlatHost, priority) == 0;
-    verify(made == 0, 65);
-    verify(prio_ok, 66);
-    event_ref(p, 0).wait(&PlatHost, WAIT_INFINITE);
-    // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
+    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let (raw, made) = SCHEDULER.create_rust_thread(&PlatHost, ee_preload_main, null_mut(), 0, false);
+    if made != 0 {
+        drop(slot);
+        SCHEDULER.destroy_thread(&PlatHost, raw);
+        verify(false, 65);
+        return null_mut();
+    }
+    let thread = SCHEDULER.lookup(raw).expect("registered preloader");
+    let loader = Arc::new(Preloader { thread, created, done, queue_done, stopping: false.into() });
+    *slot = Some(Arc::clone(&loader));
+    drop(slot);
+    verify(loader.thread.set_priority(&PlatHost, priority) == 0, 66);
+    loader.created.wait(&PlatHost, WAIT_INFINITE);
     let name: &ee_base::ustring::EeUStringObj = crate::gamecpp::records::at_head_mut(
         core::ptr::addr_of!(crate::gamecpp::global_objects::gDataPreLoadingThreadName) as usize,
         0,
     );
-    thread_ref(p).set_name(name.bytes());
+    loader.thread.set_name(name.bytes());
+    Arc::as_ptr(&loader).cast_mut().cast()
 }
 
-/// The destructor's body: the events destroyed, the queue reset, the thread destroyed.
+/// Unregister only the preloader that was shut down.
 pub fn ee_preload_destruct(p: *mut c_void) {
-    let p = p as P;
-    ee_preload_reset();
-    // SAFETY: the pre-loader's events and thread (NULL is ignored)
-    unsafe {
-        for which in 0..3 {
-            ee_ts_event_free((*event(p, which)).cast());
-        }
-        ee_ts_thread_free(fields(p).mThread.cast());
+    let old = WORKER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_if(|loader| Arc::as_ptr(loader).cast_mut().cast::<c_void>() == p);
+    if let Some(loader) = old {
+        ee_preload_reset();
+        SCHEDULER.destroy_thread(&PlatHost, Arc::as_ptr(&loader.thread).cast_mut());
     }
 }
 
@@ -425,15 +406,26 @@ pub fn ee_preload_reset() {
 /// `reload_saved_game` do after pausing graphics and physics), temporarily releases it while waiting so queued
 /// class/tech media messages on the pre-loader thread can acquire [`crate::sim_world::WorldCell`] without deadlocking.
 pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
-    let p = p as P;
+    let Some(loader) = worker().filter(|loader| Arc::as_ptr(loader).cast_mut().cast::<c_void>() == p) else {
+        return ee_base::ts::EE_TS_NOT_FOUND as i64;
+    };
     let (reads, writes) = crate::sim_world::held_depths();
     let suspend_write = writes > 0 && reads == 0;
     if suspend_write {
         crate::sim_world::write_unlock();
     }
-    let result = thread_ref(p).post(&PlatHost, MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64;
+    // Serialize admission with quit, without holding the registry while waiting.
+    let result = {
+        let slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|active| Arc::ptr_eq(active, &loader)) && !loader.stopping.load(Ordering::Relaxed)
+        {
+            loader.thread.post(&PlatHost, MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64
+        } else {
+            ee_base::ts::EE_TS_NOT_FOUND as i64
+        }
+    };
     if result == 0 {
-        let ev = event_ref(p, 2);
+        let ev = &loader.queue_done;
         ev.wait(&PlatHost, WAIT_INFINITE);
         ev.clear(&PlatHost);
     }
@@ -446,6 +438,11 @@ pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_wait_rejects_a_missing_worker_before_releasing_any_locks() {
+        assert_eq!(ee_preload_wait_for_queue(null_mut()), ee_base::ts::EE_TS_NOT_FOUND as i64);
+    }
 
     #[test]
     fn the_load_texts_are_the_resource_strings() {
@@ -462,12 +459,12 @@ mod tests {
         ee_preload_reset();
         ee_preload_start_queueing();
         assert!(state().queueing);
-        queue_message(0, 0x500, 1, 2);
+        queue_message(0x500, 1, 2);
         assert_eq!(state().queue, vec![(0x500, 1, 2)]);
         ee_preload_reset();
         assert!(state().queue.is_empty() && !state().queueing && !state().quit);
-        handle_message(0, 0x555, 0, 0);
-        handle_message(0, MESSAGE_QUIT, 0, 0);
+        handle_message(0x555, 0, 0);
+        handle_message(MESSAGE_QUIT, 0, 0);
         assert!(state().quit);
         ee_preload_reset();
     }

@@ -127,9 +127,28 @@ fn a_dolphin_may_dive_after_its_first_point() {
 
 #[test]
 fn each_wheel_updates() {
-    let mut h = Mock::default().answer(EE_UNITS_UCG_WHEEL_COUNT, 3);
-    update_wheels(&mut h, 2);
-    assert_eq!(h.args(EE_UNITS_UCG_WHEEL_UPDATE), [(0, 0, 0), (0, 1, 0), (0, 2, 0)]);
+    use crate::world::unit_fields::EeUnitsWheel;
+    let mut w = crate::World::new();
+    let mut stats = crate::world::UnitClassUpgrade::new(None);
+    stats.fields.mMaxVelocity = 4.0;
+    stats.fields.mInverseMaxVelocity = 0.25;
+    let stats = w.register_upgrade(stats);
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.unit.mStats = crate::ids::StatsHandle::from_u64(stats);
+    unit.physical_model.scale = 2.0;
+    unit.complex.mCurrentPhysicsAction = 0;
+    unit.complex.mVelocity = 2.0;
+    unit.complex.mNumWheels = 3;
+    unit.complex.mWheels =
+        [1.0, 2.0, 0.0, 1.0].map(|radius| EeUnitsWheel { radius, angle: 1.0, ..Default::default() }).to_vec();
+    let (id, handle) = w.units_mut().insert(unit, false);
+    let mut h = Mock::default().float(crate::units::uc_anim::EE_UNITS_UC_TICK_SECONDS, [0.5; 4]);
+    update_wheels(&mut h, handle);
+    assert_eq!(h.edits.len(), 1);
+    let (_, target, edit) = h.edits[0];
+    edit.apply_in(&mut w, target).unwrap();
+    let angles: Vec<_> = w.units().get(id).unwrap().complex.mWheels.iter().map(|x| x.angle).collect();
+    assert_eq!(angles, [0.5, 0.75, 1.0, 1.0]);
 }
 
 #[test]

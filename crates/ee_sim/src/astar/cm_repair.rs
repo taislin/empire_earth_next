@@ -112,39 +112,36 @@ fn create(h: u64, tiles: &[EeHullPoint]) {
 /// The area goes: its continent's and sectors' lists, the sub sectors that named it take `new_id`, the serial table,
 /// the table (its id freed), the object.
 fn drop_area(r: &mut EeAStarCmRecord, old: u64, new_id: u16, sector_ids: &[u16], from_sector_table_index: bool) {
-    let Some((old_id, old_continent)) = objects::with_path_area(old, |p| (p.id, p.continent_id)) else {
-        return;
-    };
-    let serial = objects::with_area(old, |a, _| a.serial).unwrap_or(0);
-    let c = r.table_at(EeAStarCmTable::Continents, old_continent as usize);
-    if c != 0 {
-        objects::with_continent(c, |rec| rec.lists_mut().remove_id(EeAStarContinentList::PathAreas, old_id));
-    }
-    for &s in sector_ids.iter().rev() {
-        let sector = r.table_at(EeAStarCmTable::PathSectors, s as usize);
-        if sector != 0 {
-            objects::with_sector(sector, |sec| {
+    crate::astar::world_view::write_world(|world| {
+        let store = world.areas_mut();
+        let Some(key) = store.id_of(old) else { return };
+        let Some(area) = store.path_area_mut(key) else { return };
+        let (old_id, serial) = (area.rec.id, area.base.area.serial);
+        let c = r.table_at(EeAStarCmTable::Continents, area.rec.continent_id as usize);
+        if let Some(continent) = store.continent_mut(c) {
+            continent.rec.lists_mut().remove_id(EeAStarContinentList::PathAreas, old_id);
+        }
+        for &s in sector_ids.iter().rev() {
+            let sector = r.table_at(EeAStarCmTable::PathSectors, s as usize);
+            if let Some(sec) = store.sector_mut(sector) {
                 sec.lists.remove_path_area_id(old_id);
                 if from_sector_table_index {
                     sec.lists.add_path_area_id(new_id);
                 }
-            });
+            }
         }
-    }
-    let subs = r.tables().tables[EeAStarCmTable::PathSubSectors as usize].clone();
-    for &s in subs.iter().rev() {
-        if s != 0 {
-            objects::with_sub(s, |sub, _| {
-                if sub.path_area_id == old_id {
-                    sub.path_area_id = new_id;
+        for &s in r.tables().tables[EeAStarCmTable::PathSubSectors as usize].iter().rev() {
+            if let Some(sub) = store.sub_mut(s) {
+                if sub.rec.path_area_id == old_id {
+                    sub.rec.path_area_id = new_id;
                 }
-            });
+            }
         }
-    }
-    r.tables_mut().remove_area(serial);
-    set_table(r, EeAStarCmTable::PathAreas, old_id as usize, 0);
-    r.tables_mut().free[EeAStarCmFree::PathAreas as usize].push(old_id);
-    objects::free_object(old);
+        r.tables_mut().remove_area(serial);
+        set_table(r, EeAStarCmTable::PathAreas, old_id as usize, 0);
+        r.tables_mut().free[EeAStarCmFree::PathAreas as usize].push(old_id);
+        store.free(key);
+    });
 }
 
 /// `RepairPathArea(tile)`.

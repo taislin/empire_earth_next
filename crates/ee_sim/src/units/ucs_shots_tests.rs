@@ -16,7 +16,7 @@ fn a_projectile_starts_at_full_speed_advancing() {
             EE_UNITS_UC_CLASS_ACTION_CHANGED,
         ]
     );
-    assert!(h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED) > h.at(EE_UNITS_UC_SET_HEAL_SEARCH_TIMER));
+    assert!(h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED) > h.edit_at(UnitEdit::HealDelayFrom(1)));
 }
 
 #[test]
@@ -53,10 +53,9 @@ fn a_bomb_drops_pitched_down_by_its_tilt() {
 fn a_missile_waits_its_launch_delay() {
     let mut h = Mock::default();
     assert!(missile_launch(&mut h, 1, 2));
-    assert_eq!(
-        h.ops()[h.at(EE_UNITS_UC_UPDATE_UNIT_TILE)..],
-        [EE_UNITS_UC_UPDATE_UNIT_TILE, EE_UNITS_UCS_SET_LAUNCH_DELAY, EE_UNITS_UCS_SET_LIFETIME, EE_UNITS_UC_STOP]
-    );
+    assert!(h.edited(2, UnitEdit::LaunchTimers));
+    assert_eq!(h.edit_at(UnitEdit::LaunchTimers), h.at(EE_UNITS_UC_STOP));
+    assert_eq!(h.ops()[h.at(EE_UNITS_UC_UPDATE_UNIT_TILE)..], [EE_UNITS_UC_UPDATE_UNIT_TILE, EE_UNITS_UC_STOP]);
 }
 
 #[test]
@@ -81,7 +80,7 @@ fn an_sas_bomb_blinks_its_target() {
         .answer(EE_UNITS_UCS_COMPLEX_CAST, 8)
         .answer(EE_UNITS_UCS_FLIGHT_TIME, 1700);
     bomb_update(&mut h, 1, 2);
-    assert_eq!(h.args(EE_UNITS_UCS_SET_TINTED), [(8, 1, 0)]);
+    assert!(h.edited(8, UnitEdit::Tinted(true)));
     assert!(h.has(EE_UNITS_UCS_SET_BLINK_COLOR));
     assert_eq!(*h.ops().last().unwrap(), EE_UNITS_UCS_PROJECTILE_UPDATE);
 }

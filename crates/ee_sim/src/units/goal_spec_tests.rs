@@ -95,3 +95,16 @@ fn unload_and_cast_take_longs() {
     assert_eq!((p.kind, p.a, p.b, &p.i[..3]), (GOAL_CAST_CALAMITY, 0x700, 0, &[5, 6, -1][..]));
     assert_eq!(plan_of(&EeGoalSpec::new(999)), None);
 }
+
+#[test]
+fn gather_resolves_both_ids_in_the_borrowed_world() {
+    let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_GATHER);
+    spec.unit_a = 7;
+    spec.unit_b = 8;
+    crate::units::ffi::ee_units_register(7, 0x700usize as *mut c_void);
+    crate::units::ffi::ee_units_register(8, 0x800usize as *mut c_void);
+    crate::world::game_hooks::with_world(|w| {
+        assert_eq!(plan_in(w, &spec), plan_of(&spec));
+        assert_eq!(plan_in(&crate::World::new(), &spec).unwrap().a, 0);
+    });
+}

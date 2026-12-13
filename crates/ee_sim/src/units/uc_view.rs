@@ -19,6 +19,7 @@ use crate::units::uc_create::*;
 use crate::units::uc_media::*;
 use crate::units::uc_produce::*;
 use crate::units::uc_rest::*;
+use crate::units::ucp_people::{EE_UNITS_UCP_QUEUE0_KIND, EE_UNITS_UCP_QUEUE0_LEN};
 use crate::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks};
 use crate::world::view::{ClassView, PlayerView, TileView, UnitView, WorldRead, WorldView};
 use ee_data::tables::DbUnitClass;
@@ -165,6 +166,7 @@ pub(crate) fn player_atc(player: u64, kind: i64) -> Option<crate::ids::AtcId> {
 /// object, `b` and `c` values, `f` floats in and out); None for the C++ host's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn uc_view(
+    scratch: &mut super::uc_scratch_view::Scratch,
     kind: Kind,
     op: i32,
     class: u64,
@@ -174,20 +176,20 @@ pub(crate) fn uc_view(
     c: i64,
     f: &mut [f32; 4],
 ) -> Option<i64> {
-    if let Some(v) = shots(op, class, unit, b) {
+    if let Some(v) = shots(scratch.capture, op, class, unit, b) {
         return Some(v);
     }
     crate::units::uu_host::read(|t| {
         let x = Ctx { t, class, unit, a };
         if kind != Kind::Class {
-            if let Some(v) = crate::units::uc_kind_view::kind_view(kind, &x, op, b, c, f) {
+            if let Some(v) = crate::units::uc_kind_view::kind_view(scratch, kind, &x, op, b, c, f) {
                 return Some(v);
             }
         }
-        if let Some(v) = crate::units::uc_fwd_view::fwd_view(kind, &x, op, b, c, f) {
+        if let Some(v) = crate::units::uc_fwd_view::fwd_view(scratch, kind, &x, op, b, c, f) {
             return Some(v);
         }
-        if let Some(v) = crate::units::uc_scratch_view::scratch_view(&x, op, b, c, f) {
+        if let Some(v) = crate::units::uc_scratch_view::scratch_view(scratch, &x, op, b, c, f) {
             return Some(v);
         }
         base(&x, op, b, c, f)
@@ -196,7 +198,7 @@ pub(crate) fn uc_view(
 
 /// The shots' ActionChanged, Update and trigger tests of `class` on `unit` (`b` the event): their Rust bodies (units
 /// round 21: were the class host's cases, EECombatShotStep and EECombatCondition).
-fn shots(op: i32, class: u64, unit: u64, b: i64) -> Option<i64> {
+fn shots(scope: crate::combat::cg_query::CaptureScope, op: i32, class: u64, unit: u64, b: i64) -> Option<i64> {
     use crate::combat::cg_query::*;
     use crate::combat::goals::{EE_COMBAT_GOAL_MISSILE, EE_COMBAT_GOAL_PROJECTILE, EE_COMBAT_GOAL_TORPEDO};
     use crate::combat::shots::{
@@ -204,7 +206,7 @@ fn shots(op: i32, class: u64, unit: u64, b: i64) -> Option<i64> {
     };
     use crate::units::uck_kinds::*;
     let step = |kind: i32, update: bool, func: u32| {
-        shot_step_of(kind, update, func, class, unit);
+        shot_step_of(scope, kind, update, func, class, unit);
         Some(0)
     };
     let condition = |kind: i32| {
@@ -231,6 +233,18 @@ fn shots(op: i32, class: u64, unit: u64, b: i64) -> Option<i64> {
 /// The class host's own statements.
 fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let (unit, a) = (x.unit, x.a);
+    // Decode plain unit writes before entering the World. Other operations may call the host.
+    let edit = match op {
+        EE_UNITS_UC_SET_HEAL_HANDLE => Some(UnitEdit::HealEffect(b as u32)),
+        EE_UNITS_UC_R_SET_CAMOUFLAGE_TIMER => Some(UnitEdit::CamouflageTimer(b as u32)),
+        EE_UNITS_UC_CLEAR_SPECIAL => Some(UnitEdit::ClearSpecial),
+        EE_UNITS_UC_SET_WAKE_TIMER => Some(UnitEdit::WakeTimer(b as i32)),
+        EE_UNITS_UC_SET_TURRET_ANGLE => Some(UnitEdit::TurretAngle(b as usize, f[0])),
+        _ => None,
+    };
+    if let Some(edit) = edit {
+        return crate::units::uc_body::apply_unit_edit(unit, edit).map(|()| 0);
+    }
     let t = x.t;
     let cls = || x.cls();
     let u = || x.u();
@@ -249,14 +263,11 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     Some(match op {
         // the constructor's (the unit is the class's db row)
         // units round 17 (fork A): the math members are the record's
-        EE_UNITS_UC_YAW_VELOCITY => {
-            f[0] = crate::units::rec::with_unit(unit, |u| u.complex.mAngularVelocity.yaw)?;
-            0
-        }
         EE_UNITS_UC_SET_ORIENTATION => {
-            crate::units::rec::with_unit_mut(a, |u| {
-                u.complex.mOrientation = crate::units::uc_kind_view::orientation(f)
-            })?;
+            crate::units::uc_body::apply_unit_edit(
+                a,
+                UnitEdit::Orientation(crate::units::uc_kind_view::orientation(f)),
+            )?;
             0
         }
         EE_UNITS_UC_SET_PHYSICS_MODEL => {
@@ -301,23 +312,138 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             with_links_mut(&oc()?, |l| *l.related_slot(b as usize) = to);
             0
         }
-        // Heal's
-        EE_UNITS_UC_HEAL_EFFECT => u()?.class()?.links().mHealEffect.raw() as i64,
-        EE_UNITS_UC_HEAL_HANDLE => i64::from(u()?.heal_effect()),
-        EE_UNITS_UC_SET_HEAL_HANDLE => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mHealEffect.mValue = b as u32)?;
-            0
+        // Resolve the source and its linked records together. NEXT_PART alone
+        // treats a null argument as a request for the receiver's successor.
+        EE_UNITS_UC_HEAL_EFFECT
+        | EE_UNITS_UC_YAW_VELOCITY
+        | EE_UNITS_UC_CARGO_AT
+        | EE_UNITS_UCP_QUEUE0_LEN
+        | EE_UNITS_UCP_QUEUE0_KIND
+        | EE_UNITS_UC_R_HIGH_GROUND_BONUS
+        | EE_UNITS_UC_INSTANT_BUILD
+        | EE_UNITS_UC_UNIT_PLAYER_ID
+        | EE_UNITS_UC_COMPUTER_PLAYER
+        | EE_UNITS_UC_IS_CURRENT_PLAYER
+        | EE_UNITS_UC_PLAYER_IS_CURRENT
+        | EE_UNITS_UC_PRODUCER_IS_CURRENT
+        | EE_UNITS_UC_TILE_NODE
+        | EE_UNITS_UC_PRODUCER_TYPE
+        | EE_UNITS_UC_TRANSPORT_CAPACITY
+        | EE_UNITS_UC_PARATROOPER_BOMBER
+        | EE_UNITS_UC_R_CATEGORY_OF
+        | EE_UNITS_UC_UNIT_CATEGORY
+        | EE_UNITS_UC_R_LAUNCHER_CATEGORY
+        | EE_UNITS_UC_R_TILE_HEIGHT_OF
+        | EE_UNITS_UC_R_RTS_TILE_OF
+        | EE_UNITS_UC_R_NEXT_PART
+        | EE_UNITS_UC_R_PREVIOUS_PART
+        | EE_UNITS_UC_COMPLEX_OF
+        | EE_UNITS_UC_CONTAINER_OF
+        | EE_UNITS_UC_CAN_GARRISON
+        | EE_UNITS_UC_OUTER_SPHERE
+        | EE_UNITS_UC_NEXT_PART
+        | EE_UNITS_UC_CONTAINER
+        | EE_UNITS_UC_MUZZLE_FLASH
+        | EE_UNITS_UC_CLASS_OF
+        | EE_UNITS_UC_UNIT_TILE
+        | EE_UNITS_UC_UNIT_IS_WALL
+        | EE_UNITS_UC_CAN_FLY
+        | EE_UNITS_UC_TILE_HEIGHT
+        | EE_UNITS_UC_IS_PATH_MARKER => {
+            let source = match op {
+                EE_UNITS_UC_HEAL_EFFECT
+                | EE_UNITS_UC_YAW_VELOCITY
+                | EE_UNITS_UC_CARGO_AT
+                | EE_UNITS_UCP_QUEUE0_LEN
+                | EE_UNITS_UCP_QUEUE0_KIND
+                | EE_UNITS_UC_R_HIGH_GROUND_BONUS
+                | EE_UNITS_UC_INSTANT_BUILD
+                | EE_UNITS_UC_UNIT_PLAYER_ID
+                | EE_UNITS_UC_COMPUTER_PLAYER
+                | EE_UNITS_UC_IS_CURRENT_PLAYER
+                | EE_UNITS_UC_PLAYER_IS_CURRENT
+                | EE_UNITS_UC_PRODUCER_IS_CURRENT
+                | EE_UNITS_UC_PRODUCER_TYPE
+                | EE_UNITS_UC_TRANSPORT_CAPACITY
+                | EE_UNITS_UC_R_LAUNCHER_CATEGORY
+                | EE_UNITS_UC_CONTAINER
+                | EE_UNITS_UC_UNIT_TILE
+                | EE_UNITS_UC_UNIT_IS_WALL
+                | EE_UNITS_UC_CAN_FLY
+                | EE_UNITS_UC_TILE_HEIGHT => unit,
+                EE_UNITS_UC_NEXT_PART if a == 0 => unit,
+                _ => a,
+            };
+            let current = match op {
+                EE_UNITS_UC_IS_CURRENT_PLAYER | EE_UNITS_UC_PLAYER_IS_CURRENT | EE_UNITS_UC_PRODUCER_IS_CURRENT => {
+                    Some(x.current_player()?)
+                }
+                _ => None,
+            };
+            crate::units::host_fwd::with_world_unit(source, |w, u| {
+                // Preserve ownership while a player is staged during loading.
+                let player = || PlayerView::of(t, w.player_handle(u.rts.mPlayer?));
+                let class = || w.class(u.unit.mUnitClass?);
+                let tile = || w.map()?.tile_at_pos(u.rts.mTile?);
+                Some(match op {
+                    EE_UNITS_UC_R_HIGH_GROUND_BONUS => {
+                        f[0] = player()?.player().saved.mHighGroundBonus;
+                        0
+                    }
+                    EE_UNITS_UC_YAW_VELOCITY => {
+                        f[0] = u.complex.mAngularVelocity.yaw;
+                        0
+                    }
+                    EE_UNITS_UC_TILE_NODE => crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode) as i64,
+                    EE_UNITS_UCP_QUEUE0_LEN => u.owned_goal_queue(0).map_or(0, |q| q.goals.len() as i64),
+                    EE_UNITS_UCP_QUEUE0_KIND => i64::from(crate::units::ucp_people::queued_kind(w, u, b as usize)),
+                    EE_UNITS_UC_CARGO_AT => {
+                        w.units().handle_of_opt(u.complex.mCargo.get(b as usize).copied().flatten()) as i64
+                    }
+                    EE_UNITS_UC_COMPUTER_PLAYER => player()?.computer_player_handle() as i64,
+                    EE_UNITS_UC_UNIT_PLAYER_ID => i64::from(player()?.id()),
+                    EE_UNITS_UC_INSTANT_BUILD => i64::from(player()?.player().fields.mInstantBuild),
+                    EE_UNITS_UC_IS_CURRENT_PLAYER | EE_UNITS_UC_PLAYER_IS_CURRENT | EE_UNITS_UC_PRODUCER_IS_CURRENT => {
+                        i64::from(player().map_or(0, |p| p.handle()) == current?)
+                    }
+                    EE_UNITS_UC_HEAL_EFFECT => class()?.links.mHealEffect.raw() as i64,
+                    EE_UNITS_UC_PRODUCER_TYPE => long(class()?.fields.mUnitType as i32),
+                    EE_UNITS_UC_TRANSPORT_CAPACITY => long(class()?.fields.mTransportCapacity),
+                    EE_UNITS_UC_PARATROOPER_BOMBER => i64::from(class()?.fields.mIsParatrooperBomber),
+                    EE_UNITS_UC_R_CATEGORY_OF | EE_UNITS_UC_UNIT_CATEGORY => ulong(class()?.fields.mCategory),
+                    EE_UNITS_UC_R_LAUNCHER_CATEGORY => ulong(w.class(u.complex.mLauncherClass?)?.fields.mCategory),
+                    EE_UNITS_UC_R_TILE_HEIGHT_OF | EE_UNITS_UC_TILE_HEIGHT => {
+                        f[0] = tile()?.height();
+                        0
+                    }
+                    EE_UNITS_UC_R_RTS_TILE_OF | EE_UNITS_UC_UNIT_TILE => tile().map_or(0, |t| t.as_handle() as i64),
+                    EE_UNITS_UC_R_NEXT_PART | EE_UNITS_UC_NEXT_PART => {
+                        w.units().handle_of_opt(u.complex.mNextPart) as i64
+                    }
+                    EE_UNITS_UC_R_PREVIOUS_PART => w.units().handle_of_opt(u.complex.mPreviousPart) as i64,
+                    EE_UNITS_UC_COMPLEX_OF => w.units().handle_of_opt(u.unit.mComplexUnit) as i64,
+                    EE_UNITS_UC_CONTAINER_OF | EE_UNITS_UC_CONTAINER => {
+                        w.units().handle_of_opt(u.complex.mContainer) as i64
+                    }
+                    EE_UNITS_UC_CAN_GARRISON => i64::from(class()?.fields.mCanGarrison),
+                    EE_UNITS_UC_OUTER_SPHERE => i64::from(class()?.fields.mOuterCollisionSphere.to_bits()),
+                    EE_UNITS_UC_MUZZLE_FLASH => class()?.links.mMuzzleFlashEffect.raw() as i64,
+                    EE_UNITS_UC_CLASS_OF => class().map_or(0, |cls| cls.as_handle() as i64),
+                    EE_UNITS_UC_UNIT_IS_WALL => i64::from(class()?.fields.mIsWall),
+                    EE_UNITS_UC_CAN_FLY => i64::from(class()?.fields.mCanFly),
+                    EE_UNITS_UC_IS_PATH_MARKER => i64::from(matches!(class()?.fields.mUnitType, 0x104 | 0xdf)),
+                    _ => unreachable!(),
+                })
+            })??
         }
+        EE_UNITS_UC_HEAL_HANDLE => i64::from(u()?.heal_effect()),
         // ProduceUnit's (a a class or a unit)
         EE_UNITS_UC_CLASS_UNIT_TYPE => long(oc()?.unit_type() as u32 as i32),
         EE_UNITS_UC_CLASS_POPULATION_COST => long(oc()?.unit_class().fields.mWeight),
-        EE_UNITS_UC_PRODUCER_TYPE => long(u()?.class()?.unit_type() as u32 as i32),
         EE_UNITS_UC_CLASS_CATEGORY | EE_UNITS_UC_CLASS_CATEGORY_FIELD => oc()?.category() as i64,
         EE_UNITS_UC_CLASS_AIR_TRAFFIC => long(oc()?.unit_class().fields.mAirTrafficType),
         EE_UNITS_UC_CLASS_WEIGHT => long(oc()?.unit_class().fields.mWeight),
-        EE_UNITS_UC_TRANSPORT_CAPACITY => long(u()?.class()?.unit_class().fields.mTransportCapacity),
         EE_UNITS_UC_CARGO_ROOM => long(u()?.complex_fields().mCargoRoom),
-        EE_UNITS_UC_PARATROOPER_BOMBER => i64::from(o()?.class()?.unit_class().fields.mIsParatrooperBomber),
         EE_UNITS_UC_CLASS_FAMILY => oc()?.family() as i64,
         EE_UNITS_UC_THIS_UNIT_TYPE => cls()?.unit_type() as i64,
         // round 9's bodies'
@@ -332,25 +458,13 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             0
         }
         EE_UNITS_UC_R_CATEGORY => cls()?.category() as i64,
-        EE_UNITS_UC_R_CATEGORY_OF | EE_UNITS_UC_UNIT_CATEGORY => o()?.class()?.category() as i64,
-        EE_UNITS_UC_R_LAUNCHER_CATEGORY => x.class_of(u()?.launcher_class_handle())?.category() as i64,
         EE_UNITS_UC_R_HEIGHT | EE_UNITS_UC_HEIGHT_FIELD => {
             f[0] = u()?.height();
             0
         }
-        EE_UNITS_UC_R_HIGH_GROUND_BONUS => {
-            f[0] = u()?.player()?.player().saved.mHighGroundBonus;
-            0
-        }
         EE_UNITS_UC_R_TILE_X_OF | EE_UNITS_UC_UNIT_TILE_X => o()?.tile_xy().0,
         EE_UNITS_UC_R_TILE_Y_OF | EE_UNITS_UC_UNIT_TILE_Y => o()?.tile_xy().1,
-        EE_UNITS_UC_R_TILE_HEIGHT_OF => {
-            f[0] = o()?.tile()?.height();
-            0
-        }
         EE_UNITS_UC_R_HAS_TILE_NODE => i64::from(o()?.has_tile_node()),
-        EE_UNITS_UC_R_ORBITAL_COUNT => ulong(u()?.complex_fields().mNumOrbitals),
-        EE_UNITS_UC_R_RTS_TILE_OF => o()?.tile().map_or(0, |k| k.handle() as i64),
         EE_UNITS_UC_R_TABLE_GET | EE_UNITS_UC_CLASS_AT => {
             ClassView::by_index(t, b as usize).map_or(0, |k| k.handle() as i64)
         }
@@ -376,23 +490,10 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             0
         }
         EE_UNITS_UC_R_CAMOUFLAGE_TIMER => ulong(u()?.complex_fields().mCamouflageTimer),
-        EE_UNITS_UC_R_SET_CAMOUFLAGE_TIMER => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mCamouflageTimer = b as u32)?;
-            0
-        }
-        EE_UNITS_UC_R_NEXT_PART => o()?.next_part_handle() as i64,
-        EE_UNITS_UC_R_PREVIOUS_PART => o()?.previous_part_handle() as i64,
         EE_UNITS_UC_R_TERRAIN_OF | EE_UNITS_UC_TILE_TERRAIN => x.ot()?.terrain_type(),
-        EE_UNITS_UC_COMPLEX_OF => o()?.complex_unit_handle() as i64,
-        EE_UNITS_UC_CONTAINER_OF => o()?.container_handle() as i64,
         EE_UNITS_UC_CLASS_DOMAINS => i64::from(oc()?.unit_class().fields.mDomains),
         EE_UNITS_UC_TILE_SIZE => cls()?.tile_size(),
-        EE_UNITS_UC_CAN_GARRISON => i64::from(o()?.class()?.unit_class().fields.mCanGarrison),
         EE_UNITS_UC_ACTIVE_GOAL => o()?.active_goal_handle() as i64,
-        EE_UNITS_UC_OUTER_SPHERE => {
-            let r: f32 = o()?.class()?.unit_class().fields.mOuterCollisionSphere;
-            i64::from(r.to_bits())
-        }
         EE_UNITS_UC_GOAL_STATE => o()?.goal_handle() as i64,
         EE_UNITS_UC_CREATION_SOUND => o()?.stats()?.links().mCreationSound.raw() as i64,
         EE_UNITS_UC_PRODUCER_TILE_X | EE_UNITS_UC_TILE_X => u()?.tile_xy().0,
@@ -402,9 +503,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_HIT_POINTS | EE_UNITS_UC_GET_HIT_POINTS => u()?.hit_points(),
         EE_UNITS_UC_PRODUCTION_TIME => long(u()?.complex_fields().mProductionTime),
         EE_UNITS_UC_TICK_MS => world()?.tick_ms(),
-        EE_UNITS_UC_INSTANT_BUILD => i64::from(u()?.player()?.player().fields.mInstantBuild),
         EE_UNITS_UC_COMMAND_KIND | EE_UNITS_UC_COMMAND_TYPE => i64::from(u()?.command_type()),
-        EE_UNITS_UC_NEXT_PART => (if a != 0 { o() } else { u() })?.next_part_handle() as i64,
         // UpdateAnimal's
         EE_UNITS_UC_FRAME => u()?.model_frame() as i64,
         EE_UNITS_UC_HAS_PHYSICS_MODEL => i64::from(!cls()?.links().mPhysicsModel.is_null()),
@@ -416,13 +515,11 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_DEATH_SPAWN_CLASS => {
             crate::world::unit_class::class_id_to_handle(cls()?.links().mDeathSpawnClass) as i64
         }
-        EE_UNITS_UC_CONTAINER => u()?.container_handle() as i64,
         EE_UNITS_UC_LOCATION => {
             let p = o()?.location();
             f[..3].copy_from_slice(&p);
             0
         }
-        EE_UNITS_UC_MUZZLE_FLASH => o()?.class()?.links().mMuzzleFlashEffect.raw() as i64,
         // the creations', launches' and deaths'
         EE_UNITS_UC_IS_COMPLEX => long(cls()?.unit_class().fields.mIsComplex),
         EE_UNITS_UC_PITCHES => i64::from(cls()?.unit_class().fields.mPitchesWithTerrain),
@@ -433,7 +530,6 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UC_CLASS_TILE_SIZE => oc()?.tile_size(),
         EE_UNITS_UC_PLAYER_ID => i64::from(x.op()?.id()),
         EE_UNITS_UC_REMAINS_CLASS => crate::world::unit_class::class_id_to_handle(cls()?.links().mRemainsClass) as i64,
-        EE_UNITS_UC_UNIT_PLAYER_ID => i64::from(u()?.player()?.id()),
         EE_UNITS_UC_PROJECTILE_CLASS => cls()?.projectile_class_handle() as i64,
         EE_UNITS_UC_CREATION_EFFECT => cls()?.links().mCreationEffect.raw() as i64,
         EE_UNITS_UC_VELOCITY_FIELD | EE_UNITS_UC_GET_VELOCITY => {
@@ -447,27 +543,14 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             f[0] = u()?.stats()?.scale();
             0
         }
-        EE_UNITS_UC_CLEAR_SPECIAL => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mIsSpecialAttack = false)?;
-            0
-        }
-        EE_UNITS_UC_CLASS_OF => o()?.class().map_or(0, |k| k.handle() as i64),
         EE_UNITS_UC_TURRET_ANGLE => {
             f[0] = u()?.complex_fields().mTurretAngles[b as usize];
             0
         }
         EE_UNITS_UC_DEATH_CLASS => crate::world::unit_class::class_id_to_handle(cls()?.links().mDeathClass) as i64,
-        EE_UNITS_UC_UNIT_TILE => u()?.tile().map_or(0, |k| k.handle() as i64),
         EE_UNITS_UC_DEATH_EFFECT => cls()?.links().mDeathEffect.raw() as i64,
         EE_UNITS_UC_DEATH_SOUND => u()?.stats()?.links().mDeathSound.raw() as i64,
-        EE_UNITS_UC_UNIT_IS_WALL => i64::from(u()?.class()?.wall()),
-        EE_UNITS_UC_COMPUTER_PLAYER => u()?.player()?.computer_player_handle() as i64,
         EE_UNITS_UC_GOAL_STATE_SELF => u()?.goal_handle() as i64,
-        EE_UNITS_UC_CAN_FLY => i64::from(u()?.class()?.unit_class().fields.mCanFly),
-        EE_UNITS_UC_TILE_HEIGHT => {
-            f[0] = u()?.tile()?.height();
-            0
-        }
         // the per-tick bodies'
         EE_UNITS_UC_ANIMATION => ulong(u()?.complex_fields().mAnimation),
         EE_UNITS_UC_PAUSED => i64::from(u()?.complex_fields().mIsAnimationPaused),
@@ -483,14 +566,6 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UC_SOUND_INSTANCE => crate::ids::SoundInstanceHandle::opt_raw(u()?.complex_fields().mSound) as i64,
         EE_UNITS_UC_IS_HORSE => i64::from(cls()?.unit_class().fields.mIsHorse),
-        EE_UNITS_UC_FRACTION => {
-            f[0] = u()?.complex_fields().mAnimationFraction;
-            0
-        }
-        EE_UNITS_UC_SET_FRACTION => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mAnimationFraction = f[0])?;
-            0
-        }
         EE_UNITS_UC_TURRET_RATE => {
             f[0] = u()?.stats()?.upgrade().fields.mTurretMaxAngularVelocity;
             0
@@ -501,25 +576,9 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UC_TRAIL_TIMER => long(u()?.complex_fields().mTrailEffectTimer),
         EE_UNITS_UC_WAKE_TIMER => long(u()?.complex_fields().mWakeTimer),
-        EE_UNITS_UC_SET_WAKE_TIMER => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mWakeTimer = b as i32)?;
-            0
-        }
         EE_UNITS_UC_HEALING_POINTS => long(u()?.stats()?.upgrade().fields.mHealingPoints),
         EE_UNITS_UC_CARGO_COUNT => u()?.cargo_len() as u32 as i64,
         EE_UNITS_UC_WORLD_IN_CINEMATIC => i64::from(world()?.in_cinematic()),
-        EE_UNITS_UC_IS_CURRENT_PLAYER | EE_UNITS_UC_PLAYER_IS_CURRENT | EE_UNITS_UC_PRODUCER_IS_CURRENT => {
-            let current = x.current_player()?;
-            i64::from(u()?.player().map_or(0, |p| p.handle()) == current)
-        }
-        EE_UNITS_UC_TILE_NODE => {
-            crate::units::rec::with_unit(a, |u| crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode) as i64)?
-        }
-        // `IsPathMarker()`: a waypoint or a path point (was EECPEngineHelpers.cpp's)
-        EE_UNITS_UC_IS_PATH_MARKER => {
-            let kind = o()?.class()?.unit_type();
-            i64::from(kind == 0x104 || kind == 0xdf)
-        }
         EE_UNITS_UC_UNIT_REGIONS => world()?.map()?.unit_regions() as usize as i64,
         EE_UNITS_UC_TILE_HEIGHT_OF => {
             f[0] = x.ot()?.height();
@@ -555,10 +614,6 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             let index = db_i32(unit, core::mem::offset_of!(DbUnitClass, mBehavior))? as usize;
             let id = crate::world::unit_fields::behavior_id_from_index(index);
             with_links_mut(&cls()?, |l| l.mBehavior = id);
-            0
-        }
-        EE_UNITS_UC_SET_TURRET_ANGLE => {
-            crate::units::rec::with_unit_mut(unit, |u| u.complex.mTurretAngles[b as usize] = f[0])?;
             0
         }
         EE_UNITS_UC_RIPPLE_TIME1 | EE_UNITS_UC_RIPPLE_TIME2 => {

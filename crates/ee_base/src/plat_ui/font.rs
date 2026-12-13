@@ -618,47 +618,6 @@ pub unsafe fn PlatFontMeasure(font: *const PlatFont, text: *const c_char, length
     (*font).measure(std::slice::from_raw_parts(text.cast::<u8>(), length as usize))
 }
 
-/// # Safety
-/// As `draw`; `clip` may be NULL.
-#[allow(non_snake_case, clippy::too_many_arguments)]
-pub unsafe fn PlatFontDraw(
-    font: *const PlatFont,
-    text: *const c_char,
-    length: u32,
-    x: i32,
-    y: i32,
-    color: u32,
-    opaque: c_int,
-    background: u32,
-    clip: *const PlatFontRect,
-    target: *const PlatFontTarget,
-) {
-    let bytes: &[u8] = if length == 0 { &[] } else { std::slice::from_raw_parts(text.cast::<u8>(), length as usize) };
-    let clip = if clip.is_null() { None } else { Some(*clip) };
-    let target = &*target;
-    if target.pixels.is_null() || target.pitch <= 0 || target.height <= 0 {
-        return;
-    }
-    let pitch = target.pitch as usize;
-    let total_bytes = (target.height as usize).saturating_mul(pitch);
-    let pixels = std::slice::from_raw_parts_mut(target.pixels.cast::<u8>(), total_bytes);
-    draw_into(
-        &*font,
-        bytes,
-        x,
-        y,
-        color,
-        opaque != 0,
-        background,
-        clip,
-        pixels,
-        pitch,
-        target.width,
-        target.height,
-        target.flags,
-    );
-}
-
 #[cfg(test)]
 #[path = "font_tests.rs"]
 mod tests;

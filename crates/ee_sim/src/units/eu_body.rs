@@ -185,26 +185,51 @@ impl<H: EuHost + ?Sized> S<'_, H> {
     }
 }
 
+/// Read together before any off-map, visibility or movement callback.
+#[derive(Default, Debug, PartialEq)]
+pub struct MoveOrigin {
+    pub coords: (i64, i64),
+    pub regions: u64,
+    pub on_tile: bool,
+    pub complex: bool,
+}
+
+impl MoveOrigin {
+    pub(super) fn read(world: &crate::World, unit: &crate::world::Unit) -> Self {
+        let map = world.map();
+        Self {
+            coords: (i64::from(unit.rts.mTileX), i64::from(unit.rts.mTileY)),
+            regions: map.map_or(0, |m| m.unit_regions_handle() as u64),
+            on_tile: unit.rts.mTile.and_then(|pos| map?.tile_at_pos(pos)).is_some(),
+            complex: world.units().handle_of_opt(unit.unit.mComplexUnit) != 0,
+        }
+    }
+}
+
+/// Marking and coordinate writes are consecutive. The map tile itself is
+/// resolved later, after the original hidden-unit check.
+pub(super) fn set_moved_coordinates(unit: &mut crate::world::Unit, (x, y): (i64, i64)) {
+    const HIDDEN_FLAG_MOVED: u8 = 16;
+    unit.hidden_flags.fetch_or(HIDDEN_FLAG_MOVED, std::sync::atomic::Ordering::Relaxed);
+    unit.rts.mTileY = y as i32;
+    unit.rts.mTileX = x as i32;
+}
+
 /// `MoveTo(x, y, update_tiles)`: the unit to a tile; with `update_tiles` also the off-map list, the minimap, sight,
 /// the tile, region and influence tables, activation and the world's sort order.
 pub fn move_to<H: EuHost + ?Sized>(h: &mut H, unit: u64, x: i64, y: i64, update: bool) {
     let s = &mut S { h, unit };
-    let old_x = s.qa(EE_UNITS_EU_TILE_X, 0);
-    let old_y = s.qa(EE_UNITS_EU_TILE_Y, 0);
-    let regions = s.q(EE_UNITS_EU_REGIONS) as u64;
-    let old_tile = s.q(EE_UNITS_EU_TILE);
-    let mut same_region = false;
-    if old_x == x && old_y == y {
+    let Some(MoveOrigin { coords: (old_x, old_y), regions, on_tile, complex }) = s.h.move_origin(unit, (x, y)) else {
         return;
-    }
-    let complex = s.q(EE_UNITS_EU_COMPLEX);
+    };
+    let mut same_region = false;
     if update {
         if x == OFF_MAP {
             s.q(EE_UNITS_EU_ADD_OFF_MAP);
         } else if old_x == OFF_MAP {
             s.q(EE_UNITS_EU_REMOVE_OFF_MAP);
         }
-        if complex != 0 {
+        if complex {
             s.q(EE_UNITS_EU_KEEP_COLLISION_COUNT);
             s.q(EE_UNITS_EU_CLEAR_COLLISION_COUNT);
         }
@@ -233,9 +258,7 @@ pub fn move_to<H: EuHost + ?Sized>(h: &mut H, unit: u64, x: i64, y: i64, update:
             s.q(EE_UNITS_EU_REMOVE_FROM_TILE);
         }
     }
-    s.q(EE_UNITS_EU_MARK_MOVED);
-    s.qb(EE_UNITS_EU_SET_TILE_Y, y);
-    s.qb(EE_UNITS_EU_SET_TILE_X, x);
+    s.h.set_moved_coordinates(unit, (x, y));
     if x != OFF_MAP && s.yes(EE_UNITS_EU_CLASS_HIDES) {
         s.q(EE_UNITS_EU_UPDATE_HIDDEN);
     }
@@ -254,15 +277,15 @@ pub fn move_to<H: EuHost + ?Sized>(h: &mut H, unit: u64, x: i64, y: i64, update:
                 s.qbc(EE_UNITS_EU_INFLUENCE_ADD, x, y);
             }
         }
-        if old_tile == 0
-            && complex != 0
+        if !on_tile
+            && complex
             && s.yes(EE_UNITS_EU_NO_PREVIOUS_PART)
             && (!s.yes(EE_UNITS_EU_CLASS_INACTIVE) || s.q(EE_UNITS_EU_HIT_POINTS) <= 0)
         {
             s.q(EE_UNITS_EU_ACTIVATE_COMPLEX);
         }
     }
-    if (old_tile != 0 || old_x == OFF_MAP) && old_x != x {
+    if (on_tile || old_x == OFF_MAP) && old_x != x {
         s.q(EE_UNITS_EU_RESORT);
     }
 }
@@ -377,7 +400,7 @@ pub fn can_gather<H: EuHost + ?Sized>(
 pub fn find_area_tile<H: EuHost + ?Sized>(h: &mut H, unit: u64, land: bool, range: i64) -> (i64, i64) {
     let s = &mut S { h, unit };
     let continent = s.q(EE_UNITS_EU_CONTINENT_AT) as u64;
-    let (tx, ty) = (s.qa(EE_UNITS_EU_TILE_X, 0), s.qa(EE_UNITS_EU_TILE_Y, 0));
+    let (tx, ty) = s.h.tile_xy(unit, 0);
     let mut tile = (tx, ty);
     let size = s.q(EE_UNITS_EU_CLASS_TILE_SIZE);
     let flag = i64::from(land);
@@ -416,12 +439,14 @@ pub fn nearest_footprint_tile<H: EuHost + ?Sized>(h: &mut H, unit: u64, other: u
     let s = &mut S { h, unit };
     let mut best = f32::from_bits(s.qa(EE_UNITS_EU_TILE_DISTANCE_SQUARED, other) as u32);
     let size = s.qa(EE_UNITS_EU_TILE_SIZE_OF, other) as i32;
-    let (tx, ty) = (s.qa(EE_UNITS_EU_TILE_X, other) as i32, s.qa(EE_UNITS_EU_TILE_Y, other) as i32);
+    let (tx, ty) = s.h.tile_xy(unit, other);
+    let (tx, ty) = (tx as i32, ty as i32);
     let mut out = (i64::from(tx), i64::from(ty));
     if size <= 1 {
         return (best, out.0, out.1);
     }
-    let (mx, my) = (s.qa(EE_UNITS_EU_TILE_X, 0) as i32, s.qa(EE_UNITS_EU_TILE_Y, 0) as i32);
+    let (mx, my) = s.h.tile_xy(unit, 0);
+    let (mx, my) = (mx as i32, my as i32);
     let mut x = tx;
     while x < tx + size {
         let mut y = ty;
@@ -508,12 +533,12 @@ pub mod game {
 
     /// Safe internal entry for `EE_UNITS_EU_DO_*` bodies on `unit`.
     pub(crate) fn run_eu(action: i32, unit: u64, args: (i64, i64, i64)) -> i64 {
-        run(&mut Game, action, unit, args.0, args.1, args.2)
+        run(&mut Game::default(), action, unit, args.0, args.1, args.2)
     }
 
     /// Safe internal entry for `EEUnit::CanGather`.
     pub(crate) fn run_can_gather(units: (u64, u64), tile: (i64, i64), flags: (bool, bool)) -> bool {
-        can_gather(&mut Game, units.0, units.1, tile.0, tile.1, flags.0, flags.1)
+        can_gather(&mut Game::default(), units.0, units.1, tile.0, tile.1, flags.0, flags.1)
     }
 
     /// `EEUnit`'s body `what` (`EE_UNITS_EU_DO_*`) on `unit`.
@@ -521,7 +546,7 @@ pub mod game {
     /// # Safety
     /// `unit` is a live `EEUnit`, on the simulation thread.
     pub fn ee_units_eu_body(what: i32, unit: *mut c_void, a: i64, b: i64, c: i64) -> i64 {
-        run(&mut Game, what, unit as usize as u64, a, b, c)
+        run(&mut Game::default(), what, unit as usize as u64, a, b, c)
     }
 
     /// `EEUnit::CanGather(other, x, y, visible, ignore_amount)` on `unit`.
@@ -536,18 +561,26 @@ pub mod game {
         visible: u8,
         ignore: u8,
     ) -> u8 {
-        u8::from(can_gather(&mut Game, unit as usize as u64, other as usize as u64, x, y, visible != 0, ignore != 0))
+        u8::from(can_gather(
+            &mut Game::default(),
+            unit as usize as u64,
+            other as usize as u64,
+            x,
+            y,
+            visible != 0,
+            ignore != 0,
+        ))
     }
 
     /// Safe internal entry for `ee_units_eu_nearest_footprint_tile`.
     pub(crate) fn run_nearest_footprint_tile(unit: u64, other: u64) -> (i32, i32) {
-        let (_, x, y) = nearest_footprint_tile(&mut Game, unit, other);
+        let (_, x, y) = nearest_footprint_tile(&mut Game::default(), unit, other);
         (x as i32, y as i32)
     }
 
     /// `EEUnit::GetNearestFootprintTile(other, out_x, out_y)` on `unit`: the squared distance, the tile written.
     pub fn ee_units_eu_nearest_footprint_tile(unit: u64, other: u64, out_x: &mut i32, out_y: &mut i32) -> f32 {
-        let (d, x, y) = nearest_footprint_tile(&mut Game, unit, other);
+        let (d, x, y) = nearest_footprint_tile(&mut Game::default(), unit, other);
         *out_x = x as i32;
         *out_y = y as i32;
         d

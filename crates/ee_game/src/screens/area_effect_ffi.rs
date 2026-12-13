@@ -1,86 +1,40 @@
-//! `extern "C"` for the area effects' objects whole in Rust (`area_effect_obj.rs`, UI lane round 12): the C++
-//! members' forwards (`EEAreaEffect`, `EEAreaEffectTemplate`, `EEAEManager`, `EEAEPassFunctor::Apply`,
-//! `EEUnitAreaEffectList::KeepStrongest`) and the capture's hook (`area_effect_capture.rs`). The objects cross as
-//! addresses (`EEAreaEffect*`, `EEAreaEffectTemplate*`, `EEComplexUnit*`, `EEAEManager*`), as the shims take them;
-//! the entries some shim lists name (`aem_covers`, `ael_strength`, ...) keep those shims' types.
+//! Simulation callbacks for area effects. Lists are selected by unit and kind.
+//! Each entry is a retained handle into the effect store.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
-#![allow(clippy::missing_safety_doc)]
 
 use std::sync::atomic::AtomicBool;
 
-use ee_sim::tech::area_effect::{is_immunity, EeAreaEffectFields, EeAreaEffectList, EeCxxAreaEffect};
+use super::area_effect_lists::EffectList;
+use ee_sim::ids::AreaEffectHandle;
+use ee_sim::tech::area_effect::{is_immunity, UnitEffectList};
 
 use crate::screens::ae_direct;
 use crate::screens::area_effect_obj as obj;
 use crate::screens::game_cpp::{Cpp, Ffi};
 
-// ---- the Rust-owned objects and lists (player/tech round 8: ae_direct.rs; the C++ classes have no members of
-// their own)
-
-/// An effect's `Dereference()` (freed at the last one).
-pub fn ee_screens_ae_dereference(effect: *mut EeCxxAreaEffect) {
-    if !effect.is_null() {
-        ae_direct::effect_dereference(effect as usize)
+pub fn ee_screens_ae_dereference(effect: Option<AreaEffectHandle>) {
+    if let Some(effect) = effect {
+        ae_direct::effect_dereference(effect.raw());
     }
 }
 
-/// A list's `Add(effect)` (referenced).
-pub fn ee_screens_ael_add(list: *mut EeAreaEffectList, effect: *mut EeCxxAreaEffect) {
-    ae_direct::ael_add(list as usize, effect as usize)
+pub fn ee_screens_ael_add(unit: usize, effect: AreaEffectHandle) {
+    ae_direct::ael_add(EffectList(unit, UnitEffectList::Generated), effect)
 }
 
-/// A list's `Clear()` (every effect dereferenced).
-pub fn ee_screens_ael_clear(list: *mut EeAreaEffectList) {
-    ae_direct::clear(list as usize)
+pub fn ee_screens_ael_clear(unit: usize, kind: UnitEffectList) {
+    ae_direct::clear(EffectList(unit, kind))
 }
 
-/// A list's `operator=(other)` (a list assigned to itself ends empty).
-pub fn ee_screens_ael_assign(list: *mut EeAreaEffectList, other: *const EeAreaEffectList) {
-    ae_direct::ael_list_assign(list as usize, other as usize)
+pub fn ee_screens_ae_checksum(effect: AreaEffectHandle) -> i32 {
+    crate::screens::civ_direct::aec_checksum(effect.raw()) as i32
 }
 
-/// `Checksum()`: the location's bits, the player and the owner's id (0 without one).
-pub fn ee_screens_ae_checksum(effect: *mut EeCxxAreaEffect) -> i32 {
-    crate::screens::civ_direct::aec_checksum(effect as usize) as i32
-}
-
-/// `Dump(file)`: the out-of-synch dump's four lines (the location, the owner's id, the player) on the C stream.
-pub unsafe fn ee_screens_ae_dump(effect: *mut EeCxxAreaEffect, file: *mut core::ffi::c_void) {
-    extern "C" {
-        fn fputs(text: *const core::ffi::c_char, file: *mut core::ffi::c_void) -> core::ffi::c_int;
-    }
-    let e = effect as usize;
-    let f = *(Ffi.ae_fields(e) as *const EeAreaEffectFields);
-    let owner = if f.mUnit.is_null() {
-        -1i64 as i32 as u32
-    } else {
-        crate::screens::civ_direct::aes_unit_id(f.mUnit as usize) as u32
-    };
-    for line in [
-        format!(
-            "OUT OF SYNCH DUMP:  Area Effect Position Location X: {:6.6}
-",
-            f.mLocation.x as f64
-        ),
-        format!(
-            "OUT OF SYNCH DUMP:  Area Effect Position Location Y: {:6.6}
-",
-            f.mLocation.y as f64
-        ),
-        format!(
-            "OUT OF SYNCH DUMP:  Area Effect Owning Unit ID #{owner:08x}
-"
-        ),
-        format!(
-            "OUT OF SYNCH DUMP:  Area Effect Player Number {}
-",
-            f.mPlayer
-        ),
-    ] {
-        let text = std::ffi::CString::new(line).unwrap_or_default();
-        // SAFETY: the caller's open C stream and a NUL-terminated line
-        unsafe { fputs(text.as_ptr(), file) };
-    }
+/// Copy the fields before resolving the owner, which queries the world.
+pub fn ee_screens_ae_dump(effect: AreaEffectHandle) -> String {
+    let fields = obj::fields(effect.raw());
+    let owner = fields.mUnit.map(|owner| crate::screens::civ_direct::aes_unit_id(owner.raw()) as u32);
+    obj::dump_text(&fields, owner)
 }
 
 /// `AppliedTo(unit)` (the shim list's `aem_applied_to`).
@@ -107,7 +61,7 @@ pub fn ee_screens_ae_level(effect: usize) -> i64 {
 }
 
 pub fn ae_kind(effect: usize) -> i32 {
-    obj::kind(&mut Ffi, effect)
+    obj::kind(effect)
 }
 
 pub fn ae_max_level(effect: usize) -> i32 {
@@ -120,9 +74,7 @@ pub fn ee_screens_ae_radius(effect: usize) -> f32 {
 
 /// `IsImmunity` (`aem_is_immunity`).
 pub fn ee_screens_ae_is_immunity(effect: usize) -> bool {
-    let p = Ffi.ae_fields(effect) as *const EeAreaEffectFields;
-    // SAFETY: the live effect's record
-    is_immunity(unsafe { &*p })
+    is_immunity(&obj::fields(effect))
 }
 
 /// Write the result only when the effect applies.
@@ -138,7 +90,7 @@ pub fn ee_screens_ae_modify(effect: usize, kind: i32, value: i32, out: &mut i32)
 
 /// `MarkDirty` (`ael_mark_dirty`).
 pub fn ee_screens_ae_mark_dirty(effect: usize) {
-    obj::mark_dirty(&mut Ffi, effect)
+    obj::mark_dirty(effect)
 }
 
 /// `Recount(arg)` (`ael_recount`; the argument unread).
@@ -195,8 +147,8 @@ pub fn ee_screens_aem_template_media(manager: usize, index: u64, load: bool) {
 }
 
 /// `EEUnitAreaEffectList::KeepStrongest`.
-pub fn ee_screens_ael_keep_strongest(list: usize) {
-    crate::screens::area_effect_lists::keep_strongest(&mut Ffi, list)
+pub fn ee_screens_ael_keep_strongest(unit: usize) {
+    crate::screens::area_effect_lists::keep_strongest(&mut Ffi, EffectList(unit, UnitEffectList::Affecting))
 }
 
 /// TEST ONLY: the capture's record after a tick (`EEAECaptureTick`'s target).

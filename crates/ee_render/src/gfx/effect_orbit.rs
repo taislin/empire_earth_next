@@ -27,7 +27,6 @@ use crate::gfx::effect_state::{identity, random, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::raster::{EeGfxModel, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY};
 use ee_base::math::um::lrintf;
-use std::ffi::c_char;
 
 /// `kEffect3DLinearProjectile`.
 pub const EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE: i32 = 0x25;
@@ -45,9 +44,7 @@ pub struct EeGfxAnimation {
 
 /// `kErrorOK`.
 const OK: i32 = 0;
-/// pi and two pi as `EEOrbital::Update` wraps the angle.
-const PI: f32 = 3.1415927;
-const TWO_PI: f32 = 6.2831855;
+use ee_base::math::um::{advance_orbital, TWO_PI};
 
 /// One orbiting part (`EEOrbital`): its model, its speed (radians a second) and its angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,14 +57,7 @@ pub struct EeGfxOrbital {
 impl EeGfxOrbital {
     /// `EEOrbital::Update`: the angle advanced by the speed over the tick, wrapped to -pi..pi.
     pub fn update(&mut self, tick_seconds: f32) {
-        let mut angle = tick_seconds * self.speed + self.angle;
-        while angle < -PI {
-            angle += TWO_PI;
-        }
-        while angle > PI {
-            angle -= TWO_PI;
-        }
-        self.angle = angle;
+        self.angle = advance_orbital(self.angle, self.speed, tick_seconds);
     }
 }
 
@@ -641,30 +631,6 @@ pub fn orbital_speed(name: &[u8]) -> f32 {
     let magnitude = if degrees < 0.0 { -degrees } else { degrees };
     let degrees = if prefix == ORBITAL_CW { -magnitude } else { magnitude };
     degrees * 0.017453292
-}
-
-unsafe fn c_name<'a>(name: *const c_char) -> &'a [u8] {
-    if name.is_null() {
-        return &[];
-    }
-    // SAFETY: the caller's NUL-terminated name
-    unsafe { std::ffi::CStr::from_ptr(name).to_bytes() }
-}
-
-/// `EEOrbital::Init`'s speed of a model named `name`.
-///
-/// # Safety
-/// `name` is NULL or NUL-terminated.
-pub unsafe fn ee_gfx_orbital_speed(name: *const c_char) -> f32 {
-    // SAFETY: the caller's contract
-    orbital_speed(unsafe { c_name(name) })
-}
-
-/// `EEOrbital::Update` (0x208e28): `*angle` advanced by `speed` over the tick, wrapped to -pi..pi.
-pub fn ee_gfx_orbital_update(angle: &mut f32, speed: f32, tick_seconds: f32) {
-    let mut o = EeGfxOrbital { model: EeGfxModel::NULL, speed, angle: *angle };
-    o.update(tick_seconds);
-    *angle = o.angle;
 }
 
 #[cfg(test)]

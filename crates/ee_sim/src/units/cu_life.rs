@@ -1,8 +1,8 @@
 //! `EEComplexUnit`'s life-cycle bodies over its C++ members (the units' lane, round 7; were EEComplexUnit.cpp):
 //! `CopyFrom`, `ResetEEComplexUnit`, `Init`, `FreeNode`, `SwapGraphic`, `ClearGoals`, `StepAside`, `IsNextToTile`,
-//! `UpdateFanaticismColor`, `GetChecksum`. Every C++ statement of the originals is one operation of
-//! [`CuHost::cu`] (the game's: `ee_units_cu_host`, EEComplexUnit.cpp, one statement a case), asked in the
-//! original's order; the choices, loops and arithmetic are here. `unit` is the `EEComplexUnit*`, `a` an object,
+//! `UpdateFanaticismColor`, `GetChecksum`. The host operations keep the original callback order.
+//! Consecutive record writes share a borrow between callbacks. The choices, loops and arithmetic
+//! are here. `unit` is the `EEComplexUnit*`, `a` an object,
 //! `b`, `c` values, `f` floats in and out.
 
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
@@ -12,10 +12,9 @@ use crate::units::cu_body::*;
 use crate::units::cu_cargo::*;
 use crate::units::cu_misc::*;
 use crate::units::unit_bulk::{EeUnitsComplexCopyIn, EeUnitsComplexResetIn};
+use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsOrbital, EeUnitsWheel};
 
 // ---- the statements (`op`; `a` the other unit unless noted)
-/// `mProjectileStart = a->mProjectileStart`
-pub const EE_UNITS_CU_COPY_PROJECTILE_START: i32 = 500;
 /// `SetAnimationFrame(a->mPhysicalModel.GetFrame())`
 pub const EE_UNITS_CU_COPY_ANIMATION_FRAME: i32 = 501;
 /// `SetAnimation(a->mAnimation, -1, 0)`
@@ -24,18 +23,6 @@ pub const EE_UNITS_CU_COPY_ANIMATION: i32 = 502;
 pub const EE_UNITS_CU_SAME_TILE_SIZE: i32 = 503;
 /// `mPhysicalModel.SetLocation(a->mPhysicalModel.GetLocation())`
 pub const EE_UNITS_CU_COPY_LOCATION: i32 = 504;
-/// `mAngularVelocity = a->mAngularVelocity`
-pub const EE_UNITS_CU_COPY_ANGULAR_VELOCITY: i32 = 505;
-/// `mOrientation = a->mOrientation`
-pub const EE_UNITS_CU_COPY_ORIENTATION: i32 = 506;
-/// `mInitialContactLocation = a->mInitialContactLocation`
-pub const EE_UNITS_CU_COPY_CONTACT_LOCATION: i32 = 507;
-/// `mInitialContactHeading = a->mInitialContactHeading`
-pub const EE_UNITS_CU_COPY_CONTACT_HEADING: i32 = 508;
-/// `mUnitVariables = a->mUnitVariables`
-pub const EE_UNITS_CU_COPY_UNIT_VARIABLES: i32 = 509;
-/// `mBehavior = a->mBehavior`
-pub const EE_UNITS_CU_COPY_BEHAVIOR: i32 = 510;
 /// `GetPlayer()->IsHuman()`
 pub const EE_UNITS_CU_PLAYER_IS_HUMAN: i32 = 511;
 /// `mBehavior == EEUnitBehavior::sTable[b]`
@@ -48,8 +35,6 @@ pub const EE_UNITS_CU_BEHAVIOR: i32 = 514;
 pub const EE_UNITS_CU_CLASS_BEHAVIOR: i32 = 515;
 /// `EEUnitBehavior::sTable[b]`
 pub const EE_UNITS_CU_BEHAVIOR_TABLE: i32 = 516;
-/// `mHeight = a->mHeight`
-pub const EE_UNITS_CU_COPY_HEIGHT: i32 = 517;
 /// `a->mOwner`
 pub const EE_UNITS_CU_OTHER_OWNER: i32 = 518;
 /// `SetOwner(a)`
@@ -58,44 +43,18 @@ pub const EE_UNITS_CU_SET_OWNER: i32 = 519;
 pub const EE_UNITS_CU_SAME_UNIT_TYPE: i32 = 520;
 /// unit `a`'s `GetModel()->GetNumParts()`
 pub const EE_UNITS_CU_UNIT_MODEL_PARTS: i32 = 521;
-/// `mTurretAngles[b] = a->mTurretAngles[b]`
-pub const EE_UNITS_CU_COPY_TURRET_ANGLE: i32 = 522;
-/// unit `a`'s `mNumOrbitals`
-pub const EE_UNITS_CU_UNIT_NUM_ORBITALS: i32 = 523;
-/// `mOrbitals[b]->mAngle = a->mOrbitals[b]->mAngle`
-pub const EE_UNITS_CU_COPY_ORBITAL_ANGLE: i32 = 524;
-/// unit `a`'s `mNumWheels`
-pub const EE_UNITS_CU_UNIT_NUM_WHEELS: i32 = 525;
-/// `mWheels[b]->mAngle = a->mWheels[b]->mAngle`
-pub const EE_UNITS_CU_COPY_WHEEL_ANGLE: i32 = 526;
 /// `SetSound(a->mSound)`
 pub const EE_UNITS_CU_COPY_SOUND: i32 = 527;
 /// unit `a`'s `GetPlayer()->GetUpgrade(GetUnitClass()->GetUnitType())`
 pub const EE_UNITS_CU_UNIT_UPGRADE: i32 = 528;
-/// upgrade `a`'s `mMaxHitPoints`
-pub const EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS: i32 = 529;
-/// upgrade `a`'s `mPower`
-pub const EE_UNITS_CU_UPGRADE_POWER: i32 = 530;
-/// upgrade `a`'s `mFlightTime`
-pub const EE_UNITS_CU_UPGRADE_FLIGHT_TIME: i32 = 531;
-/// upgrade `a`'s `mReloadTime`
-pub const EE_UNITS_CU_UPGRADE_RELOAD_TIME: i32 = 532;
 /// `gCivPowersManager.HasPower(GetPlayer(), kCivPowerCamouflage)`
 pub const EE_UNITS_CU_HAS_CAMOUFLAGE_POWER: i32 = 533;
 /// `gUnitSetManager.GetSet(gCivPowersManager.GetPowerRecord(kCivPowerCamouflage)->mUnitSet)`
 pub const EE_UNITS_CU_CAMOUFLAGE_POWER_SET: i32 = 534;
 /// set `a`'s `Contains(unit b's GetUnitClass()->GetUnitType())`
 pub const EE_UNITS_CU_SET_CONTAINS_UNIT: i32 = 535;
-/// `ee_units_complex_copy(b, this, unit c, the input at a or NULL)`
-pub const EE_UNITS_CU_COMPLEX_COPY: i32 = 536;
 /// `UpdateCamouflage(mCommand != NULL ? mCommand->mType : 0)`
 pub const EE_UNITS_CU_UPDATE_CAMOUFLAGE_COMMAND: i32 = 537;
-/// `mLastMapPosition = a->mLastMapPosition`
-pub const EE_UNITS_CU_COPY_LAST_MAP_POSITION: i32 = 538;
-/// `mU0DC = a->mU0DC`
-pub const EE_UNITS_CU_COPY_U0DC: i32 = 539;
-/// `mCommand = a->mCommand`
-pub const EE_UNITS_CU_COPY_COMMAND: i32 = 540;
 /// `EEMovePassengers(this, a, a->GetPlayer() != GetPlayer())`
 pub const EE_UNITS_CU_MOVE_PASSENGERS: i32 = 541;
 /// `EETakeOverLoad(this, a)`
@@ -120,67 +79,23 @@ pub const EE_UNITS_CU_QUEUE_PUSH_GOAL: i32 = 550;
 pub const EE_UNITS_CU_GOAL_SET_QUEUE_OWNER: i32 = 551;
 /// `mWaypoints = a->mWaypoints`
 pub const EE_UNITS_CU_COPY_WAYPOINTS: i32 = 552;
-/// `mBuildQueue = a->mBuildQueue`
-pub const EE_UNITS_CU_COPY_BUILD_QUEUE: i32 = 553;
 /// `a->mAreaEffects = a->mAreaEffects` (the original's self-assignment, which clears them)
 pub const EE_UNITS_CU_SELF_ASSIGN_AREA_EFFECTS: i32 = 554;
 /// `a->mAffectingAreaEffects = a->mAffectingAreaEffects`
 pub const EE_UNITS_CU_SELF_ASSIGN_AFFECTING: i32 = 555;
-/// `mHomeBase = a->mHomeBase`
-pub const EE_UNITS_CU_COPY_HOME_BASE: i32 = 556;
-/// `mContainer = a->mContainer`
-pub const EE_UNITS_CU_COPY_CONTAINER: i32 = 557;
 /// unit `a`'s `ReplaceCargo((EEComplexUnit*)b, this)`
 pub const EE_UNITS_CU_REPLACE_CARGO_WITH_THIS: i32 = 558;
 /// `EEUnit::CopyFrom(a)` (`a` the `RTSUnit*`)
 pub const EE_UNITS_CU_UNIT_COPY_FROM: i32 = 559;
-// ResetEEComplexUnit's
-/// `mBuildQueue.clear()`
-pub const EE_UNITS_CU_RESET_BUILD_QUEUE: i32 = 560;
-/// `mCitizenBuildQueue.clear()`
-pub const EE_UNITS_CU_RESET_CITIZEN_QUEUE: i32 = 561;
-/// `mBoundedPathTiles.clear()`
-pub const EE_UNITS_CU_RESET_BOUNDED_PATH_TILES: i32 = 562;
-/// `mCargo.clear()`
-pub const EE_UNITS_CU_RESET_CARGO: i32 = 563;
+// ResetEEComplexUnit's consecutive field writes, separated by host callbacks.
 /// `mWaypoints.clear()`
 pub const EE_UNITS_CU_RESET_WAYPOINTS: i32 = 564;
 /// `mGoalQueues.clear()`
 pub const EE_UNITS_CU_RESET_GOAL_QUEUES: i32 = 565;
-/// `mUnitVariables.clear()`
-pub const EE_UNITS_CU_RESET_UNIT_VARIABLES: i32 = 566;
-/// `mUnitVariables.resize(3, 0)`
-pub const EE_UNITS_CU_RESIZE_UNIT_VARIABLES: i32 = 567;
-/// `mLastMapPosition = GE3DPoint(0.0f, 0.0f, 0.0f)`
-pub const EE_UNITS_CU_RESET_LAST_MAP_POSITION: i32 = 568;
-/// `mU0DC.SetX(-10000.0f)`
-pub const EE_UNITS_CU_RESET_U0DC_X: i32 = 569;
-/// `mU0DC.SetY(-10000.0f)`
-pub const EE_UNITS_CU_RESET_U0DC_Y: i32 = 570;
 /// `mPlayer != NULL`
 pub const EE_UNITS_CU_HAS_PLAYER: i32 = 571;
-/// `GetStats()->mReloadTime`
-pub const EE_UNITS_CU_STATS_RELOAD_TIME: i32 = 572;
-/// `GetStats()->mPowerRegeneration`
-pub const EE_UNITS_CU_STATS_POWER_REGENERATION: i32 = 573;
-/// `GetUnitClass()->mInitialGarrisonCount`
-pub const EE_UNITS_CU_CLASS_INITIAL_GARRISON: i32 = 574;
-/// `GetUnitClass()->mIsCloakable`
-pub const EE_UNITS_CU_CLASS_CLOAKABLE: i32 = 575;
-/// `ee_units_complex_reset(this, the input at a)`
-pub const EE_UNITS_CU_COMPLEX_RESET: i32 = 576;
-/// one of the pointer members ResetEEComplexUnit clears (`b`: `EE_UNITS_CU_FIELD_*`) `= NULL`
-pub const EE_UNITS_CU_CLEAR_FIELD: i32 = 577;
-/// `mCollisionTile.mX = -10000`
-pub const EE_UNITS_CU_RESET_COLLISION_TILE_X: i32 = 578;
-/// `mCollisionTile.mY = -10000`
-pub const EE_UNITS_CU_RESET_COLLISION_TILE_Y: i32 = 579;
-/// `mProjectileStart = GE3DPoint(0.0f, 0.0f, 0.0f)`
-pub const EE_UNITS_CU_RESET_PROJECTILE_START: i32 = 580;
 /// `mConversionEffect.mValue = -1`
 pub const EE_UNITS_CU_RESET_CONVERSION_EFFECT: i32 = 581;
-/// `mHealEffect.mValue = -1`
-pub const EE_UNITS_CU_RESET_HEAL_EFFECT: i32 = 582;
 /// `mPhysicalModel.SetModel(NULL)`
 pub const EE_UNITS_CU_PM_CLEAR_MODEL: i32 = 583;
 /// `mPhysicalModel.SetScale(the float of the bits b)`
@@ -189,39 +104,9 @@ pub const EE_UNITS_CU_PM_SET_SCALE: i32 = 584;
 pub const EE_UNITS_CU_PM_RESET_LOCATION: i32 = 585;
 /// `mPhysicalModel.SetFrame(0)`
 pub const EE_UNITS_CU_PM_RESET_FRAME: i32 = 586;
-/// `mAngularVelocity.SetPitch(0.0f)`
-pub const EE_UNITS_CU_RESET_PITCH: i32 = 587;
-/// `mAngularVelocity.SetYaw(0.0f)`
-pub const EE_UNITS_CU_RESET_YAW: i32 = 588;
-/// `mAngularVelocity.SetRoll(0.0f)`
-pub const EE_UNITS_CU_RESET_ROLL: i32 = 589;
-/// `mOrientation = mAngularVelocity`
-pub const EE_UNITS_CU_RESET_ORIENTATION: i32 = 590;
-/// `mColor.SetBlue(1.0f)`
-pub const EE_UNITS_CU_RESET_BLUE: i32 = 591;
-/// `mColor.SetGreen(1.0f)`
-pub const EE_UNITS_CU_RESET_GREEN: i32 = 592;
-/// `mColor.SetRed(1.0f)`
-pub const EE_UNITS_CU_RESET_RED: i32 = 593;
 /// `mGoalQueues.resize(b, EEUnitVectorItem(this))`
 pub const EE_UNITS_CU_RESIZE_GOAL_QUEUES: i32 = 594;
-/// `mFireEffect.mValue = 0`
-pub const EE_UNITS_CU_RESET_FIRE_EFFECT: i32 = 595;
 // FreeNode's
-/// `delete[] mTurretAngles`
-pub const EE_UNITS_CU_DELETE_TURRET_ANGLES: i32 = 596;
-/// `delete mOrbitals[b]`
-pub const EE_UNITS_CU_DELETE_ORBITAL: i32 = 597;
-/// `delete[] mOrbitals`
-pub const EE_UNITS_CU_DELETE_ORBITALS: i32 = 598;
-/// `mNumOrbitals = 0`
-pub const EE_UNITS_CU_ZERO_NUM_ORBITALS: i32 = 599;
-/// `delete mWheels[b]`
-pub const EE_UNITS_CU_DELETE_WHEEL: i32 = 600;
-/// `delete[] mWheels`
-pub const EE_UNITS_CU_DELETE_WHEELS: i32 = 601;
-/// `mNumWheels = 0`
-pub const EE_UNITS_CU_ZERO_NUM_WHEELS: i32 = 602;
 /// `EEUnit::FreeNode()`
 pub const EE_UNITS_CU_UNIT_FREE_NODE: i32 = 603;
 // ClearGoals'
@@ -252,40 +137,10 @@ pub const EE_UNITS_CU_FLOAT_TO_LONG: i32 = 614;
 pub const EE_UNITS_CU_SET_ANIMATION_FRAME: i32 = 615;
 /// graphic `a`'s `GetNumParts()`
 pub const EE_UNITS_CU_GRAPHIC_NUM_PARTS: i32 = 616;
-/// `new float[b]` (the new turret angles)
-pub const EE_UNITS_CU_SCRATCH_ANGLES_NEW: i32 = 617;
-/// the new angles a's `[b] = (unsigned long)b < (unsigned long)c ? mTurretAngles[b] : 0.0f`
-pub const EE_UNITS_CU_SCRATCH_ANGLE_COPY: i32 = 618;
-/// `mTurretAngles = the new angles a`
-pub const EE_UNITS_CU_TURRET_ANGLES_ASSIGN: i32 = 619;
 /// graphic `a`'s `GetOrbitalCount()`
 pub const EE_UNITS_CU_GRAPHIC_ORBITAL_COUNT: i32 = 620;
-/// `b != 0 ? new EEOrbital*[b] : NULL` (the new orbitals)
-pub const EE_UNITS_CU_SCRATCH_ORBITALS_NEW: i32 = 621;
-/// the new orbitals c's `[b] = new EEOrbital(*graphic a->mOrbitals[b])`
-pub const EE_UNITS_CU_SCRATCH_ORBITAL_NEW: i32 = 622;
-/// the new orbitals a's `[b]->mAngle = mOrbitals[b]->mAngle`
-pub const EE_UNITS_CU_SCRATCH_ORBITAL_KEEP_ANGLE: i32 = 623;
-/// `mNumOrbitals`
-pub const EE_UNITS_CU_NUM_ORBITALS: i32 = 624;
-/// `mOrbitals = the new orbitals a`
-pub const EE_UNITS_CU_ORBITALS_ASSIGN: i32 = 625;
-/// `mNumOrbitals = b`
-pub const EE_UNITS_CU_SET_NUM_ORBITALS: i32 = 626;
 /// graphic `a`'s `GetWheelCount()`
 pub const EE_UNITS_CU_GRAPHIC_WHEEL_COUNT: i32 = 627;
-/// `b != 0 ? new EEWheel*[b] : NULL` (the new wheels)
-pub const EE_UNITS_CU_SCRATCH_WHEELS_NEW: i32 = 628;
-/// the new wheels c's `[b] = new EEWheel(*graphic a->mWheels[b])`
-pub const EE_UNITS_CU_SCRATCH_WHEEL_NEW: i32 = 629;
-/// the new wheels a's `[b]->mAngle = mWheels[b]->mAngle`
-pub const EE_UNITS_CU_SCRATCH_WHEEL_KEEP_ANGLE: i32 = 630;
-/// `mNumWheels`
-pub const EE_UNITS_CU_NUM_WHEELS: i32 = 631;
-/// `mWheels = the new wheels a`
-pub const EE_UNITS_CU_WHEELS_ASSIGN: i32 = 632;
-/// `mNumWheels = b`
-pub const EE_UNITS_CU_SET_NUM_WHEELS: i32 = 633;
 // StepAside's
 /// `GetUnitClass()->mFamily`
 pub const EE_UNITS_CU_CLASS_FAMILY: i32 = 634;
@@ -301,7 +156,7 @@ pub const EE_UNITS_CU_GATHER_GOAL: i32 = 638;
 pub const EE_UNITS_CU_FIND_GATHER_SPOT: i32 = 639;
 /// class `a`'s `mTileSize`
 pub const EE_UNITS_CU_CLASS_TILE_SIZE_OF: i32 = 640;
-/// `EEAIRandomShuffle(tiles a, a + b)` (the body's `EETileCoordinate`s)
+/// Marker for shuffling the local tile vector, with length in b.
 pub const EE_UNITS_CU_SCRATCH_TILES_SHUFFLE: i32 = 643;
 /// `ee_units_uu_can_stand_on(b, c, this)`
 pub const EE_UNITS_CU_CAN_STAND_ON: i32 = 648;
@@ -375,14 +230,6 @@ pub const EE_UNITS_CU_UPDATE_WATER_STATE_OFF: i32 = 679;
 pub const EE_UNITS_CU_TRANSFORMATION_COPY: i32 = 681;
 /// class `a`'s `mScale` (its bits)
 pub const EE_UNITS_CU_CLASS_SCALE: i32 = 682;
-/// `mCargoRoom = class a's mTransportCapacity`
-pub const EE_UNITS_CU_INIT_CARGO_ROOM: i32 = 683;
-/// `mCollisionRadius = class a's GetInnerCollisionSphere()`
-pub const EE_UNITS_CU_INIT_COLLISION_RADIUS: i32 = 684;
-/// `mIsCitizen = b != 0`
-pub const EE_UNITS_CU_SET_IS_CITIZEN: i32 = 685;
-/// `mIsDeletable = class a's mIsDeletable`
-pub const EE_UNITS_CU_INIT_DELETABLE: i32 = 686;
 /// player `a`'s `GetUpgrade(GetUnitClass()->GetUnitType())->mAreaEffectTemplates[b]`
 pub const EE_UNITS_CU_UPGRADE_AREA_TEMPLATE: i32 = 687;
 /// `gAEManager.CreateAreaEffect(b, this)`
@@ -394,29 +241,122 @@ pub const EE_UNITS_CU_EFFECT_DEREFERENCE: i32 = 690;
 /// class `a`'s `mCategory`
 pub const EE_UNITS_CU_CLASS_CATEGORY_OF: i32 = 691;
 
-/// the pointer members ResetEEComplexUnit clears, in its order (`EE_UNITS_CU_CLEAR_FIELD`'s `b`)
-pub const EE_UNITS_CU_FIELD_LAUNCHER_CLASS: i64 = 0;
-pub const EE_UNITS_CU_FIELD_OWNER: i64 = 1;
-pub const EE_UNITS_CU_FIELD_ACTIVE_GROUP: i64 = 2;
-pub const EE_UNITS_CU_FIELD_PREVIOUS_PART: i64 = 3;
-pub const EE_UNITS_CU_FIELD_NEXT_PART: i64 = 4;
-pub const EE_UNITS_CU_FIELD_HOME_BASE: i64 = 5;
-pub const EE_UNITS_CU_FIELD_CONTAINER: i64 = 6;
-pub const EE_UNITS_CU_FIELD_SOUND: i64 = 7;
-pub const EE_UNITS_CU_FIELD_ACTIVE_GOAL: i64 = 8;
-pub const EE_UNITS_CU_FIELD_GOAL_STATE: i64 = 9;
-pub const EE_UNITS_CU_FIELD_BLOCKING_UNIT: i64 = 10;
-pub const EE_UNITS_CU_FIELD_PATROL_GROUP: i64 = 11;
-pub const EE_UNITS_CU_FIELD_TURRET_ANGLES: i64 = 12;
-pub const EE_UNITS_CU_FIELD_ORBITALS: i64 = 13;
-pub const EE_UNITS_CU_FIELD_WHEELS: i64 = 14;
-pub const EE_UNITS_CU_FIELD_GATHERED_RESOURCE: i64 = 15;
-pub const EE_UNITS_CU_FIELD_LAST_RESOURCE: i64 = 16;
-pub const EE_UNITS_CU_FIELD_COMMAND: i64 = 17;
-pub const EE_UNITS_CU_FIELD_LAST_ATTACKER: i64 = 18;
-pub const EE_UNITS_CU_FIELD_MINE: i64 = 19;
-pub const EE_UNITS_CU_FIELD_HERD: i64 = 20;
-pub const EE_UNITS_CU_FIELD_HOLDER: i64 = 21;
+/// The four maxima used to scale the replacement unit. Snapshot one
+/// upgrade at a time, before invoking the camouflage checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpgradeLimits {
+    pub hit_points: i32,
+    pub power: i32,
+    pub flight_time: i32,
+    pub reload_time: i32,
+}
+
+/// Each step copies consecutive fields between two callbacks. A callback
+/// may replace either unit, so the host resolves both handles afresh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CopyStep {
+    ProjectileStart,
+    State { same_size: bool },
+    Height,
+    Angles { turrets: usize },
+    Scaled(EeUnitsComplexCopyIn),
+    Movement,
+    BuildQueue,
+    Production,
+    Container,
+}
+
+impl CopyStep {
+    pub fn apply(self, dst: &mut EeUnitsComplexUnitFields, src: &EeUnitsComplexUnitFields) {
+        match self {
+            Self::ProjectileStart => dst.mProjectileStart = src.mProjectileStart,
+            Self::State { same_size } => copy_state(dst, src, same_size),
+            Self::Height => dst.mHeight = src.mHeight,
+            Self::Angles { turrets } => copy_part_angles(dst, src, turrets),
+            Self::Scaled(input) => crate::units::unit_bulk::copy_first(dst, src, &input),
+            Self::Movement => {
+                dst.mLastMapPosition = src.mLastMapPosition;
+                dst.mU0DC = src.mU0DC;
+                dst.mCommand = src.mCommand;
+                crate::units::unit_bulk::copy_second(dst, src);
+            }
+            Self::BuildQueue => dst.mBuildQueue.clone_from(&src.mBuildQueue),
+            Self::Production => {
+                crate::units::unit_bulk::copy_third(dst, src);
+                dst.mHomeBase = src.mHomeBase;
+            }
+            Self::Container => dst.mContainer = src.mContainer,
+        }
+    }
+}
+
+fn copy_state(dst: &mut EeUnitsComplexUnitFields, src: &EeUnitsComplexUnitFields, same_size: bool) {
+    if same_size {
+        dst.mAngularVelocity = src.mAngularVelocity;
+        dst.mOrientation = src.mOrientation;
+    }
+    dst.mInitialContactLocation = src.mInitialContactLocation;
+    dst.mInitialContactHeading = src.mInitialContactHeading;
+    dst.mUnitVariables.clone_from(&src.mUnitVariables);
+    dst.mBehavior = src.mBehavior;
+}
+
+/// Plain writes in the gaps between calls that can re-enter the unit host.
+/// Each phase gets one borrow of the record and leaves later phases untouched.
+pub(crate) fn reset_collections(cx: &mut EeUnitsComplexUnitFields) {
+    cx.mBuildQueue.clear();
+    cx.mCitizenBuildQueue.clear();
+    cx.mBoundedPathTiles.clear();
+    cx.mCargo.clear();
+}
+
+pub(crate) fn reset_map_state(cx: &mut EeUnitsComplexUnitFields) {
+    cx.mUnitVariables.clear();
+    cx.mUnitVariables.resize(3, 0);
+    cx.mLastMapPosition = Default::default();
+    cx.mU0DC.x = -10000.0;
+    cx.mU0DC.y = -10000.0;
+}
+
+pub(crate) fn reset_links(cx: &mut EeUnitsComplexUnitFields) {
+    cx.mLauncherClass = None;
+    cx.mOwner = None;
+    cx.mActiveGroup = None;
+    cx.mPreviousPart = None;
+    cx.mNextPart = None;
+    cx.mHomeBase = None;
+    cx.mContainer = None;
+    cx.mSound = None;
+    cx.mCollisionTile.mX = -10000;
+    cx.mCollisionTile.mY = -10000;
+    cx.mProjectileStart = Default::default();
+    cx.mActiveGoal = None;
+    cx.mGoalState = None;
+    cx.mConversionEffect.mValue = u32::MAX;
+    cx.mHealEffect.mValue = u32::MAX;
+    cx.mBlockingUnit = None;
+    cx.mPatrolGroup = None;
+    cx.mTurretAngles.clear();
+    cx.mOrbitals.clear();
+    cx.mWheels.clear();
+    cx.mGatheredResource = None;
+    cx.mLastResource = None;
+    cx.mCommand = None;
+    cx.mLastAttacker = None;
+}
+
+pub(crate) fn reset_appearance(cx: &mut EeUnitsComplexUnitFields) {
+    cx.mAngularVelocity = Default::default();
+    cx.mOrientation = cx.mAngularVelocity;
+    cx.mColor = ee_base::math::types::GeColor { red: 1.0, green: 1.0, blue: 1.0 };
+    cx.mMine = None;
+}
+
+pub(crate) fn reset_after_release(cx: &mut EeUnitsComplexUnitFields) {
+    cx.mHerd = None;
+    cx.mHolder = None;
+    cx.mFireEffect.mValue = 0;
+}
 
 // ---- the bodies (`ee_units_cu_body`'s `what`)
 pub const EE_UNITS_CU_DO_COPY_FROM: i32 = 60;
@@ -495,18 +435,15 @@ fn bits(v: f32) -> i64 {
 /// cargo, links); `rts` is `other` as the `RTSUnit*` the base class's copy takes.
 pub fn copy_from<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64, rts: u64) {
     let s = &mut S { h, unit };
-    s.qa(EE_UNITS_CU_COPY_PROJECTILE_START, other);
+    let pair = [unit, other];
+    s.h.copy_step(pair, CopyStep::ProjectileStart);
     s.qa(EE_UNITS_CU_COPY_ANIMATION_FRAME, other);
     s.qa(EE_UNITS_CU_COPY_ANIMATION, other);
-    if s.qa(EE_UNITS_CU_SAME_TILE_SIZE, other) != 0 {
+    let same_size = s.qa(EE_UNITS_CU_SAME_TILE_SIZE, other) != 0;
+    if same_size {
         s.qa(EE_UNITS_CU_COPY_LOCATION, other);
-        s.qa(EE_UNITS_CU_COPY_ANGULAR_VELOCITY, other);
-        s.qa(EE_UNITS_CU_COPY_ORIENTATION, other);
     }
-    s.qa(EE_UNITS_CU_COPY_CONTACT_LOCATION, other);
-    s.qa(EE_UNITS_CU_COPY_CONTACT_HEADING, other);
-    s.qa(EE_UNITS_CU_COPY_UNIT_VARIABLES, other);
-    s.qa(EE_UNITS_CU_COPY_BEHAVIOR, other);
+    s.h.copy_step(pair, CopyStep::State { same_size });
     if s.yes(EE_UNITS_CU_PLAYER_IS_HUMAN)
         && (s.qb(EE_UNITS_CU_BEHAVIOR_IS, BEHAVIOR_HARASS) != 0
             || s.qb(EE_UNITS_CU_BEHAVIOR_IS, BEHAVIOR_CAUTIOUS) != 0)
@@ -514,29 +451,16 @@ pub fn copy_from<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64, rts: u64)
         s.qa(EE_UNITS_CU_SET_BEHAVIOR, 0);
     }
     default_behavior(s);
-    s.qa(EE_UNITS_CU_COPY_HEIGHT, other);
+    s.h.copy_step(pair, CopyStep::Height);
     let owner = s.qa(EE_UNITS_CU_OTHER_OWNER, other) as u64;
     if owner != 0 {
         s.qa(EE_UNITS_CU_SET_OWNER, owner);
     }
     if s.qa(EE_UNITS_CU_SAME_UNIT_TYPE, other) != 0 {
-        let mut i = 0;
-        while (i as i64) < s.qa(EE_UNITS_CU_UNIT_MODEL_PARTS, other)
-            && (i as i64) < s.qa(EE_UNITS_CU_UNIT_MODEL_PARTS, unit)
-        {
-            s.qab(EE_UNITS_CU_COPY_TURRET_ANGLE, other, i);
-            i += 1;
-        }
-        let mut i = 0;
-        while i < s.qa(EE_UNITS_CU_UNIT_NUM_ORBITALS, other) && i < s.qa(EE_UNITS_CU_UNIT_NUM_ORBITALS, unit) {
-            s.qab(EE_UNITS_CU_COPY_ORBITAL_ANGLE, other, i);
-            i += 1;
-        }
-        let mut i = 0;
-        while i < s.qa(EE_UNITS_CU_UNIT_NUM_WHEELS, other) && i < s.qa(EE_UNITS_CU_UNIT_NUM_WHEELS, unit) {
-            s.qab(EE_UNITS_CU_COPY_WHEEL_ANGLE, other, i);
-            i += 1;
-        }
+        let src_parts = s.qa(EE_UNITS_CU_UNIT_MODEL_PARTS, other);
+        let common_parts =
+            if src_parts > 0 { src_parts.min(s.qa(EE_UNITS_CU_UNIT_MODEL_PARTS, unit)).max(0) } else { 0 };
+        s.h.copy_step(pair, CopyStep::Angles { turrets: common_parts as usize });
     }
     if s.obj(EE_UNITS_CU_SOUND) != 0 {
         s.q(EE_UNITS_CU_SOUND_STOP);
@@ -546,25 +470,24 @@ pub fn copy_from<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64, rts: u64)
     let stats = s.qa(EE_UNITS_CU_UNIT_UPGRADE, unit) as u64;
     let other_stats = s.qa(EE_UNITS_CU_UNIT_UPGRADE, other) as u64;
     let camouflage = if s.yes(EE_UNITS_CU_HAS_CAMOUFLAGE_POWER) { s.obj(EE_UNITS_CU_CAMOUFLAGE_POWER_SET) } else { 0 };
+    let src = s.h.upgrade_limits(other_stats);
+    let dst = s.h.upgrade_limits(stats);
     let input = EeUnitsComplexCopyIn {
-        other_max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, other_stats) as i32,
-        max_hit_points: s.qa(EE_UNITS_CU_UPGRADE_MAX_HIT_POINTS, stats) as i32,
-        other_power: s.qa(EE_UNITS_CU_UPGRADE_POWER, other_stats) as i32,
-        power: s.qa(EE_UNITS_CU_UPGRADE_POWER, stats) as i32,
-        other_flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, other_stats) as i32,
-        flight_time: s.qa(EE_UNITS_CU_UPGRADE_FLIGHT_TIME, stats) as i32,
-        other_reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, other_stats) as i32,
-        reload_time: s.qa(EE_UNITS_CU_UPGRADE_RELOAD_TIME, stats) as i32,
+        other_max_hit_points: src.hit_points,
+        max_hit_points: dst.hit_points,
+        other_power: src.power,
+        power: dst.power,
+        other_flight_time: src.flight_time,
+        flight_time: dst.flight_time,
+        other_reload_time: src.reload_time,
+        reload_time: dst.reload_time,
         copy_cloakable: camouflage != 0
             && s.qab(EE_UNITS_CU_SET_CONTAINS_UNIT, camouflage, other as i64) != 0
             && s.qab(EE_UNITS_CU_SET_CONTAINS_UNIT, camouflage, unit as i64) != 0,
     };
-    s.h.complex_copy([unit, other], 0, Some(&input));
+    s.h.copy_step(pair, CopyStep::Scaled(input));
     s.q(EE_UNITS_CU_UPDATE_CAMOUFLAGE_COMMAND);
-    s.qa(EE_UNITS_CU_COPY_LAST_MAP_POSITION, other);
-    s.qa(EE_UNITS_CU_COPY_U0DC, other);
-    s.qa(EE_UNITS_CU_COPY_COMMAND, other);
-    s.h.complex_copy([unit, other], 1, None);
+    s.h.copy_step(pair, CopyStep::Movement);
     s.qa(EE_UNITS_CU_MOVE_PASSENGERS, other);
     s.qa(EE_UNITS_CU_TAKE_OVER_LOAD, other);
     let mut i = 0;
@@ -586,19 +509,18 @@ pub fn copy_from<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64, rts: u64)
         i += 1;
     }
     s.qa(EE_UNITS_CU_COPY_WAYPOINTS, other);
-    s.qa(EE_UNITS_CU_COPY_BUILD_QUEUE, other);
+    s.h.copy_step(pair, CopyStep::BuildQueue);
     let research = s.qa(EE_UNITS_CU_UNIT_CURRENT_RESEARCH, other);
     s.qb(EE_UNITS_CU_PLAY_EFFECT, research);
     // the original assigns each of the other unit's containers to itself, which clears them
     s.qa(EE_UNITS_CU_SELF_ASSIGN_AREA_EFFECTS, other);
     s.qa(EE_UNITS_CU_SELF_ASSIGN_AFFECTING, other);
-    s.h.complex_copy([unit, other], 2, None);
-    s.qa(EE_UNITS_CU_COPY_HOME_BASE, other);
+    s.h.copy_step(pair, CopyStep::Production);
     let base = s.obj(EE_UNITS_CU_HOME_BASE);
     if base != 0 {
         s.qa(EE_UNITS_CU_REFERENCE, base);
     }
-    s.qa(EE_UNITS_CU_COPY_CONTAINER, other);
+    s.h.copy_step(pair, CopyStep::Container);
     let container = s.obj(EE_UNITS_CU_CONTAINER);
     if container != 0 {
         s.qa(EE_UNITS_CU_REFERENCE, container);
@@ -630,78 +552,41 @@ fn default_behavior<H: CuHost + ?Sized>(s: &mut S<'_, H>) {
 /// unit_bulk.rs, the heading drawn when asked), `goal_queues` empty goal queues.
 pub fn reset<H: CuHost + ?Sized>(h: &mut H, unit: u64, goal_queues: i64, random_heading: bool) {
     let s = &mut S { h, unit };
+    s.h.update_life(unit, LifeUpdate::ResetCollections);
     for op in [
-        EE_UNITS_CU_RESET_BUILD_QUEUE,
-        EE_UNITS_CU_RESET_CITIZEN_QUEUE,
-        EE_UNITS_CU_RESET_BOUNDED_PATH_TILES,
-        EE_UNITS_CU_RESET_CARGO,
         EE_UNITS_CU_RESET_WAYPOINTS,
         EE_UNITS_CU_RESET_GOAL_QUEUES,
         EE_UNITS_CU_AREA_EFFECTS_CLEAR,
         EE_UNITS_CU_AREA_EFFECTS_ITEMS_CLEAR,
         EE_UNITS_CU_AFFECTING_CLEAR,
         EE_UNITS_CU_AFFECTING_ITEMS_CLEAR,
-        EE_UNITS_CU_RESET_UNIT_VARIABLES,
-        EE_UNITS_CU_RESIZE_UNIT_VARIABLES,
-        EE_UNITS_CU_RESET_LAST_MAP_POSITION,
-        EE_UNITS_CU_RESET_U0DC_X,
-        EE_UNITS_CU_RESET_U0DC_Y,
     ] {
         s.q(op);
     }
+    s.h.update_life(unit, LifeUpdate::ResetMapState);
     // the record's members, from the class and stats as the original read them (the heading's draw first)
     let has_class = s.yes(EE_UNITS_CU_HAS_CLASS);
     let has_stats = has_class && s.yes(EE_UNITS_CU_HAS_PLAYER);
     let heading = if random_heading { s.float(EE_UNITS_CU_RANDOM) * TWO_PI } else { TWO_PI };
-    let input = EeUnitsComplexResetIn {
-        heading,
-        reload_time: if has_stats { s.q(EE_UNITS_CU_STATS_RELOAD_TIME) as i32 } else { 0 },
-        power_regeneration: if has_stats { s.q(EE_UNITS_CU_STATS_POWER_REGENERATION) as i32 } else { 0 },
-        garrison_count: if has_class { s.q(EE_UNITS_CU_CLASS_INITIAL_GARRISON) as i32 } else { 0 },
-        cloakable: has_class && s.yes(EE_UNITS_CU_CLASS_CLOAKABLE),
-        paid_for: has_class && !s.yes(EE_UNITS_CU_IS_LAND_BUILDING),
-    };
-    s.h.complex_reset(unit, &input);
+    let mut input = if has_class { s.h.reset_defaults(unit, has_stats) } else { EeUnitsComplexResetIn::default() };
+    input.heading = heading;
+    input.paid_for = has_class && !s.yes(EE_UNITS_CU_IS_LAND_BUILDING);
+    s.h.update_life(unit, LifeUpdate::ResetRecord(input));
     let behavior = if has_class {
         s.obj(EE_UNITS_CU_CLASS_BEHAVIOR)
     } else {
         s.qb(EE_UNITS_CU_BEHAVIOR_TABLE, BEHAVIOR_DEFAULT) as u64
     };
     s.qa(EE_UNITS_CU_SET_BEHAVIOR, behavior);
-    for field in EE_UNITS_CU_FIELD_LAUNCHER_CLASS..=EE_UNITS_CU_FIELD_SOUND {
-        s.qb(EE_UNITS_CU_CLEAR_FIELD, field);
-    }
-    s.q(EE_UNITS_CU_RESET_COLLISION_TILE_X);
-    s.q(EE_UNITS_CU_RESET_COLLISION_TILE_Y);
-    s.q(EE_UNITS_CU_RESET_PROJECTILE_START);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_ACTIVE_GOAL);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_GOAL_STATE);
-    s.q(EE_UNITS_CU_RESET_CONVERSION_EFFECT);
-    s.q(EE_UNITS_CU_RESET_HEAL_EFFECT);
-    for field in EE_UNITS_CU_FIELD_BLOCKING_UNIT..=EE_UNITS_CU_FIELD_LAST_ATTACKER {
-        s.qb(EE_UNITS_CU_CLEAR_FIELD, field);
-    }
+    s.h.update_life(unit, LifeUpdate::ResetLinks);
     s.q(EE_UNITS_CU_PM_CLEAR_MODEL);
     s.qb(EE_UNITS_CU_PM_SET_SCALE, bits(1.0));
     s.q(EE_UNITS_CU_PM_RESET_LOCATION);
     s.q(EE_UNITS_CU_PM_RESET_FRAME);
-    for op in [
-        EE_UNITS_CU_RESET_PITCH,
-        EE_UNITS_CU_RESET_YAW,
-        EE_UNITS_CU_RESET_ROLL,
-        EE_UNITS_CU_RESET_ORIENTATION,
-        EE_UNITS_CU_RESET_BLUE,
-        EE_UNITS_CU_RESET_GREEN,
-        EE_UNITS_CU_RESET_RED,
-    ] {
-        s.q(op);
-    }
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_MINE);
+    s.h.update_life(unit, LifeUpdate::ResetAppearance);
     s.qb(EE_UNITS_CU_RESIZE_GOAL_QUEUES, goal_queues);
     crate::units::cu_world::release_held_units(s.h, unit);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_HERD);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_HOLDER);
-    s.q(EE_UNITS_CU_RESET_FIRE_EFFECT);
+    s.h.update_life(unit, LifeUpdate::ResetAfterRelease);
 }
 
 /// `Init(class, placement, player, goal_queues)`: a new unit from its class (collision, hiding, tile, scale, area
@@ -728,14 +613,8 @@ pub fn init<H: CuHost + ?Sized>(h: &mut H, unit: u64, class: u64, placement: u64
     s.h.pm_set_location(unit, &t);
     let scale = s.qa(EE_UNITS_CU_CLASS_SCALE, class);
     s.qb(EE_UNITS_CU_PM_SET_SCALE, scale);
-    s.qa(EE_UNITS_CU_INIT_CARGO_ROOM, class);
-    s.qa(EE_UNITS_CU_INIT_COLLISION_RADIUS, class);
-    let category = s.qa(EE_UNITS_CU_CLASS_CATEGORY_OF, class);
-    s.qb(
-        EE_UNITS_CU_SET_IS_CITIZEN,
-        i64::from(category == CATEGORY_LAND_CITIZEN || category == CATEGORY_NAVAL_CITIZEN),
-    );
-    s.qa(EE_UNITS_CU_INIT_DELETABLE, class);
+    let properties = s.h.initial_properties(unit, class);
+    s.h.update_life(unit, LifeUpdate::Initialize(properties));
     for i in 0..4 {
         let template = s.qab(EE_UNITS_CU_UPGRADE_AREA_TEMPLATE, player, i);
         if template <= 0 {
@@ -750,24 +629,7 @@ pub fn init<H: CuHost + ?Sized>(h: &mut H, unit: u64, class: u64, placement: u64
 /// `FreeNode()`: the turret angles, orbitals, wheels and model freed, then the base unit's data.
 pub fn free_node<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
     let s = &mut S { h, unit };
-    s.q(EE_UNITS_CU_DELETE_TURRET_ANGLES);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_TURRET_ANGLES);
-    let mut i = 0;
-    while i < s.q(EE_UNITS_CU_NUM_ORBITALS) {
-        s.qb(EE_UNITS_CU_DELETE_ORBITAL, i);
-        i += 1;
-    }
-    s.q(EE_UNITS_CU_DELETE_ORBITALS);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_ORBITALS);
-    s.q(EE_UNITS_CU_ZERO_NUM_ORBITALS);
-    let mut j = 0;
-    while j < s.q(EE_UNITS_CU_NUM_WHEELS) {
-        s.qb(EE_UNITS_CU_DELETE_WHEEL, j);
-        j += 1;
-    }
-    s.q(EE_UNITS_CU_DELETE_WHEELS);
-    s.qb(EE_UNITS_CU_CLEAR_FIELD, EE_UNITS_CU_FIELD_WHEELS);
-    s.q(EE_UNITS_CU_ZERO_NUM_WHEELS);
+    s.h.update_life(unit, LifeUpdate::FreeParts);
     s.q(EE_UNITS_CU_PM_CLEAR_MODEL);
     s.q(EE_UNITS_CU_UNIT_FREE_NODE);
 }
@@ -801,46 +663,17 @@ pub fn swap_graphic<H: CuHost + ?Sized>(h: &mut H, unit: u64, old: u64, new: u64
         frame = s.qab(EE_UNITS_CU_GRAPHIC_START_FRAME, new, state) as u32;
     }
     s.qb(EE_UNITS_CU_SET_NEXT_FRAME, i64::from(frame));
-    let parts = s.qa(EE_UNITS_CU_GRAPHIC_NUM_PARTS, new);
-    let angles = s.qb(EE_UNITS_CU_SCRATCH_ANGLES_NEW, parts) as u64;
-    for i in 0..parts {
-        let old_parts = s.qa(EE_UNITS_CU_GRAPHIC_NUM_PARTS, old);
-        s.qabc(EE_UNITS_CU_SCRATCH_ANGLE_COPY, angles, i, old_parts);
-    }
-    s.q(EE_UNITS_CU_DELETE_TURRET_ANGLES);
-    s.qa(EE_UNITS_CU_TURRET_ANGLES_ASSIGN, angles);
-    let orbitals = s.qa(EE_UNITS_CU_GRAPHIC_ORBITAL_COUNT, new);
-    let new_orbitals = s.qb(EE_UNITS_CU_SCRATCH_ORBITALS_NEW, orbitals);
-    for i in 0..orbitals {
-        s.qabc(EE_UNITS_CU_SCRATCH_ORBITAL_NEW, new, i, new_orbitals);
-        if i < s.q(EE_UNITS_CU_NUM_ORBITALS) {
-            s.qab(EE_UNITS_CU_SCRATCH_ORBITAL_KEEP_ANGLE, new_orbitals as u64, i);
-        }
-    }
-    let mut i = 0;
-    while i < s.q(EE_UNITS_CU_NUM_ORBITALS) {
-        s.qb(EE_UNITS_CU_DELETE_ORBITAL, i);
-        i += 1;
-    }
-    s.q(EE_UNITS_CU_DELETE_ORBITALS);
-    s.qa(EE_UNITS_CU_ORBITALS_ASSIGN, new_orbitals as u64);
-    s.qb(EE_UNITS_CU_SET_NUM_ORBITALS, orbitals);
-    let wheels = s.qa(EE_UNITS_CU_GRAPHIC_WHEEL_COUNT, new);
-    let new_wheels = s.qb(EE_UNITS_CU_SCRATCH_WHEELS_NEW, wheels);
-    for i in 0..wheels {
-        s.qabc(EE_UNITS_CU_SCRATCH_WHEEL_NEW, new, i, new_wheels);
-        if i < s.q(EE_UNITS_CU_NUM_WHEELS) {
-            s.qab(EE_UNITS_CU_SCRATCH_WHEEL_KEEP_ANGLE, new_wheels as u64, i);
-        }
-    }
-    let mut i = 0;
-    while i < s.q(EE_UNITS_CU_NUM_WHEELS) {
-        s.qb(EE_UNITS_CU_DELETE_WHEEL, i);
-        i += 1;
-    }
-    s.q(EE_UNITS_CU_DELETE_WHEELS);
-    s.qa(EE_UNITS_CU_WHEELS_ASSIGN, new_wheels as u64);
-    s.qb(EE_UNITS_CU_SET_NUM_WHEELS, wheels);
+    // Each media query completes outside the arena borrow. A nested swap owns
+    // its own vectors and can observe previously completed groups of parts.
+    let count = s.qa(EE_UNITS_CU_GRAPHIC_NUM_PARTS, new) as usize;
+    let old_count = if count == 0 { 0 } else { s.qa(EE_UNITS_CU_GRAPHIC_NUM_PARTS, old) as u32 as usize };
+    s.h.update_life(unit, LifeUpdate::Turrets { count, old_count });
+    let count = s.qa(EE_UNITS_CU_GRAPHIC_ORBITAL_COUNT, new) as usize;
+    let orbitals = (0..count).map(|i| s.h.graphic_orbital(new, i)).collect();
+    s.h.update_life(unit, LifeUpdate::Orbitals(orbitals));
+    let count = s.qa(EE_UNITS_CU_GRAPHIC_WHEEL_COUNT, new) as usize;
+    let wheels = (0..count).map(|i| s.h.graphic_wheel(new, i)).collect();
+    s.h.update_life(unit, LifeUpdate::Wheels(wheels));
 }
 
 /// `ClearGoals(index)`: the queue's goals abandoned from the front until one that suits the unit starts.
@@ -920,7 +753,7 @@ pub fn step_aside<H: CuHost + ?Sized>(
             }
         }
     }
-    s.qab(EE_UNITS_CU_SCRATCH_TILES_SHUFFLE, tiles.as_mut_ptr() as usize as u64, tiles.len() as i64);
+    s.h.shuffle_tiles(s.unit, &mut tiles);
     let mut found = false;
     let (mut fx, mut fy) = (0i64, 0i64);
     while let Some(tile) = tiles.pop() {
@@ -981,17 +814,32 @@ impl FanaticismColors {
 /// `UpdateFanaticismColor()`: a fanatic unit's colour pulses between the effect's two colours; it ends when the
 /// time runs out.
 pub fn update_fanaticism_color<H: CuHost + ?Sized>(h: &mut H, unit: u64, c: &mut FanaticismColors) {
+    if let Some(colors) = fanaticism_pulse(h, unit, || *c) {
+        *c = colors;
+    }
+}
+
+/// Inactive and expired cloaks never need the shared palette. Take a copy only
+/// after those checks, and only replace it when this tick computed a new color.
+/// None of the host calls may run while the palette's World is borrowed.
+fn fanaticism_pulse<H: CuHost + ?Sized>(
+    h: &mut H,
+    unit: u64,
+    load: impl FnOnce() -> FanaticismColors,
+) -> Option<FanaticismColors> {
     let s = &mut S { h, unit };
     if !s.yes(EE_UNITS_CU_IS_CLOAKED) {
-        return;
+        return None;
     }
     let now = s.q(EE_UNITS_CU_GAME_TIME) as u32;
     if now > s.q(EE_UNITS_CU_CLOAKED) as u32 {
         s.q(EE_UNITS_CU_CLEAR_TINT);
         s.q(EE_UNITS_CU_CLEAR_CLOAKED_TIME);
-        return;
+        return None;
     }
-    if now != c.time {
+    let mut c = load();
+    let changed = now != c.time;
+    if changed {
         let period = s.q(EE_UNITS_CU_FANATICISM_PERIOD) as i32;
         let mut p = [0.0f32; 6];
         for (k, v) in p.iter_mut().enumerate() {
@@ -1014,6 +862,7 @@ pub fn update_fanaticism_color<H: CuHost + ?Sized>(h: &mut H, unit: u64, c: &mut
     }
     let mut f = [c.color[0], c.color[1], c.color[2], 0.0];
     s.qf(EE_UNITS_CU_SET_COLOR, 0, &mut f);
+    changed.then_some(c)
 }
 
 /// `GetChecksum(flags)`: the unit's out-of-sync checksum of the selected parts (the tile and hit points; the
@@ -1091,14 +940,102 @@ pub fn run<H: CuHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i64, 
         }
         EE_UNITS_CU_DO_IS_NEXT_TO_TILE => i64::from(is_next_to_tile(h, unit, a, b)),
         EE_UNITS_CU_DO_UPDATE_FANATICISM_COLOR => {
-            let mut colors = crate::world::game_hooks::with_world(|w| w.fanaticism_colors);
-            update_fanaticism_color(h, unit, &mut colors);
-            crate::world::game_hooks::with_world_mut(|w| w.fanaticism_colors = colors);
+            if let Some(colors) =
+                fanaticism_pulse(h, unit, || crate::world::game_hooks::with_world(|w| w.fanaticism_colors))
+            {
+                crate::world::game_hooks::with_world_mut(|w| w.fanaticism_colors = colors);
+            }
             0
         }
         EE_UNITS_CU_DO_GET_CHECKSUM => get_checksum(h, unit, a as u32),
         _ => return crate::units::cu_world::run(h, what, unit, a, b, _c),
     })
+}
+
+/// Class fields sampled after setting the model scale. No callbacks occur
+/// between these assignments and the first area-effect lookup.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct InitialProperties {
+    pub cargo_room: i32,
+    pub collision_radius: f32,
+    pub category: u32,
+    pub deletable: bool,
+}
+
+/// One uninterrupted local edit. No media or host callback is needed while
+/// applying a change to the borrowed unit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LifeUpdate {
+    ResetCollections,
+    ResetMapState,
+    ResetRecord(EeUnitsComplexResetIn),
+    ResetLinks,
+    ResetAppearance,
+    ResetAfterRelease,
+    Initialize(InitialProperties),
+    FreeParts,
+    Turrets { count: usize, old_count: usize },
+    Orbitals(Vec<EeUnitsOrbital>),
+    Wheels(Vec<EeUnitsWheel>),
+}
+
+impl LifeUpdate {
+    pub fn apply(self, cx: &mut EeUnitsComplexUnitFields) {
+        match self {
+            Self::ResetCollections => reset_collections(cx),
+            Self::ResetMapState => reset_map_state(cx),
+            Self::ResetRecord(input) => crate::units::unit_bulk::ee_units_complex_reset(cx, &input),
+            Self::ResetLinks => reset_links(cx),
+            Self::ResetAppearance => reset_appearance(cx),
+            Self::ResetAfterRelease => reset_after_release(cx),
+            Self::Initialize(props) => {
+                cx.mCargoRoom = props.cargo_room;
+                cx.mCollisionRadius = props.collision_radius;
+                cx.mIsCitizen = matches!(i64::from(props.category), CATEGORY_LAND_CITIZEN | CATEGORY_NAVAL_CITIZEN);
+                cx.mIsDeletable = props.deletable;
+            }
+            Self::FreeParts => {
+                cx.mTurretAngles.clear();
+                cx.mOrbitals.clear();
+                cx.mNumOrbitals = 0;
+                cx.mWheels.clear();
+                cx.mNumWheels = 0;
+            }
+            Self::Turrets { count, old_count } => {
+                cx.mTurretAngles.truncate(old_count);
+                cx.mTurretAngles.resize(count, 0.0);
+            }
+            Self::Orbitals(mut parts) => {
+                for (part, old) in parts.iter_mut().zip(&cx.mOrbitals).take(cx.mNumOrbitals as usize) {
+                    part.angle = old.angle;
+                }
+                cx.mNumOrbitals = parts.len() as u32;
+                cx.mOrbitals = parts;
+            }
+            Self::Wheels(mut parts) => {
+                for (part, old) in parts.iter_mut().zip(&cx.mWheels).take(cx.mNumWheels as usize) {
+                    part.angle = old.angle;
+                }
+                cx.mNumWheels = parts.len() as u32;
+                cx.mWheels = parts;
+            }
+        }
+    }
+}
+
+/// Copy only angles shared by the two models. Keep the destination model's
+/// radii, speeds and any additional parts.
+fn copy_part_angles(dst: &mut EeUnitsComplexUnitFields, src: &EeUnitsComplexUnitFields, turrets: usize) {
+    let n = turrets.min(src.mTurretAngles.len()).min(dst.mTurretAngles.len());
+    dst.mTurretAngles[..n].copy_from_slice(&src.mTurretAngles[..n]);
+    let n = dst.mNumOrbitals.min(src.mNumOrbitals) as usize;
+    for (part, old) in dst.mOrbitals.iter_mut().zip(&src.mOrbitals).take(n) {
+        part.angle = old.angle;
+    }
+    let n = dst.mNumWheels.min(src.mNumWheels) as usize;
+    for (part, old) in dst.mWheels.iter_mut().zip(&src.mWheels).take(n) {
+        part.angle = old.angle;
+    }
 }
 
 #[cfg(not(test))]
@@ -1109,12 +1046,12 @@ pub(crate) mod game {
     /// `EEComplexUnit::Init(class, placement, player, goal_queues)` on `unit` (more arguments than
     /// `ee_units_cu_body` carries).
     pub fn ee_units_cu_init(unit: u64, args: (u64, u64, u64, u32)) {
-        init(&mut Game, unit, args.0, args.1, args.2, i64::from(args.3));
+        init(&mut Game::default(), unit, args.0, args.1, args.2, i64::from(args.3));
     }
 
     /// `EEComplexUnit::StepAside(player, class, x, y, force)` on `unit`.
     pub fn ee_units_cu_step_aside(unit: u64, actors: (u64, u64), tile: (i64, i64), force: bool) -> bool {
-        step_aside(&mut Game, unit, actors.0, actors.1, tile.0, tile.1, force)
+        step_aside(&mut Game::default(), unit, actors.0, actors.1, tile.0, tile.1, force)
     }
 }
 

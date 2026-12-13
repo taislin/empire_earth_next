@@ -2,6 +2,13 @@ use super::*;
 use crate::units::uc_mock::Mock;
 
 impl UcRestRust for Mock {
+    fn set_upgrade_media(&mut self, upgrade: crate::ids::StatsHandle, slot: usize, value: u64) {
+        let upgrade = upgrade.raw_u64();
+        // A media callback can reenter the World while resetting the upgrade.
+        assert!(crate::world::unit_class_upgrade::is_live_upgrade(upgrade));
+        self.log.push((-6, upgrade, slot as i64, value as i64));
+    }
+
     fn path_toward(&mut self, unit: u64, _from: [f32; 3], to: [f32; 3], snap: bool) {
         self.log.push((-3, unit, to[2] as i64, i64::from(snap)));
     }
@@ -48,7 +55,7 @@ fn a_new_helicopter_priest_takes_its_height() {
     helicopter_priest_created(&mut h, 1, 2);
     assert!(h.at(EE_UNITS_UC_LOCATION_MATRIX) < h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED));
     assert!(h.at(EE_UNITS_UC_R_HEIGHT_AT) < h.at(EE_UNITS_UC_R_SET_TRANSFORMATION));
-    assert_eq!(h.floats_of(EE_UNITS_UC_R_SET_HEIGHT)[0][0], 4.5);
+    assert!(h.edited(2, UnitEdit::Height(4.5)));
 }
 
 #[test]
@@ -58,13 +65,20 @@ fn the_next_resource_is_searched_around_the_storage_first() {
         .answer(EE_UNITS_UC_GOAL_KIND, GOAL_GATHER)
         .answer(EE_UNITS_UC_R_GATHER_RESOURCE, 30)
         .answer(EE_UNITS_UC_R_CAN_GET_TO_UNIT, 1)
-        .float(EE_UNITS_UC_R_LINE_OF_SIGHT, [2.5, 0.0, 0.0, 0.0])
-        .sequence(EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND, &[0, 44]);
-    assert_eq!(find_next_resource(&mut h, 1, 2, 5, 3, 77), 44);
-    let args = h.args(EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND);
-    assert_eq!(args, [(30, 5, 77), (2, 5, 77)]);
-    let f = h.floats_of(EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND)[0];
-    assert_eq!((f[0].to_bits(), f[1].to_bits()), (12, 3));
+        .float(EE_UNITS_UC_R_LINE_OF_SIGHT, [2.5, 0.0, 0.0, 0.0]);
+    let mut calls = Vec::new();
+    let found = find_next_resource(&mut h, 1, 2, |center, range| {
+        calls.push((center, range));
+        if center == 30 {
+            let mut nested = Mock::default();
+            assert_eq!(find_next_resource(&mut nested, 1, 9, |u, _| u), 9);
+            0
+        } else {
+            44
+        }
+    });
+    assert_eq!(found, 44);
+    assert_eq!(calls, [(30, 12), (2, 12)]);
 }
 
 #[test]
@@ -131,9 +145,6 @@ fn small_unit_bodies() {
     let mut h = Mock::default().answer(EE_UNITS_UC_R_ACTIVE_GROUP, 3);
     inverse_max_velocity(&mut h, 2);
     assert!(!h.has(EE_UNITS_UC_R_STATS_INVERSE_VELOCITY));
-    let mut h = Mock::default().answer(EE_UNITS_UC_R_ORBITAL_COUNT, 2);
-    update_orbitals(&mut h, 2);
-    assert_eq!(h.count(EE_UNITS_UC_R_ORBITAL_UPDATE), 2);
     let mut h = Mock::default().answer(EE_UNITS_UC_R_RTS_TILE_OF, 4);
     base_tile(&mut h, 1, 2, false);
     assert_eq!(h.args(EE_UNITS_UC_R_RTS_TILE_REMOVE), [(4, 2, 0)]);
@@ -228,9 +239,57 @@ fn the_base_ring_empties_the_list_unless_appending() {
 
 #[test]
 fn an_upgrade_copies_its_class_then_reapplies() {
+    use crate::world::unit_class_fields::{GraphicObjectHandle, SoundObjectHandle};
+    use crate::world::unit_class_upgrade::{new_upgrade, remove_upgrade};
+    let mut base = crate::world::UnitClass::new();
+    base.fields.mRange = 11.0;
+    base.fields.mScale = 1.5;
+    base.links.mModel = GraphicObjectHandle::from_raw(20);
+    base.links.mAcknowledgeSounds = [21, 22].map(SoundObjectHandle::from_raw);
+    base.links.mCreationSound = SoundObjectHandle::from_raw(23);
+    base.links.mDeathSound = SoundObjectHandle::from_raw(24);
+    base.links.mSelectionSounds = [25, 26].map(SoundObjectHandle::from_raw);
+    let (_classes, _) = crate::world::unit_class::install_test_classes(vec![Some(base)]);
+    let upgrade = new_upgrade(Some(crate::ids::ClassId::new(0)));
     let mut h = Mock::default();
-    upgrade_init(&mut h, 5);
-    assert_eq!(h.count(EE_UNITS_UC_R_UPGRADE_ACKNOWLEDGE), 2);
-    assert!(h.at(EE_UNITS_UC_R_UPGRADE_RANGE) < h.at(EE_UNITS_UC_R_UPGRADE_INIT));
-    assert!(h.at(EE_UNITS_UC_R_UPGRADE_REAPPLY) < h.at(EE_UNITS_UC_R_UPGRADE_INIT_FINISH));
+    upgrade_init(&mut h, upgrade);
+    assert_eq!(
+        h.args(-6),
+        [(1, 20), (4, 21), (5, 22), (2, 23), (3, 24), (6, 25), (7, 26)].map(|(slot, value)| (upgrade, slot, value))
+    );
+    assert_eq!(h.at(EE_UNITS_UC_R_UPGRADE_REAPPLY), 7);
+    let u = remove_upgrade(upgrade).unwrap();
+    assert_eq!((u.fields.mRange, u.fields.mScale), (11.0, 1.5));
+    assert!(u.fields.mIsInitialized);
+}
+
+#[test]
+fn volcano_location_uses_the_returned_class() {
+    let mut h = Mock::default().answer(EE_UNITS_UCB_R_VOLCANO_CLASS, 18);
+    assert!(erupt_volcano(&mut h, 1, 2));
+    assert!(!h.has(EE_UNITS_UCB_R_VOLCANO_VERIFY));
+    assert_eq!(h.args(EE_UNITS_UCB_R_RANDOM_LOCATION), [(18, 0, 0)]);
+}
+
+#[test]
+fn orbital_tick_updates_only_the_active_prefix_in_one_edit() {
+    use crate::world::unit_fields::EeUnitsOrbital;
+    use ee_base::math::um::{PI, TWO_PI};
+    let mut world = crate::World::new();
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.complex.mNumOrbitals = 3;
+    unit.complex.mOrbitals = vec![
+        EeUnitsOrbital { angle: 3.0, speed: 2.0, ..Default::default() },
+        EeUnitsOrbital { angle: -3.0, speed: -2.0, ..Default::default() },
+        EeUnitsOrbital { angle: PI, speed: 0.0, ..Default::default() },
+        EeUnitsOrbital { angle: 1.0, speed: 1.0, ..Default::default() },
+    ];
+    let (id, handle) = world.units_mut().insert(unit, false);
+    let mut h = Mock::default().float(crate::units::uc_anim::EE_UNITS_UC_TICK_SECONDS, [0.5; 4]);
+    update_orbitals(&mut h, handle);
+    assert_eq!(h.edits.len(), 1);
+    let (_, target, edit) = h.edits[0];
+    edit.apply_in(&mut world, target).unwrap();
+    let angles: Vec<_> = world.units().get(id).unwrap().complex.mOrbitals.iter().map(|o| o.angle).collect();
+    assert_eq!(angles, [4.0 - TWO_PI, -4.0 + TWO_PI, PI, 1.0]);
 }

@@ -9,7 +9,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 // ---- the statements (`op`; the answer)
-/// the saved game's file `= (FSFile*)a` (the loads' file)
+/// Bind the saved game file for this invocation (0 on success).
 pub const EE_UNITS_DM_SET_FILE: i32 = 1;
 /// the file's `Read(an unsigned long)`
 pub const EE_UNITS_DM_READ_ULONG: i32 = 2;
@@ -59,14 +59,8 @@ pub const EE_UNITS_DM_DOPPELGANGER_FACING: i32 = 23;
 pub const EE_UNITS_DM_IS_CURRENT: i32 = 24;
 /// player `a`'s `mPlayerID`
 pub const EE_UNITS_DM_PLAYER_ID: i32 = 25;
-/// tile `a`'s `mUnits`
-pub const EE_UNITS_DM_TILE_FIRST_NODE: i32 = 26;
 /// tile `a`'s `GetVisibility(b)`
 pub const EE_UNITS_DM_TILE_VISIBILITY: i32 = 27;
-/// node `a`'s `mUnit`
-pub const EE_UNITS_DM_NODE_UNIT: i32 = 28;
-/// node `a`'s `mNext`
-pub const EE_UNITS_DM_NODE_NEXT: i32 = 29;
 /// unit `a`'s `mUnitClass->mUnitType`
 pub const EE_UNITS_DM_UNIT_TYPE: i32 = 30;
 /// unit `a`'s class is a flare or a booby trap (`mIsFlare`, `mIsBoobyTrap`: b 0, 1)
@@ -146,6 +140,11 @@ const OUT_OF_SIGHT: i64 = 1;
 
 /// The C++ statements of the bodies.
 pub trait DmHost {
+    /// The tile list in traversal order, detached before the first unit callback.
+    fn snapshot_units(&mut self, _tile: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
     /// one statement (`EE_UNITS_DM_*`) of the manager
     fn dm(&mut self, op: i32, a: u64, b: i64, c: i64) -> i64;
 }
@@ -161,7 +160,9 @@ fn qb<H: DmHost + ?Sized>(h: &mut H, op: i32, a: u64, b: i64) -> i64 {
 /// `Load(major, minor, file)`: one saved doppelganger read into a new pooled one and queued for pointer repair; an
 /// old record (minor < 0xbd) skipped. The doppelganger or 0.
 pub fn load<H: DmHost + ?Sized>(h: &mut H, file: u64, major: i64, minor: i64) -> u64 {
-    q(h, EE_UNITS_DM_SET_FILE, file);
+    if q(h, EE_UNITS_DM_SET_FILE, file) != 0 {
+        return 0;
+    }
     if major == 0 && minor < 0xbd {
         // old saves: the record is skipped
         let six = [
@@ -292,12 +293,11 @@ pub fn tile_hidden<H: DmHost + ?Sized>(h: &mut H, tile: u64, player: u64) {
     if tile == 0 {
         return;
     }
-    let mut node = q(h, EE_UNITS_DM_TILE_FIRST_NODE, tile) as u64;
-    if node == 0 || qb(h, EE_UNITS_DM_TILE_VISIBILITY, tile, id) > OUT_OF_SIGHT {
+    let units = h.snapshot_units(tile);
+    if units.is_empty() || qb(h, EE_UNITS_DM_TILE_VISIBILITY, tile, id) > OUT_OF_SIGHT {
         return;
     }
-    loop {
-        let mut unit = q(h, EE_UNITS_DM_NODE_UNIT, node) as u64;
+    for mut unit in units {
         if unit != 0 && remembered(h, unit, player, id) {
             let complex = q(h, EE_UNITS_DM_UNIT_COMPLEX, unit) as u64;
             if complex != 0 {
@@ -320,10 +320,6 @@ pub fn tile_hidden<H: DmHost + ?Sized>(h: &mut H, tile: u64, player: u64) {
                 let complex = q(h, EE_UNITS_DM_UNIT_COMPLEX, unit) as u64;
                 unit = if complex != 0 && !wall { q(h, EE_UNITS_DM_NEXT_PART, complex) as u64 } else { 0 };
             }
-        }
-        node = q(h, EE_UNITS_DM_NODE_NEXT, node) as u64;
-        if node == 0 {
-            break;
         }
     }
 }
@@ -542,29 +538,80 @@ pub fn run<H: DmHost + ?Sized>(h: &mut H, what: i32, a: u64, b: i64, c: i64, d: 
     0
 }
 
+/// The file and the last values read by one manager or doppelganger call.
+/// A nested load advances the same file but has its own result fields.
+struct DmFile<F> {
+    file: F,
+    value: u32,
+    coordinate: i32,
+    flag: u8,
+}
+
+impl<F: ee_base::fs::field_io::FieldIo> DmFile<F> {
+    fn new(file: F) -> Self {
+        Self { file, value: 0, coordinate: 0, flag: 0 }
+    }
+
+    fn read_value(&mut self) -> i32 {
+        self.file.read_u32(&mut self.value)
+    }
+
+    fn read_coordinate(&mut self) -> i32 {
+        self.file.read_i32(&mut self.coordinate)
+    }
+
+    fn read_flag(&mut self) -> i32 {
+        self.file.read_u8(&mut self.flag)
+    }
+
+    fn write_flag(&mut self, flag: bool) -> i32 {
+        self.file.write_u8(u8::from(flag))
+    }
+
+    fn write_id(&mut self, id: u32) -> i32 {
+        self.file.write_u32(id)
+    }
+}
+
 #[cfg(not(test))]
 pub mod game {
     use super::*;
-    #[allow(unused_imports)] // the file's reads and writes (CppFile's trait methods)
-    use ee_base::fs::{FsFile, FsWrite};
+    use ee_base::fs::{field_io::CppFileIo, status, CppFile};
     use std::os::raw::c_void;
 
-    /// the game's host (dm_dop.rs's too)
-    pub(crate) struct Game;
-
-    thread_local! {
-        /// the values the saved game's reads read last (units round 15: were EEDoppelgangerManager.cpp's statics
-        /// sDmValue, sDmCoordinate, sDmFlag; the C++ reads into them by address)
-        static VALUE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        static COORDINATE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
-        /// a byte: the C++ `Read(bool&)` stores the file's byte as it is
-        static FLAG: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-        /// the saved game's file (`EE_UNITS_DM_SET_FILE`: Load's)
-        static FILE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[derive(Default)]
+    pub(crate) struct Game {
+        saved: Option<DmFile<CppFileIo>>,
     }
 
     impl DmHost for Game {
+        fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+            crate::units::host_fwd::with_tile(tile, crate::world::Tile::unit_snapshot).unwrap_or_default()
+        }
+
         fn dm(&mut self, op: i32, a: u64, b: i64, c: i64) -> i64 {
+            use crate::units::dm_dop::*;
+            if op == EE_UNITS_DM_SET_FILE {
+                if a == 0 {
+                    self.saved = None;
+                    return i64::from(status::FAILED);
+                }
+                self.saved = Some(DmFile::new(CppFileIo(CppFile(a as *mut c_void))));
+                return 0;
+            }
+            if let Some(saved) = &mut self.saved {
+                match op {
+                    EE_UNITS_DM_READ_ULONG => return i64::from(saved.read_value()),
+                    EE_UNITS_DM_READ_LONG => return i64::from(saved.read_coordinate()),
+                    EE_UNITS_DM_READ_BOOL => return i64::from(saved.read_flag()),
+                    EE_UNITS_DM_DG_WRITE_BOOL => return i64::from(saved.write_flag(b != 0)),
+                    EE_UNITS_DM_DG_WRITE_ULONG => return i64::from(saved.write_id(b as u32)),
+                    EE_UNITS_DM_FLAG => return i64::from(saved.flag != 0),
+                    EE_UNITS_DM_DG_VALUE => return i64::from(saved.value),
+                    EE_UNITS_DM_DG_COORDINATE => return i64::from(saved.coordinate),
+                    _ => {}
+                }
+            }
             if let Some(v) = crate::units::dm_group_view::dm_plain(op, a, b, c) {
                 return v;
             }
@@ -572,40 +619,6 @@ pub mod game {
             if op == EE_UNITS_DM_IS_LAND_BUILDING {
                 let class = crate::units::rec::unit_class_handle(a);
                 return i64::from(crate::units::cu_fwd_view::is_land_building_class(class));
-            }
-            use crate::units::dm_dop::*;
-            use crate::units::dm_dop::{EE_UNITS_DM_DG_COORDINATE, EE_UNITS_DM_DG_VALUE};
-            // units round 18 (fork B): the saved game's file is a Rust cell, read and written through ee_base
-            let mut file = ee_base::fs::CppFile(FILE.get() as *mut c_void);
-            match op {
-                EE_UNITS_DM_SET_FILE => {
-                    FILE.set(a as usize);
-                    return 0;
-                }
-                EE_UNITS_DM_READ_ULONG => {
-                    let mut v = VALUE.get() as u32;
-                    let r = file.read_u32(&mut v);
-                    VALUE.set(v as u32);
-                    return i64::from(r);
-                }
-                EE_UNITS_DM_READ_LONG => {
-                    let mut v = COORDINATE.get() as i32;
-                    let r = file.read_i32(&mut v);
-                    COORDINATE.set(v as i32);
-                    return i64::from(r);
-                }
-                EE_UNITS_DM_READ_BOOL => {
-                    let mut v = FLAG.get() != 0;
-                    let r = file.read_bool(&mut v);
-                    FLAG.set(u8::from(v));
-                    return i64::from(r);
-                }
-                EE_UNITS_DM_DG_WRITE_BOOL => return i64::from(file.write_bool(b != 0)),
-                EE_UNITS_DM_DG_WRITE_ULONG => return i64::from(file.write_u32(b as u32 as u32)),
-                EE_UNITS_DM_FLAG => return i64::from(FLAG.get() != 0),
-                EE_UNITS_DM_DG_VALUE => return VALUE.get() as i64,
-                EE_UNITS_DM_DG_COORDINATE => return COORDINATE.get() as i64,
-                _ => {}
             }
             match op {
                 // units round 19: the doppelganger's kind tag (was the virtual IsComplex) and the calls by kind
@@ -645,7 +658,9 @@ pub mod game {
                     return 0;
                 }
                 EE_UNITS_DM_LOAD => {
-                    // the doppelganger's Load by its kind (dop_calls.rs)
+                    // The child host reads from this position, after the complex flag.
+                    let Some(saved) = &self.saved else { return i64::from(status::FAILED) };
+                    let CppFileIo(file) = &saved.file;
                     crate::units::dop_calls::ee_units_dop_call(
                         crate::units::dop_calls::EE_UNITS_DC_LOAD,
                         a,
@@ -686,12 +701,12 @@ pub mod game {
 
     /// Safe internal entry for `EE_UNITS_DM_DO_*` bodies.
     pub(crate) fn run_dm(action: i32, a: u64, args: (i64, i64, i64)) -> i64 {
-        run(&mut Game, action, a, args.0, args.1, args.2)
+        run(&mut Game::default(), action, a, args.0, args.1, args.2)
     }
 
     /// `EEDoppelgangerManager`'s body `what` (`EE_UNITS_DM_DO_*`).
     pub fn ee_units_dm_body(what: i32, a: *mut c_void, b: i64, c: i64, d: i64) -> i64 {
-        run(&mut Game, what, a as usize as u64, b, c, d)
+        run_dm(what, a as usize as u64, (b, c, d))
     }
 }
 

@@ -22,6 +22,7 @@ struct World {
     extra: i32,
     limit: i32,
     heroes: i32,
+    scenario: bool,
     local: bool,
     points_max: i32,
     max_level: i32,
@@ -41,6 +42,10 @@ impl World {
 }
 
 impl PlayerHost for World {
+    fn is_scenario_game(&self) -> bool {
+        self.scenario
+    }
+
     fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64 {
         let a = io.i;
         match op {
@@ -277,12 +282,10 @@ fn can_produce_checks_population_teleporter_heroes_cost_and_a_producer() {
     assert!(r.p(|p| p.can_produce(1003, 0, 1, true, 0, 7)));
     assert_eq!(r.w.log, ["can afford"]);
     // a scenario game ignores the hero limit
-    crate::world::view::set_test_options(Some(crate::app::options_fields::EeAppOptionsFields {
-        mIsScenarioGame: true,
-        ..Default::default()
-    }));
+    r.w.scenario = true;
     assert!(r.p(|p| p.can_produce(1003, 0, 1, false, 3, 0)));
-    crate::world::view::set_test_options(None);
+    r.w.scenario = false;
+    assert!(!r.p(|p| p.can_produce(1003, 0, 1, false, 3, 0)));
     // the teleporter: one
     r.w.classes[0].4 = true;
     r.fields.mNumTeleporters = 1;

@@ -29,6 +29,7 @@ struct Fake {
     time: i64,
     waypoints: i64,
     short_done: bool,
+    cancel_on: Option<(i32, u64)>,
 }
 
 const UNIT: u64 = 0x1000;
@@ -50,12 +51,26 @@ impl Fake {
 }
 
 impl PathHost for Fake {
+    fn endpoints(&self, map: u64, tiles: [(i32, i32); 2]) -> Endpoints {
+        Endpoints { map: if map == 0 { 0x77 } else { map }, tiles }
+    }
+    fn clock(&self) -> PathClock {
+        PathClock { time: self.time as u32, ..Default::default() }
+    }
+    fn world_unit(&self, id: u32) -> u64 {
+        unit(u64::from(id))
+    }
+    fn unit_stranded(&mut self, _unit: u64) {}
     fn call(&mut self, op: i32, io: &mut EePathIo) -> i64 {
         self.log.push((op, io.h[0], io.i[0]));
+        if self.cancel_on.is_some_and(|(trigger, _)| trigger == op) {
+            let (_, unit) = self.cancel_on.take().unwrap();
+            with_manager(|manager, _| manager.cancel_paths(self, unit, true)).unwrap();
+        }
         let h = io.h[0];
         match op {
             EE_PATH_UNIT_ID => (h - UNIT) as i64,
-            EE_PATH_UNIT_RESOLVE | EE_PATH_WORLD_UNIT => io.i[0] + UNIT as i64,
+            EE_PATH_UNIT_RESOLVE => io.i[0] + UNIT as i64,
             EE_PATH_UNIT_REFERENCE | EE_PATH_REQUEST_REFERENCE => {
                 *self.refs.entry(h).or_default() += 1;
                 0
@@ -64,10 +79,8 @@ impl PathHost for Fake {
                 *self.refs.entry(h).or_default() -= 1;
                 0
             }
-            EE_PATH_GAME_TIME => self.time,
             EE_PATH_SUB_SECTORS => 9,
             EE_PATH_MAP => 0x77,
-            EE_PATH_CLAMP => 0,
             EE_PATH_PM_NEW => self.machine(false) as i64,
             EE_PATH_GM_NEW => self.machine(true) as i64,
             EE_PATH_PM_DELETE | EE_PATH_GM_DELETE => {
@@ -134,7 +147,7 @@ impl PathHost for Fake {
                 }
             }
             EE_PATH_REQUEST_NEW => 0x5000 + io.i[0],
-            EE_PATH_HAS_MAP | EE_PATH_PM_LOAD => 1,
+            EE_PATH_PM_LOAD => 1,
             _ => 0,
         }
     }
@@ -379,4 +392,133 @@ fn loaded_searches_go_first() {
     assert_eq!(m.paths.len(), 2);
     assert_eq!(m.node(m.paths[0]).unit, 2);
     assert_eq!(m.node(m.paths[0]).tile, (7, 7));
+}
+
+#[test]
+fn loaded_owner_can_enqueue_while_the_graph_queue_resolves() {
+    install(test_services());
+    call(PathCall::AddPending { unit: 3, tile: (1, 2) });
+    crate::astar::request::await_request(
+        27,
+        Box::new(|handle| {
+            assert_eq!(handle, 0);
+            let before = with_manager(|m, _| m.pending.len());
+            assert_eq!(before, Some(1));
+            call(PathCall::AddPending { unit: 4, tile: (5, 6) });
+        }),
+    );
+    crate::astar::request::ee_path_resolve_graph_searches();
+    let pending = with_manager(|m, _| m.pending.iter().map(|p| (p.unit, p.x, p.y)).collect::<Vec<_>>()).unwrap();
+    assert_eq!(pending, vec![(3, 1, 2), (4, 5, 6)]);
+}
+
+#[test]
+fn nested_manager_calls_restore_the_queues_on_unwind() {
+    install(test_services());
+    let result = std::panic::catch_unwind(|| {
+        with_manager(|m, _| {
+            m.lcc = 7;
+            m.during_callback(|| {
+                with_manager(|inner, _| {
+                    assert_eq!(inner.lcc, 7);
+                    inner.lcc = 13;
+                    panic!("host unwound");
+                });
+            });
+        });
+    });
+    assert!(result.is_err());
+    assert_eq!(with_manager(|m, _| m.lcc), Some(13));
+}
+
+#[test]
+fn cancelling_the_running_search_leaves_the_next_unit_queued() {
+    install(test_services());
+    for graph in [false, true] {
+        with_manager(|m, _| {
+            let mut host = Fake::new(3, 32);
+            for id in [7, 8] {
+                m.request_unit_path(&mut host, unit(id), (0, 0), (3, 4), true, -1, graph, 0, false);
+            }
+            let before = m.queued();
+            assert_eq!(before.len(), 2);
+            let (run, release) =
+                if graph { (EE_PATH_GM_RUN, EE_PATH_GM_RELEASE) } else { (EE_PATH_TM_RUN, EE_PATH_PM_RELEASE) };
+            host.cancel_on = Some((run, unit(7)));
+            m.update(&mut host);
+            assert!(host.cancel_on.is_none());
+            assert_eq!(m.queued(), [before[1]]);
+            assert_eq!(host.count(release), 1);
+            assert_eq!(host.refs[&unit(7)], 0);
+            assert_eq!(host.refs[&unit(8)], 1);
+            m.reset(&mut host);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn cancellation_during_release_does_not_free_a_machine_twice() {
+    install(test_services());
+    with_manager(|m, _| {
+        let mut host = Fake::new(3, 32);
+        for id in [7, 8] {
+            m.request_unit_path(&mut host, unit(id), (0, 0), (3, 4), true, -1, false, 0, false);
+        }
+        let before = m.queued();
+        host.cancel_on = Some((EE_PATH_PM_RELEASE, unit(7)));
+        m.cancel_paths(&mut host, unit(7), false);
+        assert_eq!(host.count(EE_PATH_PM_RELEASE), 1);
+        assert_eq!(m.queued(), [before[1]]);
+        assert_eq!(m.spare_paths.len(), 1);
+        assert_eq!(m.free.len(), 1);
+    })
+    .unwrap();
+}
+
+fn test_services() -> PathServices {
+    PathServices {
+        lookup_unit: |id| panic!("unexpected unit lookup {id}"),
+        closest_tile: |_, _| panic!("unexpected tile lookup"),
+    }
+}
+
+#[test]
+fn alternate_map_clamp_calls_back_outside_the_world_borrow() {
+    let services = PathServices {
+        closest_tile: |map, point| {
+            assert_eq!(map, 0x7000);
+            let second = read_world(|world| world.reported_missing_path_unit);
+            assert_eq!((point.x, point.y, point.z), if second { (7.5, 8.5, 0.0) } else { (-1.5, 4.5, 0.0) });
+            write_world(|world| world.reported_missing_path_unit = true);
+            if second {
+                (4, 5)
+            } else {
+                (-7, 9)
+            }
+        },
+        ..test_services()
+    };
+    assert_eq!(services.endpoints(0x7000, [(-2, 4), (7, 8)]), Endpoints { map: 0x7000, tiles: [(-7, 9), (4, 5)] });
+    assert!(read_world(|world| world.reported_missing_path_unit));
+}
+
+#[test]
+fn request_endpoints_resolve_the_current_map_before_clamping() {
+    let services = test_services();
+    let tiles = [(1, 2), (2, 3)];
+    assert_eq!(services.endpoints(0, tiles), Endpoints { map: 0, tiles });
+    let mut map = Box::new(crate::world::Map::new(1.0));
+    map.rts.mSize = 4;
+    map.rts.mU19561C = 4;
+    map.reserve_tiles(16);
+    map.reset_grid(16);
+    for (x, y) in tiles {
+        let (idx, _) = map.take_next_tile(2.5).unwrap();
+        map.set_grid_slot(x as usize, y as usize, Some(idx));
+    }
+    let handle = write_world(|world| world.install_map(map));
+    assert_eq!(services.endpoints(0, tiles), Endpoints { map: handle, tiles });
+    assert_eq!(services.endpoints(handle, tiles), Endpoints { map: handle, tiles });
+    write_world(|world| world.remove_map(handle));
 }

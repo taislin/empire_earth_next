@@ -14,7 +14,7 @@ use std::cell::Cell;
 use ee_sim::app::capture;
 use ee_sim::terrain::TerrainField;
 use ee_sim::units::uu_tiles::tiles_near_point;
-use ee_sim::world::{MapView, WorldView};
+use ee_sim::world::{Map, MapView};
 
 const FNV_BASIS: u64 = 0xcbf29ce484222325;
 
@@ -138,26 +138,14 @@ pub fn ee_app_capture_map_enter() -> bool {
     })
 }
 
-/// `EEAppMapScope`'s destructor: the MAPC record of the outermost edit. `args` holds 6 arguments, `rect` the
-/// rectangle (left, right, bottom, top); `map` is the edited `EEMap` (not always the world's), `terrain` its terrain.
-///
-/// # Safety
-/// `args` and `rect` point to 6 and 4 values; `map` is live (or 0) and the caller holds it.
-pub unsafe fn ee_app_capture_map_leave(
-    outer: bool,
-    map: u64,
-    terrain: Option<&TerrainField>,
-    kind: u32,
-    args: *const i32,
-    rect: *const i32,
-) {
+/// MAPC records the outermost edit. The edited map need not be the world's active map.
+pub(crate) fn capture_map_leave(outer: bool, map: Option<&Map>, kind: u32, args: [i32; 6], rect: [i32; 4]) {
     DEPTH.with(|d| d.set(d.get() - 1));
     if !outer || !capture::ee_app_capture_active() {
         return;
     }
-    let token = crate::gamecpp::records::world_read();
-    let (args, rect) = (*(args as *const [i32; 6]), *(rect as *const [i32; 4]));
-    let view = MapView::of(&token, map);
+    let view = map.map(MapView::from_map);
+    let terrain = map.map(|m| &m.terrain);
     let mut r = Payload::default();
     r.u32(kind);
     for a in args {
@@ -167,25 +155,13 @@ pub unsafe fn ee_app_capture_map_leave(
     capture::commit(tag(b"MAPC"), &r.0);
 }
 
-/// MAPS: after a sight change of the world's map (`player` its id, 0xffffffff none; `terrain` the map's).
-///
-/// # Safety
-/// The caller holds the world.
-pub unsafe fn ee_app_capture_sight(
-    kind: u32,
-    player: u32,
-    x: f32,
-    y: f32,
-    radius: f32,
-    shared: bool,
-    terrain: &TerrainField,
-) {
+/// MAPS reads visibility and terrain from the same active map.
+pub(crate) fn capture_sight(kind: u32, player: u32, x: f32, y: f32, radius: f32, shared: bool, map: &Map) {
     if !capture::ee_app_capture_active() {
         return;
     }
-    // SAFETY: the caller holds the world
-    let token = crate::gamecpp::records::world_read();
-    let Some(map) = WorldView::global(&token).and_then(|w| w.map()) else { return };
+    let terrain = &map.terrain;
+    let map = MapView::from_map(map);
     let mut tiles = Vec::new();
     tiles_near_point(x, y, radius, &mut tiles);
     let words = map.visibility_words();

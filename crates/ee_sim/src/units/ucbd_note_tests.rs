@@ -2,14 +2,14 @@ use super::*;
 
 #[derive(Default)]
 struct World {
-    on: bool,
+    stream: Option<NoteStream<64>>,
     tick: u32,
     records: Vec<(u32, u32, u64)>,
 }
 
 impl UcbdWorld for World {
-    fn active(&mut self) -> bool {
-        self.on
+    fn stream(&mut self) -> Option<NoteStream<64>> {
+        self.stream.clone()
     }
     fn ticks(&mut self) -> u32 {
         self.tick
@@ -22,16 +22,16 @@ impl UcbdWorld for World {
 
 #[test]
 fn only_the_outermost_note_records_and_a_later_tick_writes_the_record() {
-    let mut w = World { on: true, tick: 5, ..Default::default() };
-    let outer = begin(&mut w);
-    let inner = begin(&mut w);
-    assert!(outer && !inner);
-    end(&mut w, inner, &[9]);
-    end(&mut w, outer, &[1, 2]);
+    let mut w = World { stream: Some(NoteStream::default()), tick: 5, ..Default::default() };
+    let mut outer = Note::begin(&mut w, 1);
+    let inner = Note::begin(&mut w, 9);
+    assert!(outer.is_on() && !inner.is_on());
+    inner.end(&mut w);
+    outer.i(2);
+    outer.end(&mut w);
     assert!(w.records.is_empty());
     w.tick = 6;
-    let on = begin(&mut w);
-    end(&mut w, on, &[3]);
+    Note::begin(&mut w, 3).end(&mut w);
     // the tick 5 record: one call of words 1, 2
     let mut digest = FNV_OFFSET;
     for word in [1u32, 2] {
@@ -46,9 +46,9 @@ fn only_the_outermost_note_records_and_a_later_tick_writes_the_record() {
 #[test]
 fn nothing_records_without_the_capture() {
     let mut w = World::default();
-    let on = begin(&mut w);
-    assert!(!on);
-    end(&mut w, on, &[1]);
+    let note = Note::begin(&mut w, 1);
+    assert!(!note.is_on());
+    note.end(&mut w);
     assert!(w.records.is_empty());
 }
 
@@ -79,12 +79,6 @@ impl NoteWorld for Notes {
             _ => None,
         }
     }
-    fn tiles(&mut self, _v: u64) -> Vec<[i32; 2]> {
-        vec![[3, 4], [-1, 5]]
-    }
-    fn units(&mut self, _v: u64) -> Vec<u64> {
-        vec![1, 0, 3]
-    }
     fn home_base(&mut self, unit: u64) -> u64 {
         unit + 1
     }
@@ -94,9 +88,7 @@ impl NoteWorld for Notes {
 }
 
 fn on(kind: u32) -> Note {
-    let mut n = Note { on: true, words: Vec::new() };
-    n.i(i64::from(kind));
-    n
+    Note::begin(&mut World { stream: Some(NoteStream::default()), ..Default::default() }, kind)
 }
 
 fn bits(v: f32) -> u32 {
@@ -112,7 +104,7 @@ fn a_note_writes_the_wrappers_words_in_order() {
         [10, 0x42, 102, (-2i32) as u32, (-2i32) as u32, (-3i32) as u32, bits(1.5), 2, (-4i32) as u32]
     );
     let mut n = on(4);
-    n.ts(&mut Notes, 9).us(&mut Notes, 9).home(&mut Notes, 2).resource(&mut Notes, 1);
+    n.ts(&[[3, 4], [-1, 5]]).ul(&mut Notes, &[1, 0, 3]).home(&mut Notes, 2).resource(&mut Notes, 1);
     assert_eq!(n.words(), [4, 2, 3, 4, (-1i32) as u32, 5, 3, 101, (-2i32) as u32, 103, 103, 250, 2]);
 }
 
@@ -138,7 +130,7 @@ fn a_units_state_is_its_path_location_goal_and_point() {
 
 #[test]
 fn an_off_note_reads_nothing_and_keeps_no_words() {
-    let mut n = Note { on: false, words: Vec::new() };
-    n.i(1).c(&mut Notes, 7).u(&mut Notes, 1).s(&mut Notes, 1).ts(&mut Notes, 1).us(&mut Notes, 1);
+    let mut n = Note::begin(&mut World::default(), 0);
+    n.i(1).c(&mut Notes, 7).u(&mut Notes, 1).s(&mut Notes, 1).ts(&[]).ul(&mut Notes, &[1]);
     assert!(n.words().is_empty() && !n.is_on());
 }

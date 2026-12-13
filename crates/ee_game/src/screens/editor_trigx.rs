@@ -8,10 +8,8 @@
 //!
 //! The statements are numbered once for the family (one C++ statement host per file: `ee_screenscpp_seetx` 0..199,
 //! `_seobx` 200.., `_setrx` 300.., `_setsx` 400.., `_searx` 500.., `_seinx` 600..). The live adapter
-//! (`editor_trigx_ffi.rs`) handles the model updates. A statement's arguments: p0 (and p1)
-//! its objects, i and f its numbers; a statement that makes or finds an object writes it to the word p2 points at;
-//! a statement that reads a text writes it into the buffer p2 (capacity i3) and answers its whole length; a text
-//! passed in is p1's bytes, i0 of them (p0's for a statement with no object).
+//! (`editor_trigx_ffi.rs`) handles the model updates. Text is borrowed for one statement and object results
+//! return through a separate field, independent of the scalar operands.
 
 // (the casts of the C `unsigned long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
@@ -25,17 +23,36 @@ use crate::screens::editor_object::*;
 use crate::screens::editor_trigger::*;
 use crate::screens::editor_tscreen::EE_SCREENS_SETS_OP_VIEW;
 
-/// One statement: `x(op, p, i, f)`; the answer, i and f as the statement leaves them.
-pub type Trgx<'a> = dyn FnMut(u32, [usize; 3], &mut [i32; 4], &mut [f32; 4]) -> i32 + 'a;
+/// One synchronous trigger statement. The input and output cannot outlive the caller.
+#[derive(Default)]
+pub struct Statement<'a> {
+    pub args: [usize; 3],
+    pub input: &'a [u8],
+    pub output: &'a mut [u8],
+    pub ids: &'a [u32],
+    pub types: &'a mut [u32],
+    pub object: usize,
+}
+
+impl Statement<'_> {
+    pub fn found(&mut self, object: usize) -> i32 {
+        self.object = object;
+        0
+    }
+
+    /// Return the full length so the caller can retry with a larger buffer.
+    pub fn write(&mut self, text: &[u8]) -> i32 {
+        let n = text.len().min(self.output.len());
+        self.output[..n].copy_from_slice(&text[..n]);
+        text.len() as i32
+    }
+}
+
+pub type Trgx<'a> = dyn FnMut(u32, &mut Statement<'_>, &mut [i32; 4], &mut [f32; 4]) -> i32 + 'a;
 
 // ---------------------------------------------------------------- the statements: ee_screenscpp_seetx (0..199)
 /// Names used by the selected effect type.
 pub const EE_SCREENS_SEETX_NAMES_GET: u32 = 13;
-/// `sprintf(the kept text, the format p0 (i0 bytes), (unsigned long)i1)`; `sprintf(the kept text, the C format p0,
-/// (double)f0)`; the kept text.
-pub const EE_SCREENS_SEETX_FORMAT_NUMBER: u32 = 26;
-pub const EE_SCREENS_SEETX_FORMAT_FLOAT: u32 = 27;
-pub const EE_SCREENS_SEETX_KEPT_TEXT: u32 = 28;
 /// The scenario's object i0 (found), its `mName`; trigger i0, its `mName`.
 pub const EE_SCREENS_SEETX_OBJECT: u32 = 29;
 pub const EE_SCREENS_SEETX_OBJECT_NAME: u32 = 30;
@@ -251,13 +268,13 @@ const SETS_SHOW_ALPHA_SORT: i32 = 14;
 /// A statement over a copy of its integers.
 fn st(x: &mut Trgx, op: u32, p: [usize; 3], a: [i32; 4]) -> i32 {
     let mut a = a;
-    x(op, p, &mut a, &mut [0.0; 4])
+    x(op, &mut Statement { args: p, ..Default::default() }, &mut a, &mut [0.0; 4])
 }
 
 /// A statement's float answer (f0).
 fn fl(x: &mut Trgx, op: u32) -> f32 {
     let mut f = [0.0f32; 4];
-    x(op, [0; 3], &mut [0; 4], &mut f);
+    x(op, &mut Statement::default(), &mut [0; 4], &mut f);
     f[0]
 }
 
@@ -265,25 +282,28 @@ fn fl(x: &mut Trgx, op: u32) -> f32 {
 fn stf(x: &mut Trgx, op: u32, p: [usize; 3], a: [i32; 4], f: [f32; 4]) -> i32 {
     let mut a = a;
     let mut f = f;
-    x(op, p, &mut a, &mut f)
+    x(op, &mut Statement { args: p, ..Default::default() }, &mut a, &mut f)
 }
 
-/// A finding or making statement: the object it writes to the word p2 points at.
+/// Return the object found or made by one statement.
 fn find(x: &mut Trgx, op: u32, p0: usize, p1: usize, a: [i32; 4]) -> usize {
     find_f(x, op, p0, p1, a, [0.0; 4])
 }
 
 fn find_f(x: &mut Trgx, op: u32, p0: usize, p1: usize, a: [i32; 4], f: [f32; 4]) -> usize {
-    let mut out = 0usize;
-    stf(x, op, [p0, p1, &mut out as *mut usize as usize], a, f);
-    out
+    let mut call = Statement { args: [p0, p1, 0], ..Default::default() };
+    let (mut a, mut f) = (a, f);
+    x(op, &mut call, &mut a, &mut f);
+    call.object
 }
 
 /// A reading statement's text (into a buffer, again larger when it did not fit).
 fn text(x: &mut Trgx, op: u32, p0: usize, p1: usize, a: [i32; 3]) -> Vec<u8> {
     let mut buf = vec![0u8; 256];
     loop {
-        let n = st(x, op, [p0, p1, buf.as_mut_ptr() as usize], [a[0], a[1], a[2], buf.len() as i32]);
+        let mut i = [a[0], a[1], a[2], buf.len() as i32];
+        let mut call = Statement { args: [p0, p1, 0], output: &mut buf, ..Default::default() };
+        let n = x(op, &mut call, &mut i, &mut [0.0; 4]);
         if n < 0 {
             return Vec::new();
         }
@@ -295,15 +315,18 @@ fn text(x: &mut Trgx, op: u32, p0: usize, p1: usize, a: [i32; 3]) -> Vec<u8> {
     }
 }
 
-/// A statement taking a text: p0 the object, p1 the text, i0 its length, then the integers `a`.
+/// A text statement takes the object, the borrowed bytes and the integer arguments.
 fn put(x: &mut Trgx, op: u32, p0: usize, t: &[u8], a: [i32; 3]) -> i32 {
-    st(x, op, [p0, t.as_ptr() as usize, 0], [t.len() as i32, a[0], a[1], a[2]])
+    let mut call = Statement { args: [p0, 0, 0], input: t, ..Default::default() };
+    x(op, &mut call, &mut [t.len() as i32, a[0], a[1], a[2]], &mut [0.0; 4])
 }
 
 /// The language string `id` (`None`: none, the C++ leaves its text alone).
 fn string(x: &mut Trgx, id: i32) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 4500];
-    let n = st(x, EE_SCREENS_TRGX_R_STRING, [0, 0, buf.as_mut_ptr() as usize], [id, 0, 0, buf.len() as i32]);
+    let mut i = [id, 0, 0, buf.len() as i32];
+    let mut call = Statement { output: &mut buf, ..Default::default() };
+    let n = x(EE_SCREENS_TRGX_R_STRING, &mut call, &mut i, &mut [0.0; 4]);
     if n < 0 {
         return None;
     }
@@ -359,9 +382,7 @@ pub fn tech_less(x: &mut Trgx, a: i32, b: i32) -> bool {
 
 /// `UWCompare(a, b) < 0` (`PlatMbsCmp`).
 pub fn mbs_less(a: &[u8], b: &[u8]) -> bool {
-    let (a, b) = (ee_base::plat_ui::font::c_terminated(a), ee_base::plat_ui::font::c_terminated(b));
-    // SAFETY: two NUL-terminated strings
-    unsafe { ee_base::plat_core::string::PlatMbsCmp(a.as_ptr(), b.as_ptr()) < 0 }
+    ee_base::plat_core::utf8::compare(c_str(a), c_str(b)) < 0
 }
 
 /// `EESETSOUnitTypeNameLess`: type 0 first, then the classes by name (a missing class's name empty).
@@ -383,25 +404,23 @@ pub fn unit_type_less(x: &mut Trgx, a: u32, b: u32) -> bool {
 
 // ----------------------------------------------------------------- the effect and condition screens' generic host
 
-/// The generic host's op composed (`condition`: the condition screen's host, `ee_screenscpp_sect`), or `None` for
-/// the C++ host's. p0 the controls, p1 the entry or a handle, p2 a buffer or an out word; i0 the control array, i1
-/// its index, i2 and i3 the arguments.
-pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    let k = i[1];
-    // a text op's answer into its buffer (p2, capacity i1)
-    // SAFETY: p2 holds i1 bytes (the op's contract)
-    let out = |t: &[u8]| unsafe { write(p[2], k, t) };
+/// Compose a condition or effect request over the scenario records.
+pub fn seet(
+    x: &mut Trgx,
+    condition: bool,
+    op: u32,
+    call: &mut Statement<'_>,
+    i: &mut [i32; 4],
+    _f: &mut [f32; 4],
+) -> Option<i32> {
+    let p = call.args;
     Some(match op {
         EE_SCREENS_SEET_OP_FORMAT_NUMBER => {
+            use crate::screens::panel_groups::{c_printf, PrintArg};
             let format = string_new(x, i[2]);
-            put(x, EE_SCREENS_SEETX_FORMAT_NUMBER, 0, &format, [i[3], 0, 0]);
-            let t = text(x, EE_SCREENS_SEETX_KEPT_TEXT, 0, 0, [0; 3]);
-            out(&t)
-        }
-        EE_SCREENS_SEET_OP_FORMAT_FLOAT => {
-            stf(x, EE_SCREENS_SEETX_FORMAT_FLOAT, [p[1], 0, 0], [0; 4], *f);
-            let t = text(x, EE_SCREENS_SEETX_KEPT_TEXT, 0, 0, [0; 3]);
-            out(&t)
+            let mut text = c_printf(c_str(&format), &[PrintArg::Number(i64::from(i[3]))]);
+            text.truncate(511); // The editor's 512-byte label buffer included its terminator.
+            call.write(&text)
         }
         EE_SCREENS_SEET_OP_NAMES => st(x, EE_SCREENS_SEETX_NAMES_GET, [0; 3], [i[2], 0, 0, 0]),
         EE_SCREENS_SEET_OP_OBJECT_NAME | EE_SCREENS_SEET_OP_TRIGGER_NAME => {
@@ -415,7 +434,7 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
                 -1
             } else {
                 let t = text(x, name, o, 0, [0; 3]);
-                out(&t)
+                call.write(&t)
             }
         }
         EE_SCREENS_SEET_OP_CALAMITY => {
@@ -491,11 +510,11 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
                 let id = st(x, EE_SCREENS_SEETX_NODE_ID, [node, 0, 0], [0; 4]) as i32;
                 t = format!("BAD Node {id} - (name not available in release)").into_bytes();
             }
-            out(&t)
+            call.write(&t)
         }
         EE_SCREENS_SEET_OP_TECH_NAME => {
             let t = tech_name(x, i[2] as i32);
-            out(&t)
+            call.write(&t)
         }
         EE_SCREENS_SEET_OP_TSCREEN => {
             let what = match i[2] {
@@ -508,15 +527,13 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
         }
         EE_SCREENS_SEET_OP_TEXT_BOX => {
             let t = text(x, EE_SCREENS_TRGX_R_TRIGGER_DESCRIPTION, 0, 0, [0; 3]);
-            out(&t)
+            call.write(&t)
         }
         // ---- the entry's ops (ee_screenscpp_seet's and ee_screenscpp_sect's own)
         EE_SCREENS_SEET_OP_ENTRY => {
             let get = if condition { EE_SCREENS_SEETX_CONDITION_ENTRY } else { EE_SCREENS_SEETX_EFFECT_ENTRY };
             let e = find(x, get, 0, 0, [i[2], 0, 0, 0]);
-            // SAFETY: p2 holds an out word (the op's contract)
-            unsafe { *(p[2] as *mut usize) = e };
-            0
+            call.found(e)
         }
         EE_SCREENS_SEET_OP_LIST => {
             let list = if condition { EE_SCENARIO_LIST_CONDITIONS } else { EE_SCENARIO_LIST_EFFECTS };
@@ -547,51 +564,25 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
             };
             if op == EE_SCREENS_SEET_OP_EFFECT_TEXT {
                 let t = text(x, get + field, p[1], 0, [0; 3]);
-                out(&t)
+                call.write(&t)
             } else {
-                // SAFETY: p2 holds i3 bytes (the op's contract)
-                let t = unsafe { bytes(p[2], i[3]) };
-                put(x, set + field, p[1], &t, [0; 3]);
+                put(x, set + field, p[1], call.input, [0; 3]);
                 0
             }
         }
         EE_SCREENS_SEET_OP_SET_OBJECTS if !condition => {
-            st(x, EE_SCREENS_SEETX_SET_OBJECTS, [p[1], p[2], 0], [i[2].max(0), 0, 0, 0]);
+            let mut request = Statement { args: [p[1], 0, 0], ids: call.ids, ..Default::default() };
+            x(EE_SCREENS_SEETX_SET_OBJECTS, &mut request, &mut [call.ids.len() as i32, 0, 0, 0], &mut [0.0; 4]);
             0
         }
         _ => return None,
     })
 }
 
-/// `SeetBytes`' input: the `n` bytes at `p`.
-///
-/// # Safety
-/// `p` holds `n` bytes (or `n` is not positive).
-unsafe fn bytes(p: usize, n: i32) -> Vec<u8> {
-    if n <= 0 || p == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the contract
-    unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec()
-}
-
-/// `SeetWrite` into the caller's buffer `out` (capacity `cap`): the whole length.
-///
-/// # Safety
-/// `out` holds `cap` bytes (or `cap` is not positive).
-unsafe fn write(out: usize, cap: i32, t: &[u8]) -> i32 {
-    let n = t.len().min(cap.max(0) as usize);
-    if n > 0 {
-        // SAFETY: the contract
-        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), out as *mut u8, n) };
-    }
-    t.len() as i32
-}
-
 // --------------------------------------------------------------------------------------- the object screen's host
 
 /// The object screen's host op composed (`ee_screenscpp_seob`), or `None` for the C++ host's.
-pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> Option<i32> {
+pub fn seob(x: &mut Trgx, op: u32, call: &mut Statement<'_>, i: &mut [i32; 4], _f: &mut [f32; 4]) -> Option<i32> {
     // the ops on a scenario object (the C++'s: nothing for a missing one but the existence test)
     let object_op = matches!(
         op,
@@ -624,11 +615,8 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f3
             }
             st(x, EE_SCREENS_SEOBX_TYPES_SORT, [0; 3], [0; 4]);
             let n = st(x, EE_SCREENS_SEOBX_TYPES_COUNT, [0; 3], [0; 4]);
-            let w = p[0] as *mut u32;
-            for k in 0..n.min(i[0]).max(0) {
-                let v = st(x, EE_SCREENS_SEOBX_TYPES_AT, [0; 3], [k, 0, 0, 0]);
-                // SAFETY: p0 holds i0 words (the op's contract)
-                unsafe { *w.add(k as usize) = v as u32 };
+            for (k, slot) in call.types.iter_mut().take(n.min(i[0]).max(0) as usize).enumerate() {
+                *slot = st(x, EE_SCREENS_SEOBX_TYPES_AT, [0; 3], [k as i32, 0, 0, 0]) as u32;
             }
             n
         }
@@ -684,13 +672,10 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f3
                 }
                 _ => Vec::new(),
             };
-            // SAFETY: p0 holds i2 bytes (the op's contract)
-            unsafe { write(p[0], i[2], c_str(&t)) }
+            call.write(c_str(&t))
         }
         EE_SCREENS_SEOB_OP_OBJ_SET_NAME => {
-            // SAFETY: p0 holds i1 bytes (the op's contract)
-            let t = unsafe { bytes(p[0], i[1]) };
-            put(x, EE_SCREENS_SEOBX_SET_NAME, o, c_str(&t), [0; 3]);
+            put(x, EE_SCREENS_SEOBX_SET_NAME, o, c_str(call.input), [0; 3]);
             let t = text(x, EE_SCREENS_SEETX_OBJECT_NAME, o, 0, [0; 3]);
             put(x, EE_SCREENS_TRGX_R_SET_TRIGGER_TEXT, 0, &t, [0; 3]);
             0
@@ -928,7 +913,12 @@ pub fn sear(x: &mut Trgx, op: u32, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option
             put(x, EE_SCREENS_TRGX_R_SET_TRIGGER_TEXT, 0, &t, [1, 0, 0]);
             for (n, v) in f.iter_mut().enumerate() {
                 let mut g = [0.0f32; 4];
-                x(EE_SCREENS_SEARX_RECT + n as u32, [area, 0, 0], &mut [0; 4], &mut g);
+                x(
+                    EE_SCREENS_SEARX_RECT + n as u32,
+                    &mut Statement { args: [area, 0, 0], ..Default::default() },
+                    &mut [0; 4],
+                    &mut g,
+                );
                 *v = g[0];
             }
             i[1] = st(x, EE_SCREENS_SEARX_ANCHOR_X, [area, 0, 0], [0; 4]);

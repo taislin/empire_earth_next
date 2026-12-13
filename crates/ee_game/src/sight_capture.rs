@@ -128,11 +128,8 @@ pub fn ee_app_sight_leave(outer: bool) -> bool {
 /// The outermost scope's TSGT record. `map` is the world's `EEMap` and `terrain` its terrain; `player` the
 /// `EEPlayer*` (0: none), `tile` the tile's `RTSTile*` (0: none) and `tile_index` its place in the map's tile array
 /// (-1: not one of them); `args` the five float arguments.
-///
-/// # Safety
-/// The caller holds the world; `map`, `player` and `tile` are live (or 0); `args` points to 5 floats.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_app_sight_record(
+pub(crate) fn ee_app_sight_record(
     shape: u32,
     kind: u32,
     player: u64,
@@ -141,11 +138,10 @@ pub unsafe fn ee_app_sight_record(
     tile_x: i32,
     tile_y: i32,
     value: u32,
-    args: *const f32,
+    args: [f32; 5],
     map: u64,
     terrain: &TerrainField,
 ) {
-    let args = *(args as *const [f32; 5]);
     let token = crate::gamecpp::records::world_read();
     let Some(map) = MapView::of(&token, map) else { return };
     let rect = rect(shape, kind, &args);
@@ -233,14 +229,7 @@ pub fn ee_app_sight_close() {
     let Some(s) = SCOPES.with(|v| v.borrow_mut().pop()) else { return };
     if ee_app_sight_leave(s.outer) {
         crate::gamecpp::map::ee_gamecpp_map_sight_record(
-            s.shape,
-            s.kind,
-            s.player,
-            s.tile,
-            s.tile_x,
-            s.tile_y,
-            s.value,
-            s.args.as_ptr(),
+            s.shape, s.kind, s.player, s.tile, s.tile_x, s.tile_y, s.value, s.args,
         );
     }
 }

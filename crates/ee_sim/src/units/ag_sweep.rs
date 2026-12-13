@@ -34,7 +34,7 @@ mod ag_host {
 use crate::units::ag_fields::EeUnitsActiveGroupFields;
 use crate::units::unit_geom::position;
 use crate::units::unit_sweep as op;
-use crate::units::unit_sweep::{set_point, Game, SweepHost};
+use crate::units::unit_sweep::{Game, SweepHost};
 use crate::world::{UnitView, WorldRead, WorldView};
 
 /// The goals the sweep makes (`EE_UNITS_SWEEP_OP_GOAL_MOVE` + the kind).
@@ -96,7 +96,7 @@ impl Sweep<'_> {
         if kind == EE_UNITS_SWEEP_GOAL_FIND_PATROL {
             return find_patrol(self.h, unit);
         }
-        set_point(point);
+        *self.h.point() = point;
         let g = self.h.op(op::EE_UNITS_SWEEP_OP_GOAL_MOVE + kind as i32, unit, target, 0, 0) as u64;
         if kind == EE_UNITS_SWEEP_GOAL_MOVE {
             self.h.op(op::EE_UNITS_SWEEP_OP_GROUP_MOVEMENT, g, (flags & 1) as u64, 0, 0);
@@ -288,7 +288,7 @@ pub fn sweep(h: &mut dyn SweepHost) {
             let g = s.group(&all, 0);
             for &u in &all {
                 let at = op::unit_position(s.h, u);
-                set_point([at[0], at[1], at[2], 0.0]);
+                *s.h.point() = [at[0], at[1], at[2], 0.0];
                 s.h.op(op::EE_UNITS_SWEEP_OP_TELL, g, u, 0, 0);
             }
             let mut answers = 0u32;
@@ -350,9 +350,9 @@ fn record_goal(h: &mut dyn SweepHost, r: &mut capture_record::Record, goal: u64)
     let (kind, id) = goal_kind_id(goal);
     r.i32(i32::from(kind));
     r.u32(id);
-    set_point([0.0; 4]);
+    *h.point() = [0.0; 4];
     h.op(op::EE_UNITS_SWEEP_OP_GOAL_LOCATION, goal, 0, 0, 0);
-    let p = op::point();
+    let p = h.point();
     r.f32(p[0]);
     r.f32(p[1]);
     r.f32(p[2]);
@@ -360,9 +360,7 @@ fn record_goal(h: &mut dyn SweepHost, r: &mut capture_record::Record, goal: u64)
 
 #[cfg(not(test))]
 fn goal_kind_id(goal: u64) -> (u8, u32) {
-    use crate::units::goal_obj::{goal_id_at, goal_kind_at};
-    // SAFETY: a live unit's goal
-    (goal_kind_at(goal as usize), goal_id_at(goal as usize))
+    crate::units::goal_obj::kind_id(goal)
 }
 #[cfg(test)]
 fn goal_kind_id(goal: u64) -> (u8, u32) {
@@ -451,7 +449,7 @@ pub fn ee_units_ag_sweep() {
     // SAFETY: one tag
     crate::app::capture::ee_app_capture_only(&[tag]);
     crate::app::capture::ee_app_capture_exclusive(true);
-    sweep(&mut Game);
+    sweep(&mut Game::default());
     crate::app::capture::ee_app_capture_exclusive(false);
     // SAFETY: no tag
     crate::app::capture::ee_app_capture_only(&[]);

@@ -4,26 +4,29 @@
 //! unlimited with the free camera, its points then counting up as spent). The `EECivilization` it edits stays C++:
 //! its costs, counts, points and name are host ops ([`crate::civ_whole::CbHost`]).
 
-use core::cell::{Cell, RefCell};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::screens::civ_whole::*;
 
-/// The edited civilization. Used through `&self` (its state in cells): the list box's formatting reads its costs
-/// while the builder's helpers hold it.
+/// Picks and their balance change together. Never hold the lock across host
+/// calls, which may ask the builder to format another upgrade.
+#[derive(Debug, Default)]
+pub(super) struct Choices {
+    pub upgrades: Vec<u32>,
+    pub points: i32,
+    name: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct Editable {
-    /// The `EECivilization*` edited.
+    /// The player, editor, or menu key owning the civilization being edited.
     pub civ: usize,
     /// The player (the low byte of the player id; the creator's 0) the request names.
     pub player: u8,
     /// `Some(unlimited)` for the creator.
     pub creator: Option<bool>,
-    /// The upgrades picked here (`mUpgrades`).
-    pub upgrades: RefCell<Vec<u32>>,
-    /// `mPointsLeft` (a long: the points left; the unlimited creator's points spent).
-    pub points: Cell<i32>,
-    /// `mName` (UTF-8).
-    pub name: RefCell<Vec<u8>>,
+    editor: Option<super::world_form::EditorCiv>,
+    choices: Mutex<Choices>,
 }
 
 /// An upgrade's category (`EECivilizationManager::SplitAttribute`).
@@ -35,21 +38,26 @@ impl Editable {
     /// The ctor (`EECBEditableCivilization(civ, player)`: back to the start, then the civilization's name); the
     /// creator's (`EECBCivilizationCreator(civ, unlimited)`: player 0, no points when unlimited).
     pub fn new<H: CbHost + ?Sized>(h: &mut H, civ: usize, player: u8, creator: Option<bool>) -> Self {
-        let e = Self {
-            civ,
-            player,
-            creator,
-            upgrades: RefCell::new(Vec::new()),
-            points: Cell::new(0),
-            name: RefCell::new(Vec::new()),
-        };
+        let e = Self { civ, player, creator, editor: super::world_form::editor_owner(civ), choices: Mutex::default() };
         e.reset_to_start(h);
         let (_, name) = h.t(EE_SCREENS_CBW_C_NAME, civ, 0, 0, 0);
-        *e.name.borrow_mut() = name;
+        e.choices().name = name;
         if creator == Some(true) {
-            e.points.set(0);
+            e.choices().points = 0;
         }
         e
+    }
+
+    pub(super) fn retained_editor(&self, key: usize) -> Option<super::world_form::EditorCiv> {
+        if key == self.civ {
+            self.editor.clone()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn choices(&self) -> MutexGuard<'_, Choices> {
+        self.choices.lock().unwrap()
     }
 
     fn unlimited(&self) -> bool {
@@ -65,20 +73,15 @@ impl Editable {
         if !self.has_choices(h) {
             return false;
         }
-        let name = self.name();
-        let mut text = name.clone();
-        for u in self.upgrades.borrow().iter() {
-            text.extend_from_slice(&u.to_le_bytes());
-        }
-        h.op(
-            EE_SCREENS_CBW_REQUEST,
-            0,
-            self.player as i64,
-            name.len() as i64,
-            0,
-            &text,
-            &mut EeScreensCbOut::default(),
-        );
+        let (name_len, text) = {
+            let picks = self.choices();
+            let mut text = picks.name.clone();
+            for u in &picks.upgrades {
+                text.extend_from_slice(&u.to_le_bytes());
+            }
+            (picks.name.len(), text)
+        };
+        h.op(EE_SCREENS_CBW_REQUEST, 0, self.player as i64, name_len as i64, 0, &text, &mut EeScreensCbOut::default());
         true
     }
 
@@ -105,14 +108,13 @@ impl Editable {
     /// `ResetToStart`: the default name, the civilization's points, nothing picked.
     pub fn reset_to_start<H: CbHost + ?Sized>(&self, h: &mut H) {
         let (_, name) = h.string(IDS_DEFAULT_CIVILIZATION);
-        *self.name.borrow_mut() = name;
-        self.points.set(h.v(EE_SCREENS_CBW_C_AVAILABLE, self.civ, 0, 0, 0) as i32);
-        self.upgrades.borrow_mut().clear();
+        let points = h.v(EE_SCREENS_CBW_C_AVAILABLE, self.civ, 0, 0, 0) as i32;
+        *self.choices() = Choices { name, points, upgrades: Vec::new() };
     }
 
     /// `PickedInCategory`: the upgrades of its category picked here and owned by the civilization.
     pub fn picked_in_category<H: CbHost + ?Sized>(&self, h: &mut H, upgrade: u32) -> u32 {
-        let here = self.upgrades.borrow().iter().filter(|&&u| category(u) == category(upgrade)).count() as u32;
+        let here = self.choices().upgrades.iter().filter(|&&u| category(u) == category(upgrade)).count() as u32;
         let owned = h.v(EE_SCREENS_CBW_C_COUNT, self.civ, upgrade as i64, 0, 0) as u32;
         owned.wrapping_add(here)
     }
@@ -135,14 +137,14 @@ impl Editable {
         if self.unlimited() {
             0
         } else {
-            self.points.get() as u32
+            self.choices().points as u32
         }
     }
 
     /// `GetMaxPoints`: the civilization's; the unlimited creator's points spent.
     pub fn max_points<H: CbHost + ?Sized>(&self, h: &mut H) -> i64 {
         if self.unlimited() {
-            self.points.get() as i64
+            self.choices().points as i64
         } else {
             h.v(EE_SCREENS_CBW_C_MAX, self.civ, 0, 0, 0)
         }
@@ -155,46 +157,46 @@ impl Editable {
         }
         // an unsigned long cost against the unsigned points left
         let cost = self.cost(h, upgrade) as i32;
+        let mut picks = self.choices();
         if self.unlimited() {
-            self.upgrades.borrow_mut().push(upgrade);
-            self.points.set(self.points.get().wrapping_add(cost));
-            return true;
+            picks.points = picks.points.wrapping_add(cost);
+        } else if cost as u32 <= picks.points as u32 {
+            picks.points = picks.points.wrapping_sub(cost);
+        } else {
+            return false;
         }
-        if cost as u32 <= self.points_left() {
-            self.upgrades.borrow_mut().push(upgrade);
-            self.points.set(self.points.get().wrapping_sub(cost));
-            return true;
-        }
-        false
+        picks.upgrades.push(upgrade);
+        true
     }
 
     /// `RemoveUpgrade`: a picked upgrade dropped and refunded (the unlimited creator: taken off the points spent).
     pub fn remove_upgrade<H: CbHost + ?Sized>(&self, h: &mut H, upgrade: u32) -> bool {
-        let Some(at) = self.upgrades.borrow().iter().position(|&u| u == upgrade) else { return false };
-        let delta = self.refund(h, upgrade) as i32;
-        if self.unlimited() {
-            self.points.set(self.points.get().wrapping_sub(delta));
-        } else {
-            self.points.set(self.points.get().wrapping_add(delta));
+        if !self.choices().upgrades.contains(&upgrade) {
+            return false;
         }
-        self.upgrades.borrow_mut().remove(at);
+        let delta = self.refund(h, upgrade) as i32;
+        let mut picks = self.choices();
+        let Some(at) = picks.upgrades.iter().position(|&u| u == upgrade) else { return false };
+        picks.points =
+            if self.unlimited() { picks.points.wrapping_sub(delta) } else { picks.points.wrapping_add(delta) };
+        picks.upgrades.remove(at);
         true
     }
 
     /// `CopyUpgradeIDs`: the picked upgrades, then the civilization's purchased ones.
     pub fn copy_upgrade_ids<H: CbHost + ?Sized>(&self, h: &mut H) -> Vec<u32> {
-        let mut ids = self.upgrades.borrow().clone();
+        let mut ids = self.choices().upgrades.clone();
         ids.extend(self.civilization_upgrades(h));
         ids
     }
 
     /// `HasChoices`: an upgrade picked or the name changed.
     pub fn has_choices<H: CbHost + ?Sized>(&self, h: &mut H) -> bool {
-        if !self.upgrades.borrow().is_empty() {
+        if !self.choices().upgrades.is_empty() {
             return true;
         }
         let (_, civ_name) = h.t(EE_SCREENS_CBW_C_NAME, self.civ, 0, 0, 0);
-        *self.name.borrow() != civ_name
+        self.choices().name != civ_name
     }
 
     /// `GetIsUnchanged`: the civilization's flag.
@@ -204,12 +206,12 @@ impl Editable {
 
     /// `GetName`.
     pub fn name(&self) -> Vec<u8> {
-        self.name.borrow().clone()
+        self.choices().name.clone()
     }
 
     /// `SetName`.
     pub fn set_name(&self, name: &[u8]) {
-        *self.name.borrow_mut() = name.to_vec();
+        self.choices().name = name.to_vec();
     }
 
     /// `GetCivilizationUpgrades`: the civilization's purchased upgrades.

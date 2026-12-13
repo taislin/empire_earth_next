@@ -17,7 +17,7 @@ use ee_render::gfx::effect_state::EeGfxEffectRecord;
 use ee_render::gfx::ffi_effect::ee_gfx_storm_bounds;
 use ee_render::gfx::fill::EeGfxFillObject;
 use ee_render::gfx::lighting::EeGfxLighting;
-use ee_render::gfx::rfil::{self, EeGfxListUnit, EeGfxRfilPairs};
+use ee_render::gfx::rfil::{self, EeGfxListUnit};
 use ee_render::gfx::ro_terrain::{
     ee_gfx_ro_terrain_create, ee_gfx_ro_terrain_frame, ee_gfx_ro_terrain_release, ee_gfx_ro_terrain_render,
     EeGfxTerrainFrame, EeGfxTerrainMedia, EeGfxTerrainScene,
@@ -47,15 +47,6 @@ const GU_STATE_NO_PANELS: i64 = 0x11;
 /// `kUnitCategorySubmergedNaval`: no ground shadow.
 const GS_SUBMERGED_NAVAL: i32 = 0xa;
 
-fn pairs(p: &EeGfxRfilPairs) -> &[ee_render::gfx::rfil::EeGfxRfilPair] {
-    if p.count == 0 {
-        &[]
-    } else {
-        // SAFETY: the view's flattened multimap (valid until the next view)
-        super::slice_from_raw(p.data, p.count)
-    }
-}
-
 // ---- EEROUserInterface
 
 /// EEROUserInterface::FrameStarting: the UI's frame data copied, and whether the unit panel is shown (the current
@@ -76,7 +67,7 @@ pub fn ee_gamecpp_gu_frame_starting() {
 pub fn ee_gamecpp_gu_scene_starting() {
     let zero = view_rectangle(frame_viewport());
     if crate::gamecpp::globals::get!(gFreeCamera)
-        || super::records::main_form().map_or(0, |m| m.mUIState as i64) == GU_STATE_NO_PANELS
+        || super::records::with_main_form(|m| i64::from(m.mUIState)).unwrap_or(0) == GU_STATE_NO_PANELS
     {
         return;
     }
@@ -121,7 +112,7 @@ pub fn ee_gamecpp_wa_render_scene() {
     if let Some(render) = render {
         draw_water(render);
     }
-    draw_effect_queue(6);
+    super::effect_queues_draw(6);
     scene(|s| s.alpha_ref = alpha_ref);
 }
 
@@ -163,11 +154,6 @@ fn wa_water_frame(mesh: &TerrainRender) {
 
 // ---- EEROGroundShadows
 
-fn draw_effect_queue(kind: u32) {
-    // SAFETY: live graphics thread effect queues
-    super::effect_queues_draw(kind);
-}
-
 /// The snapshot mesh's water information at a tile (-1 off the map).
 fn gs_tile_water(_: *mut c_void, x: u32, y: u32) -> i32 {
     let terrain = snapshot().terrain();
@@ -180,7 +166,7 @@ fn gs_tile_water(_: *mut c_void, x: u32, y: u32) -> i32 {
 fn gs_effects(_: *mut c_void) {
     // flush recorded ground shadows before the effects' ground queue (queue 2)
     super::ro_models::scene_shadows(false);
-    draw_effect_queue(2);
+    super::effect_queues_draw(2);
 }
 
 /// EEROGroundShadows::RenderScene: the static shadows and the unit shadows (when ground shadows are on; not the
@@ -194,7 +180,7 @@ pub fn ee_gamecpp_gs_render_scene() {
     let draw = super::global_objects::with_pref(|p| p.mDisplayShadows);
     if draw {
         let frame = lists_view();
-        for pair in pairs(&frame.maps[5]) {
+        for pair in frame.maps[5].iter() {
             // SAFETY: a render shadow of the pool (EERenderShadow is EeGfxFillObject)
             let s = super::records::at_head_mut::<EeGfxFillObject>(pair.value as P, 0);
             shadows.push(EeGfxShadow {
@@ -207,7 +193,7 @@ pub fn ee_gamecpp_gs_render_scene() {
                 opacity: s.opacity,
             });
         }
-        for pair in pairs(&frame.maps[2]) {
+        for pair in frame.maps[2].iter() {
             // SAFETY: a render unit of the pool
             let list_u = super::records::at_head_mut::<EeGfxListUnit>(pair.value as P, 0);
             let u = &list_u.head;
@@ -261,10 +247,11 @@ fn te_media() -> EeGfxTerrainMedia {
 pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
     super::render_object::ee_gamecpp_ro_fn10c036(ro);
     let (time_of_day, cloud_offset) = super::render_object::time_of_day_and_cloud_offset();
+    let dimensions = crate::gamecpp::records::world_map_rts();
     let frame = EeGfxTerrainFrame {
         time_of_day,
-        size: (crate::gamecpp::records::world_map_rts().mSize as i64) as i32,
-        width: (crate::gamecpp::records::world_map_rts().mL195614 as i64) as i32,
+        size: dimensions.mSize,
+        width: dimensions.mL195614,
         space_map: world_terrain().is_space_map(),
         cloud_offset,
         media: te_media(),
@@ -274,15 +261,13 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
     let out = ee_gfx_ro_terrain_frame(raster(), &frame);
     let current = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
     let (runs, mesh) = {
-        let fog = super::gfxops_direct::fog_color_mut();
-        (fog.red, fog.green, fog.blue) = (out.fog.red, out.fog.green, out.fog.blue);
-        super::render_object::set_cloud_offset(out.cloud_offset);
+        super::render_object::set_terrain_atmosphere(out.fog, out.cloud_offset);
         super::render_object::ee_gamecpp_ro_fn10e8d1(ro);
         let all_seen =
             super::records::ref_of(crate::gamecpp::records::pl_rts(current)).mSeesAll || globals::get!(gFreeCamera);
         let mesh = world_render_terrain_mut();
         mesh.update_fog_of_war(world_terrain(), all_seen);
-        let runs = super::map_more::map_ref(super::map::world_map())
+        let runs = crate::rts::map::map(super::map::world_map())
             .tile_runs
             .as_slice()
             .iter()
@@ -607,7 +592,7 @@ fn te_draw(_: *mut c_void) {
 
 fn te_effects(_: *mut c_void) {
     // SAFETY: the graphics thread's frame
-    draw_effect_queue(4);
+    super::effect_queues_draw(4);
 }
 
 /// EEROTerrain::RenderScene: the terrain pass (with its highlights, grid, grid runs and 3D polylines) and the ground
@@ -694,25 +679,9 @@ pub fn ee_gamecpp_sn_take() {
 /// opacity erases the element; the others are kept in that order) and the editor's brush highlight.
 fn sn_take_terrain() {
     let map = super::map::world_map();
-    let mut colored = Vec::new();
-    if map != 0 {
-        let m = crate::rts::map::map_mut(map);
-        if !m.colored_rectangles.is_empty() {
-            let lock = super::ts_section(m.colored_rectangles_lock_handle());
-            lock.enter(&ee_base::ts::PlatHost);
-            for i in (0..m.colored_rectangles.len()).rev() {
-                let c = m.colored_rectangles[i];
-                if c.mOpacity != 0.0 {
-                    colored.push(c);
-                } else {
-                    m.colored_rectangles.remove(i);
-                }
-            }
-            lock.leave(&ee_base::ts::PlatHost);
-        }
-    }
+    let colored = if map == 0 { Vec::new() } else { crate::rts::map::map(map).colored_rectangle_snapshot() };
     let mut brush = None;
-    if !super::records::ui_manager().mScenarioEditorForm.is_null() {
+    if !crate::screens::ui_objects::editor_form().is_null() {
         let r = super::gfxops_direct::brush_rectangle();
         if super::brush_highlight_shown() {
             // the rectangle's left, top, right, bottom in whole tiles, stored as a U2DRectangle (bottom first)
@@ -767,22 +736,7 @@ fn exec_rv(cmd: RvCmd<'_>) -> i32 {
     unsafe {
         match cmd {
             #[cfg(not(test))]
-            RvCmd::MouseLoad(mouse, screen) => {
-                use crate::rts::mouse::{load_pointer, MouseCpp};
-                use ee_base::shim::ShimFfi;
-                let mut result: i32 = 0;
-                for (i, name) in MO_POINTER_FILES.iter().enumerate() {
-                    if result != 0 {
-                        break;
-                    }
-                    let slot = ShimFfi.slot(mouse, 10 + i as u32);
-                    result = load_pointer(&mut ShimFfi, name, screen, &mut *slot);
-                }
-                if result == 0 {
-                    result = crate::rts::mouse::ffi::load_direct(mouse, screen);
-                }
-                result
-            }
+            RvCmd::MouseLoad(mouse, screen) => crate::rts::mouse::ffi::load_direct(mouse, screen, &MO_POINTER_FILES),
             RvCmd::RfilWrite(w, f) => {
                 rfil::write(w, f);
                 0
@@ -794,13 +748,10 @@ fn exec_rv(cmd: RvCmd<'_>) -> i32 {
     }
 }
 
-/// EEMouse::Release: the extra pointer images (the frame's op 5), then the engine's (RTSMouse::Release: op 6); 0.
+/// Release the game's extra pictures before the engine's pictures and saved surfaces.
 #[cfg(not(test))]
 pub fn ee_gamecpp_mo_release(mouse: *mut c_void) -> i32 {
-    use crate::rts::mouse::MouseCpp;
-    use ee_base::shim::ShimFfi;
-    ShimFfi.frame_call(mouse as usize, 5, 0, std::ptr::null(), false);
-    ShimFfi.frame_call(mouse as usize, 6, 0, std::ptr::null(), false);
+    crate::rts::ge_direct::release_pointer_surfaces(mouse as usize);
     0
 }
 
@@ -884,11 +835,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_map_has_no_pairs() {
-        let p = EeGfxRfilPairs { data: std::ptr::null(), count: 0 };
-        assert!(pairs(&p).is_empty());
-        let mut r = EeGameCppTileBounds { bottom: 0, left: 0, right: 0, top: 0 };
-        fx_put_bounds(&mut r, &[1, 2, 3, 4]);
-        assert_eq!((r.left, r.top, r.right, r.bottom), (1, 2, 3, 4));
+    fn a_frame_retains_its_ordered_pairs_after_the_next_fill() {
+        use ee_render::gfx::rfil::{EeGfxRfilPair, EeGfxRfilPairs};
+        let mut pairs = EeGfxRfilPairs::default();
+        assert!(pairs.is_empty());
+        std::sync::Arc::make_mut(&mut pairs).push(EeGfxRfilPair { key: 1, value: 3 });
+        let reader = pairs.clone();
+        std::sync::Arc::make_mut(&mut pairs).clear();
+        assert_eq!(reader[0].value, 3);
+        assert!(pairs.is_empty());
     }
 }

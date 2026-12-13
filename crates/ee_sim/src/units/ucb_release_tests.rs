@@ -11,7 +11,7 @@ fn a_healed_unit_with_a_goal_is_picked_to_leave() {
         .answer(EE_UNITS_UCB_GOAL_STATE_OF, 9)
         .answer(EE_UNITS_UCB_UNIT_ID_OF, 333);
     assert!(select_to_release(&mut h, 1, 2));
-    assert_eq!(h.args(EE_UNITS_UCB_SET_EXITING), [(0, 333, 0)]);
+    assert!(h.edited(2, UnitEdit::ExitingUnit(333)));
     // a computer player's unit keeps its goals
     assert!(!h.has(EE_UNITS_UCB_CLEAR_QUEUE0));
 }
@@ -47,7 +47,7 @@ fn a_human_ship_with_a_move_goal_leaves_the_dock() {
         .answer(EE_UNITS_UCB_HAS_LOCATION, 1)
         .answer(EE_UNITS_UCB_UNIT_ID_OF, 7);
     assert!(naval_select_to_release(&mut h, 1, 2));
-    assert_eq!(h.args(EE_UNITS_UCB_SET_EXITING), [(0, 7, 0)]);
+    assert!(h.edited(2, UnitEdit::ExitingUnit(7)));
 }
 
 #[test]
@@ -58,6 +58,19 @@ fn no_exiting_unit_releases_nothing() {
 }
 
 #[test]
+fn a_release_uses_the_passenger_frame_and_the_projected_height() {
+    let mut h = Mock::default()
+        .answer(EE_UNITS_UCB_EXITING_ID, 12)
+        .answer(EE_UNITS_UC_TAG_LIST, 42)
+        .answer(EE_UNITS_UCB_FIND_PASSENGER, 70)
+        .float(EE_UNITS_UCB_TAG0_POINT, [4.0, 5.0, 2.75, 0.0]);
+    release_unit(&mut h, 1, 2);
+    assert!(h.at(EE_UNITS_UCB_TAGS_SCALE_STATS) < h.at(EE_UNITS_UCB_TAG0_POINT));
+    assert_eq!(h.args(EE_UNITS_UCB_TAG0_POINT), [(42, 70, 0)]);
+    assert_eq!(h.floats_of(EE_UNITS_UCB_SET_CARGO_SCALE)[0][0], 2.75);
+}
+
+#[test]
 fn a_released_unit_without_goals_goes_back_in() {
     let mut h = Mock::default()
         .answer(EE_UNITS_UCB_EXITING_ID, 12)
@@ -65,7 +78,7 @@ fn a_released_unit_without_goals_goes_back_in() {
         .answer(EE_UNITS_UCB_UNLOAD_BY_ID, 70);
     release_unit(&mut h, 1, 2);
     assert_eq!(h.args(EE_UNITS_UCB_LOAD_CARGO), [(70, 0, 0)]);
-    assert_eq!(*h.ops().last().unwrap(), EE_UNITS_UCB_SET_EXITING);
+    assert_eq!(h.edits.last(), Some(&(h.log.len(), 2, UnitEdit::ExitingUnit(-1))));
     assert!(!h.has(EE_UNITS_UCB_SET_HOME_BASE));
 }
 
@@ -116,10 +129,10 @@ fn an_airport_faces_its_quarter() {
     unit_created(&mut h, 1, 2);
     assert_eq!(h.args(EE_UNITS_UCB_SET_BUILT), [(0, 0, 3)]);
     assert!(h.has(EE_UNITS_UCB_SET_RESOURCE_AMOUNT));
-    assert_eq!(h.args(EE_UNITS_UCB_SET_FACING), [(0, 2, 0)]);
+    assert!(h.edited(2, UnitEdit::Facing(2)));
     assert!(h.has(EE_UNITS_UC_SET_PHYSICAL_LOCATION));
     // BaseUnitCreated's statements ran before the resource stock
-    assert!(h.at(EE_UNITS_UC_SET_HEAL_SEARCH_TIMER) < h.at(EE_UNITS_UCB_SET_RESOURCE_TYPE));
+    assert!(h.edit_at(UnitEdit::HealDelayFrom(1)) <= h.at(EE_UNITS_UCB_SET_RESOURCE_TYPE));
 }
 
 #[test]
@@ -137,6 +150,7 @@ fn an_armed_building_ticks_and_rots() {
     assert!(h.has(EE_UNITS_UC_PHYSICS_STEP));
     assert!(h.has(EE_UNITS_UCB_UPDATE_TURRETS));
     assert!(h.has(EE_UNITS_UC_UPDATE_ROTTING));
+    assert_eq!(h.at(EE_UNITS_UC_UPDATE_RELOAD_TIMER) + 1, h.at(EE_UNITS_UC_UPDATE_TARGET_SEARCH_TIMER));
     assert!(h.at(EE_UNITS_UC_UPDATE_TARGET_SEARCH_TIMER) < h.at(EE_UNITS_UC_COMMAND_KIND));
 }
 
@@ -178,8 +192,7 @@ fn a_mine_ties_to_the_first_resource_it_can_gather() {
         .answer(EE_UNITS_UCB_TILE_SIZE_FIELD, 2)
         .answer(EE_UNITS_UC_SIMPLE_CREATE, 50)
         .answer(EE_UNITS_UC_GET_TILE, 9)
-        .sequence(EE_UNITS_UCB_TILE_UNITS, &[100])
-        .answer(EE_UNITS_UCB_NODE_UNIT, 77)
+        .units_at(9, &[77, 78])
         .answer(EE_UNITS_UCB_CAN_GATHER, 1);
     let mine = mining_create_unit_at(&mut h, 1, GeTransformation::IDENTITY.m, 2, false, 0);
     assert_eq!(mine, 50);

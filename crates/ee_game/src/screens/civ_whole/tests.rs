@@ -549,10 +549,10 @@ fn builder_flow() {
     h.lists.get_mut(&available).unwrap().selection = 3;
     h.lists.get_mut(&available).unwrap().has = true;
     assert_eq!(buy_upgrade(&mut h, 0), 0);
-    assert_eq!(e.points.get(), 18);
+    assert_eq!(e.choices().points, 18);
     assert_eq!(names(&h.list(LIST_BOUGHT).lines), ["Archers/2/Category", "Archers/Attack/25/1/2/2/ 20.00%"]);
     assert_eq!(buy_upgrade(&mut h, 2), 0);
-    assert_eq!(e.points.get(), 14, "the second of a category costs base + step");
+    assert_eq!(e.choices().points, 14, "the second of a category costs base + step");
     assert_eq!(h.labels[&(FORM_BUILDER, 0xd2)], b"14");
     assert_eq!(h.labels[&(FORM_BUILDER, 0xce)], b"6");
     // the available list lost the archers (header with them)
@@ -560,7 +560,7 @@ fn builder_flow() {
     // the special power costs 15 + 0: refused (14 left), the refused sound
     let before = h.log.len();
     assert_eq!(buy_upgrade(&mut h, 0x20001), 0);
-    assert_eq!(e.points.get(), 14);
+    assert_eq!(e.choices().points, 14);
     assert!(h.log[before..].iter().any(|l| l.starts_with(&format!("{EE_SCREENS_CBW_SOUND_PLAY} 0 11 "))));
     // return the selected bought line (the hit points: refund at one fewer picked)
     let bought = h.list_at[&(FORM_BUILDER, LIST_BOUGHT)];
@@ -568,8 +568,8 @@ fn builder_flow() {
     h.lists.get_mut(&bought).unwrap().selection = at;
     h.lists.get_mut(&bought).unwrap().has = true;
     assert_eq!(return_upgrade(&mut h), 0);
-    assert_eq!(e.points.get(), 18);
-    assert_eq!(*e.upgrades.borrow(), vec![1]);
+    assert_eq!(e.choices().points, 18);
+    assert_eq!(e.choices().upgrades, vec![1]);
     // save: the keyed text; then again: the overwrite question (nothing written yet)
     h.edits.insert((FORM_SAVE, 0x232), b"mine".to_vec());
     h.stack.push(FORM_SAVE);
@@ -597,7 +597,7 @@ fn builder_flow() {
     h.files.insert(b"leg.civ".to_vec(), legacy_file(b"Leg", &[0x10002]));
     assert_eq!(load_civilization(&mut h, b"leg"), 0);
     assert_eq!(e.name(), b"Leg");
-    assert_eq!(*e.upgrades.borrow(), vec![0x10002]);
+    assert_eq!(e.choices().upgrades, vec![0x10002]);
     assert!(state().premade_loaded);
     // accept: the creator applies nothing; the builder closed
     accept_changes(&mut h);
@@ -605,6 +605,9 @@ fn builder_flow() {
     assert!(h.stack.is_empty());
     free_editable();
     assert!(editable().is_none());
+    // A reader that acquired this edit before close still owns its snapshot.
+    assert_eq!(e.name(), b"Leg");
+    drop(e);
 
     // ---- the edit of the player's civilization: the timer with custom civilizations, then accept with a name
     h.custom = true;
@@ -629,6 +632,19 @@ fn builder_flow() {
     assert!(h.chosen && h.locked);
     assert_eq!(process_timer_expired(&mut h), 0, "the choice form on top");
     assert_eq!(h.stack, vec![FORM_CHOICE]);
+}
+
+#[test]
+fn an_editor_edit_retains_only_its_own_source_after_the_form_closes() {
+    use crate::screens::world_form;
+    let key = world_form::register_editor(Default::default());
+    let source = world_form::editor_owner(key as usize).unwrap();
+    let mut host = Fake::new();
+    let edit = crate::screens::civ_edit::Editable::new(&mut host, key as usize, 0, Some(false));
+    world_form::get(key).unwrap().unregister();
+    assert!(world_form::editor_owner(key as usize).is_none());
+    assert!(edit.retained_editor(0).is_none());
+    assert!(std::sync::Arc::ptr_eq(&source, &edit.retained_editor(key as usize).unwrap()));
 }
 
 /// The unlimited creator counts its costs up; its points left stay 0.
@@ -666,7 +682,7 @@ fn edit_rules() {
     assert!(!e.can_change(&mut h));
     assert!(!e.has_choices(&mut h));
     assert!(!e.apply(&mut h));
-    e.points.set(-5);
+    e.choices().points = -5;
     assert_eq!(e.points_left(), (-5i32) as u32);
     assert!(e.add_upgrade(&mut h, 2), "an unsigned compare: a negative left is plenty");
 }

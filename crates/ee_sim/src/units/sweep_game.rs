@@ -67,7 +67,7 @@ fn position(unit: u64) -> [f32; 3] {
 /// The sweeps' host: operation `op` on the objects `a`, `b` and the values `c`, `d`; `pt` the four floats a call
 /// reads or writes (unit_sweep.rs).
 pub fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, pt: &mut [f32; 4]) -> i64 {
-    let goal = |g: *mut crate::units::goal_obj::EeUnitsGoalBase| g as usize as i64;
+    let goal = |g: u64| g as i64;
     match op {
         EE_UNITS_SWEEP_OP_IS_BUILDING => i64::from(body(a, EE_UNITS_BODY_IS_BUILDING) == 1),
         EE_UNITS_SWEEP_OP_IS_LAND_BUILDING => crate::units::cu_fwd_view::class_test(EE_UNITS_BODY_IS_LAND_BUILDING, a),
@@ -138,7 +138,7 @@ pub fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, pt: &mut [f32; 4]) -> i64 
             0
         }
         EE_UNITS_SWEEP_OP_GROUP_SET_GOAL => {
-            crate::units::group_host::ee_units_group_set_goal(a as usize as *mut EeUnitsGroup, p(b), c != 0);
+            crate::units::group_host::ee_units_group_set_goal(a as usize as *mut EeUnitsGroup, b, c != 0);
             0
         }
         EE_UNITS_SWEEP_OP_ADD_PENDING_GROUP => {
@@ -159,7 +159,7 @@ pub fn sweep(op: i32, a: u64, b: u64, c: i64, d: i64, pt: &mut [f32; 4]) -> i64 
         EE_UNITS_SWEEP_OP_RANDOM => crate::units::uc_view::physics_random_range(0, 0x3fff_ffff) as i64,
         EE_UNITS_SWEEP_OP_GOAL_LOCATION => {
             let mut out = [pt[0], pt[1], pt[2]];
-            ee_units_goal_point(EE_UNITS_GOAL_LOCATION, a as usize as *const _, 0, &mut out, true);
+            ee_units_goal_point(EE_UNITS_GOAL_LOCATION, a, 0, &mut out, true);
             pt[..3].copy_from_slice(&out);
             0
         }

@@ -15,7 +15,8 @@ use crate::screens::editor_players::*;
 
 // ---- the unit tab's host ops (`ee_screenscpp_seun`)
 
-/// An action made (i0: `EE_SCREENS_SEUN_ACTION_*`) -> its handle in p0.
+/// Recording host tag for an action request.
+#[cfg(test)]
 pub const EE_SCREENS_SEUN_OP_ACTION: u32 = 305;
 /// Release the placement action p0.
 pub const EE_SCREENS_SEUN_OP_RELEASE: u32 = 310;
@@ -331,11 +332,10 @@ fn op<H: SeplHost + ?Sized>(h: &mut H, op: u32, p: [usize; 3], ints: [i32; 4], f
     h.op(op, p, &mut i, &mut f)
 }
 
-/// A handle the host makes into p0.
-fn made<H: SeplHost + ?Sized>(h: &mut H, which: u32, p1: usize, p2: usize, ints: [i32; 4], floats: [f32; 4]) -> usize {
-    let mut out = 0usize;
-    op(h, which, [&mut out as *mut usize as usize, p1, p2], ints, floats);
-    out
+pub enum UnitHandle {
+    Action(i32),
+    GatePlayer(usize),
+    WallPlayer(usize),
 }
 
 fn clear_ghosts<H: SeplHost + ?Sized>(h: &mut H, locked: bool) {
@@ -405,7 +405,7 @@ impl UnitTab {
             model.unit_command = command;
         }
         let next = *index + 19;
-        let action = |h: &mut H, kind: i32| made(h, EE_SCREENS_SEUN_OP_ACTION, 0, 0, [kind, 0, 0, 0], [0.0; 4]);
+        let action = |h: &mut H, kind: i32| h.unit_handle(UnitHandle::Action(kind));
         u.mouse_click = action(h, EE_SCREENS_SEUN_ACTION_CLICK);
         u.lasso = action(h, EE_SCREENS_SEUN_ACTION_LASSO);
         u.place_unit = action(h, EE_SCREENS_SEUN_ACTION_PLACE_UNIT);
@@ -498,7 +498,7 @@ impl UnitTab {
     /// The gate tool's `Cancel` (`gate` the C++ `EESEUIBuildGate`): its player read, `EndGate`, the gate class's
     /// media unloaded for that player.
     pub fn cancel_gate<H: SeplHost + ?Sized>(&self, h: &mut H, gate: usize) {
-        let player = made(h, EE_SCREENS_SEUN_OP_GATE_PLAYER, gate, 0, [0; 4], [0.0; 4]);
+        let player = h.unit_handle(UnitHandle::GatePlayer(gate));
         self.end_gate(h);
         op(h, EE_SCREENS_SEUN_OP_UNLOAD_GATE, [0, player, gate], [0; 4], [0.0; 4]);
     }
@@ -506,7 +506,7 @@ impl UnitTab {
     /// The wall tool's `Cancel` (`wall` the C++ `EESEUIBuildWall`): its player read, `EndWall`, the wall
     /// technology's class media unloaded for that player.
     pub fn cancel_wall<H: SeplHost + ?Sized>(&self, h: &mut H, wall: usize) {
-        let player = made(h, EE_SCREENS_SEUN_OP_WALL_PLAYER, wall, 0, [0; 4], [0.0; 4]);
+        let player = h.unit_handle(UnitHandle::WallPlayer(wall));
         self.end_wall(h);
         op(h, EE_SCREENS_SEUN_OP_UNLOAD_WALL, [0, player, wall], [0; 4], [0.0; 4]);
     }
@@ -881,13 +881,25 @@ mod tests {
         fn cargo_row(&mut self, carrier: i32, index: i32) -> Option<(u32, Vec<u8>)> {
             Some(((carrier * 10 + index) as u32, if carrier == 2 { b"Archer".to_vec() } else { b"Rider".to_vec() }))
         }
-        fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
-            let out = |v: usize| unsafe { *(p[0] as *mut usize) = v };
-            match op {
-                EE_SCREENS_SEUN_OP_ACTION => {
+        fn unit_handle(&mut self, request: UnitHandle) -> usize {
+            match request {
+                UnitHandle::Action(kind) => {
                     self.next += 1;
-                    out(8000 + self.next);
+                    self.log.push((EE_SCREENS_SEUN_OP_ACTION, [kind, 0, 0, 0]));
+                    8000 + self.next
                 }
+                UnitHandle::GatePlayer(_) => {
+                    self.log.push((EE_SCREENS_SEUN_OP_GATE_PLAYER, [0; 4]));
+                    0
+                }
+                UnitHandle::WallPlayer(_) => {
+                    self.log.push((EE_SCREENS_SEUN_OP_WALL_PLAYER, [0; 4]));
+                    0
+                }
+            }
+        }
+        fn op(&mut self, op: u32, _p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
+            match op {
                 EE_SCREENS_SEUN_OP_CLASS_COUNT => return self.classes.len() as i32,
                 EE_SCREENS_SEUN_OP_CLASS => {
                     i[1] = i[0] + 100;

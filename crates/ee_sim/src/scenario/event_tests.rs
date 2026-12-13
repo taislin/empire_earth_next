@@ -20,6 +20,8 @@ struct Fake {
     walks: Vec<[i32; 5]>,
     rescales: Vec<(i32, u32, i32)>,
     of_type: Vec<u64>,
+    class_sets: BTreeMap<u32, Vec<i64>>,
+    visited_classes: Vec<i64>,
 }
 
 const PLAYER: i64 = 0x1000;
@@ -51,6 +53,8 @@ impl Fake {
             walks: Vec::new(),
             rescales: Vec::new(),
             of_type: Vec::new(),
+            class_sets: BTreeMap::new(),
+            visited_classes: Vec::new(),
         }
     }
     fn ops(&self) -> Vec<u32> {
@@ -124,7 +128,11 @@ impl EvHost for Fake {
     fn event_effect(&mut self, event: i64, index: usize) -> Option<i32> {
         self.events.get((event - 1) as usize)?.get(index).copied()
     }
-    fn class_fields(&mut self, _class: i64) -> EeUnitsUnitClassFields {
+    fn classes_in_set(&mut self, set: u32) -> Vec<i64> {
+        self.class_sets.get(&set).cloned().unwrap_or_default()
+    }
+    fn class_fields(&mut self, class: i64) -> EeUnitsUnitClassFields {
+        self.visited_classes.push(class);
         *self.class
     }
     fn with_player_fields(&mut self, _player: i64, f: &mut dyn FnMut(&mut EeUnitsPlayerFields)) {
@@ -319,14 +327,12 @@ fn the_load_reads_the_effects_then_every_event() {
 }
 
 #[test]
-fn compose_splits_length_and_name() {
+fn compose_passes_the_length_fallback_by_value_and_splits_the_name() {
     let mut log: Vec<(u32, [i64; 4])> = Vec::new();
     let mut call = |op: u32, a: [i64; 4]| {
         log.push((op, a));
-        if op == EE_SCENARIO_EV_FILE_LENGTH_INTO {
-            // the C++ writes the length through the pointer
-            // SAFETY: the adapter hands a live value
-            unsafe { *(a[1] as usize as *mut u32) = 216 };
+        if op == EE_SCENARIO_EV_FILE_LENGTH {
+            return 216;
         }
         7
     };
@@ -337,13 +343,13 @@ fn compose_splits_length_and_name() {
     assert_eq!(
         ops,
         vec![
-            EE_SCENARIO_EV_FILE_LENGTH_INTO,
+            EE_SCENARIO_EV_FILE_LENGTH,
             EE_SCENARIO_EV_NAME_TEXT,
             EE_SCENARIO_EV_SET_NAME_TEXT,
             EE_SCENARIO_EV_FILE_OPEN
         ]
     );
-    assert_eq!(log[0].1[0], 0xe);
+    assert_eq!(log[0].1, [0xe, 108, 0, 0]);
     assert_eq!(log[1].1, [0x3f80_0000, 0, 0, 0]);
     assert_eq!(log[2].1, [0x50, 0, 0, 0]);
 }
@@ -376,4 +382,32 @@ fn the_tables_hold_the_effects_and_the_events_with_their_lists() {
     assert_eq!(t.op(EE_SCENARIO_EV_EVENTS_CLEAR, &[0; 4], &mut read), Some(0));
     assert_eq!(t.op(EE_SCENARIO_EV_EVENT_COUNT, &[0; 4], &mut read), Some(0));
     assert_eq!(t.op(EE_SCENARIO_EV_SOUND, &[0; 4], &mut read), None);
+}
+
+#[test]
+fn attribute_uses_the_set_snapshot_in_order_and_skips_empty_sets() {
+    let mut h = Fake::new();
+    h.effects = vec![EeScenarioEvEffect { mOffset: 3.0, mUnitClass: -1, mUnitSet: 4, ..effect(2, 1) }];
+    h.events = vec![vec![0]];
+    assert_eq!(trigger(&mut h, 0, 1, 0, PLAYER, 0), 0);
+    assert!(h.visited_classes.is_empty());
+    assert_eq!(h.upgrade.mAttack, 12.0);
+    h.class_sets.insert(4, vec![CLASS + 2, CLASS]);
+    assert_eq!(trigger(&mut h, 0, 1, 0, PLAYER, 0), 0);
+    assert_eq!(h.visited_classes, [CLASS + 2, CLASS]);
+    assert_eq!(h.upgrade.mAttack, 18.0);
+}
+
+#[test]
+fn event_suppression_is_local_to_the_world() {
+    let mut first = crate::World::new();
+    let mut second = crate::World::new();
+    let enabled =
+        |w: &mut crate::World| w.event_table.op(EE_SCENARIO_EV_EVENTS_ENABLED, &[0; 4], &mut |_, _| unreachable!());
+    assert_eq!(enabled(&mut first), Some(1));
+    first.event_table.set_events_enabled(false);
+    assert_eq!(enabled(&mut first), Some(0));
+    assert_eq!(enabled(&mut second), Some(1));
+    first.event_table.set_events_enabled(true);
+    assert_eq!(enabled(&mut first), Some(1));
 }

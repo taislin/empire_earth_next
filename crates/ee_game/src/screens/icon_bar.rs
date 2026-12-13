@@ -34,7 +34,8 @@ pub const EE_SCREENS_IB_OP_HIT_POINTS: u32 = 10;
 pub const EE_SCREENS_IB_OP_MAX_HIT_POINTS: u32 = 11;
 /// (unit) -> its stats' button.
 pub const EE_SCREENS_IB_OP_BUTTON: u32 = 12;
-/// (ids, count) sends "select these units" (a pointer to `count` i32 ids).
+/// Historical replay operation for selecting a list of units.
+#[cfg(test)]
 pub const EE_SCREENS_IB_OP_SELECT_THESE: u32 = 13;
 /// (id) sends "select the unit".
 pub const EE_SCREENS_IB_OP_SELECT: u32 = 14;
@@ -103,6 +104,7 @@ const RHOMBUS_GREEN: i64 = 2;
 
 /// The bar's calls.
 pub trait IconBarHost {
+    fn select_these(&mut self, ids: &[i32]);
     /// `EE_SCREENS_IB_OP_*` with its arguments and floats; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64;
 }
@@ -455,7 +457,7 @@ impl IconSelection {
                     let unit_type = h.op(EE_SCREENS_IB_OP_UNIT_TYPE, unit, 0, &mut []);
                     self.unit_ids(h, count, unit_type, &mut ids);
                     h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                    h.op(EE_SCREENS_IB_OP_SELECT_THESE, ids.as_ptr() as i64, ids.len() as i64, &mut []);
+                    h.select_these(&ids);
                 } else if !self.selecting
                     && !click.map_or_else(|| h.op(EE_SCREENS_IB_OP_SHIFT, 0, 0, &mut []) != 0, |c| c.shift)
                 {
@@ -530,7 +532,7 @@ impl IconSelection {
             return;
         }
         self.selecting = false;
-        h.op(EE_SCREENS_IB_OP_SELECT_THESE, self.select_ids.as_ptr() as i64, self.select_ids.len() as i64, &mut []);
+        h.select_these(&self.select_ids);
         self.select_ids.clear();
         self.select_icons.clear();
     }

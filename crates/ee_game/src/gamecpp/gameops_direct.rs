@@ -134,10 +134,6 @@ mod stubs {
         unreachable!("CxSetOpenFraction: no C++ in the tests")
     }
 
-    pub(crate) fn cx_get_effect(_: P, _: &[i64], _: &[f32]) -> i64 {
-        unreachable!("CxGetEffect: no C++ in the tests")
-    }
-
     pub(crate) fn cx_is_carried(_: P, _: &[i64], _: &[f32]) -> i64 {
         unreachable!("CxIsCarried: no C++ in the tests")
     }
@@ -246,10 +242,6 @@ mod stubs {
         unreachable!("CxAreaEffectsRemove: no C++ in the tests")
     }
 
-    pub(crate) fn update_unit_tile(_: P, _: &[i64], _: &[f32]) -> i64 {
-        unreachable!("UpdateUnitTile: no C++ in the tests")
-    }
-
     pub(crate) fn combat_find_drop(_: P, _: &[i64], _: &[f32]) -> i64 {
         unreachable!("CombatFindDrop: no C++ in the tests")
     }
@@ -344,10 +336,6 @@ mod stubs {
 
     pub(crate) fn map_tile(_: P, _: &[i64], _: &[f32]) -> i64 {
         unreachable!("MapTile: no C++ in the tests")
-    }
-
-    pub(crate) fn tile_units(_: P, _: &[i64], _: &[f32]) -> i64 {
-        unreachable!("TileUnits: no C++ in the tests")
     }
 
     pub(crate) fn mesh_valid_tile(_: P, _: &[i64], _: &[f32]) -> i64 {
@@ -636,7 +624,7 @@ mod imp {
         EE_UNITS_CU_DO_TAKE_OFF_MAP,
     };
     use ee_sim::units::cu_more::EE_UNITS_CUM_DO_EFFECT_HEIGHT;
-    use ee_sim::units::cu_world::{EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS, EE_UNITS_CU_DO_GET_EFFECT};
+    use ee_sim::units::cu_world::EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS;
     use ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS;
     use ee_sim::units::player::EE_UNITS_PLAYER_CAN_AFFORD;
     use ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK;
@@ -646,7 +634,7 @@ mod imp {
     use ee_sim::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED;
     use ee_sim::units::ucp_people::EE_UNITS_UCP_DO_PLAY_UNIT_EFFECT;
     use ee_sim::units::unit_calls::{EE_UNITS_VC_KILL, EE_UNITS_VC_SIGHT_OFF_HERE, EE_UNITS_VC_SIGHT_ON_HERE};
-    use ee_sim::units::uu_body::{EE_UNITS_UB_DO_PLAYER_CLASS_GRAPHIC, EE_UNITS_UB_DO_UPDATE_UNIT_TILE};
+    use ee_sim::units::uu_body::EE_UNITS_UB_DO_PLAYER_CLASS_GRAPHIC;
 
     /// `kGoalAttackGround` (rust/sim/unit_ids.h)
     const GOAL_ATTACK_GROUND: u8 = 3;
@@ -730,26 +718,6 @@ mod imp {
 
     fn sound_manager() -> usize {
         super::super::globals::get!(gSoundManager) as usize
-    }
-
-    /// An `EESoundObject`'s `GetSampleID()`.
-    fn sample_id(sound: P) -> u32 {
-        // SAFETY: a live sound object's member at the world layout's offset
-        crate::preload_media::sound_sample_id(sound)
-    }
-
-    fn sound<'a>(s: P) -> &'a ee_data::tables::EeDataSoundFields {
-        // SAFETY: a live sound object's record
-        &crate::preload_media::sound_obj(s).fields
-    }
-
-    /// `EeSoundWide`: a none (-1) or paused (-2) id keeps all bits set on LP64.
-    fn wide(x: u32) -> u32 {
-        if x >= 0xffff_fffe {
-            x as i32 as i32 as u32
-        } else {
-            x as u32
-        }
     }
 
     /// `gContinentManager.mRecord` (its only member).
@@ -953,15 +921,8 @@ mod imp {
 
     /// A gather goal's resource and storage (`GetGatherResource()`, `GetGatherStorage()`).
     pub(crate) fn pw_gather_units(goal: P) -> (P, P) {
-        let base = goal as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
-        let op = ee_sim::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS;
-        // SAFETY: a live gather goal's base
-        {
-            (
-                ee_sim::units::goal_obj::ee_units_goal_call(op, base, 0, 0, std::ptr::null_mut()) as P,
-                ee_sim::units::goal_calls::ee_units_goal_field(op, base, 0) as P,
-            )
-        }
+        let (resource, storage) = ee_sim::units::goal_obj::gather_units(goal as u64);
+        (resource as P, storage as P)
     }
 
     /// `CxSetTransformation`.
@@ -1130,18 +1091,6 @@ mod imp {
             {
                 cx().mOpenFraction = f[0];
                 0
-            }
-        }
-    }
-
-    /// `CxGetEffect`.
-    #[allow(unused_variables)]
-    pub(crate) fn cx_get_effect(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        {
-            {
-                (ee_units_cu_body(EE_UNITS_CU_DO_GET_EFFECT, v(p), l(a[0]) as i64, a[1], 0) != 0) as i64
             }
         }
     }
@@ -1468,42 +1417,17 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn cx_area_effects_add(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        let cx = || rec::cx(p);
-        {
-            {
-                ee_screens_ael_add(
-                    std::ptr::addr_of_mut!(cx().mAreaEffects).cast(),
-                    core::ptr::with_exposed_provenance_mut(a[0] as usize),
-                );
-                0
-            }
-        }
+        let effect = ee_sim::ids::AreaEffectHandle::from_raw(a[0] as usize).expect("live area effect");
+        ee_screens_ael_add(p, effect);
+        0
     }
 
     /// `CxAreaEffectsRemove`.
     #[allow(unused_variables)]
     pub(crate) fn cx_area_effects_remove(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        let cx = || rec::cx(p);
-        {
-            {
-                ee_screens_ael_remove(std::ptr::addr_of_mut!(cx().mAreaEffects).cast(), l(a[0]));
-                0
-            }
-        }
-    }
-
-    /// `UpdateUnitTile`.
-    #[allow(unused_variables)]
-    pub(crate) fn update_unit_tile(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        // SAFETY: the C++ case's call, over the live objects the caller passed
-        {
-            {
-                ee_units_ub_body(EE_UNITS_UB_DO_UPDATE_UNIT_TILE, a[0] as u64, p as u64, a[1], a[2], 0);
-                0
-            }
-        }
+        ee_screens_ael_remove(p, l(a[0]));
+        0
     }
 
     /// `CombatFindDrop`.
@@ -1788,17 +1712,6 @@ mod imp {
         map::map_tile(map::world_map(), l(a[0]) as i64, l(a[1]) as i64) as i64
     }
 
-    /// `TileUnits`.
-    #[allow(unused_variables)]
-    pub(crate) fn tile_units(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        if p == 0 {
-            return 0;
-        }
-        // SAFETY: live `Tile`
-        ee_sim::world::map::tile_cursor::first(rec::at_head_mut(p, 0)) as i64
-    }
-
     /// `MeshValidTile`.
     #[allow(unused_variables)]
     pub(crate) fn mesh_valid_tile(p: P, a: &[i64], f: &[f32]) -> i64 {
@@ -1836,9 +1749,7 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn map_is_edge_tile(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        let r = rec::ref_of(map::map_rts(map::world_map()));
-        let (x, y) = (l(a[0]), l(a[1]));
-        (x + y == r.mL195608 || y - x == r.mL195610 || x + y == r.mL19560C || x - y == r.mL195610) as i64
+        i64::from(map::is_edge_tile(&rec::world_map_rts(), l(a[0]), l(a[1])))
     }
 
     /// `TileFree`.
@@ -1852,40 +1763,14 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn ae_has(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        {
-            {
-                (!ee_screens_aem_find(
-                    crate::screens::ae_direct::aem_manager() as *mut c_void,
-                    l(a[0]),
-                    l(a[1]) as f32,
-                    l(a[2]) as f32,
-                    l(a[3]) as u32,
-                    false,
-                    std::ptr::null_mut(),
-                )
-                .is_null()) as i64
-            }
-        }
+        i64::from(ee_screens_aem_find(l(a[0]), l(a[1]) as f32, l(a[2]) as f32, l(a[3]) as u32, false, None).is_some())
     }
 
     /// `AeHas2`.
     #[allow(unused_variables)]
     pub(crate) fn ae_has2(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        {
-            {
-                (!ee_screens_aem_find(
-                    crate::screens::ae_direct::aem_manager() as *mut c_void,
-                    l(a[0]),
-                    l(a[1]) as f32,
-                    l(a[2]) as f32,
-                    l(a[3]) as u32,
-                    true,
-                    std::ptr::null_mut(),
-                )
-                .is_null()) as i64
-            }
-        }
+        i64::from(ee_screens_aem_find(l(a[0]), l(a[1]) as f32, l(a[2]) as f32, l(a[3]) as u32, true, None).is_some())
     }
 
     /// `AeCreate`.
@@ -1903,7 +1788,7 @@ mod imp {
         let (a, f) = pad(a, f);
         {
             {
-                ee_screens_ae_dereference(p as *mut _);
+                ee_screens_ae_dereference(ee_sim::ids::AreaEffectHandle::from_raw(p));
                 0
             }
         }
@@ -2081,61 +1966,45 @@ mod imp {
     }
 
     /// `SoPlayNode`.
-    #[allow(unused_variables)]
-    pub(crate) fn so_play_node(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        {
-            ee_audio::sound::managerobj::ee_sound_manager_play_node(
-                sound_manager(),
-                sample_id(p),
-                f[0],
-                f[1],
-                f[2],
-                sound(p).mLooping,
-            ) as i64
-        }
+    pub(crate) fn so_play_node(p: P, _: &[i64], f: &[f32]) -> i64 {
+        let Some(row) = crate::preload_media::sound_obj(p) else { return 0 };
+        let (_, f) = pad(&[], f);
+        ee_audio::sound::managerobj::ee_sound_manager_play_node(
+            sound_manager(),
+            row.sample(),
+            f[0],
+            f[1],
+            f[2],
+            row.fields().mLooping,
+        ) as i64
     }
 
-    /// `SoPlay`.
-    #[allow(unused_variables)]
-    pub(crate) fn so_play(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        {
-            wide(ee_audio::sound::managerobj::ee_sound_manager_play(
-                sound_manager(),
-                sample_id(p),
-                f[0],
-                f[1],
-                f[2],
-                sound(p).mLooping,
-            )) as i64
-        }
+    fn play_sample(p: P, f: &[f32], once: bool) -> i64 {
+        let Some(row) = crate::preload_media::sound_obj(p) else { return i64::from(u32::MAX) };
+        let (_, f) = pad(&[], f);
+        i64::from(ee_audio::sound::managerobj::ee_sound_manager_play(
+            sound_manager(),
+            row.sample(),
+            f[0],
+            f[1],
+            f[2],
+            !once && row.fields().mLooping,
+        ))
     }
 
-    /// `SoPlayOnce`.
-    #[allow(unused_variables)]
-    pub(crate) fn so_play_once(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        {
-            wide(ee_audio::sound::managerobj::ee_sound_manager_play(
-                sound_manager(),
-                sample_id(p),
-                f[0],
-                f[1],
-                f[2],
-                false,
-            )) as i64
-        }
+    pub(crate) fn so_play(p: P, _: &[i64], f: &[f32]) -> i64 {
+        play_sample(p, f, false)
     }
 
-    /// `SoundUnloadSample`.
-    #[allow(unused_variables)]
-    pub(crate) fn sound_unload_sample(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        {
-            ee_audio::sound::managerobj::ee_sound_manager_unload(sound_manager(), sample_id(p));
-            0
+    pub(crate) fn so_play_once(p: P, _: &[i64], f: &[f32]) -> i64 {
+        play_sample(p, f, true)
+    }
+
+    pub(crate) fn sound_unload_sample(p: P, _: &[i64], _: &[f32]) -> i64 {
+        if let Some(row) = crate::preload_media::sound_obj(p) {
+            ee_audio::sound::managerobj::ee_sound_manager_unload(sound_manager(), row.sample());
         }
+        0
     }
 
     /// `SoundStop`.
@@ -2256,18 +2125,16 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn cx_max_velocity_f(p: P, a: &[i64], f: &[f32]) -> f64 {
         let (a, f) = pad(a, f);
-        let group = rec::cx(p).mActiveGroup.map_or(0, ee_sim::ids::GroupId::to_raw);
-        let gf = (group != 0)
-            .then(|| {
-                crate::sim_world::with_world(|w| {
-                    ee_sim::ids::GroupId::from_raw(group).and_then(|id| w.groups().get(id)).map(|gr| gr.fields)
-                })
-            })
-            .flatten();
-        f64::from(match gf {
-            Some(gf) if gf.mMovesTogether => gf.mSpeed,
-            _ => rec::stats(ee_sim::ids::StatsHandle::opt_raw(rec::un(p).mStats)).mMaxVelocity,
+        rec::read_unit(rec::UnitKey::Handle(p), |world, unit| {
+            if let Some(group) = unit.complex.mActiveGroup.and_then(|id| world.groups().get(id)) {
+                if group.fields.mMovesTogether {
+                    return Some(f64::from(group.fields.mSpeed));
+                }
+            }
+            let stats = world.upgrade(ee_sim::ids::StatsHandle::opt_u64(unit.unit.mStats))?;
+            Some(f64::from(stats.fields.mMaxVelocity))
         })
+        .expect("live unit velocity")
     }
 
     /// `UcHeightAt`.
@@ -2328,7 +2195,7 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn so_volume_f(p: P, a: &[i64], f: &[f32]) -> f64 {
         let (a, f) = pad(a, f);
-        f64::from(sound(p).mVolume)
+        f64::from(crate::preload_media::sound_fields(p).mVolume)
     }
 
     /// `GeModelRadius`.

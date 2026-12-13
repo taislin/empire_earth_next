@@ -11,7 +11,7 @@ fn the_pick_offset_is_fixed_at_stroke_start() {
     let mut c = Fake::default();
     c.answer("shim_point_x", &[11, 11])
         .answer("shim_point_y", &[20, 20])
-        .answer("shim_map_tile_exists", &[1])
+        .answer("map_tile_height", &[1])
         .answer("shim_tile_exists", &[1]);
     let (last, found, p) = pick(&mut c, [300., 200.], true);
     assert!(found);
@@ -79,9 +79,7 @@ fn a_right_drag_raises_the_grabbed_square_within_the_tool_limits() {
         (ElevationTool::CliffPaths, 1, None),
     ] {
         let mut c = Fake::default();
-        c.answer("sh_line_start_z", &[height])
-            .answer("sh_line_direction_z", &[-1])
-            .answer("shim_map_tile_exists", &[1]);
+        c.answer("sh_line_start_z", &[height]).answer("sh_line_direction_z", &[-1]).answer("map_tile_height", &[1]);
         assert_eq!(grab.drag(&mut c, [5., 6.], tool), want.map(|z| (z, [4, 7, 6, 5])));
     }
 }
@@ -91,4 +89,13 @@ fn cvtt_is_the_x64_conversion() {
     assert_eq!(cvtt(2.99), 2);
     assert_eq!(cvtt(f32::NAN), i32::MIN);
     assert_eq!(cvtt(3e9), i32::MIN);
+}
+
+#[test]
+fn a_missing_map_tile_is_distinct_from_a_zero_height_tile() {
+    let mut c = Fake::default();
+    c.answer("map_tile_height", &[1, 0, 1]).out("map_tile_height", -2);
+    assert_eq!(tile_height(&mut c, [2, 4]), Some(-2.));
+    assert_eq!(tile_height(&mut c, [-1, 4]), None);
+    assert_eq!(tile_height(&mut c, [0, 4]), Some(0.));
 }

@@ -28,16 +28,8 @@ pub const EE_UNITS_UCG_TILE_REMOVE: i32 = 1603;
 pub const EE_UNITS_UCG_QUEUED_FOR_DELETE: i32 = 1604;
 /// `class->BaseSimpleUnitCreated(unit a)`
 pub const EE_UNITS_UCG_BASE_SIMPLE_CREATED: i32 = 1605;
-/// unit `a`'s `SetResourceType(class->mResourceType)`
-pub const EE_UNITS_UCG_SET_RESOURCE_TYPE: i32 = 1606;
-/// unit `a`'s `mResourceType`
-pub const EE_UNITS_UCG_RESOURCE_TYPE: i32 = 1607;
-/// unit `a`'s `SetResourceAmount(class->mResourceAmount)`
-pub const EE_UNITS_UCG_SET_RESOURCE_AMOUNT: i32 = 1608;
 /// `unit->mUnitClass->mUnitType`
 pub const EE_UNITS_UCG_UNIT_TYPE: i32 = 1609;
-/// `unit->SetPower(unit->mUnitClass->mPower)`
-pub const EE_UNITS_UCG_SET_CLASS_POWER: i32 = 1610;
 /// `::gWorld.GetMap()->GetTile(b, c)`
 pub const EE_UNITS_UCG_MAP_TILE: i32 = 1611;
 /// `f[0] = ` class `a`'s `mCruiseAltitude`
@@ -74,7 +66,6 @@ pub const EE_UNITS_UCG_DO_NAVAL_CREATED: i32 = 7;
 pub const EE_UNITS_UCG_DO_NAVAL_ARRIVED: i32 = 8;
 pub const EE_UNITS_UCG_DO_UPDATE_RESOURCE_UNIT: i32 = 9;
 
-const RESOURCE_NONE: i64 = 0;
 const UNIT_TYPE_RADIO_MAN: i64 = 0x2ef;
 const UNIT_TYPE_PARATROOPER_PLANE: i64 = 0x2e1;
 const ACTION_FLY: i64 = 1006;
@@ -141,10 +132,7 @@ pub fn resource_add<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
 
 /// The class's resource on a new unit (its amount when it has one)
 fn resource<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64) {
-    s.a(EE_UNITS_UCG_SET_RESOURCE_TYPE, unit);
-    if s.a(EE_UNITS_UCG_RESOURCE_TYPE, unit) != RESOURCE_NONE {
-        s.a(EE_UNITS_UCG_SET_RESOURCE_AMOUNT, unit);
-    }
+    s.h.edit_unit(unit, UnitEdit::ResourceFrom(s.class));
 }
 
 /// `ResourceSimpleUnitCreated(unit)`: a new resource unit with the class's resource type and amount.
@@ -160,7 +148,7 @@ pub fn land_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h, class, unit };
     resource(&mut s, unit);
     if s.s(EE_UNITS_UCG_UNIT_TYPE) == UNIT_TYPE_RADIO_MAN {
-        s.s(EE_UNITS_UCG_SET_CLASS_POWER);
+        s.h.edit_unit(unit, UnitEdit::PowerFromClass);
     }
 }
 
@@ -278,7 +266,10 @@ pub(crate) mod game {
     use crate::units::uc_body::game::uc_host;
 
     /// The ground classes' host (`ee_units_uc_host`; the class host's statements pass through it).
-    pub(crate) struct GameG;
+    #[derive(Default)]
+    pub(crate) struct GameG {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
 
     impl UcHost for GameG {
         #[allow(clippy::too_many_arguments)]
@@ -286,15 +277,23 @@ pub(crate) mod game {
             if let Some(v) = crate::units::tech_cases::uc(op, unit, a) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Ground, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Ground,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
@@ -320,7 +319,7 @@ pub(crate) mod game {
     /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `a` a live `EEUnit` (or 0), on the
     /// simulation thread.
     pub fn ee_units_ucg_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, f: f32) -> i64 {
-        run(&mut GameG, what, class as usize as u64, unit as usize as u64, a, f)
+        run(&mut GameG::default(), what, class as usize as u64, unit as usize as u64, a, f)
     }
 }
 

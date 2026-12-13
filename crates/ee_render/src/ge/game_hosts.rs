@@ -1,5 +1,5 @@
 //! The game's constructors of the GE objects whose inline C++ constructors name their host (lle/GEBitmap.h,
-//! GELine.h, GERhombus.h, GEText.h, GEFont.h): the same objects over the game's two hosts,
+//! GELine.h, GERhombus.h): the same objects over the game's two hosts,
 //! `GEVertexHost` and `GEObjectHost` (GEBitmap.cpp, C linkage), which this module names, so no unit that constructs
 //! one names a symbol of GEBitmap.cpp (tools/cpp_deps.py: the UI's units drew 40 edges to it for the hosts alone).
 //! The hosted constructors stay for the tests' own hosts.
@@ -10,7 +10,7 @@ use ee_base::math::types::Ge2DPoint;
 
 use crate::ge::bmpobj::{ee_ge_bmp_new, EeGeBitmap, EeGeBmpOp};
 use crate::ge::prim::{ee_ge_prim_new, ee_ge_prim_new_line, EeGePrim, EeGePrimKind};
-use crate::ge::smallobj::{ee_ge_font_new, ee_ge_text_new, EeGeFont, EeGeObjOp, EeGeText};
+use crate::ge::smallobj::EeGeObjOp;
 
 #[cfg(not(test))]
 #[allow(non_snake_case)]
@@ -88,28 +88,6 @@ pub unsafe fn ee_ge_game_prim_new_line(
     opacity: f32,
 ) -> *mut EeGePrim {
     ee_ge_prim_new_line(GEVertexHost, owner, start, end, start_color, end_color, opacity)
-}
-
-/// `GEText(font)` over the game's object host.
-///
-/// # Safety
-/// `owner` is the C++ text, live until `ee_ge_text_destroy`.
-pub unsafe fn ee_ge_game_text_new(owner: *mut c_void, font: *mut c_void) -> *mut EeGeText {
-    ee_ge_text_new(GEObjectHost, owner, font)
-}
-
-/// `GEFont(name, size, style, quality)` over the game's object host.
-///
-/// # Safety
-/// `owner` is the C++ font, live until `ee_ge_font_destroy`; `name` is a `UString`.
-pub unsafe fn ee_ge_game_font_new(
-    owner: *mut c_void,
-    name: *const c_void,
-    size: u32,
-    style: u32,
-    quality: u32,
-) -> *mut EeGeFont {
-    ee_ge_font_new(GEObjectHost, owner, name, size, style, quality)
 }
 
 /// `GEWindow(window, width, height, depth, full_screen)` over the game's object host.
@@ -289,12 +267,10 @@ mod tests {
     // names the game's host and nothing else
     #[test]
     fn the_game_constructors_exist() {
-        let f: [usize; 5] = [
+        let f: [usize; 3] = [
             super::ee_ge_game_bmp_new as *const () as usize,
             super::ee_ge_game_prim_new as *const () as usize,
             super::ee_ge_game_prim_new_line as *const () as usize,
-            super::ee_ge_game_text_new as *const () as usize,
-            super::ee_ge_game_font_new as *const () as usize,
         ];
         assert!(f.iter().all(|p| *p != 0));
     }

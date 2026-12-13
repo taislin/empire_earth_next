@@ -1,7 +1,5 @@
-//! The engine's sparse point set (`U2DSparseArrayPointContainer`, `include/lle/U2DSparseArray.h`): `set` is the set,
-//! this module its C ABI. The C++ class owns a handle (`EeSparseArray`) and its members are inline forwarders over
-//! this module's header, rust/base/sparse.h, which names nothing else (the AI's areas, path sub sectors and the
-//! explore goal hold their tiles in one; the AI's A* searches, ee_sim::astar, re-export it).
+//! Sparse tile sets used by AI areas, path sub-sectors and exploration goals.
+//! The owning record exposes its set through ordinary Rust borrows.
 
 pub mod set;
 
@@ -15,32 +13,8 @@ pub struct EePoint {
     pub y: i32,
 }
 
-/// One `U2DSparseArrayPointContainer`'s points (opaque to C++).
+/// One `U2DSparseArrayPointContainer`'s points.
 #[derive(Clone, Default)]
 pub struct EeSparseArray {
     pub set: SparseArray,
-}
-
-/// `Size()`.
-///
-/// # Safety
-/// `s` a live set.
-pub unsafe fn ee_sparse_size(s: *const EeSparseArray) -> i32 {
-    (&*s).set.size()
-}
-
-/// `Contains(point)`.
-///
-/// # Safety
-/// `s` a live set.
-pub unsafe fn ee_sparse_contains(s: *const EeSparseArray, x: i32, y: i32) -> bool {
-    (&*s).set.contains(EePoint { x, y })
-}
-
-/// `GetClosestPoint(point)`.
-///
-/// # Safety
-/// `s` a live set.
-pub unsafe fn ee_sparse_closest_point(s: *const EeSparseArray, x: i32, y: i32) -> EePoint {
-    (&*s).set.closest_point(EePoint { x, y })
 }

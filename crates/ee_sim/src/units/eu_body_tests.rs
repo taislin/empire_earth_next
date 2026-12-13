@@ -207,3 +207,22 @@ fn hit_points_set_and_an_exhausted_resource_leaves() {
         ]
     );
 }
+
+#[test]
+fn movement_reads_links_before_marking_and_only_changes_coordinates() {
+    let mut world = crate::World::new();
+    let (id, _) = world.units_mut().insert(Box::new(crate::world::Unit::new(true)), true);
+    let u = world.units_mut().get_mut(id).unwrap();
+    u.rts.mTileX = 12;
+    u.rts.mTileY = -17;
+    u.unit.mComplexUnit = Some(id);
+    u.hidden_flags.store(2, std::sync::atomic::Ordering::Relaxed);
+    let origin = MoveOrigin::read(&world, world.units().get(id).unwrap());
+    assert_eq!(origin, MoveOrigin { coords: (12, -17), regions: 0, on_tile: false, complex: true });
+    let u = world.units_mut().get_mut(id).unwrap();
+    set_moved_coordinates(u, (i64::from(i32::MAX) + 1, -10000));
+    assert_eq!((u.rts.mTileX, u.rts.mTileY), (i32::MIN, -10000));
+    assert_eq!(u.hidden_flags.load(std::sync::atomic::Ordering::Relaxed), 18);
+    assert_eq!(u.unit.mComplexUnit, Some(id));
+    assert!(u.rts.mTile.is_none());
+}

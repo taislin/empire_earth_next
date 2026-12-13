@@ -10,8 +10,6 @@
 //! - CHLS: a cheat line's bytes.
 #![allow(clippy::unnecessary_cast)] // c_long is 32 bits on Windows, 64 on LP64
 
-use std::os::raw::c_char;
-
 use ee_base::math::types::GeTransformation;
 use ee_sim::app::capture;
 
@@ -28,49 +26,51 @@ pub fn ee_app_capture_map_checksum(before: u32, result: i32, after: u32) {
     capture::commit(tag(b"MAPK"), &r.0);
 }
 
-/// MAPP: a slope's kind, the location (its 64 bytes) and the result.
-///
-/// # Safety
-/// `location` is live.
-pub unsafe fn ee_app_capture_slope(kind: u32, location: *const GeTransformation, result: f32) {
-    if !capture::ee_app_capture_active() {
-        return;
-    }
-    let mut r = Payload::default();
-    r.u32(kind);
-    let bytes = std::slice::from_raw_parts(location.cast::<u8>(), std::mem::size_of::<GeTransformation>());
-    r.0.extend_from_slice(bytes);
-    r.f32(result);
-    capture::commit(tag(b"MAPP"), &r.0);
+/// The MAPP stream stores pitch as 0 and roll as 1.
+#[derive(Clone, Copy)]
+pub enum SlopeAxis {
+    Pitch = 0,
+    Roll = 1,
 }
 
-/// MMPX: the rectangle and its pixels, rows `bottom` to `top` of `left` to `right` (`pitch` pixels a row).
-///
-/// # Safety
-/// `bits` holds the rows the rectangle reads.
-pub unsafe fn ee_app_capture_minimap_pixels(
-    left: i32,
-    right: i32,
-    bottom: i32,
-    top: i32,
-    bits: *const u16,
-    pitch: u32,
-) {
-    if !capture::ee_app_capture_active() {
-        return;
-    }
+fn slope_record(axis: SlopeAxis, location: &GeTransformation, result: f32) -> Payload {
     let mut r = Payload::default();
-    r.i32(left as i32).i32(right as i32).i32(bottom as i32).i32(top as i32);
-    let mut y = bottom;
-    while y < top {
-        if right > left {
-            let start = pitch as usize * y as usize + left as usize;
-            let row = std::slice::from_raw_parts(bits.add(start).cast::<u8>(), (right - left) as usize * 2);
-            r.0.extend_from_slice(row);
+    r.u32(axis as u32);
+    for row in &location.m {
+        for &value in row {
+            r.f32(value);
         }
-        y += 1;
     }
-    capture::commit(tag(b"MMPX"), &r.0);
+    r.f32(result);
+    r
+}
+
+/// MAPP: transformation in row order with the exact bits of all 16 floats.
+pub fn ee_app_capture_slope(axis: SlopeAxis, location: &GeTransformation, result: f32) {
+    if capture::ee_app_capture_active() {
+        capture::commit(tag(b"MAPP"), &slope_record(axis, location, result).0);
+    }
+}
+
+fn pixel_record(left: i32, right: i32, bottom: i32, top: i32, bits: &[u16], pitch: usize) -> Payload {
+    let mut r = Payload::default();
+    r.i32(left).i32(right).i32(bottom).i32(top);
+    if right > left {
+        for y in bottom..top {
+            let row = pitch * y as usize;
+            for pixel in &bits[row + left as usize..row + right as usize] {
+                r.0.extend_from_slice(&pixel.to_le_bytes());
+            }
+        }
+    }
+    r
+}
+
+/// MMPX: the rectangle and its pixels, rows bottom to top, excluding padding.
+pub fn ee_app_capture_minimap_pixels(left: i32, right: i32, bottom: i32, top: i32, bits: &[u16], pitch: usize) {
+    if capture::ee_app_capture_active() {
+        capture::commit(tag(b"MMPX"), &pixel_record(left, right, bottom, top, bits, pitch).0);
+    }
 }
 
 /// One cell of the snapshot: its count with its pixel, then (when it has dots) its index's marker and the dots.
@@ -96,36 +96,27 @@ fn snapshot_cell(
     }
 }
 
-/// MMSN: the mini map `map`'s 4096 cells (no record without a mini map); `pixels` (null: 0) holds the unit surface's
-/// pixels, `pitch` a row (the cell at index i is the pixel of column i >> 6, row i & 0x3f).
-///
-/// # Safety
-/// `map` is a live mini map or null; `pixels` covers 64 rows of `pitch` or is null.
-pub unsafe fn ee_app_capture_minimap_snapshot(map: *const EeAppMiniMap, pixels: *const u16, pitch: i32) {
-    if !capture::ee_app_capture_active() || map.is_null() {
-        return;
-    }
-    let m = &*map;
+fn snapshot_record(map: &EeAppMiniMap) -> Payload {
     let mut r = Payload::default();
-    for i in 0..0x1000u32 {
-        let idx = i as usize;
-        let pixel =
-            if pixels.is_null() { 0 } else { *pixels.add(pitch as usize * (i & 0x3f) as usize + (i >> 6) as usize) };
-        snapshot_cell(&mut r, i, m.counts[idx], pixel, &m.dots[idx], &m.units[idx]);
+    for idx in 0..0x1000 {
+        let pixel = map.cell_pixels[idx];
+        snapshot_cell(&mut r, idx as u32, map.counts[idx], pixel, &map.dots[idx], &map.units[idx]);
     }
-    capture::commit(tag(b"MMSN"), &r.0);
+    r
 }
 
-/// CHLS: one line of the cheat list (its bytes, a C string).
-///
-/// # Safety
-/// `line` is a C string.
-pub unsafe fn ee_app_capture_cheat_list(line: *const c_char) {
-    if !capture::ee_app_capture_active() {
-        return;
+/// MMSN: the 4096 cells in the same column order as the minimap cells.
+pub fn ee_app_capture_minimap_snapshot(map: &EeAppMiniMap) {
+    if capture::ee_app_capture_active() {
+        capture::commit(tag(b"MMSN"), &snapshot_record(map).0);
     }
-    let bytes = std::ffi::CStr::from_ptr(line).to_bytes();
-    capture::commit(tag(b"CHLS"), bytes);
+}
+
+/// CHLS: one cheat list line, without its terminator.
+pub fn ee_app_capture_cheat_list(line: &std::ffi::CStr) {
+    if capture::ee_app_capture_active() {
+        capture::commit(tag(b"CHLS"), line.to_bytes());
+    }
 }
 
 #[cfg(test)]
@@ -146,14 +137,42 @@ mod tests {
     }
 
     #[test]
+    fn slope_keeps_row_order_and_float_bits() {
+        let mut location = GeTransformation::default();
+        location.m[1][3] = -0.0;
+        location.m[3][1] = f32::from_bits(0x7fc01234);
+        let r = slope_record(SlopeAxis::Roll, &location, 0.5);
+        let words: Vec<u32> = r.0.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes).collect();
+        assert_eq!(words.len(), 18);
+        assert_eq!((words[0], words[8], words[14], words[17]), (1, 0x80000000, 0x7fc01234, 0.5f32.to_bits()));
+    }
+
+    #[test]
+    fn terrain_pixels_skip_padding_and_keep_empty_rectangles() {
+        let bits = [9, 9, 9, 9, 0, 0x1234, 0x5678, 0, 0, 0x9abc, 0xdef0, 0];
+        let r = pixel_record(1, 3, 1, 3, &bits, 4);
+        assert_eq!(&r.0[16..], &[0x34, 0x12, 0x78, 0x56, 0xbc, 0x9a, 0xf0, 0xde]);
+        assert_eq!(pixel_record(4, 4, 0, 3, &[], 4).0.len(), 16);
+    }
+
+    #[test]
+    fn snapshot_cells_follow_column_order_and_preserve_unexplored_fog() {
+        let mut map = EeAppMiniMap::default();
+        map.counts[1] = 3;
+        map.cell_pixels[1] = 0x1234;
+        map.cell_pixels[64] = 0x5678;
+        let r = snapshot_record(&map);
+        assert_eq!(r.0.len(), 4096 * 4);
+        assert_eq!(&r.0[4..8], &[3, 0, 0x34, 0x12]);
+        assert_eq!(&r.0[256..260], &[0, 0, 0x78, 0x56]);
+        assert_eq!(&r.0[0..4], &[0, 0, 0, 0xf0]);
+    }
+
+    #[test]
     fn nothing_without_a_capture() {
-        // tests never set EE_SIM_CAPTURE: each returns before reading its arguments
         ee_app_capture_map_checksum(1, 2, 3);
-        unsafe {
-            ee_app_capture_slope(0, std::ptr::null(), 0.0);
-            ee_app_capture_minimap_pixels(0, 4, 0, 4, std::ptr::null(), 4);
-            ee_app_capture_minimap_snapshot(std::ptr::null(), std::ptr::null(), 0);
-            ee_app_capture_cheat_list(std::ptr::null());
-        }
+        ee_app_capture_slope(SlopeAxis::Pitch, &GeTransformation::default(), 0.0);
+        ee_app_capture_minimap_pixels(0, 4, 0, 4, &[], 4);
+        ee_app_capture_cheat_list(c"");
     }
 }

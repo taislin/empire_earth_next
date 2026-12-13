@@ -10,7 +10,7 @@ use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use ee_sim::cp::town::EeTownFields;
 use ee_sim::units::physics_save::EeUnitsPhysicsSaved;
 use ee_sim::world::heads::{
-    CalamityHead, ClientHead, EnvironmentManagerHead, GameOptionsHead, GameOptionsPlayerHead, GameStateHead, ServerHead,
+    CalamityHead, EnvironmentManagerHead, GameOptionsHead, GameOptionsPlayerHead, GameStateHead,
 };
 use ee_sim::world::player::Player;
 use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
@@ -39,7 +39,9 @@ pub(crate) fn ref_mut<'a, T>(ptr: *mut T) -> &'a mut T {
 
 /// Borrows a live typed raw pointer as `&T` (type inferred from `ptr`).
 pub(crate) fn ref_of<'a, T>(ptr: *const T) -> &'a T {
-    at_head_mut(ptr as P, 0)
+    // SAFETY: the caller supplies a live, aligned record for the read.
+    // Other readers may hold shared borrows of the same record.
+    unsafe { &*ptr }
 }
 
 /// Acquires a `WorldRead` token on a thread that already holds the world lock (or on the simulation thread).
@@ -78,16 +80,6 @@ pub fn env_mut<'a>(m: P) -> &'a mut ee_sim::records::EeEnvironmentFields {
 /// The game state's plain members (`EeGameStateFields`).
 pub fn state_mut<'a>(st: P) -> &'a mut ee_sim::records::EeGameStateFields {
     at_head_mut(st, core::mem::offset_of!(GameStateHead, fields))
-}
-
-/// An `EEServer`'s plain tail (`EeServerFields`).
-pub fn server_mut<'a>(server: P) -> &'a mut ee_sim::records::EeServerFields {
-    at_head_mut(server, core::mem::offset_of!(ServerHead, fields))
-}
-
-/// An `EEClient`'s plain tail (`EeClientFields`).
-pub fn client_mut<'a>(client: P) -> &'a mut ee_sim::records::EeClientFields {
-    at_head_mut(client, core::mem::offset_of!(ClientHead, fields))
 }
 
 /// Game options' plain members (`EeAppOptionsFields`).
@@ -152,16 +144,6 @@ pub fn state_fields(st: P) -> *mut ee_sim::records::EeGameStateFields {
     at_head(st, core::mem::offset_of!(GameStateHead, fields))
 }
 
-/// An `EEServer`'s plain tail (`EeServerFields`, after `NESynchronousServer`).
-pub fn server_fields(server: P) -> *mut ee_sim::records::EeServerFields {
-    at_head(server, core::mem::offset_of!(ServerHead, fields))
-}
-
-/// An `EEClient`'s plain tail (`EeClientFields`, after `NESynchronousClient`).
-pub fn client_fields(client: P) -> *mut ee_sim::records::EeClientFields {
-    at_head(client, core::mem::offset_of!(ClientHead, fields))
-}
-
 /// Game options' plain members (`EeAppOptionsFields`, the first base of `EEGameOptions`).
 pub fn opt_fields(opt: P) -> *mut EeAppOptionsFields {
     at_head(opt, core::mem::offset_of!(GameOptionsHead, fields))
@@ -212,11 +194,95 @@ pub fn cx_fields(cx: P) -> *mut EeUnitsComplexUnitFields {
     at_head(cx, core::mem::offset_of!(Unit, complex))
 }
 
+/// A short-lived snapshot of the published game slots, including players
+/// being staged before installation into the simulation arena. Consume it
+/// before calls which can load or replace players.
+#[derive(Default)]
+pub(crate) struct PlayerRoster {
+    slots: [P; ee_sim::world::view::EE_WORLD_PLAYER_SLOTS],
+    pub count: u32,
+    pub current_index: i32,
+    pub cinematic: bool,
+}
+
+impl PlayerRoster {
+    pub fn capture() -> Self {
+        let token = world_read();
+        let Some(view) = ee_sim::world::WorldView::global(&token) else { return Self::default() };
+        let rts = view.rts().get();
+        let fields = view.fields().get();
+        Self {
+            slots: rts.mPlayers.map(|p| p as P),
+            count: rts.mNumPlayers,
+            current_index: fields.mCurrentPlayer,
+            cinematic: fields.mInCinematic,
+        }
+    }
+
+    pub fn at(&self, index: i64) -> P {
+        usize::try_from(index).ok().and_then(|i| self.slots.get(i)).copied().unwrap_or(0)
+    }
+
+    pub fn current(&self) -> P {
+        self.at(i64::from(self.current_index))
+    }
+}
+
+#[test]
+fn roster_preserves_staged_slots_and_rejects_out_of_range_indices() {
+    let mut players = PlayerRoster { count: 2, current_index: 16, ..Default::default() };
+    players.slots[16] = 42;
+    assert_eq!(players.current(), 42);
+    assert_eq!(players.at(17), 0);
+    assert_eq!(players.at(i64::MAX), 0);
+    players.current_index = -1;
+    assert_eq!(players.current(), 0);
+}
+
+pub(crate) enum ClassKey {
+    Index(usize),
+    Handle(P),
+}
+
+impl ClassKey {
+    fn resolve<'a>(&self, world: &'a ee_sim::World) -> Option<&'a ee_sim::world::UnitClass> {
+        match *self {
+            Self::Index(index) => world.class(ee_sim::ids::ClassId::new(u16::try_from(index).ok()?)),
+            Self::Handle(handle) => world.unit_classes().by_handle(handle as u64),
+        }
+    }
+}
+
+/// Read the class in the same world that validates its slot or handle.
+/// The projection must not call back into the simulation.
+pub(crate) fn read_class<R>(key: ClassKey, read: impl FnOnce(&ee_sim::world::UnitClass) -> R) -> Option<R> {
+    crate::sim_world::with_world(|world| key.resolve(world).map(read))
+}
+
+pub(crate) fn with_class_at<R>(k: usize, read: impl FnOnce(ee_sim::world::view::ClassView<'_>) -> R) -> Option<R> {
+    read_class(ClassKey::Index(k), |class| read(ee_sim::world::ClassView::from_class(class)))
+}
+
+#[cfg(not(test))]
+pub(crate) fn try_with_class<R>(handle: P, read: impl FnOnce(&ee_sim::world::UnitClass) -> R) -> Option<R> {
+    read_class(ClassKey::Handle(handle), read)
+}
+
+#[test]
+fn class_lookup_uses_the_supplied_world_and_rejects_truncated_indices() {
+    let mut world = ee_sim::World::new();
+    let id = ee_sim::ids::ClassId::new(1);
+    let handle = world.unit_classes_mut().insert(id, ee_sim::world::UnitClass::new());
+    assert_eq!(ClassKey::Index(1).resolve(&world).unwrap().as_handle(), handle);
+    assert!(ClassKey::Index(65537).resolve(&world).is_none());
+    assert!(ClassKey::Handle(handle as P).resolve(&ee_sim::World::new()).is_none());
+    world.unit_classes_mut().insert(id, ee_sim::world::UnitClass::new());
+    assert!(ClassKey::Handle(handle as P).resolve(&world).is_none());
+}
+
 /// `gUnitClassTable[k]` (0 for an empty slot or past the table).
 pub fn uc_at(k: usize) -> P {
-    // SAFETY: a read of the table (a listed class is live while the world is)
-    let t = world_read();
-    ee_sim::world::view::ClassView::by_index(&t, k).map_or(0, |c| c.handle() as P)
+    with_class_at(k, |c| c.handle() as P).unwrap_or(0)
 }
 
 /// An `EEUnitClass`'s record.
@@ -249,39 +315,9 @@ pub fn pl_fields(pl: P) -> *mut EeUnitsPlayerFields {
     at_head(pl, core::mem::offset_of!(Player, fields))
 }
 
-/// A computer player's record (`EeCpFields`).
-///
-/// # Safety
-/// `c` is a live computer `Player`.
-pub fn cp_fields(c: P) -> *mut ee_sim::cp::fields::EeCpFields {
-    cp_fields_mut(c)
-}
-
 /// Computer player `c`'s record (`EeCpFields`), mutable.
 pub fn cp_fields_mut<'a>(c: P) -> &'a mut ee_sim::cp::fields::EeCpFields {
     &mut at_head_mut::<Player>(c, 0).computer.as_deref_mut().expect("cp_fields: player is not a computer player").fields
-}
-
-/// The shared handler for a live game event.
-#[cfg(not(test))]
-pub(crate) fn ui_event<'a>(event: P) -> &'a crate::screens::game_event::Record {
-    // SAFETY: the caller holds a reference to a live event for the borrow.
-    unsafe { &*at_head(event, 0) }
-}
-
-/// Player `index`'s computer player (`gWorld.mPlayers[index]->mComputerPlayer`; 0 for none).
-pub fn world_computer(index: usize) -> P {
-    // SAFETY: a read of the world's player and its pointer member (the C++'s read of them)
-    let t = world_read();
-    ee_sim::world::view::WorldView::global(&t).and_then(|w| w.player(index)).map_or(0, |pl| {
-        // SAFETY: the live player's pointer member
-        at_head_mut::<ee_sim::units::player_objects::EeUnitsPlayerObjects>(
-            ee_sim::world::player_fields::objects_of(pl.handle()) as P,
-            0,
-        )
-        .mComputerPlayer
-        .raw()
-    })
 }
 
 /// `gWorld.mGameOptions` (an `EEGameOptions`: the record at its address).
@@ -386,16 +422,39 @@ pub fn outer_part_in(units: &ee_sim::world::unit::Units, unit: P) -> P {
     outer_part_with_id_in(units, id, unit).0
 }
 
+/// An active RTS ID uses the reload-aware registry. An existing unit handle can
+/// also identify a dying unit still held by the caller.
+pub(crate) enum UnitKey {
+    Handle(P),
+    Active(u32),
+}
+
+/// Resolve the unit and all associated records under one shared borrow.
+/// Return copied facts before any callback that might update the world.
+pub(crate) fn read_unit<R>(key: UnitKey, read: impl FnOnce(&ee_sim::World, &Unit) -> Option<R>) -> Option<R> {
+    if matches!(key, UnitKey::Handle(0)) {
+        return None;
+    }
+    crate::sim_world::with_world(|world| {
+        let unit = match key {
+            UnitKey::Handle(handle) => world.units().get_by_handle(handle as u64),
+            UnitKey::Active(id) => ee_sim::units::ffi::resolve_unit_in(world, id),
+        }?;
+        read(world, unit)
+    })
+}
+
 /// `u->mPlayer` as a transitional handle (`0` when `None` or absent).
 pub fn unit_player(u: P) -> P {
-    if u == 0 {
-        return 0;
-    }
-    crate::sim_world::with_world(|w| {
-        let pid = w.units().get_by_handle(u as u64)?.rts.mPlayer?;
-        Some(w.player_handle(pid) as P)
+    read_unit(UnitKey::Handle(u), |world, unit| Some(world.player_handle(unit.rts.mPlayer?) as P)).unwrap_or(0)
+}
+
+/// Preserve staged player handles while reading the class of the same unit.
+pub(crate) fn owner_and_type(u: P) -> Option<(P, u32)> {
+    read_unit(UnitKey::Handle(u), |world, unit| {
+        let owner = unit.rts.mPlayer.map_or(0, |id| world.player_handle(id) as P);
+        Some((owner, world.class(unit.unit.mUnitClass?)?.fields.mUnitType))
     })
-    .unwrap_or(0)
 }
 
 /// Resolves an `Option<ClassId>` to its class handle (`0` when `None` or absent) without locking `World`.
@@ -403,33 +462,38 @@ pub fn class_handle(cid: Option<ee_sim::ids::ClassId>) -> P {
     cid.and_then(|c| ee_sim::world::unit_class::class_handle_at(c.index())).unwrap_or(0) as P
 }
 
+/// Read the class while its unit and class table are borrowed together.
+/// Finish the read before calling back into the game or simulation.
+pub(crate) fn try_with_unit_class<R>(u: P, read: impl FnOnce(&ee_sim::world::UnitClass) -> R) -> Option<R> {
+    read_unit(UnitKey::Handle(u), |world, unit| world.class(unit.unit.mUnitClass?).map(read))
+}
+
 /// `u->mUnitClass` as a transitional handle (`0` when `None` or absent).
 pub fn unit_class(u: P) -> P {
-    if u == 0 {
-        return 0;
-    }
-    crate::sim_world::with_world(|w| {
-        let cid = w.units().get_by_handle(u as u64)?.unit.mUnitClass?;
-        w.class(cid).map(|c| c.as_handle() as P)
-    })
-    .unwrap_or(0)
+    try_with_unit_class(u, |class| class.as_handle() as P).unwrap_or(0)
 }
 
 /// `u->mTile` as a transitional handle (`0` when `None` or absent).
 pub fn unit_tile(u: P) -> P {
-    if u == 0 {
-        return 0;
-    }
-    crate::sim_world::with_world(|w| {
-        let pos = w.units().get_by_handle(u as u64)?.rts.mTile?;
-        w.map()?.tile_at_pos(pos).map(|t| t.as_handle() as P)
+    read_unit(UnitKey::Handle(u), |world, unit| {
+        world.map()?.tile_at_pos(unit.rts.mTile?).map(|tile| tile.as_handle() as P)
     })
     .unwrap_or(0)
 }
 
+/// Snapshot the complex part's transform for placement and aiming.
+pub(crate) fn complex_location(unit: P) -> ee_base::math::types::GeTransformation {
+    read_unit(UnitKey::Handle(unit), |world, u| Some(world.units().get(u.unit.mComplexUnit?)?.physical_model.location))
+        .expect("live complex unit")
+}
+
 /// `unit->mComplexUnit->mUnitClass` resolved via the `Units` arena.
 pub fn unit_complex_class(unit: P) -> P {
-    unit_class(complex_of(unit))
+    read_unit(UnitKey::Handle(unit), |world, unit| {
+        let complex = world.units().get(unit.unit.mComplexUnit?)?;
+        Some(world.class(complex.unit.mUnitClass?)?.as_handle() as P)
+    })
+    .unwrap_or(0)
 }
 
 /// `static_cast<EEUnit*>(unit->mNext)`: the owner's next unit (0 at the end).
@@ -558,20 +622,11 @@ pub fn physics_rts<'a>(physics: P) -> &'a mut EeRtsPhysicsFields {
     &mut physics_obj(physics).rts
 }
 
-/// `gGraphics`' record (the object is its record since LLE/UI round 8's fold).
-pub fn g_graphics_rts<'a>() -> &'a mut crate::rts::graphics::EeRtsGraphicsFields {
-    at_head_mut(super::globals::get!(gGraphics) as P, 0)
-}
-
-/// `gMouse`'s `RTSMouse` record.
-pub fn g_mouse_rts<'a>() -> &'a mut crate::rts::mouse::EeRtsMouseFields {
-    at_head_mut(super::globals::get!(gMouse) as P, 0)
-}
-
-/// The main game form's record (`gUIManager->GetMainGameForm()`; None without the form or its registered offset).
-pub fn main_form<'a>() -> Option<&'a mut crate::screens::main_form_fields::EeScreensMainFormFields> {
-    let form = ui_manager().mMainGameForm;
-    crate::screens::main_form_fields::record(form).map(|r| at_head_mut(r as P, 0))
+/// Access the current HUD only for the duration of the field operation.
+pub fn with_main_form<R>(
+    f: impl FnOnce(&mut crate::screens::main_form_fields::EeScreensMainFormFields) -> R,
+) -> Option<R> {
+    crate::screens::main_form_fields::with_fields(crate::screens::ui_objects::main_game_form() as usize, f)
 }
 
 /// `gWorld.mLobbyOptions`' record (`gGameOptions`: the world's cast, one case).
@@ -589,9 +644,9 @@ pub fn terrain_type<'a>(t: P) -> &'a mut ee_data::tables::EeDataTerrainTypeField
     at_head_mut(t, 0)
 }
 
-/// `gWorld.mMap`'s `RTSMap` record (the world has a map).
-pub fn world_map_rts<'a>() -> &'a mut ee_sim::world::map_fields::EeUnitsRtsMapFields {
-    super::map::rts(super::map::world_map())
+/// Snapshot the live map dimensions without lending a mutable record across callbacks.
+pub fn world_map_rts() -> ee_sim::world::map_fields::EeUnitsRtsMapFields {
+    *super::map::rts(super::map::world_map())
 }
 
 /// A terrain's record (`EETerrainTable`'s base: its cast, one case).
@@ -604,14 +659,9 @@ pub fn improvements<'a>(c: P) -> &'a ee_data::tables::EeDataUpgradeFields {
     at_head_mut(uc_links(c).mImprovements.as_ptr() as P, 0)
 }
 
-/// `gUIManager`'s record (the manager is live: the C++ read it through the global).
-pub fn ui_manager<'a>() -> &'a mut crate::screens::ui_objects::EeScreensUiManagerFields {
-    at_head_mut(crate::screens::ui_objects::manager().expect("gUIManager") as P, 0)
-}
-
 /// `gUserInterface`'s record (the UI object is live: the C++ read it through the global).
-pub fn user_interface<'a>() -> &'a mut crate::screens::ui_objects::EeScreensUserInterfaceFields {
-    at_head_mut(crate::screens::ui_objects::ui().expect("gUserInterface") as P, 0)
+pub fn user_interface() -> std::sync::Arc<crate::screens::ui_objects::EeScreensUserInterfaceFields> {
+    crate::screens::ui_objects::ui().expect("gUserInterface")
 }
 
 /// `gGamePreferences`' settings (`GetSettings()`).
@@ -619,19 +669,14 @@ pub fn settings<'a>() -> &'a mut crate::app::settings::EeAppSettingsFields {
     at_head_mut(super::global_objects::settings() as P, 0)
 }
 
-/// `EEGamePreferences::sDefaultSettings` (read only).
-pub fn default_settings() -> *mut crate::app::settings::EeAppSettingsFields {
-    super::preferences::default_settings_object() as *mut crate::app::settings::EeAppSettingsFields
-}
-
 /// The world's `RTSWorld` record (`w`: `&gWorld`; ee_sim records.rs).
 pub fn world_rts<'a>(w: P) -> &'a mut ee_sim::records::EeRtsWorldFields {
-    &mut at_head_mut::<super::global_objects::WorldM>(w, 0).rts
+    at_head_mut(w, std::mem::offset_of!(super::global_objects::WorldM, rts))
 }
 
 /// The world's `EEWorld` record.
 pub fn world<'a>(w: P) -> &'a mut ee_sim::records::EeWorldFields {
-    &mut at_head_mut::<super::global_objects::WorldM>(w, 0).fields
+    at_head_mut(w, std::mem::offset_of!(super::global_objects::WorldM, fields))
 }
 
 /// `w->mPlayers[i]` (0 for an empty slot).
@@ -652,9 +697,7 @@ pub fn cal_links<'a>(c: P) -> &'a mut ee_sim::tech::calamity_record::EeCalamityL
 // ---- round 18, fork C: `gWorld`'s records (direct `WorldM` access)
 
 /// `gWorld.mUnits.mFirst`: the world's unit chain's first unit (0 for none).
-pub fn world_units_first() -> P {
-    at_head_mut::<super::global_objects::WorldM>(g_world(), 0).mUnits as P
-}
+pub use super::global_objects::world_units_first;
 
 /// `&gWorld`.
 pub fn g_world() -> P {
@@ -693,17 +736,16 @@ mod tests {
         let mut cp_player = Player::new_computer();
         let cp_addr = &mut cp_player as *mut Player as P;
         let expected_cp = &mut cp_player.computer_mut().unwrap().fields as *mut _ as P;
-        assert_eq!(cp_fields(cp_addr) as P, expected_cp);
+        assert_eq!(core::ptr::from_mut(cp_fields_mut(cp_addr)) as P, expected_cp);
     }
 
     #[test]
     fn g_world_is_the_global_world_storage() {
         assert_eq!(g_world(), super::super::global_objects::gWorld.as_mut_ptr() as P);
-        // SAFETY: a plain WorldM (pointers, numbers): all zeroes is valid
-        let mut fake: super::super::global_objects::WorldM = unsafe { core::mem::zeroed() };
-        let base = &mut fake as *mut _ as P;
-        world_rts(base).mNumPlayers = 5;
-        assert_eq!(fake.rts.mNumPlayers, 5);
+        assert_eq!(std::mem::offset_of!(super::super::global_objects::WorldM, rts), 0);
+        let mut rts = ee_sim::records::EeRtsWorldFields::default();
+        world_rts(std::ptr::from_mut(&mut rts) as P).mNumPlayers = 5;
+        assert_eq!(rts.mNumPlayers, 5);
     }
 }
 
@@ -793,8 +835,8 @@ pub mod dop {
 
     /// The owner's upgrade of the unit's class (`GetPlayer()->GetUpgrade(type)`)
     pub fn upgrade(d: DoppelgangerId) -> P {
-        let cls = super::unit_class(unit(d));
-        super::player_upgrade(player(d), super::uc(cls).mUnitType)
+        let (player, kind) = super::owner_and_type(unit(d)).expect("live image class");
+        super::player_upgrade(player, kind)
     }
 
     /// `GetModel()`: a complex one's, else the owner's model of the unit's class
@@ -804,6 +846,9 @@ pub mod dop {
 
     /// `GetScale()`: a complex one's, else the unit class's
     pub fn scale(d: DoppelgangerId) -> f32 {
-        complex(d).map_or_else(|| super::uc(super::unit_class(unit(d))).mScale, |c| c.mScale)
+        complex(d).map_or_else(
+            || super::try_with_unit_class(unit(d), |class| class.fields.mScale).expect("live image class"),
+            |c| c.mScale,
+        )
     }
 }

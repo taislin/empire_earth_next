@@ -66,7 +66,8 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
     let selected = [&shadows[0] as *const EeGfxFillObject];
     let ids: [u32; 2] = [5, 9];
     let empty = EeGfxRfilSpan { data: std::ptr::null(), count: 0 };
-    let none = EeGfxRfilPairs { data: std::ptr::null(), count: 0 };
+    let mut maps: [EeGfxRfilPairs; 6] = Default::default();
+    maps[5] = std::sync::Arc::new(map.to_vec());
     let frame = EeGfxRfilFrame {
         frame: 11,
         ticks: 22,
@@ -82,7 +83,7 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         units_used: 0,
         shadows: shadows.as_ptr(),
         shadows_used: 1,
-        maps: [none, none, none, none, none, EeGfxRfilPairs { data: map.as_ptr(), count: 1 }],
+        maps,
         selected_units: empty,
         selected_objects: EeGfxRfilSpan { data: selected.as_ptr() as *const c_void, count: 1 },
         selected_unit: std::ptr::null(),

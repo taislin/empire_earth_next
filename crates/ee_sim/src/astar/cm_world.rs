@@ -55,31 +55,19 @@ pub fn ee_astar_forest_regrow(forest: u64, x: i32, y: i32, radius: i32, count: i
 /// `EEAIArea::AreaRandomPoint`: a random tile of the area from the physics' stream (`URandom::Generate` draws, as
 /// the tile set's `GetRandomPoint(gPhysics->mRandom)`), (0, 0) when it is empty.
 pub(crate) fn ee_astar_area_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
-    crate::astar::objects::with_area(area, |_, tiles| {
-        if tiles.set.size() <= 0 {
-            return crate::astar::hull::EeHullPoint::new(0, 0);
-        }
-        let p = tiles.set.random_point(&mut || f32::from_bits(host(EE_ASTAR_CM_PHYSICS_RANDOM_DRAW, 0, [0; 4]) as u32));
-        crate::astar::hull::EeHullPoint::new(p.x, p.y)
+    crate::astar::cm_inline::area_random_point(area, || {
+        f32::from_bits(host(EE_ASTAR_CM_PHYSICS_RANDOM_DRAW, 0, [0; 4]) as u32)
     })
-    .unwrap_or_else(|| crate::astar::hull::EeHullPoint::new(0, 0))
 }
 
-/// `EEAIRectangleArea::GetRandomPoint`: the area's random tile; when the map has no tile there, a random on-map tile
-/// of the area instead (`cm_inline::rect_on_map_point`; unchanged when there is none).
+/// `EEAIRectangleArea::GetRandomPoint` uses a shuffled on-map fallback
+/// when the initial tile is outside the map.
 pub(crate) fn ee_astar_rect_random_point(area: u64) -> crate::astar::hull::EeHullPoint {
     let result = ee_astar_area_random_point(area);
-    let on_map = crate::world::game_hooks::with_world(|w| {
-        w.map().is_none_or(|m| m.tile(result.x as i64, result.y as i64).is_some())
+    let tiles =
+        crate::world::game_hooks::with_world(|world| crate::astar::cm_inline::rect_candidates(world, area, result));
+    let pick = crate::astar::cm_inline::rect_on_map_point(tiles, |a, b| {
+        host(EE_ASTAR_CM_RANDOM_RANGE, 0, [a as i64, b as i64, 0, 0]) as i32
     });
-    if on_map {
-        return result;
-    }
-    let points = cm_io::area_tile_points(area);
-    let pick = crate::astar::cm_inline::rect_on_map_point(
-        &points,
-        |p| crate::world::game_hooks::with_world(|w| w.map().is_some_and(|m| m.tile(p.x as i64, p.y as i64).is_some())),
-        |a, b| host(EE_ASTAR_CM_RANDOM_RANGE, 0, [a as i64, b as i64, 0, 0]) as i32,
-    );
     pick.map_or(result, |p| crate::astar::hull::EeHullPoint::new(p.x, p.y))
 }

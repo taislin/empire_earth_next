@@ -78,13 +78,16 @@ pub(crate) fn mutate_unit(handle: u64, f: impl FnOnce(&mut crate::world::unit::U
     });
 }
 
-/// Reads plain fields of the complex unit of `handle` (passing `(complex_handle, &Unit)`) under a single read lock.
+/// Reads plain fields of the complex unit of `handle` (passing `(&World, complex_handle, &Unit)`) under a single read lock.
 #[cfg(not(test))]
-pub(crate) fn read_complex<R>(handle: u64, f: impl FnOnce(u64, &crate::world::unit::Unit) -> R) -> Option<R> {
+pub(crate) fn read_complex<R>(
+    handle: u64,
+    f: impl FnOnce(&crate::World, u64, &crate::world::unit::Unit) -> R,
+) -> Option<R> {
     read_world(|w| {
         let id = unit_id_in(w, handle)?;
         let (c, cid) = complex_of_id_in(w, id)?;
-        w.units().get(cid).map(|u| f(c, u))
+        w.units().get(cid).map(|u| f(w, c, u))
     })
 }
 
@@ -234,56 +237,81 @@ fn player_index(w: &WorldView, player: u64) -> i64 {
     result
 }
 
-/// `SMEUnitValue(id, field)` (`EE_SCENARIO_UV_*`) of the unit `u` (None: no such unit).
-fn unit_value(w: &WorldView, u: Option<UnitView>, field: i64) -> i64 {
-    let Some(u) = u else { return 0 };
-    if field == EE_SCENARIO_UV_EXISTS {
-        return 1;
+/// External queries may borrow World themselves. Only carry their arguments out
+/// of the unit lookup, never a borrowed class, player or unit.
+enum UnitAnswer {
+    Value(i64),
+    PlayerIndex(u64),
+    Turns(u64),
+    ClassIs(u64, i32),
+}
+
+impl UnitAnswer {
+    fn finish(self, w: &WorldView) -> i64 {
+        match self {
+            Self::Value(v) => v,
+            Self::PlayerIndex(player) => player_index(w, player),
+            Self::Turns(handle) => (max_angular_velocity(handle) > 0.0) as i64,
+            Self::ClassIs(class, which) => class_is(class, which) as i64,
+        }
     }
-    let c = u.complex_unit();
-    let k = u.class();
-    let v = || -> Option<i64> {
-        Some(match field {
-            EE_SCENARIO_UV_COMPLEX => c.is_some() as i64,
-            EE_SCENARIO_UV_HIT_POINTS => u.hit_points(),
-            EE_SCENARIO_UV_DAMAGED => (u.hit_points() < u.stats()?.max_hit_points()) as i64,
-            EE_SCENARIO_UV_TILE_X => u.tile_xy().0,
-            EE_SCENARIO_UV_TILE_Y => u.tile_xy().1,
-            EE_SCENARIO_UV_ON_TILE => u.tile().is_some() as i64,
-            EE_SCENARIO_UV_PLAYER => u.player().map_or(-1, |p| p.id() as i64),
-            EE_SCENARIO_UV_PLAYER_INDEX => player_index(w, u.player().map_or(0, |p| p.handle())),
-            EE_SCENARIO_UV_TYPE => unit_type(k?),
-            EE_SCENARIO_UV_CATEGORY => k?.category() as i64,
-            EE_SCENARIO_UV_COMMAND => c?.command_type() as i64,
-            EE_SCENARIO_UV_DISABLED => c?.complex_fields().mIsDisabled as i64,
-            EE_SCENARIO_UV_COMMANDABLE => c?.complex_fields().mIsCommandable as i64,
-            EE_SCENARIO_UV_CLASS_DELETABLE => k?.unit_class().fields.mIsDeletable as i64,
-            EE_SCENARIO_UV_WALL => k?.wall() as i64,
-            EE_SCENARIO_UV_HAS_GOAL => (c?.goal_handle() != 0) as i64,
-            EE_SCENARIO_UV_TURNS => (max_angular_velocity(c?.handle()) > 0.0) as i64,
-            EE_SCENARIO_UV_TREE => k?.tree() as i64,
-            EE_SCENARIO_UV_ID => u.id() as i64,
-            EE_SCENARIO_UV_CONTAINER => id_or_none(c?.container()),
-            EE_SCENARIO_UV_CONTAINER_TYPE => unit_type(c?.container()?.class()?),
-            EE_SCENARIO_UV_AIR => domains(k?, kMovementAir as u8) as i64,
-            EE_SCENARIO_UV_LAND_BUILDING => k?.land_building() as i64,
-            EE_SCENARIO_UV_TRANSPORT => class_is(k?.handle(), crate::units::uc_is::EE_UNITS_UC_IS_TRANSPORT) as i64,
-            EE_SCENARIO_UV_DROP_SITE => class_is(k?.handle(), crate::units::uc_is::EE_UNITS_UC_IS_DROP_SITE) as i64,
-            EE_SCENARIO_UV_GARRISON => k?.unit_class().fields.mGarrisonCapacity as i64,
-            EE_SCENARIO_UV_DETACHED => c?.complex_fields().mIsDetachedFromAI as i64,
-            EE_SCENARIO_UV_CARGO => c?.cargo_len() as i64,
-            _ => 0,
-        })
+}
+
+/// `SMEUnitValue(id, field)` (`EE_SCENARIO_UV_*`). A missing source yields zero.
+fn unit_value(world: &crate::World, handle: u64, field: i64) -> Option<UnitAnswer> {
+    let u = UnitView::from_world_handle(world, handle)?;
+    if field == EE_SCENARIO_UV_EXISTS {
+        return Some(UnitAnswer::Value(1));
+    }
+    let c = u.complex_unit_in(world);
+    let k = u.class_in(world);
+    let container = |complex: UnitView| UnitView::from_world_id(world, complex.container_id()?);
+    let value = match field {
+        EE_SCENARIO_UV_COMPLEX => c.is_some() as i64,
+        EE_SCENARIO_UV_HIT_POINTS => u.hit_points(),
+        EE_SCENARIO_UV_DAMAGED => (u.hit_points() < u.stats()?.max_hit_points()) as i64,
+        EE_SCENARIO_UV_TILE_X => u.tile_xy().0,
+        EE_SCENARIO_UV_TILE_Y => u.tile_xy().1,
+        EE_SCENARIO_UV_ON_TILE => u.tile_in(world).is_some() as i64,
+        EE_SCENARIO_UV_PLAYER => u.player_in(world).map_or(-1, |p| p.id() as i64),
+        EE_SCENARIO_UV_PLAYER_INDEX => {
+            return Some(UnitAnswer::PlayerIndex(u.player_in(world).map_or(0, |p| p.handle())))
+        }
+        EE_SCENARIO_UV_TYPE => unit_type(k?),
+        EE_SCENARIO_UV_CATEGORY => k?.category() as i64,
+        EE_SCENARIO_UV_COMMAND => c?.command_type() as i64,
+        EE_SCENARIO_UV_DISABLED => c?.complex_fields().mIsDisabled as i64,
+        EE_SCENARIO_UV_COMMANDABLE => c?.complex_fields().mIsCommandable as i64,
+        EE_SCENARIO_UV_CLASS_DELETABLE => k?.unit_class().fields.mIsDeletable as i64,
+        EE_SCENARIO_UV_WALL => k?.wall() as i64,
+        EE_SCENARIO_UV_HAS_GOAL => (c?.goal_handle() != 0) as i64,
+        EE_SCENARIO_UV_TURNS => return Some(UnitAnswer::Turns(c?.handle())),
+        EE_SCENARIO_UV_TREE => k?.tree() as i64,
+        EE_SCENARIO_UV_ID => u.id() as i64,
+        EE_SCENARIO_UV_CONTAINER => id_or_none(container(c?)),
+        EE_SCENARIO_UV_CONTAINER_TYPE => unit_type(container(c?)?.class_in(world)?),
+        EE_SCENARIO_UV_AIR => domains(k?, kMovementAir as u8) as i64,
+        EE_SCENARIO_UV_LAND_BUILDING => k?.land_building() as i64,
+        EE_SCENARIO_UV_TRANSPORT => {
+            return Some(UnitAnswer::ClassIs(k?.handle(), crate::units::uc_is::EE_UNITS_UC_IS_TRANSPORT))
+        }
+        EE_SCENARIO_UV_DROP_SITE => {
+            return Some(UnitAnswer::ClassIs(k?.handle(), crate::units::uc_is::EE_UNITS_UC_IS_DROP_SITE))
+        }
+        EE_SCENARIO_UV_GARRISON => k?.unit_class().fields.mGarrisonCapacity as i64,
+        EE_SCENARIO_UV_DETACHED => c?.complex_fields().mIsDetachedFromAI as i64,
+        EE_SCENARIO_UV_CARGO => c?.cargo_len() as i64,
+        _ => 0,
     };
-    v().unwrap_or(0)
+    Some(UnitAnswer::Value(value))
 }
 
 /// EEChangeUnit's read of field `field` (`EE_SCENARIO_CU_*`, the three unit variables after them) of the context's
 /// unit `u` (`EE_SCENARIO_WORLD_CU_VALUE`).
-fn change_unit_value(u: Option<UnitView>, field: i64) -> i64 {
-    let Some(u) = u else { return 0 };
-    let c = u.complex_unit();
-    let k = u.class();
+fn change_unit_value(world: &crate::World, handle: u64, field: i64) -> i64 {
+    let Some(u) = UnitView::from_world_handle(world, handle) else { return 0 };
+    let c = u.complex_unit_in(world);
+    let k = u.class_in(world);
     let s = u.stats();
     let v = || -> Option<i64> {
         Some(match field {
@@ -311,12 +339,81 @@ fn change_unit_value(u: Option<UnitView>, field: i64) -> i64 {
             EE_SCENARIO_CU_CLASS_ROTTING => k?.unit_class().fields.mRottingTime as i64,
             EE_SCENARIO_CU_ROTTING => c?.complex_fields().mRottingAwayTime as i64,
             f if (EE_SCENARIO_CU_VARIABLE..EE_SCENARIO_CU_VARIABLE + 3).contains(&f) => {
-                *c?.unit_variables().get((f - EE_SCENARIO_CU_VARIABLE) as usize)?
+                i64::from(*c?.complex_fields().mUnitVariables.get((f - EE_SCENARIO_CU_VARIABLE) as usize)?)
             }
             _ => 0,
         })
     };
     v().unwrap_or(0)
+}
+
+/// Only the direct assignments from EEChangeUnit. Virtual actions stay with
+/// the host, outside the mutable World borrow.
+enum UnitEdit {
+    ResourceAmount(i32),
+    ResourceType(u32),
+    FlightTime(i32),
+    Variable(usize, i32),
+    Ammunition(u32),
+    ReloadTimer(i32),
+    Power(i32),
+    Rotting(i32),
+}
+
+impl UnitEdit {
+    fn from_field(field: i64, value: i64) -> Option<Self> {
+        Some(match field {
+            EE_SCENARIO_CU_RESOURCE_AMOUNT => Self::ResourceAmount(value as i32),
+            EE_SCENARIO_CU_RESOURCE_TYPE => Self::ResourceType(value as u32),
+            EE_SCENARIO_CU_FLIGHT_TIME => Self::FlightTime(value as i32),
+            f if (EE_SCENARIO_CU_VARIABLE..EE_SCENARIO_CU_VARIABLE + 3).contains(&f) => {
+                Self::Variable((f - EE_SCENARIO_CU_VARIABLE) as usize, value as i32)
+            }
+            EE_SCENARIO_CU_AMMUNITION => Self::Ammunition(value as u32),
+            EE_SCENARIO_CU_RELOAD_TIMER => Self::ReloadTimer(value as i32),
+            EE_SCENARIO_CU_POWER => Self::Power(value as i32),
+            EE_SCENARIO_CU_ROTTING => Self::Rotting(value as i32),
+            _ => return None,
+        })
+    }
+
+    fn apply(self, world: &mut crate::World, handle: u64) -> Option<i64> {
+        let id = unit_id_in(world, handle);
+        let units = world.units_mut();
+        let complex = |id| units.get(id)?.unit.mComplexUnit;
+        match self {
+            // The host consumed these operations even when no target existed.
+            Self::ResourceAmount(amount) => {
+                if let Some(u) = id.and_then(|id| units.get_mut(id)) {
+                    u.unit.mResourceAmount = amount;
+                }
+            }
+            Self::ResourceType(kind) => {
+                if let Some(u) = id.and_then(|id| units.get_mut(id)) {
+                    u.unit.mResourceType = kind;
+                }
+            }
+            Self::FlightTime(time) => {
+                if let Some(u) = id.and_then(complex).and_then(|cid| units.get_mut(cid)) {
+                    u.complex.mFlightTime = time;
+                }
+            }
+            Self::Variable(index, value) => {
+                if let Some(slot) = id
+                    .and_then(complex)
+                    .and_then(|cid| units.get_mut(cid))
+                    .and_then(|u| u.complex.mUnitVariables.get_mut(index))
+                {
+                    *slot = value;
+                }
+            }
+            Self::Ammunition(n) => units.get_mut(complex(id?)?)?.complex.mAmmunition = n,
+            Self::ReloadTimer(t) => units.get_mut(complex(id?)?)?.complex.mReloadTimer = t,
+            Self::Power(n) => units.get_mut(complex(id?)?)?.complex.mPower = n,
+            Self::Rotting(t) => units.get_mut(complex(id?)?)?.complex.mRottingAwayTime = t,
+        }
+        Some(0)
+    }
 }
 
 /// The answer to world operation `op` with the arguments `a` on the context `ctx` (an `EESMHostContext*`, an
@@ -325,6 +422,15 @@ pub fn answer(
     ctx: &mut crate::scenario::host::ScenarioHostTarget<'_>,
     op: u32,
     a: &[i64; 6],
+    look: &dyn Lookups,
+) -> Option<i64> {
+    answer_from(None, (op, a), ctx, look)
+}
+
+fn answer_from(
+    view: Option<WorldView<'_>>,
+    (op, a): (u32, &[i64; 6]),
+    ctx: &mut crate::scenario::host::ScenarioHostTarget<'_>,
     look: &dyn Lookups,
 ) -> Option<i64> {
     let (ctx_host, ctx_run) = match ctx {
@@ -345,35 +451,11 @@ pub fn answer(
             let ctx_unit = ctx_host.unit as u64;
             let b = |v: bool| Some(v as i64);
             if op == EE_SCENARIO_WORLD_CU_VALUE {
-                // EEChangeUnit's reads of the context's unit (always answered here: the C++ host has only the writes)
-                return Some(change_unit_value(by(ctx_unit), a[0]));
+                return Some(read_world(|world| change_unit_value(world, ctx_unit, a[0])));
             }
             if op == EE_SCENARIO_WORLD_CU_SET {
-                // EEChangeUnit's plain writes of the context's complex unit (the others are the C++ host's)
-                if !matches!(
-                    a[0],
-                    EE_SCENARIO_CU_AMMUNITION
-                        | EE_SCENARIO_CU_RELOAD_TIMER
-                        | EE_SCENARIO_CU_POWER
-                        | EE_SCENARIO_CU_ROTTING
-                ) {
-                    return None;
-                }
-                let ok = write_world(|w| {
-                    let uid = unit_id_in(w, ctx_unit)?;
-                    let cid = w.units().get(uid)?.unit.mComplexUnit?;
-                    let u = w.units_mut().get_mut(cid)?;
-                    match a[0] {
-                        EE_SCENARIO_CU_AMMUNITION => u.complex.mAmmunition = a[1] as u32,
-                        EE_SCENARIO_CU_RELOAD_TIMER => u.complex.mReloadTimer = a[1] as i32,
-                        EE_SCENARIO_CU_POWER => u.complex.mPower = a[1] as i32,
-                        EE_SCENARIO_CU_ROTTING => u.complex.mRottingAwayTime = a[1] as i32,
-                        _ => unreachable!(),
-                    }
-                    Some(())
-                });
-                ok?;
-                return Some(0);
+                let edit = UnitEdit::from_field(a[0], a[1])?;
+                return write_world(|world| edit.apply(world, ctx_unit));
             }
             if let Some((c, x)) = camera_op(op, a[0], false) {
                 // the camera's statements (gamecpp camera_io.rs)
@@ -409,7 +491,10 @@ pub fn answer(
                 }
                 _ => {}
             }
-            let w = WorldView::global(t)?;
+            let w = match view {
+                Some(w) => w,
+                None => WorldView::global(t)?,
+            };
             let node_of = |handle: i64| NodeView::of(t, handle as u64);
             let tile_of = |handle: i64| TileView::of(t, handle as u64);
             use crate::ids::{ScenarioElementId, ScenarioMessageId};
@@ -442,7 +527,11 @@ pub fn answer(
                 EE_SCENARIO_WK_UNIT_COMPLEX => b(by(a[0] as u64).is_some_and(|u| u.complex_unit_handle() != 0)),
                 EE_SCENARIO_WK_UNIT_CLASS => Some(h(by(a[0] as u64).and_then(|u| u.class()).map(|k| k.handle()))),
                 // the run host's (effect.rs)
-                EE_SCENARIO_WORLD_UNIT => Some(unit_value(&w, unit(a[0]), a[1])),
+                EE_SCENARIO_WORLD_UNIT => {
+                    let handle = look.unit(a[0]);
+                    let answer = read_world(|world| unit_value(world, handle, a[1]));
+                    Some(answer.map_or(0, |a| a.finish(&w)))
+                }
                 EE_SCENARIO_WORLD_AREA_CENTER => Some(look.area_center(a[0])),
                 EE_SCENARIO_WORLD_CURRENT_PLAYER => Some(w.current_player_index()),
                 EE_SCENARIO_WORLD_IN_CINEMATIC => b(w.in_cinematic()),
@@ -798,8 +887,20 @@ pub fn read(
     unit: &mut dyn FnMut(i64) -> u64,
     object: &dyn Fn(i32) -> Option<EeScenarioObjectFields>,
 ) -> Option<i64> {
+    read_from(None, (op, a, b), unit, object)
+}
+
+fn read_from(
+    view: Option<WorldView<'_>>,
+    (op, a, b): (u32, i32, i32),
+    unit: &mut dyn FnMut(i64) -> u64,
+    object: &dyn Fn(i32) -> Option<EeScenarioObjectFields>,
+) -> Option<i64> {
     with_read(|t| {
-        let w = WorldView::global(t)?;
+        let w = match view {
+            Some(w) => w,
+            None => WorldView::global(t)?,
+        };
         let pack = |x: i64, y: i64| crate::scenario::world_route::ee_scenario_pack_xy(x as i32, y as i32);
         // the world's player slot a (none outside the array, as no original index reached)
         let slot = || if a < 0 { None } else { w.player(a as usize) };
@@ -913,8 +1014,15 @@ pub fn write(op: u32, player: i64, b: i64, c: i64) -> bool {
 /// The answer to the events' statement `op` (`EE_SCENARIO_EV_*`, event.rs; pointers as integers) that reads the
 /// world (EEEvent.cpp's cases), or None for the C++ host's.
 pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
+    event_from(None, (op, a))
+}
+
+fn event_from(view: Option<WorldView<'_>>, (op, a): (u32, &[i64; 4])) -> Option<i64> {
     with_read(|t| {
-        let w = WorldView::global(t)?;
+        let w = match view {
+            Some(w) => w,
+            None => WorldView::global(t)?,
+        };
         let by = |handle: i64| UnitView::of(t, handle as u64);
         let player_of = |handle: i64| PlayerView::of(t, handle as u64);
         let stats_of = |handle: i64| StatsView::of(t, handle as u64);
@@ -976,6 +1084,10 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
 /// that reads the world (EEScenarioCapture.cpp's cases), or None for the C++ host's. (An element's record is no
 /// read: sm_capture.rs reads it in the scenario store by the element's id.)
 pub fn capture(op: u32, p: u64, a: i64) -> Option<i64> {
+    capture_from(None, (op, p, a))
+}
+
+fn capture_from(view: Option<WorldView<'_>>, (op, p, a): (u32, u64, i64)) -> Option<i64> {
     use crate::scenario::sm_capture::*;
     with_read(|t| {
         if matches!(
@@ -1066,7 +1178,10 @@ pub fn capture(op: u32, p: u64, a: i64) -> Option<i64> {
                 })
             });
         }
-        let w = WorldView::global(t)?;
+        let w = match view {
+            Some(w) => w,
+            None => WorldView::global(t)?,
+        };
         let pl = || PlayerView::of(t, p);
         let area = || {
             crate::ids::ScenarioElementId::from_raw(p)
@@ -1162,20 +1277,42 @@ pub const EE_SCENARIO_CAMERA_KEYS: u32 = 10;
 /// `mPathIndex`.
 pub const EE_SCENARIO_CAMERA_PATH_INDEX: u32 = 11;
 
-/// `SetOffset(*a, true)`, `SetLocation(*a, true, false)` (a: a `GE3DPoint*`), `SetViewTurn(*a, true)`,
-/// `SetOffsetTurn(*a, true)` (a: a `GETransformation*`); `GetOffset()`, `GetLocation()`, `GetViewTurn()`,
-/// `GetOffsetTurn()` at the camera's `mFraction`, into `*a` (sim round 1: the cinematic's saved camera key).
-pub const EE_SCENARIO_CAMERA_SET_OFFSET: u32 = 12;
-pub const EE_SCENARIO_CAMERA_SET_LOCATION: u32 = 13;
-pub const EE_SCENARIO_CAMERA_SET_VIEW_TURN: u32 = 14;
-pub const EE_SCENARIO_CAMERA_SET_OFFSET_TURN: u32 = 15;
-pub const EE_SCENARIO_CAMERA_GET_OFFSET: u32 = 16;
-pub const EE_SCENARIO_CAMERA_GET_LOCATION: u32 = 17;
-pub const EE_SCENARIO_CAMERA_GET_VIEW_TURN: u32 = 18;
-pub const EE_SCENARIO_CAMERA_GET_OFFSET_TURN: u32 = 19;
+/// Cinematic key operations borrow the actual source or destination field for one call.
+pub enum ScenarioCameraCommand<'a> {
+    Scalar(u32, i64),
+    SetOffset(&'a ee_base::math::types::Ge3DPoint),
+    SetLocation(&'a ee_base::math::types::Ge3DPoint),
+    SetViewTurn(&'a ee_base::math::types::GeTransformation),
+    SetOffsetTurn(&'a ee_base::math::types::GeTransformation),
+    GetOffset(&'a mut ee_base::math::types::Ge3DPoint),
+    GetLocation(&'a mut ee_base::math::types::Ge3DPoint),
+    GetViewTurn(&'a mut ee_base::math::types::GeTransformation),
+    GetOffsetTurn(&'a mut ee_base::math::types::GeTransformation),
+}
 
-/// The world's camera's statement `op` (`EE_SCENARIO_CAMERA_*`) with the argument `a`.
-pub type EeScenarioCameraFn = fn(op: u32, a: i64) -> i64;
+/// Bind each cinematic operation to the matching field of the saved camera key.
+pub(crate) fn key_command(
+    zoom: f32,
+    key: &mut crate::scenario::store::ScenarioCameraKey,
+    op: u32,
+) -> Option<ScenarioCameraCommand<'_>> {
+    use ScenarioCameraCommand as Cmd;
+    let command = match op {
+        EE_SCENARIO_ROUND_CAMERA_SET_ZOOM => Cmd::Scalar(EE_SCENARIO_CAMERA_SET_ZOOM, i64::from(zoom.to_bits())),
+        EE_SCENARIO_ROUND_CAMERA_SET_OFFSET => Cmd::SetOffset(&key.offset),
+        EE_SCENARIO_ROUND_CAMERA_SET_LOCATION => Cmd::SetLocation(&key.focus),
+        EE_SCENARIO_ROUND_CAMERA_SET_VIEW_TURN => Cmd::SetViewTurn(&key.view_turn),
+        EE_SCENARIO_ROUND_CAMERA_SET_OFFSET_TURN => Cmd::SetOffsetTurn(&key.offset_turn),
+        EE_SCENARIO_ROUND_CAMERA_GET_OFFSET => Cmd::GetOffset(&mut key.offset),
+        EE_SCENARIO_ROUND_CAMERA_GET_LOCATION => Cmd::GetLocation(&mut key.focus),
+        EE_SCENARIO_ROUND_CAMERA_GET_VIEW_TURN => Cmd::GetViewTurn(&mut key.view_turn),
+        EE_SCENARIO_ROUND_CAMERA_GET_OFFSET_TURN => Cmd::GetOffsetTurn(&mut key.offset_turn),
+        _ => return None,
+    };
+    Some(command)
+}
+
+pub type EeScenarioCameraFn = fn(ScenarioCameraCommand<'_>) -> i64;
 static CAMERA: std::sync::OnceLock<EeScenarioCameraFn> = std::sync::OnceLock::new();
 
 /// ee_game's camera (its first registration stands: one world, one camera).
@@ -1184,8 +1321,12 @@ pub fn register_camera(f: EeScenarioCameraFn) {
 }
 
 /// The camera's statement `op` (None before ee_game registered the camera).
-pub(crate) fn camera(op: u32, a: i64) -> Option<i64> {
-    CAMERA.get().map(|f| f(op, a))
+fn camera(op: u32, a: i64) -> Option<i64> {
+    camera_command(ScenarioCameraCommand::Scalar(op, a))
+}
+
+pub(crate) fn camera_command(command: ScenarioCameraCommand<'_>) -> Option<i64> {
+    CAMERA.get().map(|f| f(command))
 }
 
 /// Whether the weather manager `manager` is enabled (`static_cast<EeEnvironmentFields*>(manager)->mIsEnabled`).
@@ -1231,11 +1372,18 @@ fn camera_op(op: u32, a: i64, round: bool) -> Option<(u32, i64)> {
 /// The answer to the round's operation `op` (`EE_SCENARIO_ROUND_*`, round.rs) that reads the world
 /// (EEScenarioManager.cpp's cases), or None for the C++ host's.
 pub fn round(op: u32, a: i64) -> Option<i64> {
+    round_from(None, (op, a))
+}
+
+fn round_from(view: Option<WorldView<'_>>, (op, a): (u32, i64)) -> Option<i64> {
     if let Some((c, x)) = camera_op(op, a, true) {
         return camera(c, x);
     }
     with_read(|t| {
-        let w = WorldView::global(t)?;
+        let w = match view {
+            Some(w) => w,
+            None => WorldView::global(t)?,
+        };
         let player = || if a < 0 { None } else { w.player(a as u32 as usize) };
         Some(match op {
             EE_SCENARIO_ROUND_GAME_SPEED => bits(w.game_speed()),

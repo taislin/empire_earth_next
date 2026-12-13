@@ -45,11 +45,10 @@ pub struct EeGfxObjectLayout {
     /// `sizeof(EeGfxObjectLayout)` as the C++ compiled it
     pub size: u64,
     /// `EEGraphicObject`: its record base (`EeDataGraphicObjectFields`), `mModels[14]`, `mTextures[14]`,
-    /// `mTagPoints[14]`, `mTags`, `mModel`, `mDefaultPoint`, `mTopPoint`, the vectors `mTurretParts` and `mOrbitals`
+    /// `mTags`, `mModel`, `mDefaultPoint`, `mTopPoint`, the vectors `mTurretParts` and `mOrbitals`
     pub gobj_fields: u64,
     pub gobj_models: u64,
     pub gobj_textures: u64,
-    pub gobj_tag_points: u64,
     pub gobj_tags: u64,
     pub gobj_model: u64,
     pub gobj_default_point: u64,
@@ -61,33 +60,16 @@ pub struct EeGfxObjectLayout {
     pub orbital_model: u64,
     pub orbital_speed: u64,
     pub orbital_angle: u64,
-    /// `EEGraphicEffect`: its record base (`EeDataGraphicEffectFields`), `mGraphicObject`
-    pub geffect_fields: u64,
-    pub geffect_object: u64,
     /// `EEComplexUnit`: `mTurretAngles`
     pub complex_turret_angles: u64,
     /// `EEUnitClassUpgrade::mModel` (the stats' graphic)
     pub stats_model: u64,
-    /// `EEGraphicEffect::mLinkedEffect1` (the three follow-on effects, in order)
-    pub geffect_linked: u64,
-    /// `EEGraphicObject`'s media (gobj_media.rs, the load and unload): the names (`UString*`: `mFileName`,
-    /// `mTextureName`, `mShadowModelName`, `mShadowTextureName`, `mModelNames[14]`, `mTextureNames[14]`), the shared
-    /// texture, the shadow model and texture, the sounds (`EESoundObject*[14]` twice) and the bars' point (`mBar`)
-    pub gobj_file_name: u64,
-    pub gobj_texture_name: u64,
-    pub gobj_shadow_model_name: u64,
-    pub gobj_shadow_texture_name: u64,
-    pub gobj_model_names: u64,
-    pub gobj_texture_names: u64,
+    /// File digest computed once from the decoded graphic object name.
+    pub gobj_file_name_hash: u64,
     pub gobj_texture: u64,
     pub gobj_shadow_model: u64,
     pub gobj_shadow_texture: u64,
-    pub gobj_sounds1: u64,
-    pub gobj_sounds2: u64,
     pub gobj_bar: u64,
-    /// `EEGraphicObject`'s use count base (`EeDataMediaUse`); `EEGraphicEffect::mNumLoads` (geffect_table.rs)
-    pub gobj_media_use: u64,
-    pub geffect_num_loads: u64,
 }
 
 static LAYOUT: OnceLock<EeGfxObjectLayout> = OnceLock::new();
@@ -239,9 +221,9 @@ impl Gobj {
     }
     /// `mTagPoints[part]` (the weapon mounts)
     pub fn weapon_tags(self, part: usize) -> Option<&'static EeGfxTagList> {
-        let list: *const EeGfxTagList = self.at(l().gobj_tag_points + (part * PTR) as u64);
-        // SAFETY: a list of the object's store, live while the object is loaded
-        unsafe { list.as_ref() }
+        let store: *const EeGfxGraphicTags = self.at(l().gobj_tags);
+        // SAFETY: as for tag_points, the store owns each weapon list while the object is loaded.
+        unsafe { store.as_ref() }.and_then(|s| s.weapon(part))
     }
     /// `GetTagPoints(part, kind)`
     pub fn tag_points(self, part: usize, kind: i32) -> Option<&'static EeGfxTagList> {
@@ -307,31 +289,19 @@ pub unsafe fn orbital_at(o: usize) -> EeGfxOrbital {
 pub struct GraphicEffect(pub usize);
 
 impl GraphicEffect {
-    pub fn fields(self) -> &'static EeDataGraphicEffectFields {
-        // SAFETY: a live graphic effect's record base
-        unsafe {
-            &*std::ptr::with_exposed_provenance::<EeDataGraphicEffectFields>(self.0 + l().geffect_fields as usize)
-        }
+    pub fn fields(self) -> EeDataGraphicEffectFields {
+        super::geffect_table::read_effect(self.0, |record| record.fields).unwrap_or_default()
     }
-    /// `mGraphicObject`
     pub fn object(self) -> Option<Gobj> {
-        // SAFETY: a live graphic effect's member
-        Gobj::of(unsafe { rd(self.0, l().geffect_object) })
+        Gobj::of(super::geffect_table::read_effect(self.0, |record| record.object)?)
     }
-    /// `mKind` set (TEST ONLY: the effects' sweep borrows another kind's graphic effects for a creation)
+    /// The graphics sweep temporarily borrows an effect from another kind.
     pub fn set_kind(self, kind: i32) {
-        // SAFETY: a live graphic effect's record base; no reference to it lives across this write
-        unsafe {
-            let f = std::ptr::with_exposed_provenance_mut::<EeDataGraphicEffectFields>(
-                self.0 + l().geffect_fields as usize,
-            );
-            std::ptr::addr_of_mut!((*f).mKind).write(kind);
-        }
+        super::geffect_table::set_kind(self.0, kind);
     }
-    /// `mLinkedEffect1` .. `mLinkedEffect3` (`i` 0..2; 0: none)
     pub fn linked(self, i: usize) -> u64 {
-        // SAFETY: a live graphic effect's members
-        unsafe { rd(self.0, l().geffect_linked + (i * PTR) as u64) }
+        super::geffect_table::read_effect(self.0, |record| record.linked.get(i).copied().unwrap_or(0)).unwrap_or(0)
+            as u64
     }
 }
 

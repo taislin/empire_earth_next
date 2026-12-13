@@ -707,20 +707,42 @@ pub fn repair_pointers<H: DopHost + ?Sized>(h: &mut H, unit: u64, major: i64, mi
     result
 }
 
+/// Kept entries for one RepairPointers traversal. The source lists remain
+/// readable until the corresponding assignment statement.
+#[derive(Default)]
+pub(crate) struct RepairBuffers {
+    pub(crate) research: Vec<crate::world::unit_fields::EeUnitsProductionEntry>,
+    pub(crate) cargo: Vec<Option<crate::ids::UnitId>>,
+    pub(crate) turrets: Vec<f32>,
+}
+
+impl RepairBuffers {
+    pub(crate) fn assign_research(&mut self, unit: &mut crate::world::unit_fields::EeUnitsComplexUnitFields) {
+        unit.mBuildQueue = std::mem::take(&mut self.research);
+    }
+
+    pub(crate) fn assign_cargo(&mut self, unit: &mut crate::world::unit_fields::EeUnitsComplexUnitFields) {
+        unit.mCargo = std::mem::take(&mut self.cargo);
+    }
+}
+
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
     use std::os::raw::c_void;
 
     /// the game's host (dop_load.rs's live state uses it too: one module declares the import)
-    pub(crate) struct Game;
+    #[derive(Default)]
+    pub(crate) struct Game {
+        repair: RepairBuffers,
+    }
 
     impl DopHost for Game {
         fn dop(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64 {
             if let Some(v) = crate::units::tech_cases::dop(op, unit, a, b) {
                 return v;
             }
-            if let Some(v) = crate::units::cu_view::dop_view(op, unit, a, b, c) {
+            if let Some(v) = crate::units::cu_view::dop_view(&mut self.repair, op, unit, a, b, c) {
                 return v;
             }
             if let Some(v) = crate::units::dop_fwd_view::dop_fwd(op, unit, a, b, c) {
@@ -762,7 +784,7 @@ pub(crate) mod game {
 
     /// `EEComplexUnit::RepairPointers(major, minor)` on `unit`.
     pub fn ee_units_dop_repair_pointers(unit: *mut c_void, major: u32, minor: u32) -> i64 {
-        repair_pointers(&mut Game, unit as usize as u64, i64::from(major), i64::from(minor))
+        repair_pointers(&mut Game::default(), unit as usize as u64, i64::from(major), i64::from(minor))
     }
 }
 

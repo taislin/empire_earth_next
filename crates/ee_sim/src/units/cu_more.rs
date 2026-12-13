@@ -1,8 +1,8 @@
 //! More of `EEComplexUnit`'s bodies over its C++ statements (the units' lane, round 8; were EEComplexUnit.cpp):
 //! `QueueResearch` with its TQRS record, `ResizeTurretAngles`, `AddCenterOffset`, `GetEffectHeight`,
 //! `PlaceOnGround`, `FaceToward`, `FaceTowardSquare` and `FaceTarget`. Every C++ statement is one `EE_UNITS_CUM_*`
-//! case of `ee_units_cu_host` (EEComplexUnit.cpp; from 1000), asked in the original's order; the transformations,
-//! points and vectors the originals kept as locals are the host's file statics, set where they were declared.
+//! case of `ee_units_cu_host` (EEComplexUnit.cpp; from 1000), asked in the original's order. Each invocation owns
+//! the transformation, point and vector used across its statements.
 //!
 //! Determinism: the yaws are `UMArcTan2` (ee_base `um_arctan2`) of the original's `float` differences, the floors
 //! `UMFloor`, the heights the original's `float` products in order.
@@ -271,6 +271,33 @@ pub fn run<H: CuMoreHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i
     0
 }
 
+/// Complex-unit bodies retain geometry across statements. A nested
+/// body gets its own host even when it executes on the same thread.
+pub(in crate::units) struct Geometry {
+    pub(in crate::units) transform: ee_base::math::types::GeTransformation,
+    pub(in crate::units) point: [f32; 3],
+    pub(in crate::units) vector: [f32; 3],
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self { transform: ee_base::math::types::GeTransformation::IDENTITY, point: [0.0; 3], vector: [0.0; 3] }
+    }
+}
+
+impl Geometry {
+    pub(in crate::units) fn position_at_point(&mut self) {
+        for (row, coord) in self.transform.m.iter_mut().zip(self.point) {
+            row[3] = coord;
+        }
+    }
+
+    pub(in crate::units) fn apply_up(&mut self) {
+        let v = self.transform.apply_vector(ee_base::math::types::GeVector::new(0.0, 1.0, 0.0));
+        self.vector = [v.x, v.y, v.z];
+    }
+}
+
 #[cfg(not(test))]
 pub mod game {
     use super::*;
@@ -288,13 +315,13 @@ pub mod game {
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CUM_DO_*`) on `unit`: `x`, `y`, `z` the floats in; the first float
     /// Safe internal entry for `EE_UNITS_CUM_DO_*` bodies on `unit`.
     pub(crate) fn run_more(action: i32, unit: u64, args: (i64, i64, i64), f: &mut [f32; 4]) {
-        run(&mut Game, action, unit, args.0, args.1, args.2, f);
+        run(&mut Game::default(), action, unit, args.0, args.1, args.2, f);
     }
 
     /// Safe internal entry for `AddCenterOffset`.
     pub(crate) fn center_offset(unit: u64, x: f32, y: f32) -> (f32, f32) {
         let mut f = [x, y, 0.0, 0.0];
-        run(&mut Game, EE_UNITS_CUM_DO_CENTER_OFFSET, unit, 0, 0, 0, &mut f);
+        run(&mut Game::default(), EE_UNITS_CUM_DO_CENTER_OFFSET, unit, 0, 0, 0, &mut f);
         (f[0], f[1])
     }
 
@@ -313,7 +340,7 @@ pub mod game {
         out_y: Option<&mut f32>,
     ) -> f32 {
         let mut f = [x, y, z, 0.0];
-        run(&mut Game, what, unit, a, b, c, &mut f);
+        run(&mut Game::default(), what, unit, a, b, c, &mut f);
         if let Some(ox) = out_x {
             *ox = f[0];
         }

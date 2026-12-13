@@ -97,11 +97,14 @@ fn ids_stop_after_24() {
 fn a_selection_is_logged_when_it_changes() {
     let mut last = Vec::new();
     let mut w = World { group: vec![Some((2, 5))], makes: None };
-    assert_eq!(select_line(&mut last, 1, &mut w, 9).unwrap(), "EE-GAME 9 p1 select units=1 classes=c2:1 ids=5\n");
-    assert!(select_line(&mut last, 1, &mut w, 10).is_none());
+    assert_eq!(
+        select_line(&mut last, 1, &units(&mut w), 9).unwrap(),
+        "EE-GAME 9 p1 select units=1 classes=c2:1 ids=5\n"
+    );
+    assert!(select_line(&mut last, 1, &units(&mut w), 10).is_none());
     w.group.clear();
-    assert!(select_line(&mut last, 1, &mut w, 11).is_some());
-    assert!(select_line(&mut last, 64, &mut w, 11).is_none());
+    assert!(select_line(&mut last, 1, &units(&mut w), 11).is_some());
+    assert!(select_line(&mut last, 64, &units(&mut w), 11).is_none());
 }
 
 #[test]

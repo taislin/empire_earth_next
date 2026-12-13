@@ -16,6 +16,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use super::world_stack;
+#[cfg(test)]
 use ee_sim::records::{EeRtsWorldFields, EeWorldFields};
 use ee_sim::world::{ClassView, GroupView, PlayerView, UnitView, WorldRead};
 
@@ -49,13 +50,20 @@ fn token() -> WorldRead {
     crate::gamecpp::records::world_read()
 }
 
+#[cfg(not(test))]
+fn world(t: &WorldRead) -> Option<ee_sim::world::WorldView<'_>> {
+    ee_sim::world::WorldView::global(t)
+}
+
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct HudWorld<'t> {
-    rts: &'t EeRtsWorldFields,
-    fields: &'t EeWorldFields,
+    rts: EeRtsWorldFields,
+    fields: EeWorldFields,
     token: &'t WorldRead,
 }
 
+#[cfg(test)]
 impl<'t> HudWorld<'t> {
     fn num_players(&self) -> u64 {
         self.rts.mNumPlayers as u64
@@ -65,10 +73,7 @@ impl<'t> HudWorld<'t> {
     }
     fn player(&self, index: usize) -> Option<PlayerView<'t>> {
         let p = *self.rts.mPlayers.get(index)?;
-        // SAFETY: `mPlayers` entries are null or live `EEPlayer` objects while the read token lives.
-        {
-            PlayerView::of(self.token, p as u64)
-        }
+        PlayerView::of(self.token, p as u64)
     }
     fn current_player(&self) -> Option<PlayerView<'t>> {
         usize::try_from(self.current_player_index()).ok().and_then(|i| self.player(i))
@@ -86,44 +91,29 @@ impl<'t> HudWorld<'t> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_WORLD: std::cell::Cell<Option<(*const EeRtsWorldFields, *const EeWorldFields)>> =
+    static TEST_WORLD: std::cell::Cell<Option<(EeRtsWorldFields, EeWorldFields)>> =
         const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-struct TestWorldGuard;
+struct TestWorldGuard(Option<(EeRtsWorldFields, EeWorldFields)>);
 
 #[cfg(test)]
 impl Drop for TestWorldGuard {
     fn drop(&mut self) {
-        TEST_WORLD.with(|w| w.set(None));
+        TEST_WORLD.set(self.0);
     }
 }
 
 #[cfg(test)]
 fn with_test_world(rts: &EeRtsWorldFields, fields: &EeWorldFields) -> TestWorldGuard {
-    TEST_WORLD.with(|w| w.set(Some((rts as *const _, fields as *const _))));
-    TestWorldGuard
+    TestWorldGuard(TEST_WORLD.replace(Some((*rts, *fields))))
 }
 
+#[cfg(test)]
 fn world(t: &WorldRead) -> Option<HudWorld<'_>> {
-    #[cfg(test)]
-    if let Some((rts, fields)) = TEST_WORLD.with(|w| w.get()) {
-        // SAFETY: the test keeps its world alive for the duration of `TestWorldGuard`.
-        return Some(unsafe { HudWorld { rts: &*rts, fields: &*fields, token: t } });
-    }
-    // SAFETY: `gWorld` holds a `WorldM` readable while the caller holds `WorldRead`.
-    let w =
-        unsafe { &*crate::gamecpp::global_objects::gWorld.as_ptr().cast::<crate::gamecpp::global_objects::WorldM>() };
-    Some(HudWorld { rts: &w.rts, fields: &w.fields, token: t })
-}
-
-fn command_type(c: &UnitView<'_>) -> u32 {
-    match c.command_handle() as usize {
-        0 => 0,
-        // SAFETY: live unit's `mCommand` points to an `Action` whose first field is `kind: u32`.
-        action => unsafe { std::ptr::read(std::ptr::with_exposed_provenance::<u32>(action)) },
-    }
+    let (rts, fields) = TEST_WORLD.get()?;
+    Some(HudWorld { rts, fields, token: t })
 }
 
 /// `gWorld.GetCurrentPlayer()`.
@@ -133,6 +123,41 @@ fn current(t: &WorldRead) -> Option<PlayerView<'_>> {
 
 fn current_handle(t: &WorldRead) -> u64 {
     current(t).map_or(0, |p| p.handle())
+}
+
+/// Snapshot the local selection before picking can re-enter the HUD.
+pub(crate) fn cursor_selection() -> Option<super::hud_direct::EeScreensCursorRead> {
+    let t = token();
+    let player = current(&t)?;
+    let selected = player.selected_group()?;
+    Some(super::hud_direct::EeScreensCursorRead::new(
+        player.handle() as *mut _,
+        player.selected_group_handle() as *mut _,
+        selected.first_unit_handle() as *mut _,
+    ))
+}
+
+pub(crate) fn local_player_id() -> i32 {
+    current(&token()).map_or(0, |player| player.id() as i32)
+}
+
+pub(crate) fn hot_key_group(index: u32) -> usize {
+    current(&token()).map_or(0, |player| player.hot_key_group_handle(index as usize) as usize)
+}
+
+pub(crate) fn computer_player(index: u32) -> Option<u64> {
+    let t = token();
+    let player = world(&t)?.player(index as usize)?;
+    player.has_computer_player().then(|| player.computer_player_handle())
+}
+
+/// The timer can still be nonzero after the final improvement leaves the queue.
+pub(crate) fn portrait_queue(handle: usize) -> (Option<u32>, f32) {
+    let t = token();
+    let Some(unit) = unit(&t, handle as i64) else { return (None, 0.0) };
+    let Some(owner) = unit.player() else { return (None, 0.0) };
+    let key = unit_type(&unit) as u32;
+    owner.player().fields.mQueued.map.get(&key).map_or((None, 0.0), |(timer, items)| (items.first().copied(), *timer))
 }
 
 /// The current player's `mSelectedGroup`.
@@ -417,7 +442,7 @@ pub(crate) fn hot_key_units(aircraft: bool, target: [f32; 2], complexes: &mut Ve
             r.complex_id = c.id();
             r.unit_type = unit_type(&u) as i32;
             r.category = category(&u) as u32;
-            r.command = command_type(&c);
+            r.command = c.command_type();
             r.max_velocity = u.stats().map_or(0, |s| s.upgrade().fields.mMaxVelocity.to_bits());
         }
         if group.is_some_and(|g| g.contains(c.handle())) {

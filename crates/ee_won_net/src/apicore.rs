@@ -1,20 +1,15 @@
-//! WONAPICore as a Rust object (R6 WONLobby round 12; WONAPI.cpp, 0x2f2750..0x2f2f3f, deleted): the start-up and
-//! shutdown of the WON library's threads, its op queue and timer, the pump and the settings. The core holds the op
-//! container and the timer thread (thread.rs) and runs its own pump thread; the socket thread stays a C++
-//! `SocketThread*` the game may replace (`WONAPICoreEx::SetSocketThread`), reached through [`EeWonApiHooks`]
-//! (its virtual calls, its deletion and the default `new SocketThreadSimple`). An op crosses as its `RefCount*`. The C++ class is a shim keeping the
-//! vtable (`~WONAPICore`, `Startup`, `Shutdown`) and the static calls the ops make.
+//! Lobby network core, timer and pump lifecycle. The owner stops the workers
+//! and releases the socket thread. A weak registration lets operation callbacks
+//! acquire the core without holding the registration lock during delivery.
 
 use std::ffi::c_void;
-use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use crate::asyncop::OpHandle;
-use crate::rc::WonObj;
 use crate::runtime;
 use crate::thread::{EeWonOpContainer, EeWonTimerThread};
 
@@ -51,14 +46,13 @@ pub struct EeWonApiHooks {
 }
 
 /// The library's one core (`WONAPICore::mInstance`).
-static INSTANCE: AtomicPtr<EeWonApiCore> = AtomicPtr::new(null_mut());
+static INSTANCE: Mutex<Weak<EeWonApiCore>> = Mutex::new(Weak::new());
 /// `mHaveWrittenVersion`: the version file is written once per run.
 static WROTE_VERSION: AtomicBool = AtomicBool::new(false);
 
 /// The core (`WONAPICore`'s members).
 /// Drop order matches the original destructor: the pump task, the timer, the container.
 pub struct EeWonApiCore {
-    cpp: WonObj,
     hooks: &'static EeWonApiHooks,
     pump_stopped: AtomicBool,
     pump_running: AtomicBool,
@@ -100,11 +94,10 @@ impl EeWonApiCore {
     }
 
     /// `Startup`
-    fn startup(&self) {
-        if self.is_started() {
+    fn startup(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.started.store(true, Ordering::Release);
         self.write_version();
         if self.socket() == 0 {
             let t = self.hooks.host.new_socket();
@@ -123,7 +116,7 @@ impl EeWonApiCore {
         }
     }
 
-    fn start_pump_task(&self) {
+    fn start_pump_task(self: &Arc<Self>) {
         if self.pump_running.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -132,17 +125,11 @@ impl EeWonApiCore {
             let mut done = self.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
             *done = false;
         }
-        let ptr = self as *const EeWonApiCore as usize;
-        let pump_notify = Arc::clone(&self.pump_notify);
+        let c = Arc::clone(self);
         let container_notify = self.container.notifier();
-        let with_core_ref = move |f: fn(&EeWonApiCore) -> u8| -> u8 {
-            // SAFETY: `ee_won_api_free` calls `shutdown()` which waits for `pump_done` before freeing the core.
-            // The borrow never crosses an `.await`.
-            f(unsafe { &*(ptr as *const EeWonApiCore) })
-        };
         runtime::spawn(async move {
             loop {
-                let step = with_core_ref(|c| {
+                let step = {
                     if c.pump_stopped.load(Ordering::SeqCst) {
                         2
                     } else if c.threads.load(Ordering::Acquire) {
@@ -151,40 +138,30 @@ impl EeWonApiCore {
                         c.pump(20, 0);
                         0
                     }
-                });
+                };
                 if step == 2 {
                     break;
                 }
                 if step == 1 {
                     let _ = tokio::time::timeout(Duration::from_millis(20), async {
                         tokio::select! {
-                            _ = pump_notify.notified() => {}
+                            _ = c.pump_notify.notified() => {}
                             _ = container_notify.notified() => {}
                         }
                     })
                     .await;
                 }
-                let stop = with_core_ref(|c| {
-                    if c.pump_stopped.load(Ordering::SeqCst) {
-                        1
-                    } else {
-                        if c.threads.load(Ordering::Acquire) {
-                            c.container.pump(0, 0);
-                        }
-                        0
-                    }
-                });
-                if stop != 0 {
+                if c.pump_stopped.load(Ordering::SeqCst) {
                     break;
                 }
+                if c.threads.load(Ordering::Acquire) {
+                    c.container.pump(0, 0);
+                }
             }
-            with_core_ref(|c| {
-                c.pump_running.store(false, Ordering::SeqCst);
-                let mut done = c.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
-                *done = true;
-                c.pump_done.1.notify_all();
-                0
-            });
+            let mut done = c.pump_done.0.lock().unwrap_or_else(|e| e.into_inner());
+            c.pump_running.store(false, Ordering::SeqCst);
+            *done = true;
+            c.pump_done.1.notify_all();
         });
     }
 
@@ -197,10 +174,9 @@ impl EeWonApiCore {
 
     /// `Shutdown`
     fn shutdown(&self) {
-        if !self.is_started() {
+        if !self.started.swap(false, Ordering::AcqRel) {
             return;
         }
-        self.started.store(false, Ordering::Release);
         if !self.pump_stopped.swap(true, Ordering::SeqCst) {
             self.pump_notify.notify_one();
         }
@@ -240,112 +216,82 @@ impl EeWonApiCore {
     }
 }
 
-fn instance<'a>() -> Option<&'a EeWonApiCore> {
-    // SAFETY: the instance lives until its core's destructor clears it
-    unsafe { INSTANCE.load(Ordering::Acquire).as_ref() }
+fn instance() -> Option<Arc<EeWonApiCore>> {
+    INSTANCE.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
 }
 
-// ---- the C ABI
+/// The lobby owns shutdown. The pump and global operations hold short-lived
+/// shares of the core, never the owner, so teardown can always stop the pump.
+pub struct ApiOwner(Arc<EeWonApiCore>);
 
-/// `WONAPICore(name)` (`Init`): the version "wonapi121401", socket and timer tasks on, no pump task, no socket
-/// task yet; the WON directory cleared; Winsock started. It becomes the instance.
-///
-/// # Safety
-/// `cpp` is the C++ core; `core` and `hooks` static tables.
-pub unsafe fn ee_won_api_new(
-    cpp: *mut c_void,
-    core: *const crate::cppcore::EeWonCoreHooks,
-    hooks: *const EeWonApiHooks,
-) -> *mut EeWonApiCore {
-    crate::cppcore::bind(core);
-    let c = Box::new(EeWonApiCore {
-        cpp: WonObj::of(cpp),
-        // SAFETY: a static table
-        hooks: unsafe { &*hooks },
-        pump_stopped: AtomicBool::new(true),
-        pump_running: AtomicBool::new(false),
-        pump_notify: Arc::new(Notify::new()),
-        pump_done: (Mutex::new(true), Condvar::new()),
-        timer: EeWonTimerThread::new_native(core),
-        container: EeWonOpContainer::new_native(core),
-        socket: AtomicUsize::new(0),
-        started: AtomicBool::new(false),
-        threads: AtomicBool::new(true),
-        pump_thread_on: AtomicBool::new(false),
-        version: b"wonapi121401".to_vec(),
-    });
-    let raw = Box::into_raw(c);
-    INSTANCE.store(raw, Ordering::Release);
-    // SAFETY: NULL clears it
-    unsafe { crate::hostnative::ee_won_api_set_file_directory(std::ptr::null(), 0) };
-    crate::ffi_net::ee_won_socket_start();
-    raw
-}
-
-/// `~WONAPICore`: shut down, the socket thread deleted, Winsock stopped, no instance, the WON directory cleared.
-///
-/// # Safety
-/// `c` came from `ee_won_api_new`, freed once.
-pub unsafe fn ee_won_api_free(c: *mut EeWonApiCore) {
-    if c.is_null() {
-        return;
+impl ApiOwner {
+    pub fn new(hooks: &'static EeWonApiHooks) -> Self {
+        let core = crate::cppcore::bound_core();
+        let c = Arc::new(EeWonApiCore {
+            hooks,
+            pump_stopped: AtomicBool::new(true),
+            pump_running: AtomicBool::new(false),
+            pump_notify: Arc::new(Notify::new()),
+            pump_done: (Mutex::new(true), Condvar::new()),
+            timer: EeWonTimerThread::new_native(core),
+            container: EeWonOpContainer::new_native(core),
+            socket: AtomicUsize::new(0),
+            started: AtomicBool::new(false),
+            threads: AtomicBool::new(true),
+            pump_thread_on: AtomicBool::new(false),
+            version: b"wonapi121401".to_vec(),
+        });
+        *INSTANCE.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&c);
+        crate::hostnative::ee_won_api_set_file_directory(&[]);
+        crate::ffi_net::ee_won_socket_start();
+        Self(c)
     }
-    // SAFETY: the caller's contract
-    let core = unsafe { &*c };
-    core.shutdown();
-    let s = core.socket.swap(0, Ordering::AcqRel);
-    if s != 0 {
-        core.hooks.host.delete(s);
+
+    pub fn startup(&self) {
+        self.0.startup();
     }
-    crate::ffi_net::ee_won_socket_stop();
-    let _ = INSTANCE.compare_exchange(c, null_mut(), Ordering::AcqRel, Ordering::Acquire);
-    // SAFETY: as above
-    unsafe { crate::hostnative::ee_won_api_set_file_directory(std::ptr::null(), 0) };
-    // SAFETY: the box; the threads stopped; drop order frees pump, timer, container
-    drop(unsafe { Box::from_raw(c) });
-}
+    pub fn shutdown(&self) {
+        self.0.shutdown();
+    }
 
-fn with_core<R>(c: *const EeWonApiCore, f: impl FnOnce(&EeWonApiCore) -> R) -> Option<R> {
-    // SAFETY: a live core from ee_won_api_new (the C++ shim's)
-    unsafe { c.as_ref() }.map(f)
-}
-
-/// `Startup()`: once; the version file, the socket thread (a `SocketThreadSimple` unless one was set) single-threaded
-/// or started with the timer thread, the pump thread when asked for.
-///
-/// # Safety
-/// `c` is a live core.
-pub unsafe fn ee_won_api_startup(c: *const EeWonApiCore) {
-    with_core(c, EeWonApiCore::startup);
-}
-
-/// `Shutdown()`: the pump, timer and socket threads stopped and waited for, every op they or the queue hold killed.
-///
-/// # Safety
-/// `c` is a live core.
-pub unsafe fn ee_won_api_shutdown(c: *const EeWonApiCore) {
-    with_core(c, EeWonApiCore::shutdown);
-}
-
-/// `Pump(milliseconds, maxOps)`.
-pub fn ee_won_api_pump(c: &EeWonApiCore, milliseconds: u32, max_ops: i32) {
-    c.pump(milliseconds, max_ops);
-}
-
-/// The setters of `WONAPICoreEx`, each only before start-up: 0 `SetDoPumpThread`, 1 `SetDoSocketAndTimerThreads`.
-///
-/// # Safety
-/// `c` is a live core.
-pub unsafe fn ee_won_api_set(c: *const EeWonApiCore, which: i32, on: bool) {
-    with_core(c, |x| {
-        if !x.is_started() {
-            if which == 0 { &x.pump_thread_on } else { &x.threads }.store(on, Ordering::Release);
+    pub fn set_pump_thread(&self, on: bool) {
+        if !self.0.is_started() {
+            self.0.pump_thread_on.store(on, Ordering::Release);
         }
-    });
+    }
+
+    pub fn set_socket_and_timer_threads(&self, on: bool) {
+        if !self.0.is_started() {
+            self.0.threads.store(on, Ordering::Release);
+        }
+    }
+
+    pub fn pump(&self, milliseconds: u32, max_ops: i32) {
+        self.0.pump(milliseconds, max_ops);
+    }
+}
+
+impl Drop for ApiOwner {
+    fn drop(&mut self) {
+        self.shutdown();
+        let core = &self.0;
+        let socket = core.socket.swap(0, Ordering::AcqRel);
+        if socket != 0 {
+            core.hooks.host.delete(socket);
+        }
+        crate::ffi_net::ee_won_socket_stop();
+        let mut current = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        if current.ptr_eq(&Arc::downgrade(core)) {
+            *current = Weak::new();
+            drop(current);
+            crate::hostnative::ee_won_api_set_file_directory(&[]);
+        }
+    }
 }
 
 /// `SetSocketThread(thread)`: before start-up the old one deleted and this one kept; after, this one deleted.
-pub fn ee_won_api_set_socket_thread(c: &EeWonApiCore, thread: usize) {
+pub fn ee_won_api_set_socket_thread(owner: &ApiOwner, thread: usize) {
+    let c = &owner.0;
     let delete = |t: usize| {
         if t != 0 {
             c.hooks.host.delete(t);
@@ -360,12 +306,7 @@ pub fn ee_won_api_set_socket_thread(c: &EeWonApiCore, thread: usize) {
 
 /// `IsStarted()`: a core exists and is started.
 pub fn ee_won_api_is_started() -> bool {
-    instance().is_some_and(EeWonApiCore::is_started)
-}
-
-/// `GetInstance()`: the C++ core (NULL for none).
-pub fn ee_won_api_instance() -> *mut c_void {
-    instance().map_or(null_mut(), |c| c.cpp.ptr())
+    instance().is_some_and(|c| c.is_started())
 }
 
 /// `QueueOp(op)`: started, into the queue; not started, only a finished op; no core, nothing.

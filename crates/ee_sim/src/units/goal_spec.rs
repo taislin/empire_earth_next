@@ -10,7 +10,6 @@ use std::ffi::c_void;
 use crate::combat::goal_dispatch::{EE_COMBAT_GOAL_NEW_ATTACK, EE_COMBAT_GOAL_NEW_GROUND, EE_COMBAT_GOAL_NEW_HEAL};
 use crate::units::build::GOAL_BUILD_REPAIR;
 use crate::units::gather::GOAL_GATHER;
-#[cfg(not(test))]
 use crate::units::host::EE_UNIT_ID_NONE;
 use crate::units::host::{
     EeGoalSpec, EE_GOAL_CTOR_ATTACK_GROUND, EE_GOAL_CTOR_ATTACK_UNIT, EE_GOAL_CTOR_BUILD_REPAIR,
@@ -158,17 +157,21 @@ pub(crate) fn resolve(id: u32) -> u64 {
     crate::units::ffi::ee_units_resolve(id) as usize as u64
 }
 
-/// The goal object `spec` makes (null when it makes none): [`plan`] over the registry and `Units`,
-/// carried out by [`make`].
+/// Resolve the complete plan under the caller's borrow. Looking the unit up
+/// through the host here would re-enter the world for each goal argument.
+fn plan_in(w: &crate::World, spec: &EeGoalSpec) -> Option<GoalPlan> {
+    let units = w.units();
+    let unit = |id| if id == EE_UNIT_ID_NONE { 0 } else { w.unit_ids.resolve(id, false) as u64 };
+    let complex_of = |u: u64| units.get_by_handle(u).map_or(0, |unit| units.handle_of_opt(unit.unit.mComplexUnit));
+    let player_of =
+        |u: u64| units.get_by_handle(u).map_or(0, |unit| crate::units::rec::player_handle_in(w, unit.rts.mPlayer));
+    plan(spec, &unit, &complex_of, &player_of)
+}
+
+/// Release the world borrow before dispatching the goal constructor.
 #[cfg(not(test))]
 pub fn new_goal(spec: &EeGoalSpec) -> *mut c_void {
-    let planned = crate::world::game_hooks::with_world(|w| {
-        let units = w.units();
-        let complex_of = |u: u64| units.get_by_handle(u).map_or(0, |unit| units.handle_of_opt(unit.unit.mComplexUnit));
-        let player_of =
-            |u: u64| units.get_by_handle(u).map_or(0, |unit| crate::units::rec::player_handle_in(w, unit.rts.mPlayer));
-        plan(spec, &resolve, &complex_of, &player_of)
-    });
+    let planned = crate::world::game_hooks::with_world(|w| plan_in(w, spec));
     match planned {
         Some(p) => make(&p) as usize as *mut c_void,
         None => std::ptr::null_mut(),
@@ -177,8 +180,7 @@ pub fn new_goal(spec: &EeGoalSpec) -> *mut c_void {
 
 /// `goal->Clone()`: the kind's clone with the goal's own argument. The copy's handle.
 pub fn clone(goal: u64) -> u64 {
-    let arg = crate::units::goal_obj::goal_b1c(goal);
-    crate::units::goal_obj::invoke(goal, crate::units::rust_goal::EE_UNITS_GOAL_CLONE, (0, u64::from(arg))) as u64
+    crate::units::goal_obj::clone_goal(goal)
 }
 
 /// The unload goal's `SetUnloadTransport(unit's mComplexUnit)` (`unit` by id).
@@ -198,11 +200,10 @@ pub fn can_unload(goal: u64) -> bool {
 
 /// Carries out a plan: the goal made, its body called, the group movement set. The goal's handle.
 pub fn make(p: &GoalPlan) -> u64 {
-    let goal = crate::units::goal_obj::goal_new(p.kind, p.arg);
     let mut io = EeUnitsGoalIo::default();
     io.i[..4].copy_from_slice(&p.i);
     io.f[..4].copy_from_slice(&p.f);
-    crate::units::goal_obj::invoke_io(goal, p.op, (p.a, p.b), &mut io);
+    let goal = crate::units::goal_obj::construct_goal((p.kind, p.arg), p.op, (p.a, p.b), &mut io);
     if let Some(g) = p.group_movement {
         let mut record = crate::units::location::get(goal);
         record.group_movement = g;

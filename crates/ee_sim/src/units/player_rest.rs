@@ -125,16 +125,11 @@ pub const EE_UNITS_PLAYER_BODY_HERD_DELETE: i32 = 292;
 /// complex unit `a`'s `Kill(b, 0, 0)`
 pub const EE_UNITS_PLAYER_BODY_KILL_KILLED: i32 = 299;
 /// `DumpMedia(*(FSFileSpec*)a)`'s: the header line, `mUnitClassUpgrades.size()`, `mUnitClassUpgrades[b]`, upgrade
-/// `b`'s `DumpMediaCount(file a)`, the text `b` (a C string)
+/// `b`'s `DumpMediaCount(file a)`
 pub const EE_UNITS_PLAYER_BODY_DUMP_HEADER: i32 = 300;
 pub const EE_UNITS_PLAYER_BODY_UPGRADE_SLOTS: i32 = 301;
 pub const EE_UNITS_PLAYER_BODY_UPGRADE_AT: i32 = 302;
 pub const EE_UNITS_PLAYER_BODY_DUMP_COUNT: i32 = 303;
-pub const EE_UNITS_PLAYER_BODY_DUMP_TEXT: i32 = 304;
-/// `gUserInterface->AddChatLogEntry(GEColor(1, 1, 1), UWideString(a), UWideString(b),
-/// gWorldTable.GetLongValue(kWorldChatLogDisplayTime) * 2, 0)` (`a`, `b` NUL-terminated texts)
-pub const EE_UNITS_PLAYER_BODY_CHAT_RESULT: i32 = 313;
-
 /// IDS_MSG_GAME, IDS_PLAYER_HAS_BEEN_DEFEATED, IDS_PLAYER_IS_VICTORIOUS (ee/EEStringIDs.h)
 const IDS_MSG_GAME: i64 = 31813;
 const IDS_PLAYER_HAS_BEEN_DEFEATED: i64 = 31814;
@@ -242,6 +237,8 @@ pub trait RestHost {
     /// unit `u`'s `mPlayer`
     fn unit_player(&mut self, u: u64) -> u64;
     fn class_name(&mut self, p: u64, class: i32) -> Vec<u8>;
+    fn chat_result(&mut self, title: &[u8], line: &[u8]);
+    fn dump_text(&mut self, file: u64, text: &[u8]);
     /// the player's `mName` and its civilization's `mName` (`EEPlayer::mCivilization`)
     fn names(&mut self, p: u64) -> (Vec<u8>, Vec<u8>);
 }
@@ -480,14 +477,11 @@ pub fn announce_result<H: RestHost + ?Sized>(h: &mut H, p: u64, victory: bool) {
         t.pop();
         t
     };
-    let (reason, mut title) = (resource(id), resource(IDS_MSG_GAME));
+    let (reason, title) = (resource(id), resource(IDS_MSG_GAME));
     let human = h.body(EE_UNITS_PLAYER_BODY_IS_HUMAN, p, 0, 0, 0) != 0;
     let (player, civ) = h.names(p);
     let name = if human { player } else { [&civ[..], b" - (", &player[..], b")"].concat() };
-    let mut line = format_s(&reason, &name);
-    title.push(0);
-    line.push(0);
-    h.body(EE_UNITS_PLAYER_BODY_CHAT_RESULT, p, title.as_ptr() as u64, line.as_ptr() as i64, 0);
+    h.chat_result(&title, &format_s(&reason, &name));
 }
 
 /// `sprintf(out, format, text)` for a format of `%s` and `%%` conversions (each `%s` takes `text`).
@@ -727,11 +721,11 @@ pub fn dump_media<H: RestHost + ?Sized>(h: &mut H, p: u64, file: u64) {
         }
     }
     let title = c"\n\n\t\tMedia that might not have been loaded correctly:\n";
-    h.body(EE_UNITS_PLAYER_BODY_DUMP_TEXT, p, file, title.as_ptr() as i64, 0);
+    h.dump_text(file, title.to_bytes());
     for w in h.media_warnings(p) {
         let mut line = b"\t\t".to_vec();
-        line.extend_from_slice(w.as_bytes_with_nul());
-        h.body(EE_UNITS_PLAYER_BODY_DUMP_TEXT, p, file, line.as_ptr() as i64, 0);
+        line.extend_from_slice(w.as_bytes());
+        h.dump_text(file, &line);
     }
 }
 
@@ -940,6 +934,12 @@ pub mod game {
         }
         fn player_id(&mut self, p: u64) -> u32 {
             crate::units::host_fwd::player_id_of(p)
+        }
+        fn chat_result(&mut self, title: &[u8], line: &[u8]) {
+            (crate::host::game().player_chat_result)(title, line);
+        }
+        fn dump_text(&mut self, file: u64, text: &[u8]) {
+            (crate::host::game().player_dump_text)(file, text);
         }
         fn names(&mut self, p: u64) -> (Vec<u8>, Vec<u8>) {
             crate::units::rec::with_player_ref(p, |pl| (pl.names.mName.bytes_vec(), pl.civilization.mName.bytes_vec()))

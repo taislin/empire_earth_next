@@ -69,15 +69,23 @@ pub(crate) fn complex_handle(handle: u64) -> u64 {
 /// Safe [`UnitView`] lookup for a live or dying unit handle via `w`'s [`Units`](crate::world::unit::Units) arena.
 #[inline]
 pub fn unit_view_in<'t>(t: &'t WorldRead, w: &crate::World, handle: u64) -> Option<UnitView<'t>> {
-    let id = unit_id_in(w, handle)?;
-    UnitView::of_id(t, id)
+    UnitView::of_handle_in(t, w, handle)
 }
 
 /// Safe [`UnitView`] lookup for a live or dying unit handle via the [`Units`](crate::world::unit::Units) arena.
 #[inline]
 pub(crate) fn unit_view<'t>(t: &'t WorldRead, handle: u64) -> Option<UnitView<'t>> {
-    let id = crate::world::game_hooks::with_world(|w| unit_id_in(w, handle))?;
-    UnitView::of_id(t, id)
+    crate::world::game_hooks::with_world(|w| unit_view_in(t, w, handle))
+}
+
+/// Resolve links from the same World as the unit. Release the borrow before host callbacks.
+#[inline]
+pub(crate) fn with_unit_view<'t, R>(
+    t: &'t WorldRead,
+    handle: u64,
+    f: impl FnOnce(&crate::World, UnitView<'t>) -> R,
+) -> Option<R> {
+    crate::world::game_hooks::with_world(|w| unit_view_in(t, w, handle).map(|u| f(w, u)))
 }
 
 /// Looks up the arena [`Unit`] for `handle` in `w`, returning `None` if `handle == 0` or not in `Units`.
@@ -171,7 +179,7 @@ pub(crate) fn unit_player_handle(handle: u64) -> u64 {
     .unwrap_or(0)
 }
 
-/// Resolves an `Option<ClassId>` to its transitional `u64` handle (`0` when `None` or absent) without locking `World`.
+/// Resolves an `Option<ClassId>` to its transitional `u64` handle (`0` when `None` or absent) using the active table.
 #[inline]
 pub(crate) fn class_handle(id: Option<crate::ids::ClassId>) -> u64 {
     id.and_then(|cid| crate::world::unit_class::class_handle_at(cid.index())).unwrap_or(0)
@@ -180,14 +188,7 @@ pub(crate) fn class_handle(id: Option<crate::ids::ClassId>) -> u64 {
 /// Resolves `handle`'s `mUnitClass` to its transitional `u64` handle (`0` when `None` or absent) in one lock.
 #[inline]
 pub(crate) fn unit_class_handle(handle: u64) -> u64 {
-    if handle == 0 {
-        return 0;
-    }
-    crate::world::game_hooks::with_world(|w| {
-        let cid = unit_in(w, handle)?.unit.mUnitClass?;
-        w.class(cid).map(crate::world::UnitClass::as_handle)
-    })
-    .unwrap_or(0)
+    with_unit_class(handle, |_, class| class.as_handle()).unwrap_or(0)
 }
 
 /// Resolves an `Option<TilePos>` to its transitional `u64` handle (`0` when `None` or absent) in `w`.
@@ -406,10 +407,7 @@ pub(crate) fn tick_random() -> i64 {
 /// Runs `f` on `handle`'s `mStats` (`EeUnitsUnitClassUpgradeFields`), returning `None` if absent.
 #[inline]
 pub fn with_unit_stats<R>(handle: u64, f: impl FnOnce(&EeUnitsUnitClassUpgradeFields) -> R) -> Option<R> {
-    crate::world::game_hooks::with_world(|w| {
-        let st = crate::ids::StatsHandle::opt_u64(unit_in(w, handle)?.unit.mStats);
-        Some(f(&w.upgrade(st)?.fields))
-    })
+    with_unit_upgrade(handle, |upgrade| f(&upgrade.fields))
 }
 
 /// Runs `f` on `handle`'s `mStats` (`UnitClassUpgrade`), returning `None` if absent.
@@ -424,7 +422,7 @@ pub(crate) fn with_unit_upgrade<R>(handle: u64, f: impl FnOnce(&crate::world::Un
 /// Runs `f` on the [`UnitClass`](crate::world::UnitClass) for `class_handle`, returning `None` if absent.
 #[inline]
 pub(crate) fn with_class_ref<R>(class_handle: u64, f: impl FnOnce(&crate::world::UnitClass) -> R) -> Option<R> {
-    crate::world::game_hooks::with_world(|w| w.class(w.unit_classes().id_of_handle(class_handle)?).map(f))
+    crate::world::game_hooks::with_world(|w| w.unit_classes().by_handle(class_handle).map(f))
 }
 
 /// Changes the record of the tech node a host call names by its handle (`TechNodeId::to_raw`; panics for none:

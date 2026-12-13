@@ -9,7 +9,7 @@
 //! links and the buckets through one-statement shims ([`UnitsCpp`]), the virtuals and the unit store by call, in the
 //! original's order.
 
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 
 use ee_sim::world::player_fields::EeUnitsRtsPlayerFields;
 use ee_sim::world::unit::RtsUnitLink;
@@ -41,7 +41,7 @@ ee_base::cpp_shims! {
     fn removals_done(player: usize) = ffi::player_calls::removals_done;
     fn save_unit(player: usize, unit: usize, major: u32, minor: u32, file: usize) -> i32 = crate::gamecpp::player_hosts::save_unit;
     fn name_checksum(player: usize, checksum: usize) = ffi::player_calls::name_checksum;
-    fn checksum_add(checksum: usize, name: *const c_char, value: u32) = ffi::player_calls::checksum_add;
+    fn checksum_add(checksum: usize, name: &CStr, value: u32) = ffi::player_calls::checksum_add;
     fn write_ulong(file: usize, value: u32) -> i32 = crate::rts::physics::rust::write_ulong;
 }
 
@@ -78,17 +78,18 @@ pub trait UnitsCpp: UnitsCppShims {
     }
     /// Resolves a transitional unit handle to its typed [`ee_sim::ids::UnitId`].
     fn unit_id_of(&self, unit: usize) -> Option<ee_sim::ids::UnitId> {
-        if unit == 0 {
-            return None;
-        }
-        ee_sim::world::game_hooks::with_world(|w| w.units().id_of_handle(unit as u64))
+        crate::gamecpp::records::arena_unit_id(unit as u64)
     }
-    /// Resolves an `Option<UnitId>` to its transitional unit handle (`0` when `None` or absent).
+    /// Resolves an optional unit ID to its transitional handle (0 when absent).
     fn unit_handle_of(&self, id: Option<ee_sim::ids::UnitId>) -> usize {
-        let Some(id) = id else {
+        crate::gamecpp::records::unit_handle_opt(id)
+    }
+    /// A bucket is a bounded run in the owner's linked list, not a registry lookup.
+    fn find_bucket_unit(&mut self, bucket: EeRtsUnitBucket, wanted: u32) -> usize {
+        if bucket.count == 0 {
             return 0;
-        };
-        ee_sim::world::game_hooks::with_world(|w| w.units().handle_of(id).unwrap_or(0) as usize)
+        }
+        crate::gamecpp::records::with_units(|units| find_bucket_unit(units, bucket, wanted))
     }
     /// Reads the unit's owned tile-chain link (`Unit::tile_node`).
     fn unit_tile_link(&mut self, unit: usize) -> Option<RtsUnitLink> {
@@ -671,8 +672,8 @@ pub fn player_checksum<C: UnitsCpp + PlayerRecords>(c: &mut C, player: usize, ch
         f.mPlayerID.wrapping_mul(10).wrapping_add(f.mUnitCount).wrapping_add(f.mNextUniqueID)
     });
     c.name_checksum(player, checksum);
-    c.checksum_add(checksum, c"RTSPlayer-HashChecksum".as_ptr(), 0);
-    c.checksum_add(checksum, c"RTSPlayer".as_ptr(), value);
+    c.checksum_add(checksum, c"RTSPlayer-HashChecksum", 0);
+    c.checksum_add(checksum, c"RTSPlayer", value);
 }
 
 /// `RTSPlayer::GetPendingUnit`: NULL past the end.
@@ -683,16 +684,24 @@ pub fn pending_unit<C: UnitsCpp + PlayerRecords>(c: &mut C, player: usize, index
     0
 }
 
-/// `RTSPlayer::GetUnit`: by id through its bucket's chain.
-pub fn player_unit<C: UnitsCpp + PlayerRecords>(c: &mut C, player: usize, id: u32) -> usize {
-    let (count, mut unit) = with_bucket_mut(c, player, id as usize, |b| (b.count, b.first));
-    for _ in 0..count {
-        if c.with_unit_fields(unit, |f| f.mUnitID) == id {
-            return unit;
+/// Resolve the head once, then follow generational links with no additional
+/// world accesses. The following bucket can be linked directly to this one.
+fn find_bucket_unit(units: &ee_sim::world::unit::Units, bucket: EeRtsUnitBucket, wanted: u32) -> usize {
+    let mut current = units.get_by_handle(bucket.first as u64);
+    for _ in 0..bucket.count {
+        let Some(unit) = current else { break };
+        if unit.rts.mUnitID == wanted {
+            return unit.as_handle() as usize;
         }
-        unit = next_unit(c, unit);
+        current = unit.rts.mNext.and_then(|id| units.get(id));
     }
     0
+}
+
+/// `RTSPlayer::GetUnit`: by id through its bucket's chain.
+pub fn player_unit<C: UnitsCpp + PlayerRecords>(c: &mut C, player: usize, id: u32) -> usize {
+    let bucket = with_bucket_mut(c, player, id as usize, |b| *b);
+    c.find_bucket_unit(bucket, id)
 }
 
 /// `RTSPlayer::KillUnit`: queued for deletion once (or again when forced).
@@ -782,10 +791,8 @@ pub(crate) mod ffi {
         }
 
         /// `checksum->AddChecksum(name, value)` (player/tech round 12: was EEPlayer.cpp's ee_rtspcpp_checksum_add).
-        pub fn checksum_add(checksum: usize, name: *const core::ffi::c_char, value: u32) {
-            // SAFETY: a C string
-            let desc = crate::gamecpp::cstr_bytes(name);
-            checksum_mut(checksum).add(desc, value);
+        pub fn checksum_add(checksum: usize, name: &core::ffi::CStr, value: u32) {
+            checksum_mut(checksum).add(name.to_bytes(), value);
         }
 
         /// `EEPlayerUnits(player, 0, unit, keep_id)`.
@@ -969,13 +976,10 @@ pub fn ee_rts_unit_registry(fields: &EeUnitsRtsUnitFields, unit: *mut core::ffi:
     }
 }
 
-/// `EEUnitHandleID`: the unit's id; a unit without one is reported once (its handle resolves to nothing).
-///
-/// # Safety
-/// `fields` is the live unit's record.
-pub unsafe fn ee_rts_unit_handle_id(fields: *const EeUnitsRtsUnitFields) -> u32 {
+/// Report a missing ID once. A unit without an ID cannot be resolved.
+pub fn unit_handle_id(fields: &EeUnitsRtsUnitFields) -> u32 {
     static REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    let id = (*fields).mUnitID as u32;
+    let id = fields.mUnitID;
     if id == NO_ID && !REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
         eprintln!("EE-HANDLE: a handle to a unit without an id ({fields:p}): it resolves to nothing");
     }
@@ -986,6 +990,14 @@ pub unsafe fn ee_rts_unit_handle_id(fields: *const EeUnitsRtsUnitFields) -> u32 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn handles_preserve_the_full_id_and_unassigned_sentinel() {
+        for id in [0, 0x8000_0000, NO_ID] {
+            let fields = EeUnitsRtsUnitFields { mUnitID: id, ..Default::default() };
+            assert_eq!(unit_handle_id(&fields), id);
+        }
+    }
+
     #[test]
     fn the_no_id_value_resolves_to_nothing() {
         assert!(ee_rts_unit_resolve(NO_ID).is_null());
@@ -1070,6 +1082,16 @@ mod tests {
         }
         fn with_unit_fields_mut<R>(&mut self, unit: usize, f: impl FnOnce(&mut EeUnitsRtsUnitFields) -> R) -> R {
             f(self.fields.get_mut(&unit).unwrap())
+        }
+        fn find_bucket_unit(&mut self, bucket: EeRtsUnitBucket, wanted: u32) -> usize {
+            let mut unit = bucket.first;
+            for _ in 0..bucket.count {
+                if self.fields[&unit].mUnitID == wanted {
+                    return unit;
+                }
+                unit = next_unit(self, unit);
+            }
+            0
         }
         fn unit_id_of(&self, unit: usize) -> Option<ee_sim::ids::UnitId> {
             (unit != 0).then(|| ee_sim::ids::UnitId::from_parts(unit as u32, 1))
@@ -1170,8 +1192,8 @@ mod tests {
         fn name_checksum(&mut self, _p: usize, _c: usize) {
             self.note("name_checksum".into());
         }
-        fn checksum_add(&mut self, _c: usize, name: *const c_char, value: u32) {
-            self.note(format!("{}={value}", String::from_utf8_lossy(crate::gamecpp::cstr_bytes(name))));
+        fn checksum_add(&mut self, _c: usize, name: &CStr, value: u32) {
+            self.note(format!("{}={value}", name.to_string_lossy()));
         }
         fn write_ulong(&mut self, _f: usize, value: u32) -> i32 {
             if value != 0 {
@@ -1179,6 +1201,24 @@ mod tests {
             }
             0
         }
+    }
+
+    #[test]
+    fn arena_bucket_stops_at_count_and_stale_next_id() {
+        use ee_sim::world::unit::{Unit, Units};
+        let mut units = Units::new();
+        let (first_id, first) = units.insert(Box::new(Unit::new(true)), false);
+        let (second_id, second) = units.insert(Box::new(Unit::new(true)), false);
+        let head = units.get_mut(first_id).unwrap();
+        head.rts.mNext = Some(second_id);
+        head.rts.mUnitID = 7;
+        units.get_mut(second_id).unwrap().rts.mUnitID = 135;
+        assert_eq!(find_bucket_unit(&units, EeRtsUnitBucket { first: first as usize, count: 1 }, 135), 0);
+        assert_eq!(find_bucket_unit(&units, EeRtsUnitBucket { first: first as usize, count: 2 }, 135), second as usize);
+        units.remove(second_id).unwrap();
+        let (replacement, _) = units.insert(Box::new(Unit::new(true)), false);
+        units.get_mut(replacement).unwrap().rts.mUnitID = 135;
+        assert_eq!(find_bucket_unit(&units, EeRtsUnitBucket { first: first as usize, count: 2 }, 135), 0);
     }
 
     #[test]

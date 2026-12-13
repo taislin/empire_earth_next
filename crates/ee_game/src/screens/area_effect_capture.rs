@@ -12,10 +12,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ee_sim::tech::area_effect::{EeAreaEffectTemplateFields, EE_AREA_EFFECT_MORALE_FROM_BUILDINGS};
+use ee_sim::tech::area_effect::EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
 
 use crate::screens::area_effect_obj as obj;
-use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut, EeScreensShimOut};
+use crate::screens::game_cpp::Cpp;
 
 fn tag(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
@@ -77,24 +77,14 @@ fn reference<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, effect: usize) {
     r.u32(if owner != 0 { c.aes_unit_id(owner) as u32 } else { 0xffff_ffff });
     r.i32(index);
     let t = c.ae_template(effect);
-    r.i32(template_fields(c, t).mKind as i64);
-}
-
-fn template_fields<C: Cpp + ?Sized>(c: &mut C, t: usize) -> EeAreaEffectTemplateFields {
-    let p = c.ae_template_fields(t) as *const EeAreaEffectTemplateFields;
-    // SAFETY: the live template's record
-    unsafe { *p }
+    r.i32(obj::tfields(t).mKind as i64);
 }
 
 /// An own effect's state.
 fn own<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, effect: usize) {
     let t = c.ae_template(effect);
-    let tf = template_fields(c, t);
-    let e = {
-        let p = c.ae_fields(effect) as *const ee_sim::tech::area_effect::EeAreaEffectFields;
-        // SAFETY: the live effect's record
-        unsafe { *p }
-    };
+    let tf = obj::tfields(t);
+    let e = obj::fields(effect);
     r.i32(tf.mKind as i64);
     r.i32(tf.mID as i64);
     r.i32(e.mPlayer as i64);
@@ -132,7 +122,7 @@ fn templates<C: Cpp + ?Sized>(c: &mut C, commit: &mut impl FnMut(u32, &[u8])) {
         r.u32(i as u32);
         r.u32((t != 0) as u32);
         if t != 0 {
-            let f = template_fields(c, t);
+            let f = obj::tfields(t);
             for v in [f.mKind, f.mID, f.mShape, f.mMode] {
                 r.i32(v as i64);
             }
@@ -217,17 +207,9 @@ pub(crate) fn tick<C: Cpp + ?Sized>(
         let effect = c.aem_effects_at(manager, i);
         reference(c, &mut r, effect);
     }
-    let file = c.aec_mem_new();
-    c.aec_mem_save(file);
-    let mut length: i32 = 0;
-    c.aec_mem_position(file, EeScreensShimLongOut::of(&mut length));
-    r.u32(length as u32);
-    if length > 0 {
-        let mut bytes = Vec::new();
-        c.aec_mem_bytes(file, EeScreensShimOut::of(&mut bytes), length as usize);
-        r.0.extend_from_slice(&bytes);
-    }
-    c.aec_mem_free(file);
+    let bytes = super::area_effect_running::save_bytes(c);
+    r.u32(bytes.len() as u32);
+    r.0.extend_from_slice(&bytes);
     commit(tag(b"AEFX"), &r.0);
 }
 
@@ -262,16 +244,18 @@ mod tests {
         let mut fake = Fake::default();
         let done = AtomicBool::new(true);
         fake.answer("aec_active", &[1]).answer("aec_num_players", &[2]).answer("aec_player", &[0]);
-        fake.answer("aem_manager", &[9]).answer("aec_mem_new", &[70]).out("aec_mem_position", 0);
+        fake.answer("aem_manager", &[9, 9]);
         let mut records = Vec::new();
         tick(&mut fake, 2000.0, &done, &mut |t, p: &[u8]| records.push((t, p.to_vec())));
         assert_eq!(
             fake.calls(),
-            "aec_active()\naec_num_players()\naec_player(1)\naem_manager()\naem_effects_count(9)\naec_mem_new()\n\
-             aec_mem_save(70)\naec_mem_position(70, out)\naec_mem_free(70)"
+            "aec_active()\naec_num_players()\naec_player(1)\naem_manager()\naem_effects_count(9)\n\
+             cbh_num_players()\naem_manager()\naem_effects_count(9)"
         );
         let mut want = 2000.0f32.to_le_bytes().to_vec();
-        want.extend_from_slice(&[0; 12]);
+        want.extend_from_slice(&[0; 8]);
+        want.extend_from_slice(&8u32.to_le_bytes());
+        want.extend_from_slice(&[0; 8]);
         assert_eq!(records, [(tag(b"AEFX"), want)]);
     }
 
@@ -279,9 +263,10 @@ mod tests {
     fn a_unit_without_effects_is_skipped_and_a_reference_names_its_owner() {
         let mut fake = Fake::default();
         fake.answer("aeh_owner", &[30]).answer("aes_own_count", &[2, 2, 2]).answer("aes_own_at", &[40, 41]);
-        fake.answer("aes_unit_id", &[77]).answer("ae_template", &[20]);
-        let t = EeAreaEffectTemplateFields { mKind: 3, ..Default::default() };
-        fake.answer("ae_template_fields", &[&t as *const _ as i64]);
+        let t = crate::screens::area_effect_store::fixture::template(
+            ee_sim::tech::area_effect::EeAreaEffectTemplateFields { mKind: 3, ..Default::default() },
+        );
+        fake.answer("aes_unit_id", &[77]).answer("ae_template", &[t.id as i64]);
         let mut r = Record::default();
         reference(&mut fake, &mut r, 41);
         assert_eq!(r.0, [77, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]);

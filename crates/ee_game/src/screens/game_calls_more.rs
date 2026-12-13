@@ -19,17 +19,6 @@ use crate::screens::post_game::{
 };
 use crate::screens::splash::EE_SCREENS_GAME_SS_LOCK;
 
-/// `TMGetTimeOfDay`'s `TMTime` (month 0-based, day, year, hour, minute, second).
-#[repr(C)]
-#[derive(Default)]
-struct Time([u32; 6]);
-
-fn time_of_day<C: Cpp + ?Sized>(c: &mut C) -> Time {
-    let mut t = Time::default();
-    c.time_of_day(&mut t as *mut Time as usize);
-    t
-}
-
 /// The original chat form installed an edit trigger and a hot key together.
 /// Live chat binds Enter to the navigation model in menus_ffi.
 #[cfg(test)]
@@ -117,13 +106,20 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         }
         EE_SCREENS_GAME_MG_QUICK_SAVE => {
             // the timestamped quick save (remembered in the settings) to every player
-            let t = time_of_day(c);
+            let t = c.time_of_day();
             let extension = {
                 let mut e = Vec::new();
                 c.saved_game_extension(Out::of(&mut e));
                 e
             };
-            let [month, day, year, hour, minute, second] = t.0;
+            let ee_base::time::EeTimeOfDay {
+                mMonth: month,
+                mDay: day,
+                mYear: year,
+                mHour: hour,
+                mMinute: minute,
+                mSecond: second,
+            } = t;
             let mut name = format!(
                 "QuickSave {:4}.{:02}.{:02} - {:02}h.{:02}m.{:02}s",
                 year,

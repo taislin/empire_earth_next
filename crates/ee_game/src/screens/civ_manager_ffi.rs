@@ -1,6 +1,4 @@
-//! `extern "C"` for the civilization manager's bodies (`civ_manager_obj.rs`, UI lane round 12): each C++ member's
-//! one forward. Out parameters are the members' own.
-#![allow(clippy::missing_safety_doc)]
+//! Civilization manager entry points.
 
 use crate::screens::civ_manager_obj as m;
 use crate::screens::game_cpp::Ffi;
@@ -16,29 +14,9 @@ pub fn ee_screens_civm_apply_upgrade(upgrade: u32, player: i32) -> bool {
 
 /// `EECivPowersManager::HasPower(player, id)` (`player` an `EEPlayer*`).
 pub fn ee_screens_civm_has_power(player: usize, id: i32) -> bool {
-    m::has_power(&mut Ffi, player, id)
+    m::has_power(player, id)
 }
 
-/// `SplitAttribute(upgrade, category, index)`: each out written when given.
-pub unsafe fn ee_screens_civm_split(upgrade: u32, category: *mut u32, index: *mut u32) {
-    let (c, i) = m::split(upgrade);
-    // SAFETY: the caller's outs (or null)
-    unsafe {
-        if !category.is_null() {
-            *category = c;
-        }
-        if !index.is_null() {
-            *index = i;
-        }
-    }
-}
-
-/// `GetCategoryNameID(category, out)`.
-pub unsafe fn ee_screens_civm_category_name_id(category: u32, out: *mut i32) -> bool {
-    let Some(entry) = ee_sim::tech::civ::ee_tech_civ_category(category) else {
-        return false;
-    };
-    // SAFETY: the caller's out
-    unsafe { *out = entry.mNameID };
-    true
+pub fn ee_screens_civm_split(upgrade: u32) -> (u32, u32) {
+    m::split(upgrade)
 }

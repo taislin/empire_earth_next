@@ -44,8 +44,8 @@ impl ClsGame {
 }
 
 impl StatusHost for ClsGame {
-    fn cx(&mut self, obj: u64) -> crate::world::unit_fields::EeUnitsComplexUnitFields {
-        crate::units::rec::with_unit(obj, |u| u.complex.clone()).unwrap_or_default()
+    fn status(&mut self, obj: u64) -> st::StatusFields {
+        crate::units::rec::with_unit(obj, |u| st::StatusFields::from(&u.complex)).unwrap_or_default()
     }
     fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut crate::world::unit_fields::EeUnitsComplexUnitFields)) {
         crate::units::rec::with_unit_mut(obj, |u| f(&mut u.complex));
@@ -62,6 +62,7 @@ impl StatusHost for ClsGame {
                 is_projectile: cls.is_some_and(|c| c.fields.mIsProjectile),
                 player,
                 player_id,
+                concealed: u.complex.mIsCloakable && u.complex.mIsCloaked,
             }
         })
         .unwrap_or_default()
@@ -103,12 +104,22 @@ impl StatusHost for ClsGame {
     fn random_range(&mut self, min: f32, max: f32) -> f32 {
         crate::units::uu_direct::with_game(|g| g.random_float(min, max))
     }
-    fn no_vital_buildings(&mut self, unit: u64) -> bool {
-        // mNumVitalBuildings < 1
-        crate::units::unit_geom::with_unit(unit, |u| {
-            u.player().expect("a unit's player").player().saved.mNumVitalBuildings < 1
+    fn camouflage_start(&mut self, unit: u64) -> st::CamouflageStart {
+        crate::units::goal_obj::with_world_read(|t| {
+            crate::units::host_fwd::with_unit_and_class(unit, |w, u, cls| {
+                // The player can be staged during load. Preserve player_handle's fallback.
+                let handle = w.player_handle(u.rts.mPlayer.expect("a unit's player"));
+                let owner = crate::world::view::PlayerView::of(t, handle).expect("a unit's player");
+                st::CamouflageStart {
+                    id: u.rts.mUnitID,
+                    unit_type: cls.map_or(0, |c| c.fields.mUnitType as u64),
+                    timer: u.complex.mCamouflageTimer,
+                    second: u.complex.mU32C,
+                    no_vital: owner.player().saved.mNumVitalBuildings < 1,
+                }
+            })
+            .expect("a live unit")
         })
-        .expect("a live unit")
     }
     fn clock(&mut self) -> Clock {
         // gPhysics' mTickTimeMs, GetTickTime(), mGameTime

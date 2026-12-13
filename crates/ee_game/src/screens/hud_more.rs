@@ -10,8 +10,8 @@ use crate::screens::game_cpp::Cpp;
 /// after the last succeeded.
 pub(crate) fn main_load<C: Cpp + ?Sized>(
     c: &mut C,
-    info: usize,
-    button: usize,
+    info: &mut bool,
+    button: &mut bool,
     major: u32,
     minor: u32,
     file: usize,
@@ -43,12 +43,17 @@ mod tests {
     #[test]
     fn the_main_form_flags_load_and_save() {
         let mut fake = Fake::default();
-        assert_eq!(main_load(&mut fake, 1, 2, 0, 0xd1, 9), 0);
+        let (mut info, mut button) = (false, true);
+        assert_eq!(main_load(&mut fake, &mut info, &mut button, 0, 0xd1, 9), 0);
         assert_eq!(fake.calls(), "");
+        assert_eq!((info, button), (false, true));
         fake.answer("mff_read_bool", &[0, 0, 5]);
-        assert_eq!(main_load(&mut fake, 1, 2, 0, 0xd2, 9), 0);
-        assert_eq!(main_load(&mut fake, 1, 2, 2, 0, 9), 5);
-        assert_eq!(fake.calls(), "mff_read_bool(9, 1)\nmff_read_bool(9, 2)\nmff_read_bool(9, 1)");
+        fake.out("mff_read_bool", 1).out("mff_read_bool", 0);
+        assert_eq!(main_load(&mut fake, &mut info, &mut button, 0, 0xd2, 9), 0);
+        assert_eq!((info, button), (true, false));
+        assert_eq!(main_load(&mut fake, &mut info, &mut button, 2, 0, 9), 5);
+        assert_eq!((info, button), (true, false));
+        assert_eq!(fake.calls(), "mff_read_bool(9, false)\nmff_read_bool(9, true)\nmff_read_bool(9, true)");
         let mut fake = Fake::default();
         fake.answer("mff_write_bool", &[3]);
         assert_eq!(main_save(&mut fake, true, false, 9), 3);

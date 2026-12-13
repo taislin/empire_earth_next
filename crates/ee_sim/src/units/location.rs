@@ -188,7 +188,10 @@ pub(crate) fn face_yaw_with(yaw: f32, t: GeTransformation, set: impl FnOnce(&GeT
 /// `Start`: a unit that is no aircraft and stands on the location turns to face (or idles); otherwise it prepares to
 /// move, an unforced move resetting its target search timer first. Each start also tells the class (`ActionChanged`).
 pub fn start(goal: u64, unit: u64, host: &mut dyn LocationHost) {
-    let x = get(goal);
+    start_at(get(goal), unit, host);
+}
+
+fn start_at(x: EeUnitsLocationGoal, unit: u64, host: &mut dyn LocationHost) {
     let category = host.unit_category(unit);
     if category != CATEGORY_AIRPLANE && category != CATEGORY_PLANET_SPACESHIP {
         let t = host.unit_transformation(unit);
@@ -207,10 +210,59 @@ pub fn start(goal: u64, unit: u64, host: &mut dyn LocationHost) {
 /// `EvaluateCondition`: facing done (`FaceYaw`), facing not required (no facing, or more goals queued after this
 /// one); any other event the base goal's.
 pub fn evaluate(goal: u64, unit: u64, event: i64, host: &mut dyn LocationHost) -> bool {
+    evaluate_at(get(goal), unit, event, host)
+}
+
+fn evaluate_at(x: EeUnitsLocationGoal, unit: u64, event: i64, host: &mut dyn LocationHost) -> bool {
     match event {
-        TRIGGER_COMPLETED_UNIT_FACING => face_yaw(goal, unit, host),
-        TRIGGER_UNIT_FACING_NOT_REQUIRED => !get(goal).should_face || host.goal_queue_len(unit) > 1,
+        TRIGGER_COMPLETED_UNIT_FACING => face_yaw_at(x.yaw, unit, host),
+        TRIGGER_UNIT_FACING_NOT_REQUIRED => !x.should_face || host.goal_queue_len(unit) > 1,
         _ => base_condition(event),
+    }
+}
+
+/// Only operations that consume the location before their first host call.
+/// In particular, save and load must see changes made by the base codec.
+pub(super) enum LocationRead {
+    Location,
+    Destination,
+    Start,
+    Evaluate,
+    FaceYaw,
+}
+
+impl LocationRead {
+    pub(super) fn for_action(action: i32) -> Option<Self> {
+        use crate::units::rust_goal::*;
+        Some(match action {
+            EE_UNITS_GOAL_LOCATION => Self::Location,
+            EE_UNITS_GOAL_DESTINATION => Self::Destination,
+            EE_UNITS_GOAL_START => Self::Start,
+            EE_UNITS_GOAL_EVALUATE => Self::Evaluate,
+            EE_UNITS_GOAL_FACE_YAW => Self::FaceYaw,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn run(
+        self,
+        x: EeUnitsLocationGoal,
+        targets: (u64, u64),
+        io: &mut EeUnitsGoalIo,
+        host: &mut dyn LocationHost,
+    ) -> i64 {
+        let (unit, event) = targets;
+        match self {
+            Self::Location => io.f[..3].copy_from_slice(&x.location),
+            Self::Destination => {
+                io.f[..3].copy_from_slice(&x.location);
+                host.tell_group(unit, x.location);
+            }
+            Self::Start => start_at(x, unit, host),
+            Self::Evaluate => return i64::from(evaluate_at(x, unit, event as i64, host)),
+            Self::FaceYaw => return i64::from(face_yaw_at(x.yaw, unit, host)),
+        }
+        0
     }
 }
 
@@ -309,6 +361,9 @@ pub fn load(goal: u64, major: u32, minor: u32, host: &mut dyn LocationHost) -> i
 /// The location goal's bodies (`ee_units_rust_goal`'s dispatch for `kGoalLocation`).
 pub fn body(op: i32, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &mut dyn LocationHost) -> i64 {
     use crate::units::rust_goal::*;
+    if let Some(read) = LocationRead::for_action(op) {
+        return read.run(get(goal), (a, b), io, host);
+    }
     match op {
         EE_UNITS_GOAL_NEW_LOCATION => create(
             goal,
@@ -328,19 +383,9 @@ pub fn body(op: i32, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &m
         EE_UNITS_GOAL_DUMP => dump(goal, host),
         EE_UNITS_GOAL_DEBUG_LINE => debug_line(goal, host),
         EE_UNITS_GOAL_DEBUG_TEXT => debug_text(goal, host),
-        EE_UNITS_GOAL_LOCATION => io.f[..3].copy_from_slice(&get(goal).location),
-        EE_UNITS_GOAL_DESTINATION => {
-            // the base goal's: the goal location, told to the unit's active group
-            let location = get(goal).location;
-            io.f[..3].copy_from_slice(&location);
-            host.tell_group(a, location);
-        }
         EE_UNITS_GOAL_START_ACTION => return ACTION_PREPARE_TO_MOVE,
-        EE_UNITS_GOAL_START => start(goal, a, host),
         EE_UNITS_GOAL_SAVE => return i64::from(save(goal, host)),
         EE_UNITS_GOAL_LOAD => return i64::from(load(goal, a as u32, b as u32, host)),
-        EE_UNITS_GOAL_EVALUATE => return i64::from(evaluate(goal, a, b as i64, host)),
-        EE_UNITS_GOAL_FACE_YAW => return i64::from(face_yaw(goal, a, host)),
         // the base goal's: RepairPointers 0 (no pointers), Step, SetOwner, Abandon, AddCreatedUnit, Work,
         // PathTaken, ReplaceUnit do nothing (Suits and the path attempts are the dispatch's defaults)
         _ => {}

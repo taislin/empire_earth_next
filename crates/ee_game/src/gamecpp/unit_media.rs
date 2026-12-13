@@ -22,7 +22,7 @@ fn sound_manager() -> usize {
 
 /// `EESoundObject::Get(index)`.
 pub fn ee_units_snd_get(index: u32) -> *mut c_void {
-    ee_data::db_tables::sounds().at(index as usize)
+    crate::preload_media::sound_get(index) as *mut c_void
 }
 
 /// `EESoundObject::LoadMedia` (`load`) / `UnloadMedia` (`!load`).
@@ -41,7 +41,7 @@ pub fn ee_units_snd_play(sound: u64, vol: f32, pan: f32, pitch: f32) -> i32 {
 
 /// `EESoundObject::mVolume`.
 pub fn ee_units_snd_volume(sound: u64) -> f32 {
-    sound_obj(sound as usize).fields.mVolume
+    crate::preload_media::sound_fields(sound as usize).mVolume
 }
 
 /// `gSoundManager->Play(sound->mSampleID, vol, pan, pitch, looping, NULL)`.
@@ -55,16 +55,17 @@ pub fn ee_units_snd_play_sample(
     use_sound_vol: bool,
     use_sound_looping: bool,
 ) {
-    let s = sound_obj(sound as usize);
-    let v = if use_sound_vol { s.fields.mVolume } else { vol };
-    let l = use_sound_looping && s.fields.mLooping;
-    ee_sound_manager_play(sound_manager(), s.members.mSampleID, v, pan, pitch, l);
+    let Some(s) = sound_obj(sound as usize) else { return };
+    let fields = s.fields();
+    let v = if use_sound_vol { fields.mVolume } else { vol };
+    let l = use_sound_looping && fields.mLooping;
+    ee_sound_manager_play(sound_manager(), s.sample(), v, pan, pitch, l);
 }
 
 /// `gSoundManager->PlayAndReturnReferencedNode(sound->mSampleID, vol, pan, pitch, sound->mLooping, name)`.
 pub fn ee_units_snd_play_node(sound: u64, vol: f32, pan: f32, pitch: f32) -> u64 {
-    let s = sound_obj(sound as usize);
-    ee_sound_manager_play_node(sound_manager(), s.members.mSampleID, vol, pan, pitch, s.fields.mLooping) as u64
+    let Some(s) = sound_obj(sound as usize) else { return 0 };
+    ee_sound_manager_play_node(sound_manager(), s.sample(), vol, pan, pitch, s.fields().mLooping) as u64
 }
 
 /// `SESMInstanceNode` / `gSoundManager` node operations:

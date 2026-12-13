@@ -376,17 +376,14 @@ fn refresh_pointers(
     }
     if r.complex_fields != 0 {
         let p = r.complex_fields as usize as *const EeUnitsComplexUnitFields;
-        let goal = member!(p, mGoalState).map_or(0, crate::ids::GoalId::to_raw) as usize;
+        let goal = member!(p, mGoalState).map_or(0, crate::ids::GoalId::to_raw);
         if goal == 0 {
             r.goal_kind = -1;
             r.goal_id = 0;
-        } else if let Some(goals) = goals {
-            let entry = goals.get_raw(goal as u64);
-            r.goal_kind = i32::from(entry.map_or(0, |x| x.kind));
-            r.goal_id = entry.map_or(0, |x| x.id);
         } else {
-            r.goal_kind = i32::from(crate::units::goal_obj::goal_kind_at(goal));
-            r.goal_id = crate::units::goal_obj::goal_id_at(goal);
+            let (kind, id) = goals.map_or_else(|| crate::units::goal_obj::kind_id(goal), |g| g.kind_id(goal));
+            r.goal_kind = i32::from(kind);
+            r.goal_id = id;
         }
         let command = crate::ids::ActionHandle::opt_raw(member!(p, mCommand));
         r.command = if command == 0 || action_type_offset.is_none() {
@@ -799,12 +796,23 @@ impl Store {
         (unnamed + stale) as u32
     }
 
+    fn record_mut(&mut self, id: u32, object: u64) -> Option<&mut EeUnitRecord> {
+        match self.records.get_mut(&id) {
+            Some(r) if r.object == object => Some(r),
+            _ => self.unlisted.get_mut(&object),
+        }
+    }
+
     /// A holder's write. Ignored when no record of that object is under the id (a pending unit, a removed one).
     pub fn set(&mut self, id: u32, object: u64, field: u32, value: i64) -> bool {
-        match self.records.get_mut(&id) {
-            Some(r) if r.object == object => r.set(field, value),
-            _ => self.unlisted.get_mut(&object).is_some_and(|r| r.set(field, value)),
-        }
+        self.record_mut(id, object).is_some_and(|r| r.set(field, value))
+    }
+
+    /// Mirror a physical-model translation in one lookup, preserving all three float bit patterns.
+    pub(crate) fn set_location(&mut self, id: u32, object: u64, location: [u32; 3]) -> bool {
+        let Some(record) = self.record_mut(id, object) else { return false };
+        record.location = location;
+        true
     }
 
     /// The record under `id`, its mirrored values read again from the object ([`refresh`]).
@@ -1181,7 +1189,7 @@ impl StoreLookup for StoreCtx<'_> {
 
 /// Runs `f` over the world's unit store with disjoint borrows of `goals` and `units`.
 pub fn with_store<R>(f: impl FnOnce(&mut StoreCtx<'_>) -> R) -> R {
-    crate::world::game_hooks::with_world_mut(|w| w.with_unit_store_ctx(f))
+    crate::world::game_hooks::with_world_mut(|w| w.with_unit_store_ctx(|store, _| f(store)))
 }
 
 #[cfg(test)]
@@ -1403,6 +1411,35 @@ mod tests {
         s.insert_unlisted(shot(0x8000));
         s.clear_player(0x77);
         assert_eq!(s.unlisted_len(), 0);
+    }
+
+    #[test]
+    fn model_edits_update_only_the_owning_store_entry_and_keep_xy_height() {
+        use crate::units::uc_body::UnitEdit;
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mInUnitStore = true;
+        unit.rts.mUnitID = 42;
+        let (id, handle) = world.units_mut().insert(unit, false);
+        world.unit_store.insert_record(EeUnitRecord { id: 42, object: handle, ..Default::default() });
+        UnitEdit::Position(2., 3., Some(-0.)).apply_in(&mut world, handle).unwrap();
+        UnitEdit::Position(5., 6., None).apply_in(&mut world, handle).unwrap();
+        let expected = [5f32, 6., -0.].map(f32::to_bits);
+        assert_eq!(world.unit_store.records[&42].location, expected);
+        assert!(!world.unit_store.set_location(42, handle + 1, [0; 3]));
+        let (_, source) = world.units_mut().insert(Box::new(crate::world::Unit::new(true)), false);
+        let mut matrix = [[42.; 4]; 4];
+        matrix[0][3] = 1.;
+        UnitEdit::Transform(matrix).apply_in(&mut world, source).unwrap();
+        UnitEdit::CopyTransform(source).apply_in(&mut world, handle).unwrap();
+        assert_eq!(world.units().get(id).unwrap().physical_model.location.m, matrix);
+        assert_eq!(world.unit_store.records[&42].location, [1f32, 42., 42.].map(f32::to_bits));
+        world.units_mut().get_mut(id).unwrap().rts.mInUnitStore = false;
+        UnitEdit::CopyTransform(0).apply_in(&mut world, handle).unwrap();
+        assert_eq!(world.units().get(id).unwrap().physical_model.location.m, [[0.; 4]; 4]);
+        assert_eq!(world.unit_store.records[&42].location, [1f32, 42., 42.].map(f32::to_bits));
+        world.units_mut().remove(id).unwrap();
+        assert!(UnitEdit::Position(0., 0., None).apply_in(&mut world, handle).is_none());
     }
 
     #[test]

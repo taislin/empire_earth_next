@@ -37,6 +37,10 @@ pub type EeCombatGoalArgs = [i64; 8];
 
 /// The C++ objects' operations behind the goals' bodies (a mock in the tests).
 pub trait GoalHost {
+    #[cfg(test)]
+    fn records_world(&self) -> Option<&crate::World> {
+        None
+    }
     fn op(&mut self, code: i32, unit: u64, args: &mut EeCombatGoalArgs) -> i64;
     /// an operation with a second handle (ee_units' host's `b`)
     fn op_ab(&mut self, code: i32, a: u64, b: u64, args: &mut EeCombatGoalArgs) -> i64 {
@@ -69,6 +73,12 @@ impl TableHost<'_> {
     }
 }
 
+/// Resolve both links in one snapshot. A stale arena id is not a live part.
+fn linked_parts(w: &crate::World, u: &crate::world::UnitView<'_>) -> i64 {
+    i64::from(w.units().handle_of_opt(u.next_part_id()) != 0)
+        | i64::from(w.units().handle_of_opt(u.previous_part_id()) != 0) << 1
+}
+
 /// The plain reads of the combat goals' operations, over the world views (the units' lane, round 2: they were
 /// the combat goals' host's (`GoalOp`) one-line cases); None for another operation (or no unit), which the C++ answers.
 #[cfg(not(test))]
@@ -95,24 +105,25 @@ fn view_read(code: i32, unit: u64) -> Option<i64> {
     ) {
         return None;
     }
-    let t = crate::combat::world_views::token();
-    let u = crate::combat::world_views::unit_view(&t, unit)?;
-    Some(match code {
-        EE_COMBAT_G_ON_TILE => i64::from(u.has_tile_node()),
-        EE_COMBAT_G_COMPLEX => u.complex_unit_handle() as i64,
-        EE_COMBAT_G_PARTS => i64::from(u.next_part_handle() != 0) | i64::from(u.previous_part().is_some()) << 1,
-        EE_COMBAT_G_FAMILY => u.class()?.family() as i64,
-        EE_COMBAT_G_CATEGORY => u.class()?.category() as i64,
-        EE_COMBAT_G_ID => i64::from(u.id()),
-        EE_COMBAT_G_HIT_POINTS => u.hit_points(),
-        EE_COMBAT_G_VELOCITY => {
-            let v: f32 = u.complex_fields().mVelocity;
-            i64::from(v.to_bits())
-        }
-        EE_COMBAT_G_PLAYER => u.player().map_or(0, |p| p.handle() as i64),
-        EE_COMBAT_G_AMMO_TYPE => u.class()?.unit_class().fields.mAmmoType as i64,
-        EE_COMBAT_G_MAX_HIT_POINTS => u.stats()?.max_hit_points(),
-        _ => i64::from(u.active_group_handle() != 0),
+    read_world(|w| {
+        let u = crate::world::UnitView::from_world_handle(w, unit)?;
+        Some(match code {
+            EE_COMBAT_G_ON_TILE => i64::from(u.has_tile_node()),
+            EE_COMBAT_G_COMPLEX => u.complex_unit_handle_in(w) as i64,
+            EE_COMBAT_G_PARTS => linked_parts(w, &u),
+            EE_COMBAT_G_FAMILY => u.class_in(w)?.family() as i64,
+            EE_COMBAT_G_CATEGORY => u.class_in(w)?.category() as i64,
+            EE_COMBAT_G_ID => i64::from(u.id()),
+            EE_COMBAT_G_HIT_POINTS => u.hit_points(),
+            EE_COMBAT_G_VELOCITY => {
+                let v: f32 = u.complex_fields().mVelocity;
+                i64::from(v.to_bits())
+            }
+            EE_COMBAT_G_PLAYER => u.player_in(w).map_or(0, |p| p.handle() as i64),
+            EE_COMBAT_G_AMMO_TYPE => u.class_in(w)?.unit_class().fields.mAmmoType as i64,
+            EE_COMBAT_G_MAX_HIT_POINTS => u.stats()?.max_hit_points(),
+            _ => i64::from(u.active_group_handle() != 0),
+        })
     })
 }
 
@@ -133,7 +144,7 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     };
     use crate::combat::goal_dispatch::EE_COMBAT_G_SAVE_FLAGS;
     use crate::combat::goal_heal::EE_COMBAT_G_HEAL_ENV;
-    use crate::combat::world_views::{unit_view, write_unit};
+    use crate::combat::world_views::write_unit;
     use crate::world::WorldView;
     if let Some(r) = capture_op(code, unit, a) {
         return Some(r);
@@ -161,12 +172,13 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     if code == EE_COMBAT_G_ATTACKER_FLAGS && unit == 0 {
         return Some(0);
     }
-    let t = crate::combat::world_views::token();
     if code == EE_COMBAT_G_HEAL_ENV {
-        let w = WorldView::global(&t)?;
-        a[0] = i64::from(w.in_cinematic());
-        a[1] = w.tick_ms();
-        return Some(0);
+        return crate::combat::world_views::read_world(|w| {
+            let wv = WorldView::from_world(w)?;
+            a[0] = i64::from(wv.in_cinematic());
+            a[1] = wv.tick_ms();
+            Some(0)
+        });
     }
     if code == EE_COMBAT_G_PLAYER_READ {
         return crate::combat::world_views::read_player(unit, |p| {
@@ -184,17 +196,16 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
             cx.mNumAttackers as i64
         });
     }
-    let u = unit_view(&t, unit)?;
     match code {
         EE_COMBAT_G_UNIT_LOCATION => {
-            let l = u.location();
+            let l = read_world(|w| crate::world::UnitView::from_world_handle(w, unit).map(|u| u.location_in(w)))?;
             a[0] = i64::from(l[0].to_bits());
             a[1] = i64::from(l[1].to_bits());
             a[2] = i64::from(l[2].to_bits());
             Some(0)
         }
         EE_COMBAT_G_TILE => {
-            let (x, y) = u.tile_xy();
+            let (x, y) = read_world(|w| crate::world::UnitView::from_world_handle(w, unit).map(|u| u.tile_xy()))?;
             a[0] = x;
             a[1] = y;
             a[2] = x;
@@ -202,13 +213,16 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
             Some(0)
         }
         EE_COMBAT_G_ATTACKER_FLAGS => {
-            // the player's IsHuman() (a virtual: the unit utilities' host), the class's projectile flag, IsPriest()
-            let player = u.player().map_or(0, |p| p.handle());
+            let (player, projectile, priest) = read_world(|w| {
+                let u = crate::world::UnitView::from_world_handle(w, unit)?;
+                let player = u.player_in(w).map_or(0, |p| p.handle());
+                let class = u.class_in(w)?;
+                let projectile = class.unit_class().fields.mIsProjectile;
+                let priest = matches!(class.category(), 0xd | 0xe | 0x1a | 0x1e);
+                Some((player, projectile, priest))
+            })?;
+            // IsHuman calls through the unit utilities host after the World borrow ends.
             let human = crate::units::uu::UuHost::is_human(&mut crate::units::uu_host::Game, player);
-            let class = u.class()?;
-            let projectile: bool = class.unit_class().fields.mIsProjectile;
-            // IsPriest: the land, naval, helicopter and building priests (0xd, 0xe, 0x1a, 0x1e)
-            let priest = matches!(class.category(), 0xd | 0xe | 0x1a | 0x1e);
             Some(
                 if human { EE_COMBAT_G_HUMAN } else { 0 }
                     | if projectile { EE_COMBAT_G_PROJECTILE } else { 0 }
@@ -216,13 +230,14 @@ fn view_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
             )
         }
         EE_COMBAT_G_CAN_BE_ATTACKED => {
-            let flare: bool = u.class()?.unit_class().fields.mIsFlare;
+            let flare = read_world(|w| {
+                Some(crate::world::UnitView::from_world_handle(w, unit)?.class_in(w)?.unit_class().fields.mIsFlare)
+            })?;
             Some(i64::from(!flare))
         }
         _ => {
             // the attacker's player's attack count and combat state
-            let pid = u.player()?.handle();
-            drop(t);
+            let pid = read_world(|w| Some(crate::world::UnitView::from_world_handle(w, unit)?.player_in(w)?.handle()))?;
             crate::units::rec::with_player_mut(pid, |pl| {
                 let attacks = pl.fields.mNumAttacks;
                 if a[0] == 1 {
@@ -256,20 +271,20 @@ fn capture_op(code: i32, unit: u64, a: &mut EeCombatGoalArgs) -> Option<i64> {
     use crate::combat::capture_fold::{fold as fold_bytes, EE_COMBAT_FOLD_GOAL_OBJECTS, EE_COMBAT_FOLD_SHOTS};
     use crate::combat::goal_dispatch::{EE_COMBAT_G_CAPTURE, EE_COMBAT_G_PROJECTILE_CLASS};
     use crate::combat::goal_heal::EE_COMBAT_G_CAPTURE_HEAL_WORK;
-    use crate::combat::world_views::unit_view;
     /// `EE_COMBAT_SO_HEAL_WORK`
     const SO_HEAL_WORK: u32 = 6;
     if !matches!(code, EE_COMBAT_G_PROJECTILE_CLASS | EE_COMBAT_G_CAPTURE | EE_COMBAT_G_CAPTURE_HEAL_WORK) {
         return None;
     }
-    let t = crate::combat::world_views::token();
-    let view = |h: u64| unit_view(&t, h);
-    let fold = |which: u32, words: &[u32]| {
+    let fold = |which: crate::combat::capture_fold::Batch, words: &[u32]| {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         fold_bytes(which, &bytes);
     };
     match code {
-        EE_COMBAT_G_PROJECTILE_CLASS => Some(i64::from(view(unit)?.class()?.projectile_class_handle() != 0)),
+        EE_COMBAT_G_PROJECTILE_CLASS => read_world(|w| {
+            let class = crate::world::UnitView::from_world_handle(w, unit)?.class_in(w)?;
+            Some(i64::from(class.unit_class().links.mProjectileClass.and_then(|id| w.class(id)).is_some()))
+        }),
         EE_COMBAT_G_CAPTURE => {
             let (unit_id, other_id) = read_world(|w| {
                 let id_in = |h: u64| {

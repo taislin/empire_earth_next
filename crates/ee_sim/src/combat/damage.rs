@@ -58,12 +58,8 @@ pub const EE_COMBAT_W_UNIT_DAMAGED: i32 = 46;
 pub const EE_COMBAT_W_EXPERIENCE: i32 = 47;
 /// `object->mResourceAmount = args[0]`.
 pub const EE_COMBAT_W_SET_RESOURCE: i32 = 48;
-/// The first unit node of tile (`args[0]`, `args[1]`), 0 for none or no tile.
-pub const EE_COMBAT_W_TILE_UNITS: i32 = 49;
-/// The node after node `object`.
-pub const EE_COMBAT_W_NODE_NEXT: i32 = 50;
-/// The complex unit of node `object`'s unit.
-pub const EE_COMBAT_W_NODE_UNIT: i32 = 51;
+/// Resolve the complex unit of a tile occupant at the time it is processed.
+pub const EE_COMBAT_W_UNIT_COMPLEX: i32 = 51;
 /// TEST ONLY (CBAD, CBXA): `ApplyAreaDamage` of `object` with target `other`: `args[1]` victims at `args[0]` (a
 /// `const u64*`), the tile `args[2..4]`, the radius bits `args[4]`, the friendly factor above 0 `args[5]`.
 pub const EE_COMBAT_W_AREA_CAPTURE: i32 = 52;
@@ -222,17 +218,11 @@ struct AreaWorld<'a, H: WorldHost> {
 }
 
 impl<H: WorldHost> AreaHost for AreaWorld<'_, H> {
-    fn tile_first(&mut self, x: i32, y: i32) -> EeCombatHandle {
-        let mut a = [0; 12];
-        a[0] = i64::from(x);
-        a[1] = i64::from(y);
-        self.h.op(EE_COMBAT_W_TILE_UNITS, 0, 0, &mut a)
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<EeCombatHandle> {
+        self.h.tile_units(x, y)
     }
-    fn node_next(&mut self, node: EeCombatHandle) -> EeCombatHandle {
-        self.h.op(EE_COMBAT_W_NODE_NEXT, node, 0, &mut [0; 12])
-    }
-    fn node_unit(&mut self, node: EeCombatHandle) -> EeCombatHandle {
-        self.h.op(EE_COMBAT_W_NODE_UNIT, node, 0, &mut [0; 12])
+    fn complex_unit(&mut self, unit: EeCombatHandle) -> EeCombatHandle {
+        self.h.op(EE_COMBAT_W_UNIT_COMPLEX, unit, 0, &mut [0; 12])
     }
     fn distance_squared(&mut self, unit: EeCombatHandle) -> f32 {
         f32::from_bits(read(self.h, EE_COMBAT_Q_DISTANCE_SQUARED, unit))

@@ -101,12 +101,12 @@ const RESOURCES: [i64; 5] = [4, 5, 3, 2, 6];
 
 /// The unit's reads.
 struct UnitFields<'a> {
-    h: &'a mut dyn Host,
+    read: &'a mut dyn FnMut(i32) -> i64,
 }
 
 impl UnitFields<'_> {
     fn int(&mut self, field: i32) -> i64 {
-        self.h.read(EE_SCENARIO_READ_UNIT_FIELD, field, 0)
+        (self.read)(field)
     }
     /// A `long` (32 bits in the original).
     fn long(&mut self, field: i32) -> i32 {
@@ -149,7 +149,12 @@ fn total_percent(result: i32, above: bool, of: f32) -> i32 {
 
 /// `EESMObject::GetUnitAttribute(attribute, percent, the host's unit, 0, 0)` for a unit that is not NULL.
 pub fn unit_attribute(host: &mut dyn Host, attribute: u32, percent: bool) -> i32 {
-    let mut u = UnitFields { h: host };
+    attribute_from(&mut |field| host.read(EE_SCENARIO_READ_UNIT_FIELD, field, 0), attribute, percent)
+}
+
+/// The host adapter and the borrowed World reader share the same field order and arithmetic.
+pub(super) fn attribute_from(read: &mut dyn FnMut(i32) -> i64, attribute: u32, percent: bool) -> i32 {
+    let mut u = UnitFields { read };
     let complex = u.has(EE_SCENARIO_UNIT_HAS_COMPLEX);
     let stats = u.has(EE_SCENARIO_UNIT_HAS_STATS);
     let class = u.has(EE_SCENARIO_UNIT_HAS_CLASS);

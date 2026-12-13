@@ -14,6 +14,7 @@
 use std::ffi::c_void;
 
 use crate::units::player::{with_ref, EeUnitsPlayerRefs, Player, PlayerHost};
+#[cfg(test)]
 use crate::units::player_units::EE_UNITS_PLAYER_NEXT_UNIT;
 
 /// `kind` of the area operations: the towns (`mTowns`) or the herds (`mHerds`)
@@ -226,9 +227,10 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// `EEPlayer::AssignHerds`: every herd animal on the map that no herd holds, from the last, into a herd.
     pub fn assign_herds(&mut self) {
         let mut units = Vec::new();
-        let mut x = self.h.ask(EE_UNITS_PLAYER_NEXT_UNIT, &[0]);
-        while x != 0 {
-            let c = self.complex_of(x).complex as i64;
+        let mut previous = 0;
+        while let Some((x, unit)) = self.h.next_unit_info(previous) {
+            previous = x;
+            let c = unit.complex as i64;
             if c != 0 && self.h.ask(EE_UNITS_PLAYER_HERD_ANIMAL, &[c]) != 0 {
                 let mut found = false;
                 let mut i = self.areas(EE_UNITS_PLAYER_HERDS) - 1;
@@ -241,7 +243,6 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
                     units.push(c);
                 }
             }
-            x = self.h.ask(EE_UNITS_PLAYER_NEXT_UNIT, &[x]);
         }
         for &c in units.iter().rev() {
             self.add_unit_to_herd(c);
@@ -252,9 +253,9 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// into a town; then every town without a patrol group gets one.
     pub fn assign_towns(&mut self) {
         let mut units = Vec::new();
-        let mut x = self.h.ask(EE_UNITS_PLAYER_NEXT_UNIT, &[0]);
-        while x != 0 {
-            let u = self.complex_of(x);
+        let mut previous = 0;
+        while let Some((x, u)) = self.h.next_unit_info(previous) {
+            previous = x;
             let c = u.complex as i64;
             if c != 0 {
                 let cu = self.complex_of(c);
@@ -274,7 +275,6 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
                     }
                 }
             }
-            x = self.h.ask(EE_UNITS_PLAYER_NEXT_UNIT, &[x]);
         }
         for &c in units.iter().rev() {
             self.add_unit_to_town(c);
@@ -294,7 +294,10 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 /// The towns and herds on `unit`: `what` 0 `AddUnitToTown`, 1 `AddUnitToHerd` (the result: whether it was added),
 /// 2 `RemoveUnitFromTown`, 3 `RemoveUnitFromHerd`, 4 `AssignTowns`, 5 `AssignHerds`.
 pub fn ee_units_player_areas(refs: &EeUnitsPlayerRefs, what: u32, unit: *mut c_void) -> bool {
-    let x = unit as i64;
+    run_areas(refs, what, unit as i64)
+}
+
+pub(crate) fn run_areas(refs: &EeUnitsPlayerRefs, what: u32, x: i64) -> bool {
     with_ref(refs, |p| match what {
         0 => p.add_unit_to_town(x),
         1 => p.add_unit_to_herd(x),

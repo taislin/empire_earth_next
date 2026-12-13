@@ -211,13 +211,6 @@ impl EeGfxGraphicTags {
         self.weapons.get(part).and_then(|w| w.as_deref())
     }
 
-    pub(crate) fn weapon_ptr(&self, part: usize) -> *mut EeGfxTagList {
-        match self.weapon(part) {
-            Some(l) => std::ptr::from_ref(l).cast_mut(),
-            None => std::ptr::null_mut(),
-        }
-    }
-
     /// `PickPoint` (0xd8546): attack point `time % count`, None without one (the default point then).
     pub fn pick(&self, time: i32) -> Option<&Ge3DPoint> {
         if self.points.is_empty() {
@@ -357,24 +350,6 @@ impl TagModels for CacheModels<'_> {
 
 // ---- the C interface (EEGraphicObject.cpp; the readers through ee/EEGraphicObject.h)
 
-/// A new, empty store (the first load).
-pub fn ee_gfx_tags_new() -> *mut EeGfxGraphicTags {
-    Box::into_raw(Box::default())
-}
-
-/// The store freed after its lists' release (the last unload; NULL: nothing).
-///
-/// # Safety
-/// `p` is NULL or a store of [`ee_gfx_tags_new`], not used again; its models are live.
-pub unsafe fn ee_gfx_tags_free(p: *mut EeGfxGraphicTags) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract
-    let mut tags = unsafe { Box::from_raw(p) };
-    tags.clear(&CacheModels(cache()));
-}
-
 /// `GetTagPoints`' lookup: the list of `kind` for `model` (NULL without one, without a model or without a store).
 ///
 /// # Safety
@@ -387,33 +362,9 @@ pub unsafe fn ee_gfx_tags_find(p: *const EeGfxGraphicTags, model: Option<ModelHa
     unsafe { (*p).find_ptr(model, kind) }
 }
 
-/// `EETagPoint::GetOffset(frame[, part])` (`part` NULL: none).
-///
-/// # Safety
-/// `point` is a live point of a list; `part` NULL or valid; `out` valid.
-pub unsafe fn ee_gfx_tag_offset(
-    point: *const EeGfxTagPoint,
-    frame: u32,
-    part: *const GeTransformation,
-    out: *mut Ge3DPoint,
-) {
-    // SAFETY: the caller's contract
-    unsafe { *out = offset(&CacheModels(cache()), &*point, frame as usize, part.as_ref()) }
-}
-
-/// `EETagPoint::GetPoint(frame, transformation[, part])` (`part` NULL: none).
-///
-/// # Safety
-/// As [`ee_gfx_tag_offset`]; `transformation` valid.
-pub unsafe fn ee_gfx_tag_point(
-    point: *const EeGfxTagPoint,
-    frame: u32,
-    transformation: *const GeTransformation,
-    part: *const GeTransformation,
-    out: *mut Ge3DPoint,
-) {
-    // SAFETY: the caller's contract
-    unsafe { *out = point_at(&CacheModels(cache()), &*point, frame as usize, &*transformation, part.as_ref()) }
+/// Offset at one frame, using the model and index copied from a live tag list.
+pub fn cached_offset((model, index): (ModelHandle, u32), frame: u32) -> Ge3DPoint {
+    offset(&CacheModels(cache()), &EeGfxTagPoint { model, index }, frame as usize, None)
 }
 
 /// `EETagPointList::Scale(transformation, scale)`.

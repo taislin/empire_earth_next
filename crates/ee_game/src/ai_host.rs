@@ -1,13 +1,13 @@
 //! The next engine's host (ee_sim::ai next_game.rs `EE_AI_NEXT_HOST_*`; was EECPNext.cpp's `ee_ai_next_host`,
 //! player/tech round 8): what the world views do not hold, answered over the Rust records and exports: a unit's
 //! attack and move orders, the game log, the AI manifest, the computer player's own objects, the continent of a
-//! unit, a tech node's scaled cost, the per-player state, and the units' sim hash. The C++'s free functions of the
+//! unit, the per-player state, and the units' sim hash. The C++'s free functions of the
 //! next engine went with it (the seats' engine, sees_all and fills_garrison, the AI set from a lobby choice, the
 //! save's bytes).
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::c_void;
 
 use ee_sim::ai::next_game::next_host::{
     EE_AI_NEXT_HOST_NEAREST_AREA, EE_AI_NEXT_HOST_SET_ATTACK, EE_AI_NEXT_HOST_SET_LOCATION,
@@ -18,7 +18,6 @@ use ee_sim::ai::next_game::schedule::EE_AI_NEXT_HOST_GAME_LOG_TICK;
 use ee_sim::ai::next_game::*;
 
 use crate::cp_engine::{classic_entry, entry_by_choice, entry_by_id};
-use crate::gamecpp::{h, O};
 
 /// `kEECPEngineNext`: the computer player's engine kind of a seat with an AI (EeCpObjects::mEngine)
 const ENGINE_NEXT: u8 = 1;
@@ -97,122 +96,93 @@ pub fn next_catalog(id: Option<&[u8]>) -> Option<Vec<u8>> {
 pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], _out: u64) -> i64 {
     let [a, b, c] = args;
     let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
-    // SAFETY (every arm): the engine hands live objects of the operation, on the simulation thread
-    unsafe {
-        match op {
-            EE_AI_NEXT_HOST_SET_ATTACK => {
-                let goal = ee_sim::units::goal_calls::ee_units_goal_new_call(
-                    GOAL_ATTACK_UNIT,
-                    false,
-                    ee_sim::combat::goal_dispatch::EE_COMBAT_GOAL_NEW_ATTACK,
-                    a as u64,
-                    b as u64,
-                    0,
-                    0,
-                    0,
-                );
-                ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal as u64, false, 0);
-                0
-            }
-            EE_AI_NEXT_HOST_SET_LOCATION => {
-                let goal = ee_sim::units::goal_calls::ee_units_goal_new_location(
-                    true, b as f32, c as f32, 0.0, true, false, 0.0, false, 0,
-                );
-                ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal as u64, false, 0);
-                0
-            }
-            EE_AI_NEXT_HOST_GAME_LOG_ON => i64::from(crate::game_log::ee_game_log_on()),
-            EE_AI_NEXT_HOST_GAME_LOG => {
-                crate::game_log::ee_game_log_line(core::ptr::with_exposed_provenance::<c_char>(a as usize));
-                0
-            }
-            EE_AI_NEXT_HOST_SIM_MODE => i64::from(ee_base::plat_core::sim::gPlatSimMode.get() != 0),
-            EE_AI_NEXT_HOST_ENGINE_LOG => {
-                crate::cp_engine::log(
-                    CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes(),
-                );
-                0
-            }
-            EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().mRandomSeed as i64,
-            EE_AI_NEXT_HOST_PENDING_EPOCH => ee_sim::cp::player_game::ee_cp_pl_pending_epoch(me as u64) as i64,
-            EE_AI_NEXT_HOST_RC_COUNT => (*crate::gamecpp::records::cp_fields(me as usize)).lists().centers.len() as i64,
-            EE_AI_NEXT_HOST_RESOURCE_USERS => crate::gamecpp::world::ee_gamecpp_world_resource_users(
-                std::ptr::null_mut(),
-                core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+    match op {
+        EE_AI_NEXT_HOST_SET_ATTACK => {
+            let goal = ee_sim::units::goal_calls::ee_units_goal_new_call(
+                GOAL_ATTACK_UNIT,
+                false,
+                ee_sim::combat::goal_dispatch::EE_COMBAT_GOAL_NEW_ATTACK,
+                a as u64,
+                b as u64,
                 0,
-            ) as i64,
-            EE_AI_NEXT_HOST_CONTINENT_OF => {
-                ee_sim::astar::world_view::cm().map_or(0, |r| i64::from(r.unit_region_id(a as u64, PATH_LAND_MASS)))
-            }
-            EE_AI_NEXT_HOST_NEAREST_AREA => ee_sim::units::player_rest::game::ee_units_player_rest(
-                core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-                ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_NEAREST_AREA,
-                1,
-                b as i32 as i64,
-                c as i32 as i64,
-            ),
-            EE_AI_NEXT_HOST_UNIT => crate::rts::world::g_world_unit(a as u32) as i64,
-            EE_AI_NEXT_HOST_NODE_COST => {
-                let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    crate::tech_tree::objects::live(a as usize),
-                    b as i32,
-                    c as i32,
-                    1.0,
-                );
-                // ScaleCost: the computer player's (EEComputerPlayer::ScaleCost)
-                (*crate::gamecpp::records::cp_fields(me as usize)).scale_cost(cost) as i64
-            }
-            EE_AI_NEXT_HOST_STATE => next_state_get(me) as usize as i64,
-            EE_AI_NEXT_HOST_DEBUG_OUT => {
-                h(O::DuDebugOut, 0, &[a]);
-                0
-            }
-            EE_AI_NEXT_HOST_CITIZEN_QUEUE => ee_sim::units::cu_body::game::citizen_queue_len(a as u64),
-            EE_AI_NEXT_HOST_IS_HUMAN => {
-                i64::from(!(*ee_sim::units::player_objects::objects_of(a as u64)).mHumanPlayer.is_null())
-            }
-            EE_AI_NEXT_HOST_GAME_LOG_TICK => {
-                crate::game_log::ee_game_log_tick(a as u32);
-                0
-            }
-            // the sim hash: the world's unit chain (`mUnits.mFirst`, a unit's `mTileNode->mNext`), a unit's
-            // `GetChecksum(3)` (EEUnit's 0, EEComplexUnit's the cu body's), the shared random's seed, the inputs
-            EE_AI_NEXT_HOST_SIM_FIRST_UNIT => crate::gamecpp::records::world_units_first() as i64,
-            EE_AI_NEXT_HOST_SIM_NEXT_UNIT => crate::gamecpp::records::unit_tile_next(a as usize) as i64,
-            EE_AI_NEXT_HOST_SIM_CHECKSUM => {
-                if crate::gamecpp::records::rts(a as usize).mObjectKind.mValue
-                    >= ee_sim::units::kinds::EE_OBJECT_COMPLEX_UNIT
-                {
-                    ee_sim::units::cu_body::game::ee_units_cu_body(
-                        ee_sim::units::cu_life::EE_UNITS_CU_DO_GET_CHECKSUM,
-                        core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-                        3,
-                        0,
-                        0,
-                    ) as i32 as u32 as i64
-                } else {
-                    0
-                }
-            }
-            EE_AI_NEXT_HOST_SIM_SEED => crate::gamecpp::records::physics_obj(physics()).random[0] as i64,
-            EE_AI_NEXT_HOST_SIM_INPUTS => {
-                crate::gamecpp::records::physics_obj(physics()).members.mInputMessagesProcessed as i64
-            }
-            _ => 0,
+                0,
+                0,
+            );
+            ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal, false, 0);
+            0
         }
+        EE_AI_NEXT_HOST_SET_LOCATION => {
+            let goal = ee_sim::units::goal_calls::ee_units_goal_new_location(
+                true, b as f32, c as f32, 0.0, true, false, 0.0, false, 0,
+            );
+            ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal, false, 0);
+            0
+        }
+        EE_AI_NEXT_HOST_GAME_LOG_ON => i64::from(crate::game_log::ee_game_log_on()),
+        EE_AI_NEXT_HOST_SIM_MODE => i64::from(ee_base::plat_core::sim::gPlatSimMode.get() != 0),
+        EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().seed() as i64,
+        EE_AI_NEXT_HOST_PENDING_EPOCH => ee_sim::cp::player_game::ee_cp_pl_pending_epoch(me as u64) as i64,
+        EE_AI_NEXT_HOST_RC_COUNT => crate::gamecpp::records::cp_fields_mut(me as usize).lists().centers.len() as i64,
+        EE_AI_NEXT_HOST_RESOURCE_USERS => crate::gamecpp::world::ee_gamecpp_world_resource_users(
+            std::ptr::null_mut(),
+            core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+            0,
+        ) as i64,
+        EE_AI_NEXT_HOST_CONTINENT_OF => {
+            ee_sim::astar::world_view::cm().map_or(0, |r| i64::from(r.unit_region_id(a as u64, PATH_LAND_MASS)))
+        }
+        EE_AI_NEXT_HOST_NEAREST_AREA => ee_sim::units::player_rest::game::ee_units_player_rest(
+            core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+            ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_NEAREST_AREA,
+            1,
+            b as i32 as i64,
+            c as i32 as i64,
+        ),
+        EE_AI_NEXT_HOST_UNIT => crate::rts::world::g_world_unit(a as u32) as i64,
+        EE_AI_NEXT_HOST_STATE => next_state_get(me) as usize as i64,
+        EE_AI_NEXT_HOST_CITIZEN_QUEUE => ee_sim::units::cu_body::game::citizen_queue_len(a as u64),
+        EE_AI_NEXT_HOST_IS_HUMAN => i64::from(!crate::gamecpp::pobj(a as usize).mHumanPlayer.is_null()),
+        EE_AI_NEXT_HOST_GAME_LOG_TICK => {
+            crate::game_log::ee_game_log_tick(a as u32);
+            i64::from(crate::game_log::ee_game_log_on())
+        }
+        // the sim hash: the world's unit chain (`mUnits.mFirst`, a unit's `mTileNode->mNext`), a unit's
+        // `GetChecksum(3)` (EEUnit's 0, EEComplexUnit's the cu body's), the shared random's seed, the inputs
+        EE_AI_NEXT_HOST_SIM_FIRST_UNIT => crate::gamecpp::records::world_units_first() as i64,
+        EE_AI_NEXT_HOST_SIM_NEXT_UNIT => crate::gamecpp::records::unit_tile_next(a as usize) as i64,
+        EE_AI_NEXT_HOST_SIM_CHECKSUM => {
+            if crate::gamecpp::records::rts(a as usize).mObjectKind.mValue
+                >= ee_sim::units::kinds::EE_OBJECT_COMPLEX_UNIT
+            {
+                ee_sim::units::cu_body::game::ee_units_cu_body(
+                    ee_sim::units::cu_life::EE_UNITS_CU_DO_GET_CHECKSUM,
+                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                    3,
+                    0,
+                    0,
+                ) as i32 as u32 as i64
+            } else {
+                0
+            }
+        }
+        EE_AI_NEXT_HOST_SIM_SEED => crate::gamecpp::records::physics_obj(physics()).random.seed as i64,
+        EE_AI_NEXT_HOST_SIM_INPUTS => {
+            crate::gamecpp::records::physics_obj(physics()).members.mInputMessagesProcessed as i64
+        }
+        _ => 0,
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The per-unit interface's host (ee_sim::ai units_bind.rs `EE_AI_UNITS_HOST_*`; was EECPNextUnits.cpp's
-// `ee_ai_units_host_cpp`): the records' answers are ee_sim's (units_native.rs); here the world's units by id, a
-// command run as the human's message, the borrowed slot, the manifest's flags, a tech node's scaled cost, the purchase
+// `ee_ai_units_host_cpp`): the world's units by id, a
+// command run as the human's message, the borrowed slot, the manifest's flags, the purchase
 // test, the stance, the gate fit, the resources and the tribute.
 
 use ee_sim::ai::units_bind::case_ops::{EE_AI_UNITS_HOST_EXEC_RUN, EE_AI_UNITS_HOST_SLOT_IS_ME};
 use ee_sim::ai::units_bind::host_ops::EE_AI_UNITS_HOST_GATE_FITS;
 use ee_sim::ai::units_bind::more::{
-    EE_AI_UNITS_HOST_CAN_BUY, EE_AI_UNITS_HOST_FILLS_GARRISON, EE_AI_UNITS_HOST_NODE_COST, EE_AI_UNITS_HOST_STANCE,
+    EE_AI_UNITS_HOST_CAN_BUY, EE_AI_UNITS_HOST_FILLS_GARRISON, EE_AI_UNITS_HOST_STANCE,
 };
 use ee_sim::ai::units_bind::world_ops::{
     EE_AI_UNITS_HOST_ADD_RESOURCE, EE_AI_UNITS_HOST_ADD_TRIBUTE, EE_AI_UNITS_HOST_TAKE_RESOURCE,
@@ -247,9 +217,6 @@ pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
     let [a, b, c] = args;
     let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
     let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
-    if let Some(r) = ee_sim::ai::units_bind::native::op(op, me, a, b, c) {
-        return r;
-    }
     // SAFETY (every arm): the bindings hand live objects of the operation, on the simulation thread
     unsafe {
         let world = crate::gamecpp::records::g_world() as *mut c_void;
@@ -270,15 +237,6 @@ pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
             }
             EE_AI_UNITS_HOST_SEES_ALL => i64::from(ee_cp_engine_sees_all(me)),
             EE_AI_UNITS_HOST_FILLS_GARRISON => i64::from(ee_cp_engine_fills_garrison(me)),
-            EE_AI_UNITS_HOST_NODE_COST => {
-                let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    crate::tech_tree::objects::live(a as usize),
-                    b as i32,
-                    c as i32,
-                    1.0,
-                );
-                (*crate::gamecpp::records::cp_fields(me as usize)).scale_cost(cost) as i64
-            }
             EE_AI_UNITS_HOST_CAN_BUY => i64::from(
                 crate::gamecpp::msg_direct::player_econ(
                     me as usize,
@@ -302,13 +260,12 @@ pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
                     let t = ee_sim::world::WorldRead::begin();
                     ee_sim::world::UnitView::of(&t, a as u64).map_or((0, 0), |u| u.tile_xy())
                 };
-                let units = ee_sim::units::ucb_gate::game::ai_gate_units();
                 let fits = ee_sim::units::ucn_noted::ee_units_ucn_wall_gate_fit(
                     x as i32,
                     y as i32,
                     b as i32 as i32,
                     c as i32 as u32,
-                    units as u64,
+                    &mut Vec::new(),
                 );
                 i64::from(fits)
             }

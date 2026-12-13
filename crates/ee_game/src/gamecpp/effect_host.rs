@@ -306,7 +306,7 @@ pub fn ee_gamecpp_fx_wall_piece(ask: *mut c_void, x: i32, y: i32, z: *mut f32) -
 /// 3x3, following the terrain, coloured by terrain and lighting and blended into textures\Volcano.png near the centre,
 /// and the cone heights from the image's alpha (ee_gfx volcano.rs); the model made and referenced, placed at its
 /// centre, the bounding radius to the cone's top, the texture. The model is built in Rust (the renderer's table).
-pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32 {
+pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points_slice: &mut [Ge3DPoint], heights_slice: &mut [f32]) -> i32 {
     let e = eff(ask);
     let record = head(e).record;
     let height_scale = ee_render::gfx::effect_reads::GraphicEffect(head(e).graphic_effect as P).fields().mSize;
@@ -315,7 +315,7 @@ pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points: *mut Ge3DPoint, hei
         super::records::at_head_mut::<ee_render::gfx::effect_state::EeGfxEffectRecord>(record as P, 0).volcano.area;
     let sizes = ee_render::gfx::volcano::sizes(area.right - area.left);
     let mut colors = vec![EeGfxColor::default(); sizes.vertices as usize];
-    let description = SurfaceDescription {
+    let mut description = SurfaceDescription {
         mWidth: 19,
         mHeight: 19,
         mIs3DRenderable: false,
@@ -329,29 +329,20 @@ pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points: *mut Ge3DPoint, hei
         mNoAlpha: false,
     };
     let mut surface_ptr: *mut c_void = std::ptr::null_mut();
-    let mut result =
-        super::gfxops_direct::create_surface(None, core::ptr::from_ref(&description).cast(), &mut surface_ptr) as i64;
+    let created = super::gfxops_direct::create_surface(None, &mut description, &mut surface_ptr);
     let surface = surface_ptr as P;
-    crate::gamecpp::gameops_direct::verify(0, &[(result == 0) as i64, 233], &[]);
-    let mut file: P = 0;
-    result = super::gfxops_direct::find_texture(c"textures\\Volcano.png".as_ptr(), &mut file) as i64;
-    crate::gamecpp::gameops_direct::verify(0, &[(result == 0) as i64, 238], &[]);
-    crate::gamecpp::gameops_direct::verify(0, &[(file != 0) as i64, 239], &[]);
-    super::gfxops_direct::surface_load_png(surface, file);
+    crate::gamecpp::gameops_direct::verify(0, &[(created == 0) as i64, 233], &[]);
+    let loaded = super::gfxops_direct::load_texture(surface, c"textures\\Volcano.png");
+    crate::gamecpp::gameops_direct::verify(0, &[loaded.is_ok() as i64, 238], &[]);
+    crate::gamecpp::gameops_direct::verify(0, &[loaded.is_ok() as i64, 239], &[]);
+    // BuildModel historically returns the lookup status even when decoding fails.
+    let result = loaded.err().unwrap_or(0);
     crate::gamecpp::gameops_direct::verify(0, &[(result == 0) as i64, 241], &[]);
-    if file != 0 {
-        super::file_spec_delete(file);
-    }
     super::gfxops_direct::surface_lock(surface, true);
-    let pixels = super::surface_memory(surface) as *const u32;
-    let row = (super::surface_bytes_per_row(surface) as i32 / 4) as usize;
-    let img_side = ee_render::gfx::volcano::EE_GFX_VOLCANO_IMAGE_SIDE;
-    let image_slice =
-        if row < img_side { &[][..] } else { super::slice_from_raw(pixels, row * (img_side - 1) + img_side) };
-    let heights_slice = super::slice_from_raw_mut(heights, count as usize);
-    let points_slice = super::slice_from_raw_mut(points, count as usize);
-    ee_gfx_volcano_image(height_scale, sizes.side, image_slice, row, &mut colors, heights_slice);
+    let pixels = super::surface_pixels(surface).unwrap_or_default();
     super::gfxops_direct::surface_lock(surface, false);
+    let row = ee_render::gfx::volcano::EE_GFX_VOLCANO_IMAGE_SIDE;
+    ee_gfx_volcano_image(height_scale, sizes.side, &pixels, row, &mut colors, heights_slice);
     super::release_counted(surface);
     let table = super::ro_raster::ee_gamecpp_ro_raster();
     let mut x = table.list(false);
@@ -408,7 +399,7 @@ pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points: *mut Ge3DPoint, hei
         x.model_texture(model, EeGfxTexture::loaded(texture));
     }
     x.replay(table);
-    result as i32
+    result
 }
 
 /// The terrain under a farm field (the world's mesh).
@@ -479,10 +470,10 @@ pub fn ee_gamecpp_fx_rain_sounds(ask: *mut c_void, start: bool, rumble: i32) {
     let ids = rec(e).storm.sounds;
     if start {
         let sound = crate::gamecpp::gameops_direct::sound_object_get(0, &[ids[0] as i64], &[]) as usize;
-        if sound != 0 {
+        if let Some(row) = crate::preload_media::sound_obj(sound) {
             let node = {
-                let sample = crate::preload_media::sound_sample_id(sound);
-                let s = &crate::preload_media::sound_obj(sound).fields;
+                let sample = row.sample();
+                let s = row.fields();
                 ee_audio::sound::managerobj::ee_sound_manager_play_node(
                     super::globals::get!(gSoundManager) as usize,
                     sample,
@@ -499,10 +490,10 @@ pub fn ee_gamecpp_fx_rain_sounds(ask: *mut c_void, start: bool, rumble: i32) {
     }
     if rumble != 0 {
         let sound = crate::gamecpp::gameops_direct::sound_object_get(0, &[ids[rumble as usize] as i64], &[]) as usize;
-        if sound != 0 {
+        if let Some(row) = crate::preload_media::sound_obj(sound) {
             let node = {
-                let sample = crate::preload_media::sound_sample_id(sound);
-                let s = &crate::preload_media::sound_obj(sound).fields;
+                let sample = row.sample();
+                let s = row.fields();
                 ee_audio::sound::managerobj::ee_sound_manager_play_node(
                     super::globals::get!(gSoundManager) as usize,
                     sample,
@@ -754,13 +745,8 @@ pub fn ee_gamecpp_fx_goal_step(_: *mut c_void, unit: u32, queue: u32, goal: u32)
     if cast != 0 {
         step.has_target = true;
         step.target = if kind == FX_GOAL_LOAD_GARRISON {
-            ee_sim::units::goal_obj::ee_units_goal_call(
-                ee_sim::units::rust_goal::EE_UNITS_GOAL_LOAD_FIELDS,
-                cast as *const _,
-                0,
-                0,
-                core::ptr::null_mut(),
-            ) as P
+            ee_sim::units::goal_obj::invoke(cast as u64, ee_sim::units::rust_goal::EE_UNITS_GOAL_LOAD_FIELDS, (0, 0))
+                as P
         } else {
             ee_sim::combat::goal_attack::ee_combat_attack_of(cast as u64).target as P
         } as *mut c_void;
@@ -793,21 +779,15 @@ pub fn ee_gamecpp_fx_goal_unit_location(_: *mut c_void, unit: u32, on_tile: bool
 
 /// A placed target's outer part; a land building's: the goal's point on its centre's tile corner.
 pub fn ee_gamecpp_fx_goal_target(_: *mut c_void, target: *mut c_void, to: *mut Ge3DPoint) -> *mut c_void {
-    let (t, class) = with_units(|units| {
-        let mut cur = target as P;
-        let uid = unit_id_in(units, cur as u64).expect("live target");
-        let u = units.get(uid).expect("live target");
-        let out_id = if u.rts.mTileNode.is_some() {
-            let (outer, oid) = outer_part_with_id_in(units, uid, cur);
-            cur = outer;
-            oid
-        } else {
-            uid
-        };
-        let cid = units.get(out_id).expect("live target").unit.mUnitClass;
-        (cur, cid)
-    });
-    let class = crate::gamecpp::records::class_handle(class);
+    let (t, class) = super::records::read_unit(super::records::UnitKey::Handle(target as P), |world, u| {
+        let units = world.units();
+        let uid = unit_id_in(units, target as u64)?;
+        let (outer, id) =
+            if u.rts.mTileNode.is_some() { outer_part_with_id_in(units, uid, target as P) } else { (target as P, uid) };
+        let class = units.get(id)?.unit.mUnitClass.and_then(|id| world.class(id)).map_or(0, |c| c.as_handle() as P);
+        Some((outer, class))
+    })
+    .expect("live effect target");
     if crate::gamecpp::gameops_direct::uc_is_land_building(class, &[], &[]) != 0 {
         let on_tile = crate::gamecpp::gameops_direct::un_tile_node(t, &[], &[]) as usize != 0;
         let at = on_tile.then(|| cx_location(unit_complex(t)));
@@ -835,23 +815,15 @@ pub fn ee_gamecpp_fx_goal_ground(_: *mut c_void, point: *const Ge3DPoint, out: *
 // ---- the world tables' other entries
 
 /// The capture's records (EESimCaptureRecord) as the manager's captures write them.
-pub fn ee_gamecpp_fx_capture(op: EeGfxCaptureOp, tag: u32, data: *const u8, len: u32) -> u32 {
+pub fn ee_gamecpp_fx_capture(op: EeGfxCaptureOp<'_>) -> u32 {
     match op {
-        EeGfxCaptureOp::Active => ee_app_capture_active() as u32,
-        EeGfxCaptureOp::Keeps => ee_app_capture_keeps(tag) as u32,
-        EeGfxCaptureOp::Commit => {
-            ee_app_capture_commit(tag, super::slice_from_raw(data, len as usize));
-            0
-        }
-        EeGfxCaptureOp::Only => {
-            ee_app_capture_only(super::slice_from_raw(data as *const u32, len as usize));
-            0
-        }
-        EeGfxCaptureOp::Exclusive => {
-            ee_app_capture_exclusive(tag != 0);
-            0
-        }
+        EeGfxCaptureOp::Active => return ee_app_capture_active() as u32,
+        EeGfxCaptureOp::Keeps(tag) => return ee_app_capture_keeps(tag) as u32,
+        EeGfxCaptureOp::Commit(tag, data) => ee_app_capture_commit(tag, data),
+        EeGfxCaptureOp::Only(tags) => ee_app_capture_only(tags),
+        EeGfxCaptureOp::Exclusive(on) => ee_app_capture_exclusive(on),
     }
+    0
 }
 
 /// A sound node stopped and dereferenced.
@@ -906,13 +878,15 @@ pub fn ee_gamecpp_fx_weapon_point(unit: u64, site: i32, test_list: bool, tagged:
     let u = unit as P;
     let model = crate::gamecpp::gameops_direct::un_get_model(u, &[], &[]) as usize;
     let cx = unit_complex(u);
-    let anim = with_unit(cx, |unit| unit.complex.mAnimation as i64);
-    let list = ee_render::gfx::effect_reads::Gobj(crate::gamecpp::gameops_direct::un_get_model(u, &[], &[]) as usize)
-        .weapon_tags(anim as usize)
-        .map_or(0, |t| t as *const ee_render::gfx::tags::EeGfxTagList as P);
-    let has = list != 0 && !super::records::at_head_mut::<ee_render::gfx::tags::EeGfxTagList>(list, 0).is_empty();
+    let (anim, index) = with_unit(cx, |unit| (unit.complex.mAnimation as usize, unit.complex.mWeaponTagPoint as usize));
+    let (has, point) = crate::preload_media::with_graphic(model, |graphic| {
+        let list = graphic.mTags.as_ref().and_then(|tags| tags.weapon(anim));
+        let point = list.and_then(|list| list.points().get(index)).map(|point| (point.model, point.index));
+        (list.is_some_and(|list| !list.is_empty()), point)
+    })
+    .unwrap_or_default();
     *super::records::at_head_mut(tagged as P, 0) = has;
-    super::gfxops_direct::weapon_point(cx, site, model, list, if test_list { has } else { true })
+    super::gfxops_direct::weapon_point(cx, site, model, point, !test_list || has)
 }
 
 /// `gEffectDetail` (`set` >= 0: set it first).
@@ -923,11 +897,9 @@ pub fn ee_gamecpp_fx_effect_detail(set: i64) -> u32 {
     super::global_objects::with_pref(|p| p.mEffectDetail as u32)
 }
 
-/// An `FSMemoryFile`'s bytes and length.
-pub fn ee_gamecpp_fx_memory_file_data(file: *mut c_void, len: *mut u32) -> *const u8 {
-    let length = super::mem_file_length(file as P);
-    *super::records::at_head_mut(len as P, 0) = length;
-    super::mem_file_data(file as P)
+/// The initialized contents before the effects capture rewinds or frees its file.
+pub fn ee_gamecpp_fx_memory_file_data(file: *mut c_void) -> Vec<u8> {
+    super::with_mem_bytes(file as P, <[u8]>::to_vec)
 }
 
 enum FxCmd {
@@ -1007,11 +979,8 @@ mod tests {
 
     #[test]
     fn the_capture_answers_without_a_stream() {
-        assert_eq!(ee_gamecpp_fx_capture(EeGfxCaptureOp::Exclusive, 0, std::ptr::null(), 0), 0);
-        assert_eq!(
-            ee_gamecpp_fx_capture(EeGfxCaptureOp::Active, 0, std::ptr::null(), 0),
-            ee_app_capture_active() as u32
-        );
+        assert_eq!(ee_gamecpp_fx_capture(EeGfxCaptureOp::Exclusive(false)), 0);
+        assert_eq!(ee_gamecpp_fx_capture(EeGfxCaptureOp::Active), ee_app_capture_active() as u32);
     }
 
     #[test]

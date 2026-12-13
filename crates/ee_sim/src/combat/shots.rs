@@ -335,6 +335,8 @@ pub fn compose<H: ShotStatements + ?Sized>(h: &mut H, op: i32) -> Option<i32> {
 /// tile x, rotting, flight and cloak times) come from the unit store's record of it ([`crate::store`]); the other
 /// reads and the operations, and these without a record (a test's store), go to the host.
 pub struct StoredShot<'a, H: ShotHost> {
+    #[cfg(test)]
+    world: Option<&'a crate::World>,
     pub host: &'a mut H,
     /// the shot (an `EEUnit*`)
     pub unit: EeCombatHandle,
@@ -374,7 +376,11 @@ impl<H: ShotHost> ShotHost for StoredShot<'_, H> {
                 | EE_COMBAT_SHOT_R_FLIGHT_TIME
                 | EE_COMBAT_SHOT_R_CLOAKED
         ) {
-            if let Some(r) = store::unit_of(self.unit) {
+            if let Some(r) = store::read_records(
+                #[cfg(test)]
+                self.world,
+                |w| store::unit_of_in(w, self.unit),
+            ) {
                 return shot_field(&r, op);
             }
         }
@@ -679,6 +685,7 @@ pub fn heal_work(i: &EeCombatHealWorkIn) -> EeCombatHealWorkOut {
 /// The shot host's state: the unit and its class.
 #[cfg(not(test))]
 struct ShotHostImpl {
+    capture: crate::combat::cg_query::CaptureScope,
     unit: u64,
     class: u64,
 }
@@ -689,7 +696,7 @@ impl ShotHost for ShotHostImpl {
         if let Some(answer) = compose(self, op) {
             return answer;
         }
-        if let Some(answer) = crate::combat::shot_view::shot_op(self.unit, self.class, op, arg) {
+        if let Some(answer) = crate::combat::shot_view::shot_op(self.capture, self.unit, self.class, op, arg) {
             return answer;
         }
         crate::units::uc_host_fwd::shot(op, self.unit, self.class, arg, arg1).unwrap_or(0)
@@ -712,29 +719,38 @@ impl ShotStatements for ShotHostImpl {
     }
 }
 
-/// A shot's `ActionChanged` (`update` false: the host-read scope's slot 1) or `Update` (slot 2) as the unit class's
-/// members ran it (EEUnitClassShots.cpp: the projectile's, the missile's and the torpedo's): the scope entered, the
-/// unit's command before, the step over the host, the CBSO record (`func`) when the scope is the outermost, the
-/// scope left.
+/// Nested action changes stay in the caller's CBSO record. Updates have
+/// independent records, even when an update triggers a change of action.
 #[cfg(not(test))]
-pub(crate) fn shot_step_of(kind: i32, do_update: bool, func: u32, class: u64, unit: u64) {
-    let slot = if do_update { 2 } else { 1 };
-    let outer = crate::combat::cg_query::ee_combat_host_read_enter(slot);
-    // EECombatCommandOf: the command's type (0: none)
-    let before = crate::combat::world_views::with_read(|t| {
-        crate::combat::world_views::unit_view(t, unit).map_or(0, |u| u.command_type())
+pub(crate) fn shot_step_of(
+    scope: crate::combat::cg_query::CaptureScope,
+    kind: i32,
+    do_update: bool,
+    func: u32,
+    class: u64,
+    unit: u64,
+) {
+    let (capture, outer) = scope.shot(do_update);
+    let before = (outer && crate::app::capture_record::active()).then(|| {
+        crate::combat::world_views::read_world(|w| {
+            crate::world::UnitView::from_world_handle(w, unit).map_or(0, |u| u.command_type())
+        })
     });
-    let mut host = ShotHostImpl { unit, class };
-    let mut stored = StoredShot { host: &mut host, unit };
+    let mut host = ShotHostImpl { unit, class, capture };
+    let mut stored = StoredShot {
+        host: &mut host,
+        unit,
+        #[cfg(test)]
+        world: None,
+    };
     if do_update {
         update(kind, &mut stored);
     } else {
         action_changed(kind, &mut stored);
     }
-    if outer {
+    if let Some(before) = before {
         crate::combat::capture_units::ee_combat_capture_shot(func, unit, before);
     }
-    crate::combat::cg_query::ee_combat_host_read_leave(slot);
 }
 
 #[cfg(test)]

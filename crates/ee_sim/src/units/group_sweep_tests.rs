@@ -124,3 +124,25 @@ fn a_record_holds_its_bodys_fields() {
     assert_eq!(&r[24..28], &(5u32 | 0x8000_0000).to_le_bytes());
     assert_eq!(r.len(), 4 * 10);
 }
+
+#[test]
+fn only_dry_town_probes_suppress_their_hull_records() {
+    use crate::astar::area_ops::GeometryCapture;
+    use crate::units::host::GameHost;
+
+    let live = GameHost::live();
+    let sweep = GameHost::for_sweep();
+    assert_eq!(sweep.town_capture, GeometryCapture::Suppressed);
+    assert_eq!(live.town_capture, GeometryCapture::TopLevel);
+}
+
+#[test]
+fn patrol_uses_the_cases_selection_and_records_its_town_lookup() {
+    use crate::units::host::tests::MockHost;
+
+    let case = SweepCase { body: SWEEP_PATROL, target: -1, ..SweepCase::default() };
+    let mut dry = DryHost::new(MockHost::default(), &[42]);
+    run_body(&case, HostRef(std::ptr::null_mut()), &mut dry);
+    // TOWN_POINT, unit, no point, EE_UNIT_ID_NONE
+    assert_eq!(dry.finish(), (vec![18, 42, 0, u32::MAX], 0));
+}

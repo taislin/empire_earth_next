@@ -3,8 +3,7 @@
 use std::ffi::c_void;
 
 use super::*;
-use crate::world::view::{with_test_world_offsets, TestWorldOffsetsGuard};
-use crate::world::view_tests::{addr, fake_world_offsets, fixture, Fixture};
+use crate::world::view_tests::{addr, fixture, Fixture};
 
 /// The fixture's units by id; one effect record.
 struct Look<'f> {
@@ -38,19 +37,13 @@ impl Lookups for Look<'_> {
     fn change_unit(&self, _: u32, _: bool, _: u64, _: i32, _: u32, _: bool, _: i32) {}
 }
 
-/// Registers the fixture's world offsets for the duration of the guard.
-fn with_fixture_world(f: &Fixture) -> TestWorldOffsetsGuard {
-    with_test_world_offsets(fake_world_offsets(addr(&*f.world) as u64))
-}
-
-/// `answer(op, a)` over the fixture (the world registered), on a context whose unit is `unit`.
+/// `answer(op, a)` over the fixture, on a context whose unit is `unit`.
 fn ask(f: &Fixture, unit: usize, op: u32, a: [i64; 6]) -> Option<i64> {
-    let _guard = with_fixture_world(f);
     let look =
         Look { f, effect: EeScenarioEffectFields { mTechnology: -3, mTaskArea: 0xffff_fff0, ..Default::default() } };
     let mut ctx = crate::scenario::entry::EeScenarioHostContext { unit: unit as *mut c_void, ..Default::default() };
     let mut target = crate::scenario::host::ScenarioHostTarget::Host(&mut ctx);
-    answer(&mut target, op, &a, &look)
+    answer_from(Some(WorldView::fixture(&f.world)), (op, &a), &mut target, &look)
 }
 
 const SOLDIER: i64 = 0x0100_0002;
@@ -72,6 +65,10 @@ impl ArenaContainerGuard {
 #[test]
 fn a_unit_s_values_by_id() {
     let mut f = fixture();
+    write_world(|world| world.units_mut().get_mut(f.soldier_id).unwrap().complex.mContainer = None);
+    // A complex unit without a container reports -1. A plain unit has no
+    // complex record and follows the missing-field fallback instead.
+    assert_eq!(ask(&f, 0, EE_SCENARIO_WORLD_UNIT, [SOLDIER, EE_SCENARIO_UV_CONTAINER, 0, 0, 0, 0]), Some(-1));
     let _container = ArenaContainerGuard::install(&mut f);
     let v = |field| ask(&f, 0, EE_SCENARIO_WORLD_UNIT, [SOLDIER, field, 0, 0, 0, 0]);
     assert_eq!(v(EE_SCENARIO_UV_EXISTS), Some(1));
@@ -91,6 +88,7 @@ fn a_unit_s_values_by_id() {
     assert_eq!(v(EE_SCENARIO_UV_TRANSPORT), Some(1));
     // the tree is an EEUnit without a class: the class's values are 0, as no read reached them
     let tree = |field| ask(&f, 0, EE_SCENARIO_WORLD_UNIT, [TREE, field, 0, 0, 0, 0]);
+    assert_eq!(tree(EE_SCENARIO_UV_CONTAINER), Some(0));
     assert_eq!(
         (tree(EE_SCENARIO_UV_COMPLEX), tree(EE_SCENARIO_UV_TYPE), tree(EE_SCENARIO_UV_HIT_POINTS)),
         (Some(0), Some(0), Some(40))
@@ -175,11 +173,7 @@ fn a_player_s_index_is_the_last_slot_holding_it() {
     let mut f = fixture();
     let p = f.player_addr as u64;
     f.world.rts.mPlayers[0] = p as *mut _;
-    let _guard = with_test_world_offsets(fake_world_offsets(0));
-    // SAFETY: the fixture lives
-    let t = { WorldRead::begin() };
-    // SAFETY: as above
-    let w = { WorldView::of(&t, addr(&*f.world) as u64) }.unwrap();
+    let w = WorldView::fixture(&f.world);
     assert_eq!(player_index(&w, p), 1);
     assert_eq!(player_index(&w, 0x10), -1);
 }
@@ -187,9 +181,10 @@ fn a_player_s_index_is_the_last_slot_holding_it() {
 #[test]
 fn the_events_rounds_and_host_reads_from_the_views() {
     let f = fixture();
-    let _guard = with_fixture_world(&f);
+    let world = Some(WorldView::fixture(&f.world));
     let (player, tree, soldier) = (f.player_addr as i64, f.tree_addr as i64, f.soldier_addr as i64);
-    let ev = |op, a0, a1| event(op, &[a0, a1, 0, 0]);
+    let ev = |op, a0, a1| event_from(world, (op, &[a0, a1, 0, 0]));
+    let round = |op, a| round_from(world, (op, a));
     assert_eq!(ev(EE_SCENARIO_EV_PLAYER, 1, 0), Some(player));
     assert_eq!(ev(EE_SCENARIO_EV_PLAYER_ID, player, 0), Some(1));
     assert_eq!(ev(EE_SCENARIO_EV_FIRST_UNIT, player, 0), Some(tree));
@@ -206,7 +201,7 @@ fn the_events_rounds_and_host_reads_from_the_views() {
     assert_eq!(round(EE_SCENARIO_ROUND_GAME_SPEED, 0), Some(bits(1.5)));
     let mut unit = |id: i64| if id == SOLDIER { soldier as u64 } else { 0 };
     let none = |_: i32| None;
-    let mut rd = |op, a, b| read(op, a, b, &mut unit, &none);
+    let mut rd = |op, a, b| read_from(world, (op, a, b), &mut unit, &none);
     assert_eq!(rd(EE_SCENARIO_READ_MAP_SIZE, 0, 0), Some(7 | (8 << 32)));
     assert_eq!(rd(EE_SCENARIO_READ_UNIT_TILE_OF, SOLDIER as i32, 0), Some(1 | (1 << 32)));
     assert_eq!(rd(EE_SCENARIO_READ_UNIT_CLASS_TYPE, SOLDIER as i32, 0), Some(0x2e7));
@@ -235,9 +230,9 @@ fn a_gate_part_s_lock_and_a_graphic_effect_s_kind_on_the_handles_the_run_answere
 #[test]
 fn the_capture_reads_a_goal_s_kind_from_its_head() {
     let f = fixture();
-    let _guard = with_fixture_world(&f);
+    let world = Some(WorldView::fixture(&f.world));
     let goal = crate::units::goal_obj::goal_new(0x2a, false);
-    let kind = capture(crate::scenario::sm_capture::EE_SCENARIO_CAP_GOAL_KIND, goal, 0);
+    let kind = capture_from(world, (crate::scenario::sm_capture::EE_SCENARIO_CAP_GOAL_KIND, goal, 0));
     crate::units::goal_obj::dealloc(goal);
     assert_eq!(kind, Some(0x2a));
 }
@@ -247,10 +242,65 @@ fn the_capture_answers_no_element_record_by_address() {
     // the retired record reads (manager 50, condition 60, trigger 62, object 65, effect 68) handed the element's id
     // back as if it were its record's address; sm_capture.rs reads the records in the scenario store by id now
     let f = fixture();
-    let _guard = with_fixture_world(&f);
+    let world = Some(WorldView::fixture(&f.world));
     let oid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_OBJECTS).unwrap();
     for op in [50, 60, 62, 65, 68] {
-        assert_eq!(capture(op, oid.to_raw(), 0), None, "op {op}");
+        assert_eq!(capture_from(world, (op, oid.to_raw(), 0)), None, "op {op}");
     }
     crate::scenario::store::remove_element(oid);
+}
+
+#[test]
+fn cinematic_commands_read_and_write_the_matching_key_fields() {
+    use ScenarioCameraCommand as Cmd;
+    let mut key = crate::scenario::store::ScenarioCameraKey::default();
+    let Cmd::GetLocation(pt) = key_command(0.0, &mut key, EE_SCENARIO_ROUND_CAMERA_GET_LOCATION).unwrap() else {
+        panic!("expected a focus destination")
+    };
+    pt.x = 37.0;
+    let Cmd::GetOffsetTurn(turn) = key_command(0.0, &mut key, EE_SCENARIO_ROUND_CAMERA_GET_OFFSET_TURN).unwrap() else {
+        panic!("expected an offset turn destination")
+    };
+    turn.m[0][1] = 0.75;
+    assert_eq!(key.focus.x, 37.0);
+    assert_eq!(key.offset.x, 0.0);
+    assert_eq!(key.view_turn.m[0][1], 0.0);
+    let Cmd::SetOffsetTurn(turn) = key_command(0.0, &mut key, EE_SCENARIO_ROUND_CAMERA_SET_OFFSET_TURN).unwrap() else {
+        panic!("expected the saved offset turn")
+    };
+    assert_eq!(turn.m[0][1], 0.75);
+}
+
+#[test]
+fn change_unit_keeps_resource_writes_on_the_part_and_complex_writes_on_its_owner() {
+    let mut world = crate::World::new();
+    let mut owner = Box::new(crate::world::Unit::new(true));
+    owner.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    owner.complex.mUnitVariables = vec![8, 7];
+    let (cid, _) = world.units_mut().insert(owner, false);
+    let mut part = Box::new(crate::world::Unit::new(false));
+    part.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_UNIT;
+    part.unit.mComplexUnit = Some(cid);
+    let (uid, handle) = world.units_mut().insert(part, false);
+    for (field, value, expected) in [
+        (EE_SCENARIO_CU_RESOURCE_AMOUNT, -5, -5),
+        (EE_SCENARIO_CU_FLIGHT_TIME, 4000, 4000),
+        (EE_SCENARIO_CU_VARIABLE + 1, -12, -12),
+        (EE_SCENARIO_CU_VARIABLE + 2, 17, 0),
+        (EE_SCENARIO_CU_AMMUNITION, -1, i64::from(u32::MAX)),
+        (EE_SCENARIO_CU_POWER, 8, 8),
+        (EE_SCENARIO_CU_ROTTING, 91, 91),
+        (EE_SCENARIO_CU_RELOAD_TIMER, 7, 7),
+    ] {
+        assert_eq!(UnitEdit::from_field(field, value).unwrap().apply(&mut world, handle), Some(0));
+        assert_eq!(change_unit_value(&world, handle, field), expected);
+    }
+    UnitEdit::from_field(EE_SCENARIO_CU_RESOURCE_TYPE, 5).unwrap().apply(&mut world, handle).unwrap();
+    assert_eq!(world.units().get(uid).unwrap().unit.mResourceType, 5);
+    assert_eq!(world.units().get(cid).unwrap().complex.mUnitVariables, [8, -12]);
+    assert_eq!(UnitEdit::Power(0).apply(&mut world, 0), None);
+    assert_eq!(UnitEdit::FlightTime(0).apply(&mut world, 0), Some(0));
+    for field in [EE_SCENARIO_CU_GARRISON, EE_SCENARIO_CU_BUILT, EE_SCENARIO_CU_HIT_POINTS, EE_SCENARIO_CU_KILL] {
+        assert!(UnitEdit::from_field(field, 0).is_none());
+    }
 }

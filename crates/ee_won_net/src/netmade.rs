@@ -61,12 +61,8 @@ pub fn ee_won_netmade_ops() -> *const EeWonAsyncOpHooks {
     &GAME_OPS
 }
 
-/// Binds the game's core table (the C++ calls the objects still make: a `ByteBuffer`'s bytes) and makes this
-/// module the maker of a Rust op's C++ op.
-///
-/// # Safety
-/// `core` is the game's static table.
-pub unsafe fn ee_won_netmade_bind(core: *const EeWonCoreHooks) {
+/// The bound game hooks must outlive all operation objects.
+pub fn ee_won_netmade_bind(core: &'static EeWonCoreHooks) {
     crate::cppcore::bind(core);
     crate::cppcore::ee_won_core_set_new_host_op(Some(ee_won_netmade_host_op));
 }

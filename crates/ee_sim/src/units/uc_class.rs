@@ -1,9 +1,6 @@
-//! `EEUnitClass`'s constructor and `CreateUnitClasses` over their C++ statements (the units' lane, round 8; were
-//! EEUnitClass.cpp): the constructor's media, effects (each referenced as found), related classes and AI script
-//! around unit_class_fields.rs's fill of the plain fields (a statement: its base pointer is the C++'s cast); the classes built from dbobjects by category, their related
-//! classes linked and their unit-set flags set. Each C++ statement is one `EE_UNITS_UC_*` case of
-//! `ee_units_uc_host` (EEUnitClass.cpp), in the original's order. The constructor's statements take the class
-//! record as the host's unit.
+//! Class construction and registration. Resolve media from a single database row and
+//! apply unit-set flags after related classes have been linked. Effects are still
+//! referenced individually in constructor order before being stored.
 
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
@@ -23,18 +20,6 @@ pub const EE_UNITS_UC_RECORD_ATTRIBUTES: i32 = 601;
 pub const EE_UNITS_UC_RESEARCH_RESIZE: i32 = 602;
 /// `class->mResearchTechnologies[b] = record->mAttributes[b]`
 pub const EE_UNITS_UC_RESEARCH_SET: i32 = 603;
-/// `class->mButton = EEButtonObject::Get(record->mButton)`
-pub const EE_UNITS_UC_SET_BUTTON: i32 = 604;
-/// `class->mModel = (EEModel*)EEMedia::Get(record->mGraphic)`
-pub const EE_UNITS_UC_SET_MODEL: i32 = 605;
-/// `class->mCreationSound = EESoundObject::Get(record->mCreationSound)`
-pub const EE_UNITS_UC_SET_CREATION_SOUND: i32 = 606;
-/// `class->mAcknowledgeSounds[b] = EESoundObject::Get(record's acknowledge sound b + 1)`
-pub const EE_UNITS_UC_SET_ACKNOWLEDGE_SOUND: i32 = 607;
-/// `class->mSelectionSounds[b] = EESoundObject::Get(record's selection sound b + 1)`
-pub const EE_UNITS_UC_SET_SELECTION_SOUND: i32 = 608;
-/// `class->mDeathSound = EESoundObject::Get(record->mDeathSound)`
-pub const EE_UNITS_UC_SET_DEATH_SOUND: i32 = 609;
 /// `record->mLineOfSight > kMaxLineOfSight`
 pub const EE_UNITS_UC_LOS_TOO_FAR: i32 = 610;
 /// `ESDebugOut(` the line of sight's warning `)`
@@ -57,8 +42,6 @@ pub const EE_UNITS_UC_NUM_RESEARCH: i32 = 618;
 pub const EE_UNITS_UC_RESEARCH_TECH_NODE: i32 = 619;
 /// `class->mImprovements = ` the record's upgrade table
 pub const EE_UNITS_UC_SET_IMPROVEMENTS: i32 = 620;
-/// `EEGraphicEffect::Get(` the record's effect `b`)` (the constructor's order)
-pub const EE_UNITS_UC_RECORD_EFFECT: i32 = 621;
 /// effect `a`'s `Reference()`
 pub const EE_UNITS_UC_EFFECT_REFERENCE: i32 = 622;
 /// the class's effect `b` (the constructor's order) `=` effect `a`
@@ -73,16 +56,10 @@ pub const EE_UNITS_UC_AI_SCRIPT: i32 = 626;
 pub const EE_UNITS_UC_CLASS_FILL: i32 = 627;
 /// `class->mBehavior = EEUnitBehavior::sTable[record->mBehavior]`
 pub const EE_UNITS_UC_SET_CLASS_BEHAVIOR: i32 = 628;
-/// `EEDbFindFile(gDataPath, kDbObjectsFile, the file = NULL)`
-pub const EE_UNITS_UC_DB_FIND: i32 = 640;
+/// Load the compiled objects table. A nonzero result is the failing verification line.
+pub const EE_UNITS_UC_DB_LOAD: i32 = 643;
 /// `ESVERIFY_AT(b != 0, c)`
 pub const EE_UNITS_UC_VERIFY: i32 = 641;
-/// the file `!= NULL`
-pub const EE_UNITS_UC_DB_FILE: i32 = 642;
-/// `gDatabaseObjects.Load(the file)`
-pub const EE_UNITS_UC_DB_LOAD: i32 = 643;
-/// `delete the file`
-pub const EE_UNITS_UC_DB_DELETE: i32 = 644;
 /// `gDatabaseObjects.GetCount()`
 pub const EE_UNITS_UC_DB_COUNT: i32 = 645;
 /// `gDatabaseObjects.GetEntry(b)->mRecord`
@@ -105,26 +82,6 @@ pub const EE_UNITS_UC_RECORD_RELATED: i32 = 653;
 pub const EE_UNITS_UC_SET_RELATED: i32 = 654;
 /// class `a`'s related class `b`'s `Reference()`
 pub const EE_UNITS_UC_REFERENCE_RELATED: i32 = 655;
-/// class `a`'s `mIsWall = gUnitSetManager.Contains(a->mUnitType, 9)`
-pub const EE_UNITS_UC_SET_IS_WALL: i32 = 656;
-/// class `a`'s `mIsCyber` (set 0x38)
-pub const EE_UNITS_UC_SET_IS_CYBER: i32 = 657;
-/// class `a`'s `mIsHorse` (set 0x6e)
-pub const EE_UNITS_UC_SET_IS_HORSE: i32 = 658;
-/// class `a`'s `mIsHuman` (set 0x71)
-pub const EE_UNITS_UC_SET_IS_HUMAN: i32 = 659;
-/// class `a`'s `mIsMedic` (set 0x81)
-pub const EE_UNITS_UC_SET_IS_MEDIC: i32 = 660;
-/// class `a`'s `mIsFlare` (set 0x8a)
-pub const EE_UNITS_UC_SET_IS_FLARE: i32 = 661;
-/// class `a`'s `mIsBoobyTrap` (set 0x97)
-pub const EE_UNITS_UC_SET_IS_BOOBY_TRAP: i32 = 662;
-/// class `a`'s `mIsParatrooperBomber` (set 0x96)
-pub const EE_UNITS_UC_SET_IS_PARATROOPER_BOMBER: i32 = 663;
-/// class `a`'s `mSkipsLineOfFireCheck` (set 0x86)
-pub const EE_UNITS_UC_SET_SKIPS_LINE_OF_FIRE: i32 = 664;
-/// class `a`'s `mIsLandBuildingClass = a->IsLandBuilding()`
-pub const EE_UNITS_UC_SET_LAND_BUILDING_CLASS: i32 = 665;
 /// `gDatabaseObjects.Clear()`
 pub const EE_UNITS_UC_DB_CLEAR: i32 = 666;
 /// `std::sort(EEUnitClass::sUnitTypes, EEUnitClassNameLess())`
@@ -135,21 +92,9 @@ pub const EE_UNITS_UC_DO_CONSTRUCT: i32 = 100;
 pub const EE_UNITS_UC_DO_CREATE_UNIT_CLASSES: i32 = 101;
 
 /// The class's effects (the constructor's order)
-const EFFECTS: i64 = 29;
+const EFFECTS: usize = crate::world::unit_class_fields::EE_UNIT_CLASS_EFFECTS;
 /// The related classes (projectile, scaffolding, death, death spawn, packed, remains)
 const RELATED: i64 = 6;
-/// The unit-set flags' statements, in the original's order
-const SET_FLAGS: [i32; 9] = [
-    EE_UNITS_UC_SET_IS_WALL,
-    EE_UNITS_UC_SET_IS_CYBER,
-    EE_UNITS_UC_SET_IS_HORSE,
-    EE_UNITS_UC_SET_IS_HUMAN,
-    EE_UNITS_UC_SET_IS_MEDIC,
-    EE_UNITS_UC_SET_IS_FLARE,
-    EE_UNITS_UC_SET_IS_BOOBY_TRAP,
-    EE_UNITS_UC_SET_IS_PARATROOPER_BOMBER,
-    EE_UNITS_UC_SET_SKIPS_LINE_OF_FIRE,
-];
 const CATEGORIES: u64 = 0x23;
 /// `keseOK`
 const OK: i64 = 0;
@@ -163,9 +108,98 @@ const MODEL_BY_CATEGORY: [i8; 0x23] = [
     11, 11, 1, // space building, space transport, planet spaceship
 ];
 
+/// Class-only operations that need the class table or media catalogs.
+pub trait ClassHost: UcHost {
+    /// Install the button, model and sounds. Return the record's effect IDs for later lookup.
+    fn install_media(&mut self, class: u64, record: u64) -> [u32; EFFECTS];
+    fn graphic_effect(&mut self, id: u32) -> u64;
+    fn classify(&mut self, class: u64);
+}
+
+/// IDs read from the dbobjects record before consulting any media host.
+#[derive(Debug, Default)]
+struct ClassMedia {
+    button: i32,
+    graphic: u32,
+    creation: u32,
+    acknowledge: [u32; 2],
+    selection: [u32; 2],
+    death: u32,
+    effects: [u32; EFFECTS],
+}
+
+impl ClassMedia {
+    fn decode(bytes: &[u8; ee_data::tables::EE_DATA_OBJECT_RECORD]) -> Self {
+        use core::mem::offset_of;
+        use ee_data::tables::DbUnitClass as D;
+        const OFFSETS: [usize; 29] = [
+            offset_of!(D, mDeathEffect),
+            offset_of!(D, mDamageEffect),
+            offset_of!(D, mHealEffect),
+            offset_of!(D, mUnusedFireTrailEffect),
+            offset_of!(D, mTrailEffect),
+            offset_of!(D, mMuzzleFlashEffect),
+            offset_of!(D, mRippleEffect),
+            offset_of!(D, mSplashEffect),
+            offset_of!(D, mImpactSparksEffect),
+            offset_of!(D, mImpactBloodEffect),
+            offset_of!(D, mAttachedEffect),
+            offset_of!(D, mUnusedEffect1),
+            offset_of!(D, mCreationEffect),
+            offset_of!(D, mUnusedEffect2),
+            offset_of!(D, mUnusedEffect3),
+            offset_of!(D, mUnusedEffect4),
+            offset_of!(D, mUnusedEffect5),
+            offset_of!(D, mUnusedEffect6),
+            offset_of!(D, mSpecialAttackEffect),
+            offset_of!(D, mUnusedEffect7),
+            offset_of!(D, mShotEffect),
+            offset_of!(D, mLeprosyEffect),
+            offset_of!(D, mPlagueEffect),
+            offset_of!(D, mPulseCannonEffect),
+            offset_of!(D, mMoraleEffect),
+            offset_of!(D, mBattleCryEffect),
+            offset_of!(D, mShellHoleEffect),
+            offset_of!(D, mUnusedEffect8),
+            offset_of!(D, mBloodStainEffect),
+        ];
+        let id = |offset: usize| u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        Self {
+            button: id(offset_of!(D, mButton)) as i32,
+            graphic: id(offset_of!(D, mGraphic)),
+            creation: id(offset_of!(D, mCreationSound)),
+            acknowledge: [id(offset_of!(D, mAcknowledgeSound1)), id(offset_of!(D, mAcknowledgeSound2))],
+            selection: [id(offset_of!(D, mSelectionSound1)), id(offset_of!(D, mSelectionSound2))],
+            death: id(offset_of!(D, mDeathSound)),
+            effects: OFFSETS.map(id),
+        }
+    }
+}
+
+/// Read all nine memberships before mutating the class. Membership can itself
+/// consult the unit-class table to test a family's inclusion.
+fn apply_unit_sets(world: &mut crate::World, class: u64) -> Option<()> {
+    let id = world.unit_classes().id_of_handle(class)?;
+    let ty = world.class(id)?.fields.mUnitType;
+    let [wall, cyber, horse, human, medic, flare, trap, bomber, skips] =
+        [9, 0x38, 0x6e, 0x71, 0x81, 0x8a, 0x97, 0x96, 0x86]
+            .map(|set| crate::app::unit_sets::contains_in(world, set, ty));
+    let k = &mut world.unit_classes_mut().get_mut(id)?.fields;
+    k.mIsWall = wall;
+    k.mIsCyber = cyber;
+    k.mIsHorse = horse;
+    k.mIsHuman = human;
+    k.mIsMedic = medic;
+    k.mIsFlare = flare;
+    k.mIsBoobyTrap = trap;
+    k.mIsParatrooperBomber = bomber;
+    k.mSkipsLineOfFireCheck = skips;
+    Some(())
+}
+
 /// `EEUnitClass::EEUnitClass(is complex, record, physics model)`: the class's media, effects, related classes and
 /// AI script around the plain fields' fill, in the original's order.
-pub fn construct<H: UcHost + ?Sized>(h: &mut H, class: u64, record: u64, is_complex: i32, model: u64) {
+pub fn construct<H: ClassHost + ?Sized>(h: &mut H, class: u64, record: u64, is_complex: i32, model: u64) {
     let mut s = S { h, class, unit: record };
     s.a(EE_UNITS_UC_SET_PHYSICS_MODEL, model);
     let n = s.s(EE_UNITS_UC_RECORD_ATTRIBUTES) as u32;
@@ -174,23 +208,17 @@ pub fn construct<H: UcHost + ?Sized>(h: &mut H, class: u64, record: u64, is_comp
         s.b(EE_UNITS_UC_RESEARCH_SET, i64::from(i));
     }
     s.b(EE_UNITS_UC_SET_MEDIA_LOADED, 0);
-    s.s(EE_UNITS_UC_SET_BUTTON);
-    s.s(EE_UNITS_UC_SET_MODEL);
-    s.s(EE_UNITS_UC_SET_CREATION_SOUND);
-    s.b(EE_UNITS_UC_SET_ACKNOWLEDGE_SOUND, 0);
-    s.b(EE_UNITS_UC_SET_ACKNOWLEDGE_SOUND, 1);
-    s.b(EE_UNITS_UC_SET_SELECTION_SOUND, 0);
-    s.b(EE_UNITS_UC_SET_SELECTION_SOUND, 1);
-    s.s(EE_UNITS_UC_SET_DEATH_SOUND);
+    let effects = s.h.install_media(class, record);
     if s.s(EE_UNITS_UC_LOS_TOO_FAR) != 0 {
         s.s(EE_UNITS_UC_LOS_WARNING);
     }
     s.s(EE_UNITS_UC_COPY_SCRIPT_NAME);
     s.s(EE_UNITS_UC_COPY_NAME);
     let mut input = EeUnitsUnitClassFillIn { is_complex, ..Default::default() };
-    let animal = s.s(EE_UNITS_UC_FIND_ANIMAL) as u64;
-    input.has_animal = animal != 0;
-    input.animal_id = if animal != 0 { s.a(EE_UNITS_UC_ANIMAL_ID, animal) as i32 } else { 0 };
+    let mut animal = None;
+    s.h.uc_typed(crate::units::uc_body::UcTypedOp::AnimalId { class, record, out: &mut animal });
+    input.has_animal = animal.is_some();
+    input.animal_id = animal.unwrap_or_default();
     let node = s.s(EE_UNITS_UC_RECORD_TECH_NODE) as u64;
     input.has_tech_node = node != 0;
     input.tech_epoch = if node != 0 { s.a(EE_UNITS_UC_NODE_EPOCH, node) as i32 } else { 0 };
@@ -202,12 +230,12 @@ pub fn construct<H: UcHost + ?Sized>(h: &mut H, class: u64, record: u64, is_comp
     }
     s.s(EE_UNITS_UC_SET_IMPROVEMENTS);
     // each effect referenced as it is found
-    for i in 0..EFFECTS {
-        let effect = s.b(EE_UNITS_UC_RECORD_EFFECT, i) as u64;
+    for (i, id) in effects.into_iter().enumerate() {
+        let effect = s.h.graphic_effect(id);
         if effect != 0 {
             s.a(EE_UNITS_UC_EFFECT_REFERENCE, effect);
         }
-        s.ab(EE_UNITS_UC_SET_EFFECT, effect, i);
+        s.ab(EE_UNITS_UC_SET_EFFECT, effect, i as i64);
     }
     for i in 0..RELATED {
         s.b(EE_UNITS_UC_CLEAR_RELATED, i);
@@ -224,16 +252,12 @@ pub fn construct<H: UcHost + ?Sized>(h: &mut H, class: u64, record: u64, is_comp
 
 /// `EEUnitClass::CreateUnitClasses()`: every unit class built from dbobjects by category (one class-table slot per
 /// unit type), the related classes linked, the unit-set flags set, the unit types sorted by name.
-pub fn create_unit_classes<H: UcHost + ?Sized>(h: &mut H) {
+pub fn create_unit_classes<H: ClassHost + ?Sized>(h: &mut H) {
     let mut s = S { h, class: 0, unit: 0 };
-    let result = s.s(EE_UNITS_UC_DB_FIND);
-    s.bc(EE_UNITS_UC_VERIFY, i64::from(result == OK), 5710);
-    let file = s.s(EE_UNITS_UC_DB_FILE);
-    s.bc(EE_UNITS_UC_VERIFY, i64::from(file != 0), 5711);
-    let result = s.s(EE_UNITS_UC_DB_LOAD);
-    s.bc(EE_UNITS_UC_VERIFY, i64::from(result == OK), 5713);
-    if s.s(EE_UNITS_UC_DB_FILE) != 0 {
-        s.s(EE_UNITS_UC_DB_DELETE);
+    let status = s.s(EE_UNITS_UC_DB_LOAD);
+    if status != OK {
+        s.bc(EE_UNITS_UC_VERIFY, 0, status);
+        return;
     }
     // one class slot per unit type: as many as dbobjects has records, or the highest unit type + 1
     let mut slots = s.s(EE_UNITS_UC_DB_COUNT) as u32;
@@ -283,10 +307,7 @@ pub fn create_unit_classes<H: UcHost + ?Sized>(h: &mut H) {
                 s.ab(EE_UNITS_UC_REFERENCE_RELATED, c, k);
             }
         }
-        for op in SET_FLAGS {
-            s.a(op, c);
-        }
-        s.a(EE_UNITS_UC_SET_LAND_BUILDING_CLASS, c);
+        s.h.classify(c);
     }
     s.s(EE_UNITS_UC_DB_CLEAR);
     s.s(EE_UNITS_UC_SORT_TYPES);
@@ -304,7 +325,53 @@ pub mod game {
     use crate::units::uc_body::game::uc_host;
     use std::os::raw::c_void;
 
-    struct GameK;
+    #[derive(Default)]
+    struct GameK {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
+
+    impl ClassHost for GameK {
+        fn install_media(&mut self, class: u64, record: u64) -> [u32; EFFECTS] {
+            use crate::world::unit_class_fields::{ButtonHandle, GraphicObjectHandle, SoundObjectHandle};
+            let bytes = ee_data::tables::object_bytes_by_addr(record as usize).expect("live dbobjects class record");
+            let media = ClassMedia::decode(&bytes);
+            let host = crate::host::game();
+            let sound = |id| SoundObjectHandle::from_ptr((host.ee_units_snd_get)(id).cast());
+            // These are catalog lookups only. Complete them before borrowing the pending class.
+            let button = ButtonHandle::from_ptr((host.ee_units_btn_get)(media.button).cast());
+            let model = GraphicObjectHandle::from_ptr((host.ee_units_media_get)(media.graphic).cast());
+            let creation = sound(media.creation);
+            let acknowledge = media.acknowledge.map(sound);
+            let selection = media.selection.map(sound);
+            let death = sound(media.death);
+            crate::world::game_hooks::with_world_mut(|world| {
+                let Some(class) = world.unit_classes_mut().by_handle_mut(class) else { return };
+                let links = &mut class.links;
+                links.mButton = button;
+                links.mModel = model;
+                links.mCreationSound = creation;
+                links.mAcknowledgeSounds = acknowledge;
+                links.mSelectionSounds = selection;
+                links.mDeathSound = death;
+            });
+            media.effects
+        }
+
+        fn graphic_effect(&mut self, id: u32) -> u64 {
+            crate::world::effects::effects().graphic_effect(id)
+        }
+
+        fn classify(&mut self, class: u64) {
+            use crate::units::{cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING, uck_dispatch::game::run_dispatch};
+            crate::world::game_hooks::with_world_mut(|world| apply_unit_sets(world, class));
+            let land = run_dispatch(EE_UNITS_BODY_IS_LAND_BUILDING, (class, 0), (0, 0, 0), None) != 0;
+            crate::world::game_hooks::with_world_mut(|world| {
+                if let Some(class) = world.unit_classes_mut().by_handle_mut(class) {
+                    class.fields.mIsLandBuildingClass = land;
+                }
+            });
+        }
+    }
 
     impl UcHost for GameK {
         #[allow(clippy::too_many_arguments)]
@@ -312,16 +379,24 @@ pub mod game {
             if let Some(v) = crate::units::tech_cases::uc(op, unit, a) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Class, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Class,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class (and record)
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
@@ -333,8 +408,10 @@ pub mod game {
     pub fn ee_units_uc_class(what: i32, class: *mut c_void, record: *mut c_void, b: i64, model: *mut c_void) {
         let (class, record) = (class as usize as u64, record as usize as u64);
         match what {
-            EE_UNITS_UC_DO_CONSTRUCT => construct(&mut GameK, class, record, b as i32, model as usize as u64),
-            EE_UNITS_UC_DO_CREATE_UNIT_CLASSES => create_unit_classes(&mut GameK),
+            EE_UNITS_UC_DO_CONSTRUCT => {
+                construct(&mut GameK::default(), class, record, b as i32, model as usize as u64)
+            }
+            EE_UNITS_UC_DO_CREATE_UNIT_CLASSES => create_unit_classes(&mut GameK::default()),
             _ => {}
         }
     }

@@ -59,10 +59,6 @@ fn p(h: u64) -> *mut c_void {
     std::ptr::with_exposed_provenance_mut(h as usize)
 }
 
-fn ptr_ref<T>(h: u64) -> *const T {
-    std::ptr::with_exposed_provenance(h as usize)
-}
-
 /// A statement's answer: 0 (the member returned nothing, or its answer was dropped).
 fn done(_: i64) -> i64 {
     0
@@ -70,20 +66,6 @@ fn done(_: i64) -> i64 {
 
 fn long(v: i64) -> i64 {
     v as i32 as i64
-}
-
-/// `SetVelocity(v)` of the complex unit `unit`.
-fn set_velocity(x: &Ctx<'_>, unit: u64, v: f32) -> Option<i64> {
-    let bc = crate::units::rec::unit_view(x.t, unit)?.stats()?.upgrade().fields.mBC;
-    crate::units::rec::with_unit_mut(unit, |u| {
-        crate::units::cu_inline::set_velocity(&mut u.complex, bc, v);
-        0
-    })
-}
-
-/// The unit's `mStats->GetMaxVelocity()`.
-fn max_velocity(x: &Ctx<'_>) -> Option<f32> {
-    Some(x.u()?.stats()?.upgrade().fields.mMaxVelocity)
 }
 
 /// `SetTransformation(*m, true)` of the complex unit `unit`.
@@ -124,11 +106,6 @@ pub(crate) fn complex_of(unit: i64) -> i64 {
     crate::units::rec::complex_handle(unit as u64) as i64
 }
 
-/// The class's `mCategory` (as `FindResourceOfKind` passes it: 32 bits).
-fn category(x: &Ctx<'_>) -> Option<u32> {
-    Some(x.cls()?.unit_class().fields.mCategory as u32)
-}
-
 /// The class's `mPhysicsModel`.
 fn physics_model(x: &Ctx<'_>) -> Option<crate::world::unit_class_fields::PhysicsModelHandle> {
     Some(x.cls()?.links().mPhysicsModel)
@@ -140,7 +117,15 @@ fn unit_of<'t>(x: &Ctx<'t>, h: u64) -> Option<crate::world::view::UnitView<'t>> 
 }
 
 /// The statement `op` of the host `kind` when it is such a call.
-pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
+pub(crate) fn fwd_view(
+    scratch: &mut super::uc_scratch_view::Scratch,
+    kind: Kind,
+    x: &Ctx<'_>,
+    op: i32,
+    b: i64,
+    c: i64,
+    f: &mut [f32; 4],
+) -> Option<i64> {
     let (class, unit, a) = (x.class, x.unit, x.a);
     let (k, u, o, n) = (p(class), p(unit), p(a), null_mut::<c_void>());
     // an air traffic control crosses `a` as its id (`EE_UNITS_UCA_ATC`'s `to_raw`)
@@ -163,7 +148,7 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             }
             (_, EE_UNITS_UC_R_CAN_REACH) => i64::from(ee_units_cu_small(EE_UNITS_CU_S_DO_CAN_REACH_UNIT, u, o, 0) != 0),
             (_, EE_UNITS_UC_R_FACES_POINT) => {
-                i64::from(crate::units::ucn_noted::ee_units_ucn_faces_point(class, unit, f[0], f[1], b != 0))
+                i64::from(crate::units::ucn_noted::faces_point(scratch.capture, class, unit, f[0], f[1], b != 0))
             }
             (_, EE_UNITS_UC_CLASS_FLIES_OVER) => {
                 i64::from(run_dispatch(EE_UNITS_BODY_FLIES_OVER as usize, (a, 0), (0, 0, 0), None) != 0)
@@ -188,14 +173,10 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             (_, EE_UNITS_UC_UPDATE_EFFECTS) => {
                 done(ee_units_uck_call(EE_UNITS_UCK_DO_UPDATE_EFFECTS, k, u, 0, 0, 0, 0.0))
             }
-            (_, EE_UNITS_UC_UPDATE_RELOAD_TIMER) => done(ee_units_ucp_call(EE_UNITS_UCP_DO_RELOAD_TIMER, n, u, 0, 0)),
-            (_, EE_UNITS_UC_UPDATE_TARGET_SEARCH_TIMER) => {
-                done(ee_units_ucp_call(EE_UNITS_UCP_DO_TARGET_SEARCH_TIMER, n, u, 0, 0))
-            }
             (_, EE_UNITS_UC_UPDATE_RESOURCES_ROTTING) | (Kind::Ground, EE_UNITS_UCG_RESOURCES_ROTTING) => {
                 done(ee_units_ucp_call(EE_UNITS_UCP_DO_RESOURCES_ROTTING, n, u, 0, 0))
             }
-            (_, EE_UNITS_UC_STOP) => set_velocity(x, a, 0.0)?,
+            (_, EE_UNITS_UC_STOP) => crate::units::uc_body::apply_unit_edit(a, UnitEdit::Velocity(0.0)).map(|()| 0)?,
             (_, EE_UNITS_UC_SET_OWNER) => done(ee_units_cu_tiny(EE_UNITS_CU_T_DO_SET_OWNER, o, u, 0, 0, 0.0, 0.0, 0.0)),
             (_, EE_UNITS_UC_START_ACTION) => done(ee_units_cu_body(EE_UNITS_CU_DO_START_ACTION, o, long(b), 0, 0)),
             (_, EE_UNITS_UC_SET_GOAL) => {
@@ -236,7 +217,9 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             (_, EE_UNITS_UC_SET_ANIMATION_OF) | (Kind::Buildings, EE_UNITS_UCB_SET_ANIMATION_OF) => {
                 done(ee_units_cu_body(EE_UNITS_CU_DO_SET_ANIMATION, o, long(b), -1, 0))
             }
-            (_, EE_UNITS_UC_SET_VELOCITY_OF) => set_velocity(x, a, f[0])?,
+            (_, EE_UNITS_UC_SET_VELOCITY_OF) => {
+                crate::units::uc_body::apply_unit_edit(a, UnitEdit::Velocity(f[0])).map(|()| 0)?
+            }
             (_, EE_UNITS_UC_START_ACTION_SELF)
             | (Kind::Air, EE_UNITS_UCA_START_ACTION)
             | (Kind::Buildings, EE_UNITS_UCB_START_ACTION) => {
@@ -320,10 +303,12 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 i64::from(run_dispatch(EE_UNITS_BODY_IS_PART_LEFT_OUT as usize, (class, a), (0, 0, 0), None) != 0)
             }
             (Kind::Buildings, EE_UNITS_UCB_GATE_BASE_SURROUNDING) => {
-                done(uc_rest_call(EE_UNITS_UC_DO_R_BASE_SURROUNDING, (class, a), (b as u64, long(c), 1)))
+                super::uc_rest::game::collect_surrounding((class, a), long(c), true, &mut scratch.surrounding);
+                0
             }
             (Kind::Buildings, EE_UNITS_UCB_BASE_SURROUNDING) => {
-                done(uc_rest_call(EE_UNITS_UC_DO_R_BASE_SURROUNDING, (class, unit), (a, long(b), i64::from(c != 0))))
+                super::uc_rest::game::collect_surrounding((class, unit), long(b), c != 0, &mut scratch.surrounding);
+                0
             }
             (Kind::Buildings, EE_UNITS_UCB_BUILDING_UNIT_CREATED) => {
                 done(ee_units_ucb_call(EE_UNITS_UCB_DO_UNIT_CREATED, [class, unit, 0], [0, 0], None))
@@ -399,7 +384,9 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                     ) != 0,
                 )
             }
-            (Kind::Shots, EE_UNITS_UCS_FULL_SPEED) => set_velocity(x, unit, max_velocity(x)?)?,
+            (Kind::Shots, EE_UNITS_UCS_FULL_SPEED) => {
+                crate::units::uc_body::apply_unit_edit(unit, UnitEdit::FullSpeed).map(|()| 0)?
+            }
             (Kind::Shots, EE_UNITS_UCS_UNLOAD_NOW) => {
                 done(ee_units_cu_body(EE_UNITS_CU_DO_UNLOAD_CARGO_NOW, u, a as i64, 0, 0))
             }
@@ -432,27 +419,6 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 f[..3].copy_from_slice(&pt);
                 0
             }
-            (_, EE_UNITS_UC_R_UPGRADE_INIT) | (_, EE_UNITS_UC_R_UPGRADE_INIT_FINISH) => {
-                let cf = crate::world::game_hooks::with_world(|w| {
-                    let cid = w.upgrade(a)?.class_id()?;
-                    Some(w.class(cid)?.fields)
-                })?;
-                crate::world::unit_class_upgrade::with_upgrade_mut(a, |u| {
-                    if op == EE_UNITS_UC_R_UPGRADE_INIT {
-                        crate::units::stats::init(&mut u.fields, &cf);
-                    } else {
-                        crate::units::stats::init_finish(&mut u.fields, &cf);
-                    }
-                })?;
-                0
-            }
-            (_, EE_UNITS_UCB_WALL_GATE_FIT) => i64::from(crate::units::ucn_noted::ee_units_ucn_wall_gate_fit(
-                b as i32,
-                (b >> 32) as i32,
-                c as i32,
-                (c >> 32) as u32,
-                a,
-            )),
             (_, EE_UNITS_UCB_LINK_PART) => {
                 let (from, to) = (x.o()?.complex_unit_handle(), unit_of(x, b as u64)?.complex_unit_handle());
                 done(ee_units_cu_body(EE_UNITS_CU_DO_LINK_PART, p(from), to as i64, 0, 0))
@@ -502,13 +468,6 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 let target = crate::combat::goal_heal::ee_combat_heal_target(a);
                 i64::from(crate::combat::cg_query::cgq_heal_in_range(unit, target))
             }
-            (_, EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND) => {
-                let category = category(x)?;
-                let (range, of_kind) = (f[0].to_bits() as i32, f[1].to_bits());
-                crate::units::ucn_noted::ee_units_ucn_resource_of_kind(
-                    class, category, unit, a, b as u64, range, of_kind, c as u64, true,
-                ) as i64
-            }
             (_, EE_UNITS_UC_R_HEIGHT_AT) | (_, EE_UNITS_UCX_HEIGHT_AT) | (_, EE_UNITS_UCA_HEIGHT_AT) => {
                 f[0] = crate::units::ucn_noted::ee_units_ucn_height_at(class, unit, f[0], f[1], f[2]);
                 0
@@ -544,7 +503,7 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             (_, EE_UNITS_UCA_EXPLORE_CENTER) => {
                 let w = crate::units::rust_goal::EE_UNITS_GOAL_EXPLORE_TILE;
                 let mut pt = [0.0f32; 3];
-                crate::units::goal_calls::ee_units_goal_explore_center(w, ptr_ref(a), &mut pt);
+                crate::units::goal_calls::ee_units_goal_explore_center(w, a, &mut pt);
                 f[0] = pt[0];
                 f[1] = pt[1];
                 0
@@ -558,11 +517,7 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 let model = physics_model(x)?;
                 let kind = crate::units::uc_view::physics_model_kind(model.raw())?;
                 let roll = crate::units::pm::ee_units_pm_compute_roll(kind, u, f[0]);
-                crate::units::rec::with_unit_mut(unit, |me| {
-                    if me.complex.mF220 != roll {
-                        me.complex.mF220 = roll;
-                    }
-                })?;
+                crate::units::uc_body::apply_unit_edit(unit, UnitEdit::Roll(roll))?;
                 0
             }
             _ => return None,

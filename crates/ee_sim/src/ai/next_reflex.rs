@@ -282,7 +282,7 @@ fn militia(g: &G<'_>, citizen: &UnitView<'_>, attacker: &PlayerView<'_>) {
             zone_add(me, x, y);
         }
     }
-    if trace_on() {
+    if trace_on(&g.session) {
         let odds =
             if raider_hp * raider_attack > 0.0 { hp_sum * attack_sum / (raider_hp * raider_attack) } else { 0.0 };
         trace_line(

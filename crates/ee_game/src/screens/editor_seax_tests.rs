@@ -9,15 +9,24 @@ type Answer = Box<dyn FnMut(u32, &mut SeaxArgs) -> isize>;
 
 /// Records every statement (op, p, q, the first integers) and answers it from the closure.
 struct Rec {
+    units: Vec<u64>,
     tool: ElevationTool,
     calls: Vec<(u32, usize, usize, [i32; 5])>,
     answer: Answer,
     files: Vec<(usize, Vec<u8>)>,
+    input: Vec<Vec<u8>>,
 }
 
 impl Rec {
     fn new(answer: impl FnMut(u32, &mut SeaxArgs) -> isize + 'static) -> Self {
-        Rec { tool: ElevationTool::Hills, calls: Vec::new(), answer: Box::new(answer), files: Vec::new() }
+        Rec {
+            units: Vec::new(),
+            tool: ElevationTool::Hills,
+            calls: Vec::new(),
+            answer: Box::new(answer),
+            files: Vec::new(),
+            input: Vec::new(),
+        }
     }
     fn ops(&self) -> Vec<u32> {
         self.calls.iter().map(|c| c.0).collect()
@@ -25,8 +34,21 @@ impl Rec {
 }
 
 impl SeaxHost for Rec {
+    fn snapshot_units(&mut self, x: i32, y: i32) -> Vec<u64> {
+        assert_eq!((x, y), (3, 4));
+        self.units.clone()
+    }
+
     fn elevation_tool(&self) -> ElevationTool {
         self.tool
+    }
+
+    fn read_file(&mut self, spec: usize, buf: &mut [u8]) -> usize {
+        let data = &mut self.input[spec - 1];
+        let n = buf.len().min(data.len());
+        buf[..n].copy_from_slice(&data[..n]);
+        data.drain(..n);
+        n
     }
 
     fn set_file(&mut self, spec: usize, file: &[u8]) {
@@ -111,27 +133,22 @@ fn sea_elevation_mode_and_raise_through_the_longs() {
 
 #[test]
 fn tile_units_climb_to_the_first_part_and_reference_each() {
-    // tile 100: nodes 1 -> 2; node 1's unit 11 (on a tile, parts 11 <- 12 <- 13 means 11's previous is 12, 12's 13),
-    // node 2's unit 21 (no tile node: not climbed)
+    // Only unit 11 is on a tile, so climb its parts to 13.
     let mut h = Rec::new(|op, a| match (op, a.p) {
-        (EE_SCREENS_SEAX_TILE, _) => 100,
-        (EE_SCREENS_SEAX_TILE_FIRST_NODE, 100) => 1,
-        (EE_SCREENS_SEAX_NODE_NEXT, 1) => 2,
-        (EE_SCREENS_SEAX_NODE_UNIT, 1) => 11,
-        (EE_SCREENS_SEAX_NODE_UNIT, 2) => 21,
         (EE_SCREENS_SEAX_UNIT_ON_TILE, 11) => 1,
         (EE_SCREENS_SEAX_UNIT_PREVIOUS_PART, 11) => 12,
         (EE_SCREENS_SEAX_UNIT_PREVIOUS_PART, 12) => 13,
         (EE_SCREENS_SEAX_UNIT_PATH_POINT, 21) => 1,
         _ => 0,
     });
+    h.units = vec![11, 21];
     assert_eq!(tile_units(&mut h, 3, 4), [(13, false), (21, true)]);
     let refs: Vec<usize> = h.calls.iter().filter(|c| c.0 == EE_SCREENS_SEAX_UNIT_REFERENCE).map(|c| c.1).collect();
     assert_eq!(refs, [13, 21]);
     // off the map: nothing
     let mut none = Rec::new(|_, _| 0);
     assert!(tile_units(&mut none, 3, 4).is_empty());
-    assert_eq!(none.ops(), [EE_SCREENS_SEAX_TILE]);
+    assert!(none.ops().is_empty());
 }
 
 #[test]
@@ -186,7 +203,6 @@ fn sew_pause_waits_with_both_locks_let_go() {
 fn sew_paint_quick_save_tech_fill_and_dimensions() {
     let mut h = Rec::new(|op, _| match op {
         EE_SCREENS_SEAX_PAINT_NEW => 55,
-        EE_SCREENS_SEAX_OPTIONS_NEW => 66,
         EE_SCREENS_SEAX_LONG_GET => 160,
         _ => 0,
     });
@@ -195,18 +211,14 @@ fn sew_paint_quick_save_tech_fill_and_dimensions() {
     assert_eq!(
         h.calls,
         [
-            (EE_SCREENS_SEAX_PAINT_NEW, 0, 0, [3, 0, 0, 0, 0]),
-            (EE_SCREENS_SEAX_PAINT_SET_AREA, 55, 0, [0, 127, 127, 0, 0]),
+            (EE_SCREENS_SEAX_PAINT_NEW, 0, 0, [3, 0, 127, 127, 0]),
             (EE_SCREENS_SEAX_POST_ACTION, 55, 0, [0; 5]),
             (EE_SCREENS_SEAX_DEREFERENCE_ACTION, 55, 0, [0; 5])
         ]
     );
     h.calls.clear();
     sew(&mut h, EE_SCREENS_SEW_OP_QUICK_SAVE, 77, &mut i, &mut f);
-    assert_eq!(
-        h.ops(),
-        [EE_SCREENS_SEAX_QUICK_SAVE_NOT_LOAD, EE_SCREENS_SEAX_QUICK_SAVE_WRITE, EE_SCREENS_SEAX_POST_ACTION]
-    );
+    assert_eq!(h.ops(), [EE_SCREENS_SEAX_POST_ACTION]);
     assert!(h.calls.iter().all(|c| c.1 == 77));
     h.calls.clear();
     let mut i = [0, 4, 9, 0, 0, 0, 0, 0];
@@ -215,8 +227,15 @@ fn sew_paint_quick_save_tech_fill_and_dimensions() {
     h.calls.clear();
     let mut i = [2, 0, 0, 0, 0, 0, 0, 0];
     sew(&mut h, EE_SCREENS_SEW_OP_MAP_DIMENSIONS, 0, &mut i, &mut f);
+    assert_eq!(
+        h.calls,
+        [
+            (EE_SCREENS_SEAX_OPTIONS_DIMENSIONS, 0, 0, [2, 0, 0, 0, 0]),
+            (EE_SCREENS_SEAX_LONG_GET, 0, 0, [0; 5]),
+            (EE_SCREENS_SEAX_LONG_GET, 0, 0, [1, 0, 0, 0, 0]),
+        ]
+    );
     assert_eq!(&i[..2], &[160, 160]);
-    assert_eq!(*h.ops().last().unwrap(), EE_SCREENS_SEAX_OPTIONS_DELETE);
     assert_eq!(sew(&mut h, EE_SCREENS_SEW_OP_POST, 0, &mut i, &mut f), None);
 }
 
@@ -263,7 +282,6 @@ fn sew_players_pending_units_and_ghosts() {
 fn random_map_builds_the_players_and_reads_the_location() {
     let mut h = Rec::new(|op, a| {
         match op {
-            EE_SCREENS_SEAX_OPTIONS_NEW => return 5,
             EE_SCREENS_SEAX_POINT_X => a.f[0] = 1.0,
             EE_SCREENS_SEAX_POINT_Y => a.f[0] = 2.0,
             EE_SCREENS_SEAX_POINT_Z => a.f[0] = 3.0,
@@ -275,18 +293,14 @@ fn random_map_builds_the_players_and_reads_the_location() {
     assert_eq!(
         h.calls,
         [
-            (EE_SCREENS_SEAX_OPTIONS_NEW, 0, 0, [0; 5]),
-            (EE_SCREENS_SEAX_OPTIONS_MAP_SIZE, 5, 0, [2, 0, 0, 0, 0]),
-            (EE_SCREENS_SEAX_OPTIONS_EPOCH, 5, 0, [3, 0, 0, 0, 0]),
             (EE_SCREENS_SEAX_PLAYERS_CLEAR, 0, 0, [0; 5]),
             (EE_SCREENS_SEAX_PLAYERS_PUSH, 0, 0, [2, 0, 0, 0, 0]),
             (EE_SCREENS_SEAX_PLAYERS_PUSH, 0, 0, [4, 0, 0, 0, 0]),
             (EE_SCREENS_SEAX_POINT_ZERO, 0, 0, [0; 5]),
-            (EE_SCREENS_SEAX_RANDOM_MAP, 5, 0, [1, 6, 0, 0, 0]),
+            (EE_SCREENS_SEAX_RANDOM_MAP, 0, 0, [1, 6, 3, 2, 0]),
             (EE_SCREENS_SEAX_POINT_X, 0, 0, [0; 5]),
             (EE_SCREENS_SEAX_POINT_Y, 0, 0, [0; 5]),
             (EE_SCREENS_SEAX_POINT_Z, 0, 0, [0; 5]),
-            (EE_SCREENS_SEAX_OPTIONS_DELETE, 5, 0, [0; 5])
         ]
     );
 }
@@ -303,26 +317,15 @@ fn scan_reads_two_longs_as_sscanf() {
 fn elevation_reads_the_pair_and_frees_both_specs() {
     // map spec 1, info spec 2; the info file reads "2 3"; the map file reads 12 bytes
     let mut specs = 0;
-    let mut last_read = 0;
-    let mut h = Rec::new(move |op, a| match op {
-        EE_SCREENS_SEAX_SPEC_NEW => {
+    let mut h = Rec::new(move |op, _| {
+        if op == EE_SCREENS_SEAX_SPEC_NEW {
             specs += 1;
             specs
-        }
-        EE_SCREENS_SEAX_SPEC_READ if a.p == 2 => {
-            let line = b"2 3";
-            // SAFETY: q is the composition's 32-byte line
-            unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), a.q as *mut u8, line.len()) };
-            last_read = 3;
+        } else {
             0
         }
-        EE_SCREENS_SEAX_SPEC_READ => {
-            last_read = a.i[0] as isize;
-            0
-        }
-        EE_SCREENS_SEAX_READ_COUNT => last_read,
-        _ => 0,
     });
+    h.input = vec![vec![1, 0, 0, 1, 255, 255, 0, 128, 255, 127, 0, 0], b"2 3".to_vec()];
     let settings = crate::screens::editor_map::MapElevation {
         file: b"Coast\xe9".to_vec(),
         water_cutoff: 12,
@@ -334,8 +337,7 @@ fn elevation_reads_the_pair_and_frees_both_specs() {
     assert_eq!(h.files, [(1, b"Coast\xe9.dat".to_vec()), (2, b"Coast\xe9.txt".to_vec())]);
     assert_eq!((e.width, e.height, e.data.len()), (2, 3, 6));
     assert_eq!([e.water_cutoff, e.water_depth, e.land_height, e.land_cutoff], [12, -24, 35, 8]);
-    let map_read = h.calls.iter().find(|c| c.0 == EE_SCREENS_SEAX_SPEC_READ && c.1 == 1).unwrap();
-    assert_eq!(map_read.3[0], 12);
+    assert_eq!(e.data, [1, 256, -1, i16::MIN, i16::MAX, 0]);
     let tail: Vec<_> = h.calls.iter().rev().take(4).map(|c| (c.0, c.1)).collect();
     assert_eq!(
         tail,
@@ -370,7 +372,7 @@ fn sep_ghost_flags_and_transformation() {
         EE_SCREENS_SEAX_GHOST_CLASS_TILE_SIZE => 3,
         EE_SCREENS_SEAX_GHOST_ANIMATION => 2,
         EE_SCREENS_SEAX_GHOST_TRANSFORMATION => {
-            a.t[3] = 42.0;
+            a.t.m[0][3] = 42.0;
             0
         }
         EE_SCREENS_SEAX_GHOST_CAN_PLACE => 1,
@@ -494,15 +496,18 @@ fn parts_of_a_simple_and_a_complex_unit() {
         _ => 0,
     });
     let mut out = [0i32; 8];
-    assert_eq!(parts(&mut h, 5, 2, &mut out), 2);
+    assert_eq!(parts(&mut h, 5, &mut []), 0);
+    assert!(h.ops().is_empty(), "no part may be referenced without room for its id");
+    assert_eq!(parts(&mut h, 5, &mut out[..2]), 2);
+    assert_eq!(h.ops().iter().filter(|&&op| op == EE_SCREENS_SEAX_COMPLEX_REFERENCE).count(), 2);
     assert_eq!(&out[..2], &[120, 121]);
-    assert_eq!(parts(&mut h, -1, 2, &mut out), 0);
+    assert_eq!(parts(&mut h, -1, &mut out[..2]), 0);
     let mut h = Rec::new(|op, _| match op {
         EE_SCREENS_SEAX_SEP_UNIT => 10,
         EE_SCREENS_SEAX_UNIT_ID => 7,
         _ => 0,
     });
-    assert_eq!(parts(&mut h, 5, 8, &mut out), 1);
+    assert_eq!(parts(&mut h, 5, &mut out), 1);
     assert_eq!(
         h.ops(),
         [
@@ -559,14 +564,12 @@ fn sep_unit_flags_airport_facing_and_move() {
 }
 
 #[test]
-fn seu_rotation_kill_unload_and_pick() {
+fn seu_rotation_kill_and_unload() {
     let mut h = Rec::new(|op, a| match op {
         EE_SCREENS_SEAX_T_YPR => {
             assert_eq!(a.f[0], 1.5);
             0
         }
-        EE_SCREENS_SEAX_IDS_COUNT => 2,
-        EE_SCREENS_SEAX_ID => 50 + a.i[0] as isize,
         _ => 0,
     });
     seu(&mut h, EE_SCREENS_SEU_ROTATE, 8, 0, 1.5);
@@ -583,7 +586,6 @@ fn seu_rotation_kill_unload_and_pick() {
     h.calls.clear();
     seu(&mut h, EE_SCREENS_SEU_LEAVE_AIR_TRAFFIC, 8, 0, 0.0);
     assert_eq!(h.ops(), [EE_SCREENS_SEAX_COMPLEX_ATC_AIRPORT]);
-    assert_eq!(pick(&mut h, 99, 4), [50, 51]);
     assert_eq!(seu(&mut h, EE_SCREENS_SEU_SELECT, 8, 0, 0.0), None);
 }
 
@@ -622,4 +624,83 @@ fn the_message_ids_and_unit_types_equal_the_cpp_enumerators() {
     assert_eq!(u("kUnitTypeGranary"), i64::from(EE_SCREENS_SEAX_TYPE_GRANARY));
     assert_eq!(u("kUnitTypeGranaryImproved"), i64::from(EE_SCREENS_SEAX_TYPE_GRANARY_IMPROVED));
     assert_eq!(u("kUnitTypeCameraObject"), i64::from(EE_SCREENS_SEAX_TYPE_CAMERA_OBJECT));
+}
+
+#[test]
+fn transform_statement_round_trips_each_row() {
+    let mut transform = GeTransformation { m: std::array::from_fn(|r| std::array::from_fn(|c| (r * 4 + c) as f32)) };
+    let original = transform;
+    let mut host = Rec::new(move |_, a| {
+        assert_eq!(a.t, original);
+        a.t.m[3][2] = 82.0;
+        15
+    });
+    assert_eq!(ct(&mut host, EE_SCREENS_SEAX_GHOST_TRANSFORMATION, 0, &mut transform, &[]), 15);
+    let mut expected = original;
+    expected.m[3][2] = 82.0;
+    assert_eq!(transform, expected);
+}
+
+#[test]
+fn preparing_a_quick_save_overrides_load_flags_but_keeps_the_payload() {
+    let mut fields = crate::screens::game_actions::EeScreensGaFields::zeroed(42);
+    fields.mIsLoad = true;
+    fields.mWriteToFile = false;
+    fields.mX = 23;
+    prepare_quick_save(&mut fields);
+    assert!(!fields.mIsLoad);
+    assert!(fields.mWriteToFile);
+    assert_eq!((fields.mKind, fields.mX), (42, 23));
+}
+
+#[test]
+fn record_statements_read_and_store_the_objects_records() {
+    let mut unit = ee_sim::world::unit::Unit::new(true);
+    let mut class = ee_sim::world::UnitClass::new();
+    class.fields.mUnitType = 77;
+    class.fields.mPitchesWithTerrain = true;
+    class.fields.mTileSize = 3;
+    unit.rts.mUnitID = 0xffff_fffe;
+    assert_eq!(class_member(EE_SCREENS_SEAX_CLASS_TYPE, &class), Some(77));
+    assert_eq!(class_member(EE_SCREENS_SEAX_GHOST_TYPE, &class), Some(77));
+    assert_eq!(class_member(EE_SCREENS_SEAX_GHOST_CLASS_TILE_SIZE, &class), Some(3));
+    assert_eq!(class_member(EE_SCREENS_SEAX_CLASS_PITCHES, &class), Some(1));
+    assert_eq!(unit_member(EE_SCREENS_SEAX_UNIT_ID, &unit), Some(-2));
+    set_unit_member(EE_SCREENS_SEAX_SET_FACING, &mut unit, 5);
+    set_unit_member(EE_SCREENS_SEAX_UNIT_SET_TILE_X, &mut unit, -3);
+    set_unit_member(EE_SCREENS_SEAX_UNIT_SET_TILE_Y, &mut unit, 8);
+    assert_eq!((unit.rts.mTileX, unit.rts.mTileY), (-3, 8));
+    assert_eq!(unit_member(EE_SCREENS_SEAX_FACING, &unit), Some(5));
+    assert_eq!(unit_member(EE_SCREENS_SEAX_POST_ACTION, &unit), None);
+}
+
+#[test]
+fn elevation_rejects_truncated_and_overflowing_sizes_and_decodes_across_reads() {
+    let mut host = Rec::new(|_, _| 0);
+    assert!(read_heights(&mut host, 1, u32::MAX, 2).is_none());
+    assert!(read_heights(&mut host, 1, 0, 42).is_none());
+    host.input = vec![vec![1, 2, 3]];
+    assert!(read_heights(&mut host, 1, 2, 1).is_none());
+    let mut data = vec![0; 8192];
+    data.extend_from_slice(&(-234i16).to_le_bytes());
+    host.input = vec![data];
+    let heights = read_heights(&mut host, 1, 4097, 1).unwrap();
+    assert_eq!(heights.len(), 4097);
+    assert_eq!(heights.last(), Some(&-234));
+}
+
+#[test]
+fn tile_height_uses_coordinates_and_keeps_the_output_on_miss() {
+    let mut h = Rec::new(|op, a| {
+        assert_eq!((op, a.p), (EE_SCREENS_SEAX_TILE_HEIGHT, 0));
+        a.f[0] = 6.25;
+        isize::from(a.i[..2] == [4, 7])
+    });
+    let mut i = [4, -1, 0, 0, 0, 0, 0, 0];
+    let mut f = [2.0; 4];
+    assert_eq!(sep(&mut h, EE_SCREENS_SEP_TILE_HEIGHT, &mut identity(), &mut i, &mut f), Some(0));
+    assert_eq!(f[0], 2.0);
+    i[1] = 7;
+    assert_eq!(sep(&mut h, EE_SCREENS_SEP_TILE_HEIGHT, &mut identity(), &mut i, &mut f), Some(1));
+    assert_eq!(f[0], 6.25);
 }

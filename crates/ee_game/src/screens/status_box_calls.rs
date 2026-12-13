@@ -1,4 +1,5 @@
 //! Live status-box host operations. Iced handles attribute icons directly.
+use super::hud_direct::BoxCallHead;
 use crate::screens::game_cpp::Cpp;
 use crate::screens::status_box::*;
 
@@ -24,7 +25,7 @@ pub(crate) fn bar_control_index(box_ctl: i64) -> Option<u32> {
 }
 
 /// One status box host op on the call record `call` (0 for an op the host does not know, as the C++'s).
-pub(crate) fn call(c: &mut impl Cpp, call: usize, op: u32, a: i64, b: i64, _cc: i64) -> i64 {
+pub(crate) fn call(c: &mut impl Cpp, call: &mut BoxCallHead, op: u32, a: i64, b: i64, _cc: i64) -> i64 {
     match op {
         EE_SCREENS_BOX_OP_NAME => {
             // Fill (a 0) compares the stats' name with the pooled empty string, Refresh with ""

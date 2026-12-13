@@ -1,16 +1,11 @@
-//! The layout and views over fake objects: Rust structs laid out like the C++ classes, their offsets the layout's.
-
-use std::mem::offset_of;
+//! World views over borrowed world records and owned player, class and unit fixtures.
 
 use super::check::{digest, EeWorldViewDigest};
 use super::player_fields::EePlayerHead;
 use super::unit::Unit;
 use super::unit_class::UnitClass;
 use super::unit_class_upgrade::UnitClassUpgrade;
-use super::view::{
-    read_depth, with_test_world_offsets, ClassView, GroupView, MapView, PlayerView, TestWorldOffsets, TileView,
-    UnitView, WorldRead, WorldView,
-};
+use super::view::{ClassView, GroupView, MapView, PlayerView, TileView, UnitView, WorldRead, WorldView};
 use crate::records::{EeRtsWorldFields, EeWorldFields};
 
 pub(crate) type FakeStats = UnitClassUpgrade;
@@ -22,23 +17,12 @@ pub(crate) struct FakePlayer {
     pub(crate) head: EePlayerHead,
 }
 
-#[repr(C)]
 #[derive(Default)]
 pub(crate) struct FakeWorld {
-    pub(crate) vptr: usize,
     pub(crate) rts: EeRtsWorldFields,
     pub(crate) fields: EeWorldFields,
-    pub(crate) options: [u8; 16],
-}
-
-pub(crate) fn fake_world_offsets(world_address: u64) -> TestWorldOffsets {
-    TestWorldOffsets {
-        rts_world_fields: offset_of!(FakeWorld, rts) as u64,
-        world_fields: offset_of!(FakeWorld, fields) as u64,
-        world_game_options: offset_of!(FakeWorld, options) as u64,
-        world_lobby_options: 0,
-        world_address,
-    }
+    pub(crate) options: crate::app::options_fields::EeAppOptionsFields,
+    pub(crate) lobby: crate::app::options_fields::EeAppOptionsFields,
 }
 
 pub(crate) fn addr<T>(v: &T) -> usize {
@@ -50,11 +34,6 @@ fn read_token() -> WorldRead {
     {
         WorldRead::begin()
     }
-}
-
-fn world_view<'t>(t: &'t WorldRead, w: &FakeWorld) -> WorldView<'t> {
-    // SAFETY: `w` is a live boxed fake world
-    { WorldView::of(t, addr(w) as u64) }.unwrap()
 }
 
 fn player_view<'t>(t: &'t WorldRead, p: &FakePlayer) -> PlayerView<'t> {
@@ -231,9 +210,7 @@ pub(crate) fn fixture() -> Fixture {
         soldier.complex.mNextPart = Some(crate::ids::UnitId::from_parts(2, 1));
         soldier.complex.mCurrentResearch = 40;
         soldier.complex.mCargo = vec![Some(cargo_id), None];
-        // a bool byte that is neither 0 nor 1 (a hand-edited save's)
-        // SAFETY: the member is a byte of the boxed unit
-        unsafe { std::ptr::write(std::ptr::addr_of_mut!(soldier.complex.mIsBuilt).cast::<u8>(), 2) };
+        soldier.complex.mIsBuilt = crate::units::unit_load::loaded_built_flag(2);
         let cargo = w.units_mut().get_mut(cargo_id).unwrap();
         cargo.rts.mObjectKind.mValue = 2;
         cargo.rts.mUnitID = 0x0100_0003;
@@ -266,18 +243,18 @@ pub(crate) fn fixture() -> Fixture {
 }
 
 #[test]
-fn tokens_are_counted_per_thread_in_debug_builds() {
-    let before = read_depth();
-    let a = read_token();
-    let b = read_token();
-    super::ee_world_read_begin();
-    if cfg!(debug_assertions) {
-        assert_eq!(read_depth(), before + 3);
+fn overlapping_reads_can_end_in_either_order() {
+    let f = fixture();
+    let first = read_token();
+    let second = read_token();
+    let soldier = UnitView::of_id(&second, f.soldier_id).unwrap();
+    drop(first);
+    assert_eq!(soldier.hit_points(), 90);
+    {
+        let nested = read_token();
+        assert!(UnitView::of_id(&nested, f.tree_id).is_some());
     }
-    super::ee_world_read_end();
-    drop(a);
-    drop(b);
-    assert_eq!(read_depth(), before);
+    assert_eq!(soldier.id(), 0x0100_0002);
 }
 
 #[test]
@@ -351,10 +328,9 @@ fn debug_builds_refuse_a_complex_member_of_an_eeunit() {
 
 #[test]
 fn players_world_map_and_tiles() {
-    let _guard = with_test_world_offsets(fake_world_offsets(0));
     let f = fixture();
     let t = read_token();
-    let w = world_view(&t, &f.world);
+    let w = WorldView::fixture(&f.world);
     assert_eq!((w.num_players(), w.current_player_index()), (2, 1));
     assert!(w.player(0).is_none() && w.player(17).is_none());
     assert_eq!((w.game_speed(), w.population_limit(), w.wonders_to_win()), (1.5, 800, 1));
@@ -408,11 +384,9 @@ fn fold(words: &[u32]) -> u64 {
 
 #[test]
 fn the_check_digests_the_cpp_list_in_its_order() {
-    let _guard = with_test_world_offsets(fake_world_offsets(0));
     // an empty world: the counts, the 17 empty slots, no map
     let w0 = Box::<FakeWorld>::default();
-    let t = read_token();
-    let d = digest(&world_view(&t, &w0));
+    let d = digest(&WorldView::fixture(&w0));
     let mut want = vec![0u32, 0];
     want.extend([0u32; 17]);
     want.push(0);
@@ -420,7 +394,7 @@ fn the_check_digests_the_cpp_list_in_its_order() {
 
     // the fixture, word by word as EEWorldViewCheck.cpp lists them
     let f = fixture();
-    let d = digest(&world_view(&t, &f.world));
+    let d = digest(&WorldView::fixture(&f.world));
     let b = |v: f32| v.to_bits();
     let mut w: Vec<u32> = vec![2, 1, 0, 1];
     // the player
@@ -460,6 +434,15 @@ fn a_unit_by_id_is_the_stores_object() {
     let t = read_token();
     assert_eq!(UnitView::by_id(&t, id).map(|u| u.handle()), Some(object));
     assert!(UnitView::by_id(&t, id + 1).is_none());
+    // Simulate a disagreement between the saved index and the plain-state
+    // store, then an absent index and finally a stale store entry.
+    let saved = crate::ids::SavedUnitId::new(id);
+    crate::world::game_hooks::with_world_mut(|w| w.units_mut().register_saved_id(saved, f.tree_id));
+    assert_eq!(UnitView::by_id(&t, id).map(|u| u.handle()), Some(f.tree_addr as u64));
+    crate::world::game_hooks::with_world_mut(|w| w.units_mut().unregister_saved_id(saved, f.tree_id));
+    assert_eq!(UnitView::by_id(&t, id).map(|u| u.handle()), Some(object));
+    crate::world::game_hooks::with_world_mut(|w| w.units_mut().remove(f.soldier_id));
+    assert!(UnitView::by_id(&t, id).is_none());
     crate::units::store::with_store(|s| s.remove(id, object));
 }
 
@@ -523,11 +506,11 @@ fn the_world_by_address_the_class_table_and_the_lane_s_members() {
     let mut p = Box::<FakePlayer>::default();
     p.head.objects.mComputerPlayer = crate::units::player_objects::ComputerPlayerHandle::from_raw(0x1234);
     w.rts.mPlayers[1] = addr(&*p) as *mut _;
-    let _guard = with_test_world_offsets(fake_world_offsets(addr(&*w) as u64));
     let (classes_guard, classes) =
         crate::world::unit_class::install_test_classes(vec![Some(UnitClass::new()), None, Some(UnitClass::new())]);
     let t = read_token();
-    let world = WorldView::global(&t).unwrap();
+    let world = WorldView::fixture(&w);
+    assert_eq!(world.handle(), addr(&*w) as u64);
     assert_eq!(world.num_players(), 3);
     assert!(world.teams_locked());
     assert!(world.player(1).unwrap().has_computer_player());
@@ -632,4 +615,22 @@ fn typed_from_world_views_and_no_raw_unit_fallback() {
     assert!(PlayerView::from_world_handle(&world, 0xdead_beef).is_none());
     assert!(TileView::from_world_handle(&world, 0xdead_beef).is_none());
     assert!(MapView::from_world_handle(&world, 0xdead_beef).is_none());
+}
+
+#[test]
+fn simultaneous_world_views_keep_their_own_records_and_options() {
+    let mut first = FakeWorld::default();
+    first.rts.mNumPlayers = 4;
+    first.options.mIsScenarioGame = true;
+    let mut second = FakeWorld::default();
+    second.rts.mNumPlayers = 2;
+    second.lobby.mIsScenarioGame = true;
+    let a = WorldView::fixture(&first);
+    let b = WorldView::fixture(&second);
+    assert_eq!((a.num_players(), b.num_players()), (4, 2));
+    assert!(a.game_options().get().mIsScenarioGame);
+    assert!(!b.game_options().get().mIsScenarioGame);
+    assert!(!a.lobby_options().get().mIsScenarioGame);
+    assert!(b.lobby_options().get().mIsScenarioGame);
+    assert!(WorldView::global(&read_token()).is_none());
 }

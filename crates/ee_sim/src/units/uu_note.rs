@@ -4,60 +4,41 @@
 //! later tick's first call comes. Nothing is noted unless the capture runs. Its golden came from the C++ utilities
 //! (tools/sim_capture.py), whose notes were these words in this order.
 //!
-//! A note is opened by each noted entry point (uu_ffi.rs) and by the C++ bodies that are still C++
-//! (`ee_units_uu_note_begin`/`_word`/`_end`); every open note counts in the thread's depth, so a body's nested
-//! utility calls are never noted, whichever side they are on. The writes a body makes to the world (a build target,
-//! a builder starting over, a step aside, a deposit) are events of the thread's recording note
-//! (`ee_units_uu_note_event`, from the C++ host), at the point they happen.
+//! Utilities open a scoped note. The outermost one owns the recording for its world
+//! and thread. Body events append to it in place, including events from nested calls.
 //!
 //! `EEComputeSoundParameters` (kind 82) is left out: its callers ask it only while a sound node is still playing (the
 //! node the sound manager's scavenger thread frees when the mixer is done with it), so its call count follows the
 //! audio device's real-time progress, not the game (PORT_LEARNINGS "main merge: the gates on the Lua AI"). Its own
 //! nested calls stay unnoted, as before.
 
-use std::cell::{Cell, RefCell};
-use std::sync::Mutex;
+use super::notes::{self, Active};
 
 use crate::units::uu_tiles::Tile;
 
 /// `EEComputeSoundParameters`' kind (never recorded).
 const KIND_SOUND_PARAMETERS: u32 = 82;
+#[cfg(test)]
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+#[cfg(test)]
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-thread_local! {
-    /// The thread's open notes.
-    static DEPTH: Cell<i32> = const { Cell::new(0) };
-    /// The words of the thread's recording (outermost) note; None when none records.
-    static WORDS: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
-}
-
-/// The folded calls of the current physics tick.
-struct State {
-    digest: u64,
-    calls: u32,
-    tick: u32,
-    kinds: [u32; 128],
-}
-
-static STATE: Mutex<State> = Mutex::new(State { digest: FNV_OFFSET, calls: 0, tick: 0, kinds: [0; 128] });
 
 /// "UUTL", the record's tag (the first letter in the low byte)
 const UUTL: u32 = u32::from_le_bytes(*b"UUTL");
 
-/// The note's world: whether the capture runs (0), the physics' ticks done (1), the UUTL record of (a tick, b calls,
-/// c and d the digest's halves) written (2).
 #[cfg(not(test))]
-pub(crate) fn host(which: i32, a: u32, b: u32, c: u32, d: u32) -> u32 {
-    match which {
-        0 => u32::from(crate::app::capture::ee_app_capture_active()),
-        // `gPhysics != NULL ? gPhysics->mNumTicksDone : 0`
-        1 => crate::units::uu_cases::views::ticks(),
-        _ => {
-            crate::app::capture::commit(UUTL, &record(a, b, c, d));
-            0
-        }
-    }
+fn enabled() -> bool {
+    crate::app::capture::ee_app_capture_active()
+}
+
+#[cfg(not(test))]
+fn ticks() -> u32 {
+    crate::units::uu_cases::views::ticks()
+}
+
+#[cfg(not(test))]
+fn publish(tick: u32, calls: u32, digest: u64) {
+    crate::app::capture::commit(UUTL, &record(tick, calls, digest as u32, (digest >> 32) as u32));
 }
 
 /// The UUTL record's payload: its four words, little-endian (as `EESimCaptureRecord::U32` wrote them).
@@ -73,44 +54,55 @@ fn the_record_is_four_little_endian_words_under_uutl() {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// The unit tests' world: whether the capture runs, the tick, the records written.
-    pub(crate) static TEST_HOST: RefCell<(bool, u32, Vec<[u32; 4]>)> = const { RefCell::new((false, 0, Vec::new())) };
+#[derive(Debug, Default)]
+pub(super) struct TestHost {
+    active: bool,
+    tick: u32,
+    records: Vec<[u32; 4]>,
 }
 
 #[cfg(test)]
-fn host(which: i32, a: u32, b: u32, c: u32, d: u32) -> u32 {
-    TEST_HOST.with(|h| {
-        let mut h = h.borrow_mut();
-        match which {
-            0 => u32::from(h.0),
-            1 => h.1,
-            _ => {
-                h.2.push([a, b, c, d]);
-                0
-            }
-        }
-    })
+fn enabled() -> bool {
+    notes::with(|d| d.utility_host.active)
 }
 
-/// An open note (`EEUUNote`): its words go to the thread's record while it is the recording one.
+#[cfg(test)]
+fn ticks() -> u32 {
+    notes::with(|d| d.utility_host.tick)
+}
+
+#[cfg(test)]
+fn publish(tick: u32, calls: u32, digest: u64) {
+    notes::with(|d| d.utility_host.records.push([tick, calls, digest as u32, (digest >> 32) as u32]));
+}
+
+/// UUTL hashes the output point even if a failed search leaves it unchanged.
+/// Preserve that history in this world's diagnostics. The search can itself
+/// record notes, so it must run with a local point and no outstanding borrow.
+pub(super) fn gather_spot(search: impl FnOnce(&mut [f32; 3]) -> bool) -> bool {
+    // An in-flight search belongs to the original world even if a callback clears it.
+    let history = notes::with(|d| d.gather_spot.get_or_insert_with(Default::default).clone());
+    let mut point = *history.lock().unwrap_or_else(|e| e.into_inner());
+    let found = search(&mut point);
+    *history.lock().unwrap_or_else(|e| e.into_inner()) = point;
+    found
+}
+
+/// A suppressed sound calculation still owns a scope so its nested calls stay silent.
 pub(crate) struct Note {
     on: bool,
-    kind: u32,
+    scope: Option<Active<128>>,
 }
 
 impl Note {
-    /// Opens a note of `kind` (its first word): it records when it is the thread's outermost and the capture runs.
     pub(crate) fn begin(kind: u32) -> Note {
-        let depth = DEPTH.with(|d| {
-            d.set(d.get() + 1);
-            d.get()
-        });
-        let on = depth == 1 && kind != KIND_SOUND_PARAMETERS && host(0, 0, 0, 0, 0) != 0;
-        if on {
-            WORDS.with(|w| *w.borrow_mut() = Some(Vec::new()));
-        }
-        let note = Note { on, kind };
+        let record = kind != KIND_SOUND_PARAMETERS;
+        let scope = if enabled() {
+            notes::with(|d| d.utilities.get_or_insert_with(Default::default).enter(record))
+        } else {
+            None
+        };
+        let note = Note { on: record && scope.is_some(), scope };
         note.i(i64::from(kind));
         note
     }
@@ -121,7 +113,7 @@ impl Note {
     /// A word (a C++ `long`'s low 32 bits).
     pub(crate) fn i(&self, value: i64) -> &Self {
         if self.on {
-            push(value as u32);
+            self.scope.as_ref().expect("recording utility").push(value as u32);
         }
         self
     }
@@ -209,59 +201,31 @@ impl Note {
 
 impl Drop for Note {
     fn drop(&mut self) {
-        DEPTH.with(|d| d.set(d.get() - 1));
         if !self.on {
             return;
         }
-        let words = WORDS.with(|w| w.borrow_mut().take()).unwrap_or_default();
-        fold(self.kind, &words);
-    }
-}
-
-fn push(word: u32) {
-    WORDS.with(|w| {
-        if let Some(words) = w.borrow_mut().as_mut() {
-            words.push(word);
+        let tick = ticks();
+        let output = self.scope.take().expect("recording utility").finish(tick, &[]);
+        if let Some((previous, calls, digest)) = output.record {
+            publish(previous, calls, digest);
         }
-    });
-}
-
-/// An event of the thread's recording note (a body's write to the world), if one records.
-pub(crate) fn event(a: i64, b: i64, c: i64) {
-    push(a as u32);
-    push(b as u32);
-    push(c as u32);
-}
-
-/// One recorded call folded into the tick's digest (the previous tick's record written first).
-fn fold(kind: u32, words: &[u32]) {
-    let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let tick = host(1, 0, 0, 0, 0);
-    if tick != s.tick {
-        if s.calls != 0 {
-            host(2, s.tick, s.calls, s.digest as u32, (s.digest >> 32) as u32);
-        }
-        if tick / 20000 != s.tick / 20000 {
+        if let Some(counts) = output.counts {
             let mut line = format!("EE-UU-COUNT {tick}");
-            for k in &s.kinds[1..] {
+            for k in &counts[1..] {
                 line.push_str(&format!(" {k}"));
             }
             eprintln!("{line}");
         }
-        s.digest = FNV_OFFSET;
-        s.calls = 0;
-        s.tick = tick;
     }
-    s.kinds[(kind & 127) as usize] += 1;
-    let mut digest = s.digest;
-    for w in words {
-        for b in 0..4 {
-            digest ^= u64::from((w >> (8 * b)) & 0xff);
-            digest = digest.wrapping_mul(FNV_PRIME);
+}
+
+/// A write made by a utility body, in the order it occurred.
+pub(crate) fn event(a: i64, b: i64, c: i64) {
+    if enabled() {
+        if let Some(stream) = notes::with(|d| d.utilities.clone()) {
+            stream.event(&[a as u32, b as u32, c as u32]);
         }
     }
-    s.digest = digest;
-    s.calls += 1;
 }
 
 #[cfg(not(test))]
@@ -317,39 +281,9 @@ fn tile_units(_x: i64, _y: i64) -> Vec<u64> {
     Vec::new()
 }
 
-// ---- the C++ bodies' notes (EEReplaceUnit, EEConvertUnit, EEUpdateUnitTile, EEGetHelicopterPriestDestination)
-
-/// Opens a note of `kind`; whether it records (its words are worth sending).
-pub fn ee_units_uu_note_begin(kind: u32) -> u8 {
-    let note = Note::begin(kind);
-    let on = note.on;
-    OPEN.with(|o| o.borrow_mut().push(note));
-    u8::from(on)
-}
-
-/// A word of the thread's innermost open note (dropped unless it records).
-pub fn ee_units_uu_note_word(word: u32) {
-    OPEN.with(|o| {
-        if let Some(n) = o.borrow().last() {
-            n.i(i64::from(word));
-        }
-    });
-}
-
-/// Closes the thread's innermost open note (folded when it records).
-pub fn ee_units_uu_note_end() {
-    let note = OPEN.with(|o| o.borrow_mut().pop());
-    drop(note);
-}
-
 /// An event of the thread's recording note (the C++ host's writes: `UUEvent`).
 pub fn ee_units_uu_note_event(a: i32, b: i32, c: i32) {
     event(i64::from(a), i64::from(b), i64::from(c));
-}
-
-thread_local! {
-    /// The notes the C++ opened, innermost last.
-    static OPEN: RefCell<Vec<Note>> = const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -368,18 +302,58 @@ mod tests {
     }
 
     fn reset(active: bool, tick: u32) {
-        TEST_HOST.with(|h| *h.borrow_mut() = (active, tick, Vec::new()));
+        notes::with(|d| d.utility_host = TestHost { active, tick, records: Vec::new() });
     }
 
     fn set_tick(tick: u32) {
-        TEST_HOST.with(|h| h.borrow_mut().1 = tick);
+        notes::with(|d| d.utility_host.tick = tick);
     }
 
     fn records() -> Vec<[u32; 4]> {
-        TEST_HOST.with(|h| h.borrow().2.clone())
+        notes::with(|d| d.utility_host.records.clone())
     }
 
-    // One test for the shared state (the tick's digest is the process's, as the C++'s was).
+    #[test]
+    fn a_failed_tree_search_records_the_previous_point_even_after_a_nested_search() {
+        reset(true, 5);
+        let previous = [1.25, 2.0, 3.5];
+        assert!(gather_spot(|point| {
+            *point = previous;
+            true
+        }));
+        assert!(!gather_spot(|point| {
+            let n = Note::begin(27);
+            assert!(gather_spot(|inner| {
+                *inner = [9.0; 3];
+                true
+            }));
+            n.b(false).p(*point);
+            false
+        }));
+        set_tick(6);
+        drop(Note::begin(27));
+        let digest = fnv(&[27, 0, 1.25f32.to_bits(), 2.0f32.to_bits(), 3.5f32.to_bits()]);
+        assert_eq!(records().last(), Some(&[5, 1, digest as u32, (digest >> 32) as u32]));
+        assert!(!gather_spot(|point| {
+            assert_eq!(*point, previous);
+            false
+        }));
+        reset(false, 7);
+    }
+
+    #[test]
+    fn a_search_in_flight_does_not_overwrite_a_fresh_world() {
+        assert!(gather_spot(|point| {
+            *point = [42.0; 3];
+            notes::with(|d| *d = Default::default());
+            true
+        }));
+        assert!(!gather_spot(|point| {
+            assert_eq!(*point, [0.0; 3]);
+            false
+        }));
+    }
+
     #[test]
     fn notes_fold_the_outermost_calls_per_tick() {
         reset(true, 7);
@@ -433,21 +407,26 @@ mod tests {
         }
         assert_eq!(fnv(&both), d);
         assert_eq!(last, [7, 3, d as u32, (d >> 32) as u32]);
-        // a call with the capture off records nothing and counts in the depth
+        // a call with the capture off records nothing
         reset(false, 9);
         {
             let n = Note::begin(8);
             assert!(!n.on());
         }
         assert!(records().is_empty());
-        DEPTH.with(|d| assert_eq!(d.get(), 0));
-        // the C++ side's notes share the depth
         reset(true, 9);
-        assert_eq!(ee_units_uu_note_begin(85), 1);
-        ee_units_uu_note_word(4);
-        assert_eq!(ee_units_uu_note_begin(8), 0);
-        ee_units_uu_note_end();
-        ee_units_uu_note_end();
-        DEPTH.with(|d| assert_eq!(d.get(), 0));
+        {
+            let n = Note::begin(85);
+            assert!(n.on());
+            n.i(4);
+            let inner = Note::begin(8);
+            assert!(!inner.on());
+            ee_units_uu_note_event(1, 2, 3);
+        }
+        set_tick(10);
+        drop(Note::begin(1));
+        let digest = fnv(&[85, 4, 1, 2, 3]);
+        assert_eq!(records().last(), Some(&[9, 1, digest as u32, (digest >> 32) as u32]));
+        reset(false, 0);
     }
 }

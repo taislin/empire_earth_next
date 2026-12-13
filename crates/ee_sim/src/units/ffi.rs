@@ -1,91 +1,97 @@
 //! The C ABI behind `RTSRegisterUnit` / `RTSUnregisterUnit` / `RTSResolveUnitID` (`src/RTS Engine/Units/RTSUnit.cpp`).
-//! One process-wide registry; the C++ keeps the "no id" value (0xffffffff) out of it.
+//! Each world keeps the "no id" value (0xffffffff) out of it.
 //! And the unit store's (`include/ee/EEUnitStore.h`; see `store`).
 
+#[cfg(not(test))]
+use crate::units::host::{GameHost, HostRef};
 use crate::units::order::with_order;
 use crate::units::store::{with_store, EeUnitRecord, EeUnitStoreCheck};
-use crate::units::Registry;
+use std::collections::HashMap;
 use std::ffi::c_void;
 
-static REGISTRY: Registry<c_void> = Registry::new();
-
-/// The world is being cleared (`EEWorld::Clear`): an id resolves to its oldest live unit.
-static WORLD_CLEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Makes `id` resolve to `unit` (`RTSPlayer::InsertUnit`); a live unit it replaces is kept as shadowed.
-pub fn ee_units_register(id: u32, unit: *mut c_void) {
-    let old = REGISTRY.resolve(id);
-    if !old.is_null() && old != unit {
-        crate::world::game_hooks::with_world_mut(|w| w.unit_shadowed.push((id, old as usize)));
-    }
-    REGISTRY.register(id, unit);
+/// Addresses are opaque identities. Each registration and its deferred references are
+/// updated under the same World borrow. Reload may temporarily install a second
+/// generation before holders of the old unit release their references.
+#[derive(Debug, Default)]
+pub(crate) struct UnitIds {
+    live: HashMap<u32, usize>,
+    shadowed: Vec<(u32, usize)>,
+    dying: Vec<(u32, usize)>,
+    clearing: bool,
 }
 
-/// Clears `id`'s entry if it still names `unit` (`RTSUnit::FreeNode`); returns whether it did. A shadowed `unit`
-/// of `id` is dropped either way.
-///
-/// The invalidation's `FreeNode` (the entry still names `unit`) keeps the unit in `World::unit_dying`: a holder that
-/// resolves its id while a reference keeps it alive still finds it. The last dereference's `FreeNode` (the entry is
-/// gone) drops it, the object freed.
-pub fn ee_units_unregister(id: u32, unit: *mut c_void) -> bool {
-    let removed = REGISTRY.unregister(id, unit);
-    crate::world::game_hooks::with_world_mut(|w| {
-        if !w.unit_shadowed.is_empty() {
-            w.unit_shadowed.retain(|&(i, u)| !(i == id && u == unit as usize));
+impl UnitIds {
+    fn register(&mut self, id: u32, unit: usize) {
+        if let Some(old) = self.live.insert(id, unit) {
+            if old != 0 && old != unit {
+                self.shadowed.push((id, old));
+            }
         }
-        if removed {
-            w.unit_dying.push((id, unit as usize));
+    }
+
+    fn unregister(&mut self, id: u32, unit: usize) -> bool {
+        self.shadowed.retain(|&entry| entry != (id, unit));
+        if self.live.get(&id) == Some(&unit) {
+            self.live.remove(&id);
+            self.dying.push((id, unit));
+            true
         } else {
-            w.unit_dying.retain(|&(_, u)| u != unit as usize);
+            self.dying.retain(|&(_, address)| address != unit);
+            false
         }
-    });
-    removed
+    }
+
+    pub(super) fn resolve(&self, id: u32, referenced: bool) -> usize {
+        if self.clearing {
+            if let Some(&(_, unit)) = self.shadowed.iter().find(|&&(key, _)| key == id) {
+                return unit;
+            }
+        }
+        let live = self.live.get(&id).copied().unwrap_or(0);
+        if live != 0 || !referenced {
+            return live;
+        }
+        self.dying.iter().rev().find(|&&(key, _)| key == id).map_or(0, |&(_, unit)| unit)
+    }
 }
 
-/// The world's clear starts (`on`) or ends (`EEWorld::Clear`). While it runs, an id resolves to the unit that has
-/// held it longest: the old world's, whose holders (the active lists, the herds) release their references by id
-/// while a reload's loaded units already hold the same ids (issue #8: releasing the newest unit of the id freed a
-/// loaded unit that was still valid). The original's holders kept pointers.
+pub fn ee_units_register(id: u32, unit: *mut c_void) {
+    crate::world::game_hooks::with_world_mut(|w| w.unit_ids.register(id, unit as usize));
+}
+
+/// The first FreeNode invalidates the unit. The last one releases its deferred entry.
+pub fn ee_units_unregister(id: u32, unit: *mut c_void) -> bool {
+    crate::world::game_hooks::with_world_mut(|w| w.unit_ids.unregister(id, unit as usize))
+}
+
+/// During reload, old holders release the oldest live unit, not the incoming generation.
 pub fn ee_units_world_clearing(on: bool) {
-    WORLD_CLEARING.store(on, std::sync::atomic::Ordering::SeqCst);
+    crate::world::game_hooks::with_world_mut(|w| w.unit_ids.clearing = on);
 }
 
-/// The object registered under `id`, or null (`EEUnitHandle<T>::Get`); while the world is cleared, the oldest live
-/// unit of the id ([`ee_units_world_clearing`]).
+/// Resolve an active RTS ID in this world, respecting shadowed entries during reload.
+/// The registry may retain a deferred address, so validate membership in the same arena.
+pub fn resolve_unit_in(world: &crate::World, id: u32) -> Option<&crate::world::unit::Unit> {
+    if id == crate::units::host::EE_UNIT_ID_NONE {
+        return None;
+    }
+    let handle = world.unit_ids.resolve(id, false);
+    world.units().get_by_handle(handle as u64)
+}
+
+/// Read an RTS id and its related records without releasing the World
+/// between resolving the registry entry and following the link.
+pub(super) fn with_resolved_id<R>(id: u32, referenced: bool, read: impl FnOnce(&crate::World, usize) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| read(w, w.unit_ids.resolve(id, referenced)))
+}
+
 pub fn ee_units_resolve(id: u32) -> *mut c_void {
-    if WORLD_CLEARING.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(u) =
-            crate::world::game_hooks::with_world(|w| w.unit_shadowed.iter().find(|&&(i, _)| i == id).map(|&(_, u)| u))
-        {
-            return u as *mut c_void;
-        }
-    }
-    REGISTRY.resolve(id)
+    with_resolved_id(id, false, |_, handle| core::ptr::with_exposed_provenance_mut(handle))
 }
 
-/// The unit a holder that kept a reference on it resolves by id: the registered unit, else one invalidated but not
-/// yet freed (`World::unit_dying`). The original's holders kept pointers, so a unit it invalidated (out of every list)
-/// was still reached while a reference kept it alive; resolving a dead unit's id to null made their Rust twins read
-/// through null (path_done's `mBoundedPathTiles.clear()`, the active lists' reference count). Null when no unit of
-/// the id is alive at all.
+/// A holder may still reference an invalidated unit until the last FreeNode.
 pub fn ee_units_resolve_referenced(id: u32) -> *mut c_void {
-    // while the world is cleared after a reload has registered its own units, an id held by the old world's lists
-    // is the old world's (shadowed) unit, as `ee_units_resolve` answers: the new one under the id is not theirs
-    if WORLD_CLEARING.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(u) =
-            crate::world::game_hooks::with_world(|w| w.unit_shadowed.iter().find(|&&(i, _)| i == id).map(|&(_, u)| u))
-        {
-            return core::ptr::with_exposed_provenance_mut(u);
-        }
-    }
-    let live = REGISTRY.resolve(id);
-    if !live.is_null() {
-        return live;
-    }
-    // the newest dying unit of the id (an older one is a freed id's, if it was reused)
-    crate::world::game_hooks::with_world(|w| {
-        w.unit_dying.iter().rev().find(|&&(i, _)| i == id).map_or(core::ptr::null_mut(), |&(_, u)| u as *mut c_void)
-    })
+    with_resolved_id(id, true, |_, handle| core::ptr::with_exposed_provenance_mut(handle))
 }
 
 /// A unit enters a player's list: its record (replacing any under its id).
@@ -121,14 +127,11 @@ pub fn ee_units_store_set(id: u32, object: u64, field: u32, value: i64) -> bool 
     crate::world::game_hooks::with_world_mut(|w| w.unit_store.set(id, object, field, value))
 }
 
-/// The location's write (`EEUnitStoreModel`'s setters): x, y and z as float bits, in one call; ignored unless the
-/// record under `id` is `object`'s.
-pub fn ee_units_store_set_location(id: u32, object: u64, x: u32, y: u32, z: u32) -> bool {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_X, i64::from(x))
-            && w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Y, i64::from(y))
-            && w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Z, i64::from(z))
-    })
+/// Place a unit in the editor. Resolve its complex part, write the transform and
+/// update the matching store record while the same World owns both.
+pub fn place_complex_unit(handle: u64, matrix: [[f32; 4]; 4]) -> Option<()> {
+    use crate::units::uc_body::{apply_unit_edit, EditTarget, UnitEdit};
+    apply_unit_edit(EditTarget::ComplexOf(handle), UnitEdit::Transform(matrix))
 }
 
 /// The out-of-sync checksum's flag 2 over the store's units on the map (`Store::checksum_flag2`).
@@ -146,12 +149,16 @@ pub fn order_reset(ids: &[u32]) {
     with_order(|o| o.reset(ids));
 }
 
-/// TEST ONLY: the deque's `ids` (in its order) against the list (`UpdateOrder::check`: 0 the same, else the
-/// first differing index plus 1) and the number of listed ids with no store record.
-pub fn order_check(ids: &[u32]) -> (u32, u32) {
-    let (result, listed) = with_order(|o| (o.check(ids), o.ids().to_vec()));
-    let unrecorded = with_store(|s| listed.iter().filter(|&&id| s.get(id).is_none()).count()) as u32;
-    (result, unrecorded)
+/// Compare the stepped order and report a new peak count of missing records.
+pub fn order_check(ids: &[u32]) -> (u32, Option<u32>) {
+    crate::world::game_hooks::with_world_mut(|world| {
+        let result = world.update_order.check(ids);
+        let listed = world.update_order.ids().to_vec();
+        world.with_unit_store_ctx(|store, diagnostics| {
+            let missing = listed.iter().filter(|&&id| store.get(id).is_none()).count() as u32;
+            (result, diagnostics.new_peak(missing))
+        })
+    })
 }
 
 /// The number of records.
@@ -210,31 +217,11 @@ pub fn fill_members(ids: &[u32], slot: i64) -> Vec<u32> {
     taken
 }
 
-/// The bodies' host: the game's, or the dry host over it while this thread runs a dry sweep (`dry`, TEST ONLY).
-#[cfg(not(test))]
-macro_rules! with_host {
-    ($host:ident => $body:block) => {
-        if crate::units::dry::active() {
-            let mut $host = crate::units::dry::DryHost { game: crate::units::host::game::GameHost };
-            $body
-        } else {
-            let mut $host = crate::units::host::game::GameHost;
-            $body
-        }
-    };
-}
-
 /// `EEMExplore::Execute`'s body (`group::explore`) for the sender `player` (an `EEPlayer*`) and its selection
 /// (`EEGroup*`), through the game's host calls.
 #[cfg(not(test))]
 pub fn ee_units_explore(player: *mut c_void, selection: *mut c_void) {
-    with_host!(host => {
-        crate::units::group::explore(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-        );
-    })
+    crate::units::group::explore(&mut GameHost::live(), HostRef(player), HostRef(selection));
 }
 
 /// `EEActiveGroup::KeepGroundAttackers`' test over the store (`group::keeps_ground_attacker`): whether the group keeps
@@ -252,38 +239,21 @@ pub fn ee_units_keeps_non_citizen(id: u32) -> bool {
 /// `EEMAddPatrolPoint::Execute`'s body (`group::add_patrol_point`) for the sender, its selection and the point.
 #[cfg(not(test))]
 pub fn ee_units_add_patrol_point(player: *mut c_void, selection: *mut c_void, x: f32, y: f32) {
-    with_host!(host => {
-        crate::units::group::add_patrol_point(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            x,
-            y,
-        );
-    })
+    crate::units::group::add_patrol_point(&mut GameHost::live(), HostRef(player), HostRef(selection), x, y);
 }
 
 /// `EEMAttackUnit::Execute`'s body (`group::attack_unit`) for the sender, its selection, the target id and the
 /// queued and convert flags.
 #[cfg(not(test))]
 pub fn ee_units_attack_unit(player: *mut c_void, selection: *mut c_void, target: u32, queued: bool, convert: bool) {
-    with_host!(host => {
-        let (player, selection) = (crate::units::host::HostRef(player), crate::units::host::HostRef(selection));
-        crate::units::group::attack_unit(&mut host, player, selection, target, queued, convert);
-    })
+    let (player, selection) = (HostRef(player), HostRef(selection));
+    crate::units::group::attack_unit(&mut GameHost::live(), player, selection, target, queued, convert);
 }
 
 /// `EEMHealUnit::Execute`'s body (`group::heal_unit`) for the sender, its selection and the target id.
 #[cfg(not(test))]
 pub fn ee_units_heal_unit(player: *mut c_void, selection: *mut c_void, target: u32) {
-    with_host!(host => {
-        crate::units::group::heal_unit(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            target,
-        );
-    })
+    crate::units::group::heal_unit(&mut GameHost::live(), HostRef(player), HostRef(selection), target);
 }
 
 /// `EEMPathTo::Execute`'s body (`group::path_to`) for the sender, its selection, the message's point (read, and
@@ -301,71 +271,38 @@ pub fn ee_units_path_to(
     queued: bool,
     group_movement: bool,
 ) {
-    with_host!(host => {
-        let (player, selection) = (crate::units::host::HostRef(player), crate::units::host::HostRef(selection));
-        let o = crate::units::group::PathToOptions { facing, forced, rotating, queued, group_movement };
-        if let Some((nx, ny)) = crate::units::group::path_to(&mut host, player, selection, *x, *y, o) {
-            *x = nx;
-            *y = ny;
-        }
-    })
+    let (player, selection) = (HostRef(player), HostRef(selection));
+    let o = crate::units::group::PathToOptions { facing, forced, rotating, queued, group_movement };
+    if let Some((nx, ny)) = crate::units::group::path_to(&mut GameHost::live(), player, selection, *x, *y, o) {
+        *x = nx;
+        *y = ny;
+    }
 }
 
 /// `EEMAttackGround::Execute`'s body (`group::attack_ground`) for the sender `player` (an `EEPlayer*`), its selection
 /// (`EEGroup*`) and the message's point, through the game's host calls.
 #[cfg(not(test))]
 pub fn ee_units_attack_ground(player: *mut c_void, selection: *mut c_void, x: f32, y: f32) {
-    with_host!(host => {
-        crate::units::group::attack_ground(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            x,
-            y,
-        );
-    })
+    crate::units::group::attack_ground(&mut GameHost::live(), HostRef(player), HostRef(selection), x, y);
 }
 
 /// `EEMPatrol::Execute`'s body (`group::patrol`) for the sender, its selection and the message's target id.
 #[cfg(not(test))]
 pub fn ee_units_patrol(player: *mut c_void, selection: *mut c_void, target: i32) {
-    with_host!(host => {
-        crate::units::group::patrol(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            target,
-        );
-    })
+    crate::units::group::patrol(&mut GameHost::live(), HostRef(player), HostRef(selection), target);
 }
 
 /// `EEMGatherResource::Execute`'s body (`group::gather`) for the sender, its selection, the target id and the
 /// queued flag.
 #[cfg(not(test))]
 pub fn ee_units_gather(player: *mut c_void, selection: *mut c_void, target: u32, queued: bool) {
-    with_host!(host => {
-        crate::units::group::gather(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            target,
-            queued,
-        );
-    })
+    crate::units::group::gather(&mut GameHost::live(), HostRef(player), HostRef(selection), target, queued);
 }
 
 /// `EEMRepairUnit::Execute`'s body (`group::repair`) for the sender, its selection, the target id and the queued flag.
 #[cfg(not(test))]
 pub fn ee_units_repair(player: *mut c_void, selection: *mut c_void, target: u32, queued: bool) {
-    with_host!(host => {
-        crate::units::group::repair(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            target,
-            queued,
-        );
-    })
+    crate::units::group::repair(&mut GameHost::live(), HostRef(player), HostRef(selection), target, queued);
 }
 
 /// `EEActiveGroup::KeepCitizens`' test over the store (`group::keeps_citizen`): whether the group keeps the unit.
@@ -385,73 +322,47 @@ pub fn ee_units_build_wall(
     end_x: f32,
     end_y: f32,
 ) {
-    with_host!(host => {
-        crate::units::group::build_wall(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            technology,
-            (start_x, start_y),
-            (end_x, end_y),
-        );
-    })
+    crate::units::group::build_wall(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        technology,
+        (start_x, start_y),
+        (end_x, end_y),
+    );
 }
 
 /// `EEMUnloadTransport::Execute`'s body (`group::unload_transport`) for the sender, its selection and the tile.
 #[cfg(not(test))]
 pub fn ee_units_unload_transport(player: *mut c_void, selection: *mut c_void, x: i64, y: i64) {
-    with_host!(host => {
-        crate::units::group::unload_transport(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            x,
-            y,
-        );
-    })
+    crate::units::group::unload_transport(&mut GameHost::live(), HostRef(player), HostRef(selection), x, y);
 }
 
 /// `EEMDropoffResource::Execute`'s body (`group::dropoff_resource`) for the sender, its selection and the drop-off id.
 #[cfg(not(test))]
 pub fn ee_units_dropoff_resource(player: *mut c_void, selection: *mut c_void, dropoff: u32) {
-    with_host!(host => {
-        crate::units::group::dropoff_resource(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            dropoff,
-        );
-    })
+    crate::units::group::dropoff_resource(&mut GameHost::live(), HostRef(player), HostRef(selection), dropoff);
 }
 
 /// `EEMBuildUnit::Execute`'s body (`commands::build_unit`) for the sender, its selection, the technology, the tile
 /// (the message's point through the original's `(long)` casts) and the queued flag.
 #[cfg(not(test))]
 pub fn ee_units_build_unit(player: *mut c_void, selection: *mut c_void, technology: i32, x: i64, y: i64, queued: bool) {
-    with_host!(host => {
-        crate::units::commands::build_unit(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            technology,
-            x,
-            y,
-            queued,
-        );
-    })
+    crate::units::commands::build_unit(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        technology,
+        x,
+        y,
+        queued,
+    );
 }
 
 /// `EEMSmartFarmers::Execute`'s body (`commands::smart_farmers`) for the sender, its selection and the target id.
 #[cfg(not(test))]
 pub fn ee_units_smart_farmers(player: *mut c_void, selection: *mut c_void, target: u32) {
-    with_host!(host => {
-        crate::units::commands::smart_farmers(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            target,
-        );
-    })
+    crate::units::commands::smart_farmers(&mut GameHost::live(), HostRef(player), HostRef(selection), target);
 }
 
 /// `EEMSetAirportCommand::Execute`'s body (`rally::set_airport_command`) for the sender, its selection (null: none),
@@ -467,80 +378,55 @@ pub fn ee_units_set_airport_command(
     target: i32,
     queued: u8,
 ) {
-    with_host!(host => {
-        crate::units::rally::set_airport_command(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            x,
-            y,
-            command,
-            target,
-            queued != 0,
-        );
-    })
+    crate::units::rally::set_airport_command(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        x,
+        y,
+        command,
+        target,
+        queued != 0,
+    );
 }
 
 /// `EEMSetRallyGoal::Execute`'s body (`rally::set_rally_goal`) for the sender, the building's id, the point, the
 /// target id (-1: none) and the queued flag.
 #[cfg(not(test))]
 pub fn ee_units_set_rally_goal(player: *mut c_void, building: u32, x: f32, y: f32, target: i32, queued: u8) {
-    with_host!(host => {
-        crate::units::rally::set_rally_goal(
-            &mut host,
-            crate::units::host::HostRef(player),
-            building,
-            x,
-            y,
-            target,
-            queued != 0,
-        );
-    })
+    crate::units::rally::set_rally_goal(&mut GameHost::live(), HostRef(player), building, x, y, target, queued != 0);
 }
 
 /// `EEMClearAirportCommands::Execute`'s body (`rally::clear_airport_commands`) for the sender's selection (null: none).
 #[cfg(not(test))]
 pub fn ee_units_clear_airport_commands(selection: *mut c_void) {
-    with_host!(host => {
-        crate::units::rally::clear_airport_commands(&mut host, crate::units::host::HostRef(selection));
-    })
+    crate::units::rally::clear_airport_commands(&mut GameHost::live(), HostRef(selection));
 }
 
 /// `EEMStopActiveGroup::Execute`'s body (`rally::stop_active_group`) for the sender's selection (null: none).
 #[cfg(not(test))]
 pub fn ee_units_stop_active_group(selection: *mut c_void) {
-    with_host!(host => {
-        crate::units::rally::stop_active_group(&mut host, crate::units::host::HostRef(selection));
-    })
+    crate::units::rally::stop_active_group(&mut GameHost::live(), HostRef(selection));
 }
 
 /// `EEMLoadGarrison::Execute`'s body (`boarding::load_garrison`) for the sender, its selection (null: none) and the
 /// garrison's id.
 #[cfg(not(test))]
 pub fn ee_units_load_garrison(player: *mut c_void, selection: *mut c_void, garrison: u32) {
-    with_host!(host => {
-        crate::units::boarding::load_garrison(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            garrison,
-        );
-    })
+    crate::units::boarding::load_garrison(&mut GameHost::live(), HostRef(player), HostRef(selection), garrison);
 }
 
 /// `EEMLoadTransport::Execute`'s body (`boarding::load_transport`) for the sender, its selection (null: none), the
 /// transport's id and the passenger's (-1: the selection).
 #[cfg(not(test))]
 pub fn ee_units_load_transport(player: *mut c_void, selection: *mut c_void, transport: u32, passenger: i32) {
-    with_host!(host => {
-        crate::units::boarding::load_transport(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            transport,
-            passenger,
-        );
-    })
+    crate::units::boarding::load_transport(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        transport,
+        passenger,
+    );
 }
 
 /// `EEMResearchTechnology::Execute`'s body (`research::research_technology`) for the sender, its selection (null:
@@ -553,25 +439,21 @@ pub fn ee_units_research_technology(
     technology: i32,
     five: u8,
 ) {
-    with_host!(host => {
-        crate::units::research::research_technology(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            building,
-            technology,
-            five != 0,
-        );
-    })
+    crate::units::research::research_technology(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        building,
+        technology,
+        five != 0,
+    );
 }
 
 /// `EEMHackANewUnit::Execute`'s body (`hack::hack_new_unit`) for the sender, the message's class (-1: the sender's
 /// cheat class), point and player id; returns the class the message keeps.
 #[cfg(not(test))]
 pub fn ee_units_hack_new_unit(sender: *mut c_void, unit_type: i32, x: f32, y: f32, player_id: i64) -> i32 {
-    with_host!(host => {
-        crate::units::hack::hack_new_unit(&mut host, crate::units::host::HostRef(sender), unit_type, x, y, player_id)
-    })
+    crate::units::hack::hack_new_unit(&mut GameHost::live(), HostRef(sender), unit_type, x, y, player_id)
 }
 
 /// `EEMCastCalamity::Execute`'s body (`commands::cast_calamity`) for the sender, its selection, the caster id, the
@@ -586,18 +468,16 @@ pub fn ee_units_cast_calamity(
     y: i32,
     technology: i32,
 ) {
-    with_host!(host => {
-        crate::units::commands::cast_calamity(
-            &mut host,
-            crate::units::host::HostRef(player),
-            crate::units::host::HostRef(selection),
-            caster,
-            target,
-            x,
-            y,
-            technology,
-        );
-    })
+    crate::units::commands::cast_calamity(
+        &mut GameHost::live(),
+        HostRef(player),
+        HostRef(selection),
+        caster,
+        target,
+        x,
+        y,
+        technology,
+    );
 }
 
 #[cfg(test)]
@@ -605,8 +485,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_process_registry_round_trips() {
-        // ids no other test of this crate uses (the static is shared by the test binary's threads)
+    fn worlds_do_not_share_live_or_deferred_ids() {
+        let mut a = crate::World::new();
+        let mut b = crate::World::new();
+        a.unit_ids.register(1, 123);
+        b.unit_ids.register(1, 456);
+        assert!(a.unit_ids.unregister(1, 123));
+        assert_eq!(a.unit_ids.resolve(1, true), 123);
+        a.clear();
+        assert_eq!(a.unit_ids.resolve(1, true), 0);
+        assert_eq!(b.unit_ids.resolve(1, false), 456);
+    }
+
+    #[test]
+    fn active_unit_reads_follow_reload_and_reject_dead_and_foreign_handles() {
+        use crate::world::unit::Unit;
+        let mut world = crate::World::new();
+        let (_, old) = world.units_mut().insert(Box::new(Unit::new(false)), false);
+        let (_, new) = world.units_mut().insert(Box::new(Unit::new(false)), false);
+        world.unit_ids.register(7, old as usize);
+        world.unit_ids.register(7, new as usize);
+        assert_eq!(resolve_unit_in(&world, 7).unwrap().as_handle(), new);
+        world.unit_ids.clearing = true;
+        assert_eq!(resolve_unit_in(&world, 7).unwrap().as_handle(), old);
+        world.unit_ids.clearing = false;
+        assert!(world.unit_ids.unregister(7, new as usize));
+        assert!(resolve_unit_in(&world, 7).is_none());
+        world.unit_ids.register(u32::MAX, old as usize);
+        assert!(resolve_unit_in(&world, u32::MAX).is_none());
+        let mut other = crate::World::new();
+        other.unit_ids.register(7, old as usize);
+        assert!(resolve_unit_in(&other, 7).is_none());
+    }
+
+    #[test]
+    fn the_world_registry_round_trips() {
         let id = 0xfe00_0042;
         let unit = 0x1000usize as *mut c_void;
         assert!(ee_units_resolve(id).is_null());
@@ -619,7 +532,6 @@ mod tests {
 
     #[test]
     fn a_referenced_unit_resolves_after_invalidation_until_it_is_freed() {
-        // ids no other test of this crate uses (the static is shared by the test binary's threads)
         let id = 0xfe00_0044;
         let unit = 0x5000usize as *mut c_void;
         ee_units_register(id, unit);
@@ -635,7 +547,6 @@ mod tests {
 
     #[test]
     fn a_unit_whose_id_is_taken_over_resolves_while_the_world_clears() {
-        // (ids no other test uses; the clearing flag is process-wide: only this test sets it)
         let id = 0xfe00_0043;
         let (old, new) = (0x3000usize as *mut c_void, 0x4000usize as *mut c_void);
         ee_units_register(id, old);
@@ -649,6 +560,36 @@ mod tests {
         ee_units_world_clearing(false);
         assert!(ee_units_unregister(id, new));
         assert!(ee_units_resolve(id).is_null());
+    }
+
+    #[test]
+    fn linked_edits_follow_the_complex_link_and_reject_retired_parts() {
+        use crate::units::uc_body::{apply_unit_edit, EditTarget, UnitEdit};
+        use crate::world::{game_hooks::with_world_mut, Unit};
+        let (parent, handle, part) = with_world_mut(|w| {
+            let mut linked = Box::new(Unit::new(true));
+            linked.complex.mPower = 13;
+            linked.complex.mReloadTimer = 17;
+            let (part, _) = w.units_mut().insert(linked, false);
+            let mut unit = Box::new(Unit::new(false));
+            unit.unit.mComplexUnit = Some(part);
+            let (parent, handle) = w.units_mut().insert(unit, false);
+            (parent, handle, part)
+        });
+        let matrix = [[42.; 4]; 4];
+        place_complex_unit(handle, matrix).unwrap();
+        apply_unit_edit(EditTarget::ComplexOf(handle), UnitEdit::ClearReload).unwrap();
+        apply_unit_edit(EditTarget::ComplexOf(handle), UnitEdit::PowerFromStats).unwrap();
+        with_world_mut(|w| {
+            let linked = w.units().get(part).unwrap();
+            assert_eq!(linked.physical_model.location.m, matrix);
+            assert_eq!(linked.complex.mPower, 0); // absent stats
+            assert_eq!(linked.complex.mReloadTimer, 0);
+            assert_ne!(w.units().get(parent).unwrap().physical_model.location.m, matrix);
+            w.units_mut().remove(part);
+        });
+        assert_eq!(place_complex_unit(handle, matrix), None);
+        with_world_mut(|w| w.units_mut().remove(parent));
     }
 
     #[test]

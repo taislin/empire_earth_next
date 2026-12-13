@@ -1,37 +1,6 @@
 use super::*;
 use crate::units::uc_mock::Mock;
 
-impl UcpRust for Mock {
-    fn countdown(&mut self, _id: u32, _object: u64, which: u32, member: i64, tick_ms: i64) -> Option<i64> {
-        self.log.push((-1, u64::from(which), member, tick_ms));
-        (member > 0).then_some((member - tick_ms).max(0))
-    }
-    fn heal_step(&mut self, _id: u32, _object: u64, member: f32, tick_time: f32) -> Option<f32> {
-        (member > 0.0).then_some((member - tick_time).max(0.0))
-    }
-    fn rotting(&mut self, _id: u32, _object: u64, member: i64, tick_ms: i64) -> i64 {
-        (member - tick_ms).max(0)
-    }
-    fn resources_rotting(
-        &mut self,
-        _id: u32,
-        _object: u64,
-        time: i64,
-        amount: i64,
-        tick_ms: i64,
-    ) -> (i64, Option<i64>) {
-        let t = time + tick_ms;
-        if t > 4000 {
-            (t - 4000, Some(amount - 1))
-        } else {
-            (t, None)
-        }
-    }
-    fn note_step(&mut self, kind: u32, id: u32, words: &[u32]) {
-        self.log.push((-2, u64::from(kind), i64::from(id), words.len() as i64));
-    }
-}
-
 #[test]
 fn a_researched_effect_idles_a_unit_with_other_goals_and_spares_a_survivor() {
     let mut h = Mock::default()
@@ -65,7 +34,7 @@ fn a_unit_removed_by_its_research_gets_the_epoch_media() {
 #[test]
 fn the_work_timer_counts_down_and_a_due_gather_is_worked() {
     let mut h = Mock::default()
-        .sequence(EE_UNITS_UCP_WORK_TIMER, &[50, 0, 300, 300])
+        .sequence(EE_UNITS_UCP_WORK_TIMER, &[50, 300])
         .answer(EE_UNITS_UC_TICK_MS, 100)
         .answer(EE_UNITS_UC_COMMAND_KIND, ACTION_GATHER_RESOURCE)
         .answer(EE_UNITS_UC_GOAL_STATE_SELF, 9)
@@ -110,7 +79,7 @@ fn a_priest_stops_converting_an_ally() {
     update_conversion(&mut h, 1, 2);
     assert!(h.has(EE_UNITS_UCP_CLEAR_GOALS));
     assert_eq!(h.args(EE_UNITS_UC_START_ACTION_SELF), [(0, ACTION_IDLE, 0)]);
-    assert!(!h.has(EE_UNITS_UCP_CONVERSION));
+    assert!(!h.has(EE_UNITS_UCP_WORK_TIMER_INT));
 }
 
 #[test]
@@ -124,15 +93,19 @@ fn a_priest_warns_the_owner_then_waits_out_the_minimum_time() {
     update_conversion(&mut h, 1, 2);
     assert!(h.has(EE_UNITS_UCP_KEEP_HANDLE));
     assert_eq!(h.args(EE_UNITS_UCP_CONVERSION_EVENT), [(7, 0, 0)]);
-    assert!(!h.has(EE_UNITS_UCP_CONVERSION));
+    assert!(!h.has(EE_UNITS_UCP_WORK_TIMER_INT));
 }
 
 #[test]
-fn a_conversion_not_due_rewinds_the_work_timer() {
-    let mut h = Mock::default().answer(EE_UNITS_UCP_CONVERSION_TARGET, 7).answer(EE_UNITS_UCP_ENEMY_STATE, 1);
+fn a_conversion_not_due_advances_the_work_timer() {
+    let mut h = Mock::default()
+        .answer(EE_UNITS_UCP_CONVERSION_TARGET, 7)
+        .answer(EE_UNITS_UCP_ENEMY_STATE, 1)
+        .answer(EE_UNITS_UCP_WORK_TIMER_INT, 60)
+        .float(EE_UNITS_UC_TICK_SECONDS, [0.125, 0.0, 0.0, 0.0]);
     update_conversion(&mut h, 1, 2);
-    // the host wrote no outcome: not due, timer 0
-    assert_eq!(h.args(EE_UNITS_UCP_SET_WORK_TIMER), [(0, 0, 0)]);
+    assert_eq!(h.args(EE_UNITS_UCP_SET_WORK_TIMER), [(0, 185, 0)]);
+    assert!(!h.has(EE_UNITS_UCP_RANDOM));
 }
 
 #[test]
@@ -198,29 +171,100 @@ fn only_a_temple_shows_and_hides_its_tower_effects() {
 
 #[test]
 fn the_timers_step_and_note_while_capturing() {
-    let mut h = Mock::default()
-        .answer(EE_UNITS_UCP_TIMER, 250)
-        .answer(EE_UNITS_UC_TICK_MS, 100)
-        .answer(EE_UNITS_UCP_CAPTURE_ACTIVE, 1);
-    countdown_timer(&mut h, 2, false);
-    assert_eq!(h.args(EE_UNITS_UCP_SET_TIMER), [(0, TIMER_RELOAD, 150)]);
-    assert_eq!(h.args(-2), [(u64::from(STEP_KIND_RELOAD), 0, 4)]);
-    let mut h = Mock::default();
-    countdown_timer(&mut h, 2, true);
-    assert!(!h.has(EE_UNITS_UCP_SET_TIMER));
-    assert!(!h.has(-2));
-    let mut h = Mock::default().answer(EE_UNITS_UCP_TIMER, 250).answer(EE_UNITS_UC_TICK_MS, 100);
-    assert_eq!(rotting_time(&mut h, 2), 150);
-    let mut h = Mock::default()
-        .answer(EE_UNITS_UCP_TIMER, 3950)
-        .answer(EE_UNITS_UC_TICK_MS, 100)
-        .answer(EE_UNITS_UCP_CAPTURE_ACTIVE, 1);
-    resources_rotting(&mut h, 2);
-    assert_eq!(h.args(EE_UNITS_UCP_SET_TIMER), [(0, TIMER_RESOURCE_AMOUNT, 3949), (0, TIMER_ROTTING, 50)]);
-    assert_eq!(h.args(-2), [(u64::from(STEP_KIND_RESOURCES_ROTTING), 0, 5)]);
-    let mut h = Mock::default()
-        .float(EE_UNITS_UCP_TIMER, [1.5, 0.0, 0.0, 0.0])
-        .float(EE_UNITS_UCP_TICK_TIME, [0.5, 0.0, 0.0, 0.0]);
-    heal_search_timer(&mut h, 2);
-    assert_eq!(h.floats_of(EE_UNITS_UCP_SET_TIMER)[0][0], 1.0);
+    let mut w = crate::World::new();
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.rts.mUnitID = 42;
+    unit.complex.mReloadTimer = 250;
+    unit.complex.mTargetSearchTimer = 0;
+    unit.complex.mRottingAwayTime = 250;
+    unit.complex.mHealSearchTimer = 1.5;
+    unit.unit.mResourceAmount = 3;
+    let (id, handle) = w.units_mut().insert(unit, false);
+    let mut expected = crate::units::notes::Notes::default();
+    TimerStep::Combat(100).apply_in(&mut w, handle, true).unwrap();
+    expected.step(1, 42, &[250, 100, 1, 150]);
+    expected.step(2, 42, &[0, 100, 0, 0]);
+    assert_eq!(TimerStep::Rotting(100).apply_in(&mut w, handle, true), Some(150));
+    expected.step(5, 42, &[250, 100, 150]);
+    w.units_mut().get_mut(id).unwrap().complex.mRottingAwayTime = 3950;
+    TimerStep::ResourcesRotting(100).apply_in(&mut w, handle, true).unwrap();
+    expected.step(6, 42, &[3950, 3, 100, 50, 2]);
+    TimerStep::HealSearch(500.0).apply_in(&mut w, handle, true).unwrap();
+    expected.step(3, 42, &[1.5f32.to_bits(), 500.0f32.to_bits(), 1, 1.0f32.to_bits()]);
+    assert_eq!(w.unit_diagnostics.notes.commit(2), expected.commit(2));
+    assert_eq!(w.unit_diagnostics.reads.unrecorded, 5);
+    let unit = w.units().get(id).unwrap();
+    assert_eq!(unit.complex.mReloadTimer, 150);
+    assert_eq!(unit.complex.mTargetSearchTimer, 0);
+    assert_eq!(unit.complex.mRottingAwayTime, 50);
+    assert_eq!(unit.unit.mResourceAmount, 2);
+    assert_eq!(unit.complex.mHealSearchTimer, 1.0);
+}
+
+#[test]
+fn timers_respect_the_store_and_skip_notes_when_inactive() {
+    let mut w = crate::World::new();
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.rts.mUnitID = 17;
+    unit.complex.mReloadTimer = 125;
+    let (id, handle) = w.units_mut().insert(unit, false);
+    w.with_unit_store_ctx(|store, _| {
+        store.insert(crate::units::store::EeUnitRecord {
+            id: 17,
+            object: handle,
+            reload_timer: 300,
+            ..Default::default()
+        })
+    });
+    TimerStep::Combat(50).apply_in(&mut w, handle, false).unwrap();
+    assert_eq!(w.units().get(id).unwrap().complex.mReloadTimer, 250);
+    assert_eq!(w.unit_diagnostics.reads.mismatches, 1);
+    assert_eq!(w.unit_diagnostics.reads.unrecorded, 0);
+    assert_eq!(w.unit_diagnostics.notes.commit(7), crate::units::notes::Notes::default().commit(7));
+    assert_eq!(TimerStep::Combat(50).apply_in(&mut w, 0, true), None);
+}
+
+#[test]
+fn combat_timers_count_down_independent_recorded_values_and_capture_in_order() {
+    let mut w = crate::World::new();
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.rts.mUnitID = 21;
+    unit.complex.mReloadTimer = 500;
+    unit.complex.mTargetSearchTimer = 0;
+    let (id, handle) = w.units_mut().insert(unit, false);
+    w.with_unit_store_ctx(|store, _| {
+        store.insert(crate::units::store::EeUnitRecord {
+            id: 21,
+            object: handle,
+            reload_timer: 25,
+            target_search_timer: 180,
+            ..Default::default()
+        })
+    });
+    TimerStep::Combat(50).apply_in(&mut w, handle, true).unwrap();
+    let unit = w.units().get(id).unwrap();
+    assert_eq!((unit.complex.mReloadTimer, unit.complex.mTargetSearchTimer), (0, 130));
+    assert_eq!(w.unit_diagnostics.reads.mismatches, 2);
+    let mut expected = crate::units::notes::Notes::default();
+    expected.step(1, 21, &[500, 50, 1, 0]);
+    expected.step(2, 21, &[0, 50, 1, 130]);
+    assert_eq!(w.unit_diagnostics.notes.commit(7), expected.commit(7));
+}
+
+#[test]
+fn queued_goal_kinds_follow_the_first_queue_without_mutating_it() {
+    let mut world = crate::World::new();
+    let mut unit = crate::world::Unit::new(true);
+    assert_eq!(queued_kind(&world, &unit, 0), 0);
+    let a = crate::units::goal_obj::goal_new_in(&mut world, 1, false, 0);
+    let b = crate::units::goal_obj::goal_new_in(&mut world, 4, false, 0);
+    unit.push_owned_goal_queue(Box::new(crate::units::goals::EeUnitsGoalQueue {
+        goals: vec![a, 0, b],
+        ..Default::default()
+    }));
+    assert_eq!(queued_kind(&world, &unit, 2), 4);
+    assert_eq!(queued_kind(&world, &unit, 1), 0);
+    assert_eq!(queued_kind(&world, &unit, 0), 1);
+    assert_eq!(queued_kind(&world, &unit, 3), 0);
+    assert_eq!(unit.owned_goal_queue(0).unwrap().goals, [a, 0, b]);
 }

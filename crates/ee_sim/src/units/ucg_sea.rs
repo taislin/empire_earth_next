@@ -13,11 +13,11 @@ use crate::units::uc_create::*;
 use crate::units::uc_produce::*;
 use crate::units::ucg_ground::*;
 use ee_base::math::transform::RotationOrder;
-use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation, GeVector};
+use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
 use ee_base::math::um::floor;
 
 // ---- the statements (3000..3049)
-/// `memcpy(a, &::gWorld.mLine, sizeof(GE3DLine))` (its start, then its direction)
+/// Snapshot of the world view line.
 pub const EE_UNITS_UCG_WORLD_LINE: i32 = 3000;
 /// `f[0] = ::gWorld.GetMap()->mTerrainMesh.GetMeshZ(f[0], f[1])`
 pub const EE_UNITS_UCG_MESH_Z: i32 = 3001;
@@ -33,11 +33,6 @@ pub const EE_UNITS_UCG_SET_LOCATION_OF: i32 = 3005;
 pub const EE_UNITS_UCG_RANDOM_GENERATE: i32 = 3006;
 /// `f[0] = gPhysics->GetRandom(f[0], f[1])`
 pub const EE_UNITS_UCG_RANDOM_RANGE: i32 = 3007;
-/// `unit->mNumWheels`
-pub const EE_UNITS_UCG_WHEEL_COUNT: i32 = 3008;
-/// `unit->mWheels[b]->Update(unit)`
-pub const EE_UNITS_UCG_WHEEL_UPDATE: i32 = 3009;
-
 // ---- the bodies (`ee_units_ucg_sea`'s `what`)
 pub const EE_UNITS_UCG_DO_AMBIENT_LOCATION_TO_TILE: i32 = 3020;
 pub const EE_UNITS_UCG_DO_SUBMERGED_GROUND_LOCATION: i32 = 3021;
@@ -85,12 +80,9 @@ fn win_min(a: f32, b: f32) -> f32 {
 }
 
 fn world_line<H: UcHost + ?Sized>(s: &mut S<'_, H>) -> Ge3DLine {
-    let mut words = [0.0f32; 6];
-    s.a(EE_UNITS_UCG_WORLD_LINE, addr(&mut words));
-    Ge3DLine {
-        start: Ge3DPoint { x: words[0], y: words[1], z: words[2] },
-        direction: GeVector { x: words[3], y: words[4], z: words[5] },
-    }
+    let mut out = Ge3DLine::default();
+    s.h.uc_typed(UcTypedOp::WorldLine { class: s.class, unit: s.unit, out: &mut out });
+    out
 }
 
 /// `theLine.SolveForZ(z, t, point)`: the point where it meets `z`, `point` unchanged when it runs parallel
@@ -384,10 +376,8 @@ pub fn sea_animal_adjust_path<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u
 /// `EEComplexUnit::UpdateWheels()`: each wheel's update.
 pub fn update_wheels<H: UcHost + ?Sized>(h: &mut H, unit: u64) {
     let mut s = S { h, class: 0, unit };
-    let count = s.s(EE_UNITS_UCG_WHEEL_COUNT) as u32;
-    for i in 0..count {
-        s.b(EE_UNITS_UCG_WHEEL_UPDATE, i64::from(i));
-    }
+    let tick_seconds = s.float(crate::units::uc_anim::EE_UNITS_UC_TICK_SECONDS, 0, 0);
+    s.h.edit_unit(unit, UnitEdit::AdvanceWheels(tick_seconds));
 }
 
 /// Runs body `what` (`EE_UNITS_UCG_DO_*`) of `class` on `unit`: `a` a simple unit (or the creator), `b` and `c`
@@ -457,15 +447,16 @@ pub(crate) mod game {
 
     /// The ground classes' host (`ee_units_ucg_host`, through ucg_ground.rs's; the class host's statements pass
     /// through it).
-    struct GameSea;
+    #[derive(Default)]
+    struct GameSea(crate::units::ucg_ground::GameG);
 
     impl UcHost for GameSea {
         #[allow(clippy::too_many_arguments)]
         fn uc(&mut self, op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-            crate::units::ucg_ground::GameG.uc(op, class, unit, a, b, c, f)
+            self.0.uc(op, class, unit, a, b, c, f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.0.scratch, op)
         }
     }
 
@@ -477,12 +468,12 @@ pub(crate) mod game {
 
     /// The sea classes' body `what` (`EE_UNITS_UCG_DO_*` from 3020) of `objs[0]` on `objs[1]` (see [`run`]).
     pub fn call(what: i32, objs: [u64; 3], args: [i64; 2], arg: SeaArg<'_>) -> i64 {
-        run(&mut GameSea, what, objs, args, arg)
+        run(&mut GameSea::default(), what, objs, args, arg)
     }
 
     /// `SeaAnimalAdjustPath(unit, path)` of `class` (the waypoints' class `AdjustPath` body 4).
     pub fn sea_animal_path(class: u64, unit: u64, path: &mut [[f32; 3]]) {
-        sea_animal_adjust_path(&mut GameSea, class, unit, path);
+        sea_animal_adjust_path(&mut GameSea::default(), class, unit, path);
     }
 }
 

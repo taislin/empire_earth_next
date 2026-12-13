@@ -106,3 +106,22 @@ fn the_list_members() {
     assert_eq!(m.len(), 2);
     assert_eq!(l.second(), None);
 }
+
+#[test]
+fn taking_waypoints_resets_collisions_even_without_a_list() {
+    let mut unit = crate::world::Unit::new(true);
+    unit.waypoints = None;
+    unit.complex.mCollisionResolutionCount = 3.5;
+    assert_eq!(take_waypoints(&mut unit, PathRemoval::Next), EE_UNITS_WAYPOINTS_NONE);
+    assert_eq!(unit.complex.mCollisionResolutionCount, 0.0);
+    let mut list = EeUnitsWaypoints::default();
+    list.add([1.0, 0.0, 0.0], [0.0; 3]);
+    list.add([2.0, 0.0, 0.0], [0.0; 3]);
+    unit.waypoints = Some(Box::new(list));
+    assert_eq!(take_waypoints(&mut unit, PathRemoval::Next), 0);
+    assert_eq!(unit.waypoints.as_deref().unwrap().len(), 1);
+    unit.complex.mCollisionResolutionCount = 3.5;
+    take_waypoints(&mut unit, PathRemoval::All);
+    assert_eq!(unit.complex.mCollisionResolutionCount, 0.0);
+    assert!(unit.waypoints.as_deref().unwrap().is_empty());
+}

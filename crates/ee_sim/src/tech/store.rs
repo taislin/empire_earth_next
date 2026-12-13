@@ -80,6 +80,7 @@ impl TechNodeData {
 /// Every tech tree, node, epoch and node data of the game.
 #[derive(Debug, Default)]
 pub struct TechStore {
+    pub(super) epochs: tech_ids::EpochCatalog,
     trees: Arena<TechTreeId, EeTechTreeFields>,
     global_tree: Option<TechTreeId>,
     nodes: Arena<TechNodeId, TechNode>,
@@ -112,6 +113,11 @@ impl TechStore {
     pub fn tree_fields_mut(&mut self, id: TechTreeId) -> &mut EeTechTreeFields {
         self.trees.get_mut(id).expect("live tech tree")
     }
+    /// Resolve a technology using this store's epoch catalogue.
+    pub fn tree_get(&self, tree: TechTreeId, id: i32) -> Option<TechNodeId> {
+        self.tree_get_in_epoch(tree, id, self.epochs.epoch_of(id))
+    }
+
     /// `EETechTree::Get` for a tree in this store: the node (or epoch) of `node_id` in `epoch`, or `None`.
     pub fn tree_get_in_epoch(&self, tree: TechTreeId, node_id: i32, epoch: i32) -> Option<TechNodeId> {
         let e = self.trees.get(tree)?.epoch(epoch as i64)?;
@@ -236,10 +242,7 @@ pub fn with_tree_mut<R>(id: TechTreeId, f: impl FnOnce(&mut EeTechTreeFields) ->
 /// `EETechTree::Get` on a tree in the world's tech store.
 #[track_caller]
 pub fn tree_get(tree: TechTreeId, id: i32) -> Option<TechNodeId> {
-    crate::world::game_hooks::with_world(|w| {
-        let epoch = tech_ids::epoch_of_in(&w.tech_node_epochs, id);
-        w.tech().tree_get_in_epoch(tree, id, epoch)
-    })
+    with(|s| s.tree_get(tree, id))
 }
 
 /// A copy of the node's plain members.
@@ -296,6 +299,21 @@ pub(crate) fn test_node(fields: EeTechNodeFields, data: Option<EeTechNodeDataFie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_uses_the_supplied_store_and_tree() {
+        let mut store = TechStore::default();
+        let tree = store.new_tree();
+        let other = store.new_tree();
+        let epoch = store.new_node(true);
+        let data = store.new_data();
+        store.data_mut(data).unwrap().fields.mID = 0;
+        store.fields_mut(epoch).mData = Some(data);
+        store.tree_fields_mut(tree).epochs_mut().push(epoch);
+        assert_eq!(store.tree_get(tree, 0), Some(epoch));
+        assert_eq!(store.tree_get(other, 0), None);
+        assert_eq!(store.tree_get(tree, -1), None);
+    }
 
     #[test]
     fn nodes_epochs_and_data_are_made_and_freed() {

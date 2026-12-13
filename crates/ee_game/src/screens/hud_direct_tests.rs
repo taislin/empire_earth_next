@@ -1,14 +1,5 @@
 use super::*;
 
-/// A `UWideString` in place.
-fn wide(text: &str) -> CppWide {
-    CppWide::from_bytes(text.as_bytes())
-}
-
-fn free(w: &mut CppWide) {
-    unsafe { w.free() };
-}
-
 /// The `n`th string of the language table: its id and text.
 fn present(n: usize) -> (u16, &'static str) {
     (0..=u16::MAX).filter_map(|i| ee_base::util::strings::resource_string(i).map(|t| (i, t))).nth(n).unwrap()
@@ -28,11 +19,7 @@ fn atoi_is_the_crt_s() {
 
 #[test]
 fn strings_differ_as_platmbscmp() {
-    let differs = |a: &[u8], b: &[u8]| {
-        let (a, b) = (ee_base::plat_ui::font::c_terminated(a), ee_base::plat_ui::font::c_terminated(b));
-        // SAFETY: two NUL-terminated strings.
-        unsafe { ee_base::plat_core::string::PlatMbsCmp(a.as_ptr(), b.as_ptr()) != 0 }
-    };
+    let differs = |a: &[u8], b: &[u8]| ee_base::ustring::compare(a, b) != 0;
     assert!(!differs(b"abc", b"abc"));
     assert!(differs(b"abc", b"abd"));
     assert!(differs(b"", b"a"));
@@ -52,35 +39,57 @@ fn resource_strings_are_the_table_s() {
 
 #[test]
 fn wide_strings_read_and_assign_in_place() {
-    let mut w = wide("hello");
-    assert_eq!(unsafe { wide_bytes(&w) }, b"hello");
-    unsafe { wide_assign(&mut w, b"bye\0rest") };
-    assert_eq!(unsafe { wide_bytes(&w) }, b"bye");
-    assert_eq!(unsafe { (*w.rec).length }, 3);
-    free(&mut w);
-    for handle in [core::ptr::null(), &CppWide::null()] {
-        // SAFETY: both the null pointer and the live empty handle are valid inputs.
-        assert!(unsafe { wide_bytes(handle) }.is_empty());
-    }
+    let mut text = CallText::default();
+    assert!(text.bytes().is_empty());
+    text.assign_bytes(b"hello");
+    assert_eq!(text.bytes(), b"hello");
+    text.with_wide(|wide| {
+        wide.assign_bytes(b"bye\0rest");
+        assert_eq!(wide.length(), 3);
+    });
+    assert_eq!(text.bytes(), b"bye");
+    assert!(CppWide::null().bytes().is_empty());
 }
 
 fn head(text: &str) -> FormCallHead {
-    // SAFETY: the objects are pointers and a number, all zero.
-    FormCallHead { o: unsafe { core::mem::zeroed() }, text: wide(text) }
+    let mut call = FormCallHead::default();
+    call.text.assign_bytes(text.as_bytes());
+    call
 }
 
 #[test]
-fn the_held_text_goes_both_ways() {
-    let mut h = head("old");
-    let mut io = EeScreensMainFormIo::default();
-    let t = b"new text";
-    let r = unsafe { main_form(&mut h, EE_SCREENS_MF_OP_TEXT_SET, t.len() as i64, t.as_ptr() as i64, &mut io) };
-    assert_eq!(r, Some(0));
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_TEXT_GET, 0, 0, &mut io) }, Some(8));
-    let mut out = [0u8; 3];
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_TEXT_GET, 3, out.as_mut_ptr() as i64, &mut io) }, Some(8));
-    assert_eq!(&out, b"new");
-    free(&mut h.text);
+fn call_text_is_copied_before_the_next_operation() {
+    let mut h = head("first");
+    let line = h.text.bytes().to_vec();
+    h.text.assign_bytes(b"second\0ignored");
+    assert_eq!(line, b"first");
+    assert_eq!(h.text.bytes(), b"second");
+}
+
+#[test]
+fn cursor_snapshot_preserves_the_previous_target() {
+    let null = core::ptr::null_mut();
+    let mut read = EeScreensCursorRead::new(null, null, null);
+    let previous = read;
+    let mut item = 0u8;
+    let target = core::ptr::from_mut(&mut item).cast::<c_void>();
+    read.target = target;
+    assert!(previous.target.is_null());
+    assert_eq!(read.target, target);
+}
+
+#[test]
+fn nested_form_actions_own_independent_buffers() {
+    let mut outer = head("first");
+    {
+        let mut inner = head("second");
+        let replacement = "abc".repeat(512);
+        inner.text.with_wide(|text| text.assign_bytes(replacement.as_bytes()));
+        assert_eq!(outer.text.bytes(), b"first");
+        assert_eq!(inner.text.bytes(), replacement.as_bytes());
+    }
+    outer.text.assign_bytes(b"new text");
+    assert_eq!(outer.text.bytes(), b"new text");
 }
 
 #[test]
@@ -88,12 +97,11 @@ fn a_string_op_falls_through_for_a_missing_string() {
     let mut h = head("kept");
     let mut io = EeScreensMainFormIo::default();
     let missing = (0..=u16::MAX).find(|&i| ee_base::util::strings::resource_string(i).is_none()).unwrap();
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_TEXT_STRING, missing as i64, 0, &mut io) }, None);
-    assert_eq!(unsafe { wide_bytes(&h.text) }, b"kept");
+    assert_eq!(main_form(&mut h, EE_SCREENS_MF_OP_TEXT_STRING, missing as i64, 0, &mut io), None);
+    assert_eq!(h.text.bytes(), b"kept");
     let (id, text) = present(1);
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_TEXT_STRING, id as i64, 0, &mut io) }, Some(0));
-    assert_eq!(unsafe { wide_bytes(&h.text) }, text.as_bytes());
-    free(&mut h.text);
+    assert_eq!(main_form(&mut h, EE_SCREENS_MF_OP_TEXT_STRING, id as i64, 0, &mut io), Some(0));
+    assert_eq!(h.text.bytes(), text.as_bytes());
 }
 
 #[test]
@@ -111,11 +119,10 @@ fn the_toolkit_ops_answer_zero_without_a_form() {
         EE_SCREENS_MF_OP_BASE_COPY_DATA,
         EE_SCREENS_MF_OP_ALL_DIRTY,
     ] {
-        assert_eq!(unsafe { main_form(&mut h, op, 1, 1, &mut io) }, Some(0), "op {op}");
+        assert_eq!(main_form(&mut h, op, 1, 1, &mut io), Some(0), "op {op}");
     }
     // an op the C++ answers
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_POPULATION, 0, 0, &mut io) }, None);
-    free(&mut h.text);
+    assert_eq!(main_form(&mut h, EE_SCREENS_MF_OP_POPULATION, 0, 0, &mut io), None);
 }
 
 #[test]
@@ -124,9 +131,8 @@ fn the_view_rectangle_is_zero_before_the_viewport_is_registered() {
     let mut io = EeScreensMainFormIo::default();
     io.f[..4].fill(9.0);
     // SAFETY: h holds a live text record and no form is required for the viewport.
-    assert_eq!(unsafe { main_form(&mut h, EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, &mut io) }, Some(0));
+    assert_eq!(main_form(&mut h, EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, &mut io), Some(0));
     assert_eq!(io.f[..4], [0.0; 4]);
-    free(&mut h.text);
 }
 
 #[test]
@@ -147,14 +153,14 @@ fn the_cursor_reads_answer_zero_without_units() {
         EE_SCREENS_CURSOR_OP_SEL_COUNT,
         EE_SCREENS_CURSOR_OP_SEL_CARGO,
     ] {
-        assert_eq!(unsafe { cursor(&read, op, 0, 0, &mut f) }, Some(0), "op {op}");
+        assert_eq!(cursor(&read, op, 0, 0, &mut f), Some(0), "op {op}");
     }
     // the owner of no target is no player: "not ours", and no war with nobody
-    assert_eq!(unsafe { cursor(&read, EE_SCREENS_CURSOR_OP_T_OWNER, 0, 0, &mut f) }, Some(0));
-    assert_eq!(unsafe { cursor(&read, EE_SCREENS_CURSOR_OP_SEL_POSITION, 0, 0, &mut f) }, Some(0));
+    assert_eq!(cursor(&read, EE_SCREENS_CURSOR_OP_T_OWNER, 0, 0, &mut f), Some(0));
+    assert_eq!(cursor(&read, EE_SCREENS_CURSOR_OP_SEL_POSITION, 0, 0, &mut f), Some(0));
     assert_eq!(f, [0.0; 3]);
     // the method tests stay the C++'s
-    assert_eq!(unsafe { cursor(&read, EE_SCREENS_CURSOR_OP_CAN_HEAL, 0, 0, &mut f) }, None);
+    assert_eq!(cursor(&read, EE_SCREENS_CURSOR_OP_CAN_HEAL, 0, 0, &mut f), None);
 }
 
 #[test]
@@ -174,18 +180,33 @@ fn the_status_box_starts_with_no_assigned_attribute_slots() {
 }
 
 #[test]
+fn replacing_a_group_preserves_only_in_flight_status_updates() {
+    use crate::screens::main_form_fields::EEUIFMGMainGroup;
+    use crate::screens::status_box::*;
+    let make_group = || Box::new(EEUIFMGMainGroup { fields: Default::default(), owner: 0, status: Default::default() });
+    let mut group = make_group();
+    let previous = std::sync::Arc::downgrade(&group.status);
+    let mut fill = BoxCallHead::default();
+    fill.o.mBox = group.status.clone();
+    let field = EE_SCREENS_BOX_FIELD_ATTRIBUTES + 2;
+    assert_eq!(status_box(&mut fill, EE_SCREENS_BOX_OP_SET, field, 42, 0), Some(0));
+    let mut refresh = BoxCallHead::default();
+    refresh.o.mBox = group.status.clone();
+    drop(fill);
+    group = make_group();
+    assert_eq!(status_box(&mut refresh, EE_SCREENS_BOX_OP_GET, field, 0, 0), Some(42));
+    assert_eq!(group.status.lock().unwrap().mAttributes[2], -1);
+    drop(refresh);
+    assert!(previous.upgrade().is_none());
+}
+
+#[test]
 fn the_status_box_fields_and_formats() {
     use crate::screens::status_box::*;
-    let mut r = crate::screens::main_form_fields::EeScreensStatusBoxFields::default();
-    let mut call = BoxCallHead {
-        o: crate::screens::hud_fields::EeScreensStatusBoxCallObjects {
-            mBox: &mut r as *mut _ as *mut c_void,
-            mUnit: core::ptr::null_mut(),
-            mComplex: core::ptr::null_mut(),
-        },
-        text: wide("x"),
-    };
-    let op = |call: &mut BoxCallHead, op, a, b, c| unsafe { status_box(call, op, a, b, c) };
+    let mut call = BoxCallHead::default();
+    call.text.assign_bytes(b"x\0ignored");
+    assert_eq!(call.text.bytes(), b"x");
+    let op = status_box;
     assert_eq!(op(&mut call, EE_SCREENS_BOX_OP_SET, EE_SCREENS_BOX_FIELD_COUNT, 5, 0), Some(0));
     assert_eq!(op(&mut call, EE_SCREENS_BOX_OP_SET, EE_SCREENS_BOX_FIELD_ATTRIBUTES + 3, 9, 0), Some(0));
     assert_eq!(op(&mut call, EE_SCREENS_BOX_OP_SET, EE_SCREENS_BOX_FIELD_RESOURCE_SHOWN, 2, 0), Some(0));
@@ -200,32 +221,30 @@ fn the_status_box_fields_and_formats() {
         (EE_SCREENS_BOX_FMT_EMPTY, 1, 1, ""),
     ] {
         assert_eq!(op(&mut call, EE_SCREENS_BOX_OP_FORMAT, fmt, b, c), Some(0));
-        assert_eq!(unsafe { wide_bytes(&call.text) }, want.as_bytes());
+        assert_eq!(call.text.bytes(), want.as_bytes());
     }
     // the C++'s ops (the unit's, the bars', the bitmaps')
     assert_eq!(op(&mut call, EE_SCREENS_BOX_OP_NAME, 0, 0, 0), None);
-    assert_eq!(r.mAttributeCount, 5);
-    free(&mut call.text);
+    assert_eq!(call.o.mBox.lock().unwrap().mAttributeCount, 5);
 }
 
 #[test]
 fn the_main_game_events_ops_on_the_form_record() {
     use crate::screens::main_form_fields::*;
     use crate::screens::main_game::*;
-    let mut object = [0u64; 64];
-    let form = object.as_mut_ptr() as *mut c_void;
-    // (the offset main_form_fields.rs' own test registers: the tests may run at once)
-    let fields = unsafe { (form as *mut u8).add(0x40) } as *mut EeScreensMainFormFields;
-    ee_screens_main_form_fields(form, fields);
-    unsafe { (*fields).mUIState = 6 };
+    let form = crate::screens::world_form::register_hud(crate::screens::world_form::FormSpec {
+        form_id: crate::iced_ui::FORM_MAIN_GAME,
+        ..Default::default()
+    });
+    with_fields(form as usize, |fields| fields.mUIState = 6);
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_UI_STATE, 0), Some(6));
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_CURSOR_LOCK, 1), Some(0));
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_CURRENT_GROUP, 3), Some(0));
-    unsafe {
-        assert!((*fields).mIsCursorLocked);
-        assert_eq!((*fields).mCurrentGroup, 3);
-    }
+    assert_eq!(with_fields(form as usize, |f| (f.mIsCursorLocked, f.mCurrentGroup)), Some((true, 3)));
     // no form: the C++'s (never asked so); (the dialog test reads the world's views: a live game only)
     assert_eq!(main_game(core::ptr::null_mut(), EE_SCREENS_GAME_MG_UI_STATE, 0), None);
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_CLEAR_GHOSTS, 0), None);
+    crate::screens::world_form::get(form).unwrap().unregister();
+    remove_objects(form as usize);
+    assert_eq!(main_game(form, EE_SCREENS_GAME_MG_UI_STATE, 0), None);
 }

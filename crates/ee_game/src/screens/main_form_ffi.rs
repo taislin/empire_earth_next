@@ -4,24 +4,19 @@
 
 use core::ffi::c_void;
 
-use super::ui14a_direct::with_form_call;
+use super::{hud_direct::FormCallHead, ui14a_direct::with_form_call};
 
-use crate::screens::main_form::{
-    self, EeScreensMainFormIo, FormHost, EE_SCREENS_MF_OP_PREVIEW_WALL, EE_SCREENS_MF_OP_TEXT_GET,
-    EE_SCREENS_MF_OP_TEXT_SET,
-};
+use crate::screens::main_form::{self, EeScreensMainFormIo, FormHost};
 
-struct Host(*mut c_void);
+struct Host<'a>(&'a mut FormCallHead);
 
-impl Host {
-    /// The call record's form (`EEUIFMGFormCall::mForm`, its first member: an `EEUIFMainGame*`).
+impl Host<'_> {
     fn form(&self) -> *mut c_void {
-        // SAFETY: the host's live call record, whose first member is the form (EEUIFMainGame.cpp asserts it)
-        unsafe { *(self.0 as *const *mut c_void) }
+        self.0.o.mForm
     }
 }
 
-impl FormHost for Host {
+impl FormHost for Host<'_> {
     fn op(&mut self, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64 {
         if a == main_form::EE_SCREENS_MF_FIELD_CLOCK_MODE {
             match op {
@@ -32,11 +27,10 @@ impl FormHost for Host {
                 _ => {}
             }
         }
-        if let Some(rec) = crate::screens::main_form_fields::record(self.form()) {
-            // SAFETY: the call's live form's record; no call out while the reference lives
-            if let Some(r) = crate::screens::main_form_fields::op(unsafe { &mut *rec }, op, a, b) {
-                return r;
-            }
+        if let Some(Some(value)) = super::main_form_fields::with_fields(self.form() as usize, |fields| {
+            super::main_form_fields::op(fields, op, a, b)
+        }) {
+            return value;
         }
         if let Some(r) = crate::screens::hud_views::main_form(op, a) {
             return r;
@@ -44,8 +38,10 @@ impl FormHost for Host {
         if op == crate::screens::mouse_modes::EE_SCREENS_MF_OP_MD_UNIT
             || op == crate::screens::mouse_modes::EE_SCREENS_MF_OP_MD_FIRST_FIELD
         {
-            // SAFETY: the host's live call record
-            let (picked, first) = unsafe { crate::screens::hud_direct::picked_and_first(self.0.cast()) };
+            let (picked, first) = (
+                crate::gamecpp::records::unit_handle_opt(self.0.o.mPicked) as u64,
+                crate::gamecpp::records::unit_handle_opt(self.0.o.mFirst) as u64,
+            );
             if let Some(r) = crate::screens::hud_views::mouse_mode(op, a, picked, first) {
                 return r;
             }
@@ -56,8 +52,7 @@ impl FormHost for Host {
         if let Some(r) = crate::screens::hud_views::main_form_toolkit(self.form(), op, a, b) {
             return r;
         }
-        // SAFETY: the host's live call record (its head's layout asserted in EEUIFMainGame.cpp)
-        if let Some(r) = unsafe { crate::screens::hud_direct::main_form(self.0.cast(), op, a, b, io) } {
+        if let Some(r) = crate::screens::hud_direct::main_form(self.0, op, a, b, io) {
             return r;
         }
         if op == crate::screens::mouse_modes::EE_SCREENS_MF_OP_MD_SEND {
@@ -69,7 +64,7 @@ impl FormHost for Host {
         // the command buttons' ops: Rust over the C++ shims (status_button_calls.rs)
         if op >= crate::screens::status_button::EE_SCREENS_MF_OP_SB {
             let sb = op - crate::screens::status_button::EE_SCREENS_MF_OP_SB;
-            let rec = self.0 as usize;
+            let rec = &mut *self.0;
             return crate::screens::status_button_calls::call(
                 &mut crate::screens::game_cpp::Ffi,
                 rec,
@@ -79,8 +74,7 @@ impl FormHost for Host {
                 io.n[0],
             );
         }
-        if let Some(r) =
-            crate::screens::main_form_calls::call(&mut crate::screens::game_cpp::Ffi, self.0 as usize, op, a, b, io)
+        if let Some(r) = crate::screens::main_form_calls::call(&mut crate::screens::game_cpp::Ffi, self.0, op, a, b, io)
         {
             return r;
         }
@@ -88,25 +82,19 @@ impl FormHost for Host {
         0
     }
     fn set_text(&mut self, text: &[u8]) {
-        let mut io = EeScreensMainFormIo::default();
-        self.op(EE_SCREENS_MF_OP_TEXT_SET, text.len() as i64, text.as_ptr() as i64, &mut io);
+        self.0.text.assign_bytes(text);
     }
     fn text(&mut self) -> Vec<u8> {
-        let mut io = EeScreensMainFormIo::default();
-        let len = self.op(EE_SCREENS_MF_OP_TEXT_GET, 0, 0, &mut io).max(0) as usize;
-        let mut out = vec![0u8; len];
-        self.op(EE_SCREENS_MF_OP_TEXT_GET, len as i64, out.as_mut_ptr() as i64, &mut io);
-        out
+        self.0.text.bytes().to_vec()
     }
     fn preview_wall(&mut self, tiles: &[[i32; 2]]) {
-        let mut io = EeScreensMainFormIo::default();
-        self.op(EE_SCREENS_MF_OP_PREVIEW_WALL, tiles.len() as i64, tiles.as_ptr() as i64, &mut io);
+        super::main_form_calls::preview_wall(&mut super::game_cpp::Ffi, self.0, tiles)
     }
 }
 
 /// One of the form's host ops (`EE_SCREENS_MF_OP_*`) over the host's call record `call`, answered as the form's
 /// own calls are (the Rust answers first, then the C++ host): the command buttons' form ops go here.
-pub(crate) fn op(call: *mut c_void, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64 {
+pub(crate) fn op(call: &mut FormCallHead, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64 {
     Host(call).op(op, a, b, io)
 }
 
@@ -136,10 +124,6 @@ pub(crate) fn lifecycle(world: &super::world_form::WorldForm, slot: super::world
             }
             Slot::CopyData => {
                 let result = main_form::copy_data(&mut host);
-                // Refresh the unit layer before iced snapshots the minimap.
-                if crate::gamecpp::globals::have!(gMiniMap) {
-                    super::mini_map_calls::refresh_world(&mut super::game_cpp::Ffi);
-                }
                 super::status_button::refresh_commands(call);
                 return result as i32 as isize;
             }
@@ -150,7 +134,7 @@ pub(crate) fn lifecycle(world: &super::world_form::WorldForm, slot: super::world
 }
 
 /// `EEUIFMainGame::ShowInformation` of the host's call record's dialog message.
-pub fn ee_screens_main_form_show_information(call: *mut c_void) {
+pub fn ee_screens_main_form_show_information(call: &mut FormCallHead) {
     main_form::show_information(&mut Host(call));
 }
 
@@ -176,11 +160,10 @@ pub(crate) fn update_input(world: &super::world_form::WorldForm, pass: super::ui
     let form = core::ptr::with_exposed_provenance_mut(world.address());
     with_form_call(form, |call| match pass {
         WorldInput::Keyboard => {
-            let mode = super::main_form_fields::record(form).map_or(0, |r| {
-                // SAFETY: the current main form remains registered under the frame guard.
-                let record = unsafe { &*r };
+            let mode = super::main_form_fields::with_fields(form as usize, |record| {
                 record.mKeyboardModes.get(record.mUIState as usize).copied().unwrap_or(0)
-            });
+            })
+            .unwrap_or(0);
             super::mouse_modes::update_keyboard(&mut Host(call), i64::from(mode))
         }
         WorldInput::Mouse => super::mouse_modes::update_mouse(&mut Host(call)),
@@ -188,18 +171,18 @@ pub(crate) fn update_input(world: &super::world_form::WorldForm, pass: super::ui
 }
 
 /// `EEUIFMainGame::SetEntityGroup(group)`.
-pub fn ee_screens_main_form_entity_group(call: *mut c_void, group: i64) {
+pub fn ee_screens_main_form_entity_group(call: &mut FormCallHead, group: i64) {
     main_form::set_entity_group(&mut Host(call), group);
 }
 
 /// `EEUIFMainGame::BuildUnit(unit, tech)`.
-pub fn ee_screens_main_form_build_unit(call: *mut c_void, unit: i64, tech: i64) {
+pub fn ee_screens_main_form_build_unit(call: &mut FormCallHead, unit: i64, tech: i64) {
     main_form::build_unit(&mut Host(call), unit, tech);
 }
 
 /// The start of a mode: `StartGate(tech)` (kind 0), `StartWall(tech)` (1), `StartCalamity(tech)` (2),
 /// `StartFlare()` (3), `StartPatrol()` (4).
-pub fn ee_screens_main_form_start(call: *mut c_void, kind: u32, tech: i64) {
+pub fn ee_screens_main_form_start(call: &mut FormCallHead, kind: u32, tech: i64) {
     let h = &mut Host(call);
     match kind {
         0 => main_form::start_gate(h, tech),
@@ -210,28 +193,14 @@ pub fn ee_screens_main_form_start(call: *mut c_void, kind: u32, tech: i64) {
     }
 }
 
-/// `EEUIBuildWall::Update(x, y)` over the host's call record (its placement held) and the wall's members.
-///
-/// # Safety
-/// `call` is the host's call record; `wall` the placement's live members.
-pub unsafe fn ee_screens_wall_update(
-    call: *mut c_void,
-    wall: *mut crate::screens::mouse_modes::EeScreensBuildWallFields,
-    x: f32,
-    y: f32,
-) {
-    crate::screens::mouse_modes::wall_update(&mut Host(call), &crate::screens::hud_ctl::Rec::new(wall), x, y)
+/// Keep the active wall placement alive through nested form callbacks.
+pub(crate) fn ee_screens_wall_update(call: &mut FormCallHead, x: f32, y: f32) {
+    let wall = call.o.mWall.clone().expect("active wall placement");
+    crate::screens::mouse_modes::wall_update(&mut Host(call), &wall, x, y)
 }
 
-/// `EEUIBuildGate::Update(x, y)` over the host's call record (its placement held) and the gate's members.
-///
-/// # Safety
-/// `call` is the host's call record; `gate` the placement's live members.
-pub unsafe fn ee_screens_gate_update(
-    call: *mut c_void,
-    gate: *mut crate::screens::mouse_modes::EeScreensBuildGateFields,
-    x: f32,
-    y: f32,
-) {
-    crate::screens::mouse_modes::gate_update(&mut Host(call), &crate::screens::hud_ctl::Rec::new(gate), x, y)
+/// Keep the active gate placement alive through nested form callbacks.
+pub(crate) fn ee_screens_gate_update(call: &mut FormCallHead, x: f32, y: f32) {
+    let gate = call.o.mGate.clone().expect("active gate placement");
+    crate::screens::mouse_modes::gate_update(&mut Host(call), &gate, x, y)
 }

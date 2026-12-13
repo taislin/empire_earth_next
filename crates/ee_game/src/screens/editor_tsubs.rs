@@ -6,7 +6,7 @@
 //! which is now this record: the tab's host answers its sub-screen ops here (`editor_tscreen_ffi.rs`).
 //!
 //! [`route`] is the forwarders' table: which of a sub-screen's own calls each base slot was, and where the selection
-//! went in its arguments. The calls themselves are the FFI's.
+//! went in its arguments. The tab owns and dispatches the pages directly.
 
 use std::sync::Mutex;
 
@@ -154,7 +154,6 @@ pub fn op_args(sub: usize, what: u32, a: u32, b: u32, selection: i32) -> (u32, u
 /// deselecting a row so returning to a page can restore its position.
 #[derive(Default)]
 pub struct Sub {
-    pub obj: usize,
     current: Mutex<(i32, bool)>,
 }
 

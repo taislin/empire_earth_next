@@ -9,7 +9,7 @@
 //! - **Deterministic saved-id index (`BTreeMap<SavedUnitId, UnitId>`):** maps serialized/network unit ids
 //!   (`player << 24 | seq`) to in-memory [`UnitId`] keys in deterministic order.
 //! - **H5 contact lists (`Vec<u64>`):** replaces the pooled doubly-linked contact list (`EeUtilList` / `NODE_POOL`)
-//!   with a per-unit `Vec<u64>` preserving prepend order, plus a snapshot [`contact_cursor`] for transitional callers.
+//!   with a per-unit `Vec<u64>` preserving prepend order.
 
 use std::collections::BTreeMap;
 
@@ -264,7 +264,12 @@ impl Unit {
         }
     }
 
-    /// Clears all contacts from this unit (`EE_UNITS_CU_CONTACTS_CLEAR`).
+    /// Detach before dereferencing peers. A callback can clear this unit again or add new contacts.
+    pub(crate) fn take_contacts(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.contacts)
+    }
+
+    /// Reset the list without callbacks when initializing a pooled unit.
     pub fn clear_contacts(&mut self) {
         self.contacts.clear();
     }
@@ -781,65 +786,6 @@ impl Units {
     }
 }
 
-/// Snapshot cursor for transitional `EE_UNITS_CU_CONTACTS_HEAD` / `CONTACT_NEXT` / `CONTACT_DATA` walks
-/// over `Unit::contacts: Vec<u64>` (replaces `EeUtilListNode` linked-list pointers and `NODE_POOL`).
-pub mod contact_cursor {
-    use std::cell::RefCell;
-
-    struct Node {
-        unit: u64,
-        next: u64,
-    }
-
-    thread_local! {
-        static NODES: RefCell<Vec<Node>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Snapshots `contacts` into a linked chain of non-zero 1-based cursor tokens; returns `0` when empty.
-    pub fn first_from_slice(contacts: &[u64]) -> u64 {
-        if contacts.is_empty() {
-            return 0;
-        }
-        NODES.with(|cell| {
-            let mut nodes = cell.borrow_mut();
-            if nodes.len() > 16_384 {
-                nodes.clear();
-            }
-            let base = nodes.len() + 1;
-            let len = contacts.len();
-            for (i, &u) in contacts.iter().enumerate() {
-                let next = if i + 1 < len { (base + i + 1) as u64 } else { 0 };
-                nodes.push(Node { unit: u, next });
-            }
-            base as u64
-        })
-    }
-
-    /// Snapshots the contact list of arena unit `unit_handle`; returns `0` when empty or unknown.
-    pub fn first_of(unit_handle: u64) -> u64 {
-        let contacts = crate::world::game_hooks::with_world(|w| {
-            w.units().get_by_handle(unit_handle).map(|u| u.contacts().to_vec()).unwrap_or_default()
-        });
-        first_from_slice(&contacts)
-    }
-
-    /// Returns the next cursor token (`0` at end of list).
-    pub fn next(token: u64) -> u64 {
-        if token == 0 {
-            return 0;
-        }
-        NODES.with(|cell| cell.borrow().get((token - 1) as usize).map_or(0, |n| n.next))
-    }
-
-    /// Returns the contact unit handle stored at cursor `token` (`0` if invalid).
-    pub fn data(token: u64) -> u64 {
-        if token == 0 {
-            return 0;
-        }
-        NODES.with(|cell| cell.borrow().get((token - 1) as usize).map_or(0, |n| n.unit))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn contacts_and_cursor_preserve_h5_prepend_order() {
+    fn detached_contacts_preserve_h5_prepend_order() {
         let mut u = Unit::new(true);
         u.add_contact_head(100);
         u.add_contact_head(200);
@@ -931,16 +877,14 @@ mod tests {
         assert!(u.has_contact(200));
         assert!(!u.has_contact(999));
 
-        let mut seen = Vec::new();
-        let mut tok = contact_cursor::first_from_slice(u.contacts());
-        while tok != 0 {
-            seen.push(contact_cursor::data(tok));
-            tok = contact_cursor::next(tok);
-        }
-        assert_eq!(seen, vec![300, 200, 100]);
-
         assert!(u.remove_contact(200));
         assert_eq!(u.contacts(), &[300, 100]);
+        u.add_contact_head(100);
+        let batch = u.take_contacts();
+        assert!(u.take_contacts().is_empty());
+        u.add_contact_head(400);
+        assert_eq!(batch, [100, 300, 100]);
+        assert_eq!(u.contacts(), &[400]);
         u.clear_contacts();
         assert!(u.contacts().is_empty());
     }

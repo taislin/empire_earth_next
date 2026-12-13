@@ -93,6 +93,33 @@ pub fn action_words(func: u32, u: &UnitFacts, target: Option<&UnitFacts>, before
     ]
 }
 
+/// Resolve the impact, current goal and owner in one post-query snapshot.
+/// The goal state (not the active goal used by CBSO) determines the target.
+fn impact_words(w: &crate::World, unit: u64, found: u64) -> [u32; 7] {
+    let source = w.units().get_by_handle(unit);
+    let target = source
+        .and_then(|u| u.complex.mGoalState)
+        .and_then(|id| w.goals().get(id))
+        .filter(|g| g.kind == GOAL_ATTACK_UNIT)
+        .and_then(|g| match &g.state {
+            crate::world::GoalKind::AttackUnit(attack) => w.units().get_by_handle(attack.target),
+            _ => None,
+        });
+    let firing = source
+        .and_then(|u| u.complex.mOwner)
+        .and_then(|id| w.units().get(id))
+        .map_or(u32::MAX, |owner| u32::from(owner.complex.mIsFiringHigh));
+    [
+        crate::combat::cg_query::EE_COMBAT_HR_IMPACT_UNIT,
+        source.map_or(0, |u| u.rts.mUnitID),
+        target.map_or(0, |u| u.rts.mUnitID),
+        u32::from(found != 0),
+        w.units().get_by_handle(found).map_or(0, |u| u.rts.mUnitID),
+        firing,
+        0,
+    ]
+}
+
 fn bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
@@ -170,15 +197,20 @@ pub(crate) mod game {
         f
     }
 
+    pub(crate) fn capture_impact(unit: u64, found: u64) {
+        if active() {
+            let words = read_world(|w| impact_words(w, unit, found));
+            fold(EE_COMBAT_FOLD_HOST_READS, &bytes(&words));
+        }
+    }
+
     /// `EECombatCaptureShot(func, unit, before)` (CBSO).
     pub fn ee_combat_capture_shot(func: u32, unit: u64, before: u32) {
         if !active() {
             return;
         }
         let u = read_world(|w| {
-            let t = crate::combat::world_views::token();
-            let id = unit_id_in(w, unit)?;
-            let view = UnitView::of_id_in(&t, w, id)?;
+            let view = UnitView::from_world_handle(w, unit)?;
             Some(facts_in(w, &view))
         });
         if let Some(u) = u {
@@ -192,11 +224,9 @@ pub(crate) mod game {
             return;
         }
         let pair = read_world(|w| {
-            let t = crate::combat::world_views::token();
-            let uid = unit_id_in(w, unit)?;
-            let uview = UnitView::of_id_in(&t, w, uid)?;
+            let uview = UnitView::from_world_handle(w, unit)?;
             let u = facts_in(w, &uview);
-            let target = unit_id_in(w, target).and_then(|tid| UnitView::of_id_in(&t, w, tid)).map(|v| facts_in(w, &v));
+            let target = UnitView::from_world_handle(w, target).map(|v| facts_in(w, &v));
             Some((u, target))
         });
         if let Some((u, target)) = pair {
@@ -224,6 +254,30 @@ pub(crate) mod game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impact_records_the_goal_target_separately_from_the_unit_hit() {
+        use crate::world::{GoalKind, Unit};
+        let mut w = crate::World::new();
+        let mut add = |id| {
+            let mut u = Box::new(Unit::new(true));
+            u.rts.mUnitID = id;
+            w.units_mut().insert(u, false)
+        };
+        let (source, shot) = add(11);
+        let (owner, _) = add(12);
+        let (_, target) = add(13);
+        let (_, found) = add(14);
+        assert_eq!(impact_words(&w, shot, 0), [1, 11, 0, 0, 0, u32::MAX, 0]);
+        let goal = w.goals_mut().alloc(GOAL_ATTACK_UNIT, false, 0);
+        w.goals_mut().get_mut(goal).unwrap().state =
+            GoalKind::AttackUnit(crate::combat::goal_attack::EeCombatAttackGoal { target, ..Default::default() });
+        w.units_mut().get_mut(owner).unwrap().complex.mIsFiringHigh = true;
+        let u = w.units_mut().get_mut(source).unwrap();
+        u.complex.mOwner = Some(owner);
+        u.complex.mGoalState = Some(goal);
+        assert_eq!(impact_words(&w, shot, found), [1, 11, 13, 1, 14, 1, 0]);
+    }
 
     #[test]
     fn a_shot_record_puts_the_goal_target_where_its_kind_says() {

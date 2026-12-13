@@ -1134,6 +1134,16 @@ fn surface_target(native: &NativeWindow) -> Option<SurfaceTargetUnsafe> {
     }
 }
 
+/// One device at a time, as in the game (one per process): WARP (d3d10warp.dll, DX12 without a GPU) faulted in
+/// its own worker thread (an access violation reading freed memory) when the device tests created, used and
+/// dropped devices in parallel; 3 of 45 runs of these tests under load, none of 45 one at a time. The guard is
+/// declared before the Gx and kept last in TestGpu so both suites hold it through device drop.
+#[cfg(test)]
+pub(crate) fn device_lock() -> std::sync::MutexGuard<'static, ()> {
+    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1143,15 +1153,6 @@ mod tests {
     use crate::gx::gx::{Backend as _, Gx};
     use crate::gx::keys::BlitMode;
     use crate::gx::modes::DisplayInfo;
-
-    /// One device at a time, as in the game (one per process): WARP (d3d10warp.dll, DX12 without a GPU) faulted in
-    /// its own worker thread (an access violation reading freed memory) when the device tests created, used and
-    /// dropped devices in parallel; 3 of 45 runs of these tests under load, none of 45 one at a time. The guard is
-    /// declared before the Gx, so the device is dropped while it is held.
-    fn device_lock() -> std::sync::MutexGuard<'static, ()> {
-        static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     fn try_start() -> Option<Gx<WgpuBackend, PlatformBase>> {
         let mut gx = Gx::new(WgpuBackend::default(), PlatformBase::default());
@@ -1384,12 +1385,18 @@ mod tests {
         assert!(peak_in_flight <= MAX_SUBMISSIONS_IN_FLIGHT, "{peak_in_flight} submissions in flight");
         let bound = base.bind_groups + (PER_FRAME * (MAX_SUBMISSIONS_IN_FLIGHT + 1)) as isize;
         assert!(peak <= bound, "{peak} live bind groups (bound {bound})");
-        // all of them go once the GPU is idle
-        let flag = gx.backend.in_flight.back().cloned();
-        if let Some(flag) = flag {
-            gx.backend.wait_for(&flag);
+        // A full queue on WARP can take longer than GPU_WAIT_MS to drain even with steady progress.
+        // Wait for the oldest submission each time, just as submit does when it hits the bound.
+        while let Some(oldest) = gx.backend.in_flight.front().cloned() {
+            let pending = gx.backend.in_flight.len();
+            gx.backend.wait_for(&oldest);
+            assert!(
+                gx.backend.in_flight.len() < pending,
+                "GPU made no progress in {GPU_WAIT_MS} ms with {pending} submissions pending"
+            );
         }
-        let _ = gx.backend.core().device.poll(PollType::Poll);
+        let status = gx.backend.core().device.poll(PollType::Poll).expect("final GPU poll");
+        assert!(status.is_queue_empty(), "GPU still busy after the last submission");
         assert_eq!(gx.backend.live().bind_groups, base.bind_groups);
         assert_eq!(gx.backend.live().textures, base.textures);
     }

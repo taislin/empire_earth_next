@@ -207,10 +207,8 @@ pub mod ffi {
         trade_price(rate, trade, buy != 0)
     }
 
-    /// `EEGetTradePrice(player, resource, buy)`: [`trade_price`] at the world table's rate of the resource (2 food,
-    /// 3 wood, 4 stone, 6 iron; 1 for the others) and the player's trade balance in it (`mResourceTrade[resource -
-    /// 2]`; units round 21: was EEComplexUnit.cpp's).
-    pub fn ee_netmsg_player_trade_price(player: *mut std::os::raw::c_void, resource: i32, buy: u8) -> i32 {
+    /// Price at the world table rate, adjusted by the player trade balance.
+    pub fn player_trade_price_in(w: &crate::World, player: usize, resource: i32, buy: bool) -> i32 {
         use ee_data::world_constants::EEWorldConstant as W;
         let entry = |row: W| ee_data::tables::ee_data_world_entry(row as u32);
         let rate = match resource {
@@ -220,14 +218,16 @@ pub mod ffi {
             6 => entry(W::kWorldTradeRateStoneIron).mFloatValue2,
             _ => 1.0,
         };
-        let trade = crate::world::game_hooks::with_world(|w| {
-            let idx = usize::try_from(resource - 2).ok()?;
-            w.player_id_of_addr(player as usize)
-                .and_then(|id| w.player(id))
-                .and_then(|p| p.saved.mResourceTrade.get(idx).copied())
-        })
-        .unwrap_or(0);
-        trade_price(rate, trade as i64, buy != 0) as i32
+        let trade = resource
+            .checked_sub(2)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|idx| {
+                w.player_id_of_addr(player)
+                    .and_then(|id| w.player(id))
+                    .and_then(|p| p.saved.mResourceTrade.get(idx).copied())
+            })
+            .unwrap_or(0);
+        trade_price(rate, trade as i64, buy) as i32
     }
 
     pub fn ee_netmsg_exchange_step(is_sell: u8, price: i64, have: i64) -> EeNetMsgExchangeStep {

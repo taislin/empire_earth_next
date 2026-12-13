@@ -71,7 +71,7 @@ pub(crate) fn cls_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsC
         // `goal b->GetExploreTileCenter(p)`
         EE_UNITS_CLS_R_EXPLORE_CENTER => {
             let w = crate::units::rust_goal::EE_UNITS_GOAL_EXPLORE_TILE;
-            crate::units::goal_calls::ee_units_goal_explore_center(w, b as usize as *const _, &mut io.p);
+            crate::units::goal_calls::ee_units_goal_explore_center(w, b, &mut io.p);
             0
         }
         // `gContinentManager.IsNextToArea(c, d, (unsigned short)a)`

@@ -89,15 +89,15 @@ static JITTER: Mutex<URandom> = Mutex::new(URandom { seed: 1 });
 /// # Safety
 /// As `effect_rising::effect3d`.
 unsafe fn build<H: Effect3DHost>(r: *mut EeGfxEffectRecord, h: &mut H) -> i32 {
-    // SAFETY: the function's contract; the lists are not touched by the host except through the pointers handed to it
-    let (points, heights, n) = unsafe {
+    // SAFETY: the function's contract; the lists are not touched by the host except through the slices handed to it
+    let (points, heights) = unsafe {
         let n = sizes((*r).volcano.area.right - (*r).volcano.area.left).vertices.max(0) as usize;
         let m = mesh(r);
         m.points.resize(n, Ge3DPoint::default());
         m.heights.resize(n, 0.0);
-        (m.points.as_mut_ptr(), m.heights.as_mut_ptr(), n)
+        (&mut m.points[..], &mut m.heights[..])
     };
-    h.volcano_build(points, heights, n as u32)
+    h.volcano_build(points, heights)
 }
 
 /// The volcano's virtuals.

@@ -17,6 +17,40 @@ use std::mem::offset_of;
 pub fn rts_of(p: u64) -> *mut EeUnitsRtsPlayerFields {
     std::ptr::with_exposed_provenance_mut((p as usize).wrapping_add(offset_of!(EePlayerHead, rts)))
 }
+
+/// Read a live player's RTS and saved fields without retaining the world borrow.
+/// The callback must not call back into the world.
+pub fn with_player_fields<R>(
+    player: u64,
+    visit: impl FnOnce(&EeUnitsRtsPlayerFields, &EeUnitsPlayerSaved) -> R,
+) -> Option<R> {
+    crate::units::player::with_player(player, |p| visit(&p.rts, &p.saved))
+}
+
+/// Visit the computer state owned by this player while its AI is linked.
+/// The callback must not call back into the world.
+pub fn with_computer_fields_mut<R>(
+    player: u64,
+    visit: impl FnOnce(&mut crate::cp::fields::EeCpFields) -> R,
+) -> Option<R> {
+    crate::units::player::with_player_mut(player, |p| {
+        if p.objects.mComputerPlayer.raw() as u64 != player {
+            return None;
+        }
+        Some(visit(&mut p.computer_mut()?.fields))
+    })
+    .flatten()
+}
+
+/// Borrow the player's saved and transient fields together for one local operation.
+/// The callback must not call back into the world.
+pub fn with_player_fields_mut<R>(
+    player: u64,
+    visit: impl FnOnce(&mut EeUnitsPlayerSaved, &mut EeUnitsPlayerFields) -> R,
+) -> Option<R> {
+    crate::units::player::with_player_mut(player, |p| visit(&mut p.saved, &mut p.fields))
+}
+
 pub fn saved_of(p: u64) -> *mut EeUnitsPlayerSaved {
     std::ptr::with_exposed_provenance_mut((p as usize).wrapping_add(offset_of!(EePlayerHead, saved)))
 }

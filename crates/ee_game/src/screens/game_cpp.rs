@@ -102,6 +102,46 @@ pub(crate) trait ShimArg: Sized + fmt::Debug {
     fn fake(self, _name: &'static str, _fake: &mut Fake) {}
 }
 
+use super::area_effect_lists::EffectList;
+use ee_sim::tech::area_effect::EeAreaEffectList;
+impl ShimArg for EffectList {}
+impl ShimArg for EeAreaEffectList {}
+
+use super::hud_direct::{BoxCallHead, EeScreensCursorRead as CursorRead, FormCallHead};
+
+#[cfg(test)]
+impl fmt::Debug for FormCallHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("form")
+    }
+}
+#[cfg(test)]
+impl ShimArg for &FormCallHead {}
+#[cfg(test)]
+impl ShimArg for &mut FormCallHead {}
+
+#[cfg(test)]
+impl fmt::Debug for BoxCallHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("box")
+    }
+}
+#[cfg(test)]
+impl ShimArg for &BoxCallHead {}
+#[cfg(test)]
+impl ShimArg for &mut BoxCallHead {}
+
+#[cfg(test)]
+impl fmt::Debug for CursorRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("cursor")
+    }
+}
+#[cfg(test)]
+impl ShimArg for &CursorRead {}
+#[cfg(test)]
+impl ShimArg for &mut CursorRead {}
+
 macro_rules! plain_args {
     ($($t:ty),*) => { $(impl ShimArg for $t {})* };
 }
@@ -122,6 +162,34 @@ impl ShimArg for &mut u32 {
         if let Some(queue) = fake.outs.get_mut(name).filter(|q| !q.is_empty()) {
             *self = queue.remove(0) as u32;
         }
+    }
+}
+
+#[cfg(test)]
+impl ShimArg for &mut f32 {
+    fn fake(self, name: &'static str, fake: &mut Fake) {
+        if let Some(queue) = fake.outs.get_mut(name).filter(|q| !q.is_empty()) {
+            *self = queue.remove(0) as f32;
+        }
+    }
+}
+
+#[cfg(test)]
+impl ShimArg for &crate::screens::lobby_form::LobbyPlayer {}
+
+#[cfg(test)]
+impl ShimArg for &mut bool {
+    fn fake(self, name: &'static str, fake: &mut Fake) {
+        if let Some(queue) = fake.outs.get_mut(name).filter(|q| !q.is_empty()) {
+            *self = queue.remove(0) != 0;
+        }
+    }
+}
+
+#[cfg(test)]
+impl ShimRet for ee_base::time::EeTimeOfDay {
+    fn from_fake(_: i64) -> Self {
+        Self::default()
     }
 }
 
@@ -255,7 +323,6 @@ recorded_calls! {
     fn upx_text_string(call: usize, a: i64, b: i64);
     fn upx_out_append(call: usize, a: i64, b: i64);
     fn upx_out_set(call: usize, a: i64, b: i64);
-    fn upx_out_bytes(call: usize, a: i64, b: i64);
     fn upx_base_help(call: usize, a: i64, b: i64);
     fn upx_upgrade(call: usize, a: i64, b: i64);
     fn upx_out_length(call: usize, a: i64, b: i64) -> i64;
@@ -367,6 +434,8 @@ use crate::screens::cpp_direct;
 #[cfg(not(test))]
 use crate::screens::cu_direct;
 #[cfg(not(test))]
+use crate::screens::editor_more_direct;
+#[cfg(not(test))]
 use crate::screens::es_direct;
 #[cfg(not(test))]
 use crate::screens::form_managers;
@@ -443,7 +512,7 @@ macro_rules! shims {
 
 shims! {
     // EEScreens.cpp's (game_calls.rs)
-    fn event_dereference(event: usize) = obj_direct::ref_release;
+    fn event_dereference(event: usize) = crate::screens::game_event::release;
     fn set_game_view(left: f32, top: f32, right: f32, bottom: f32) = cpp_direct::set_game_view;
     fn sound_object(id: u32) -> usize = ui15a_direct::sound_object;
     fn sound_load_media(sound: usize) = ui15a_direct::sound_load_media;
@@ -510,7 +579,7 @@ shims! {
     fn options_set_difficulty(level: i32) = scr_rec::options_set_difficulty;
     fn remove_player_new(slot: u8) -> usize = fs_direct::remove_player_new;
     fn post_action(action: usize) = es_direct::post_action;
-    fn action_dereference(action: usize) = obj_direct::ref_release;
+    fn action_dereference(action: usize) = crate::gamecpp::game_actions_cpp_host::release;
     fn won_net() -> usize = es_direct::won_net;
     fn won_clear_game_list() = es_direct::won_clear_game_list;
     fn won_rejoin_room(flag: bool) -> bool = es_direct::won_rejoin_room;
@@ -529,8 +598,7 @@ shims! {
     fn server_reset_xfer() = ui15a_direct::server_reset_xfer;
     fn send_full_player(index: u32) = es_direct::send_full_player;
     fn find_generator(options: usize, line: EeScreensShimULongOut) -> i32 = es_direct::find_generator;
-    fn lobby_boot() -> usize = es_direct::lobby_boot;
-    fn server_refuse_boot(server: usize) = es_direct::server_refuse_boot;
+    fn server_refuse_boot(server: usize, player: &crate::screens::lobby_form::LobbyPlayer) = es_direct::server_refuse_boot;
     fn lobby_has_file() -> bool = es_direct::lobby_has_file;
     fn server_abort_xfer(id: u32) = es_direct::server_abort_xfer;
     fn server_xfer_lobby_file(slot: u8, id: EeScreensShimULongOut) = ui15a_direct::server_xfer_lobby_file;
@@ -605,7 +673,7 @@ shims! {
     fn hot_key_unit_z(index: u32) -> f32 = es_direct::hot_key_unit_z;
     fn camera_set_changed() = crate::gamecpp::camera_io::ee_screenscpp_camera_set_changed;
     fn camera_set_location(x: f32, y: f32, z: f32, flag1: bool, flag2: bool) = crate::gamecpp::camera_io::ee_screenscpp_camera_set_location;
-    fn mini_map_refresh() = crate::gamecpp::minimap::ee_screenscpp_mini_map_refresh;
+    fn mini_map_refresh() = crate::gamecpp::minimap::ee_gamecpp_minimap_refresh;
     fn set_camera_following(following: bool) = es_direct::set_camera_following;
     fn ghosts_lock_enter() = es_direct::ghosts_lock_enter;
     fn world_clear_ghosts() = cpp_direct::world_clear_ghosts;
@@ -620,7 +688,7 @@ shims! {
     fn protocol_clear() = es_direct::protocol_clear;
     fn protocol_load() = ui15a_direct::protocol_load;
     fn world_move_player_to_editor() = ui15a_direct::world_move_player_to_editor;
-    fn time_of_day(time: usize) = ui15a_direct::time_of_day;
+    fn time_of_day() -> ee_base::time::EeTimeOfDay = crate::gamecpp::time_of_day;
     fn saved_game_extension(out: EeScreensShimOut) = str_direct::saved_game_extension;
     fn settings_set_last_quick_save(name: EeScreensShimText) = es_direct::settings_set_last_quick_save;
     fn preferences_save() -> bool = cpp_direct::preferences_save;
@@ -674,12 +742,12 @@ shims! {
     fn pointer_post_surface(message: u32) = ui15a_direct::pointer_post_surface;
     fn change_game_screen(width: u32, height: u32, flag: bool) = crate::screens::ui_manager_ffi::ee_screens_change_game_screen;
     fn manager_relayout_all() = input_direct::manager_relayout_all;
-    fn mini_map() -> usize = crate::gamecpp::minimap::ee_screenscpp_mini_map;
+    fn mini_map() -> bool = crate::rts::minimap::installed;
     fn world_write_lock() = input_direct::world_write_lock;
     fn world_write_unlock() = input_direct::world_write_unlock;
     fn world_read_lock() = input_direct::world_read_lock;
     fn world_read_unlock() = input_direct::world_read_unlock;
-    fn mini_map_redraw_all() = crate::gamecpp::minimap::ee_screenscpp_mini_map_redraw_all;
+    fn mini_map_redraw_all() = crate::gamecpp::minimap::ee_gamecpp_minimap_redraw_all;
     fn game_window_client_origin() = tk_direct::game_window_client_origin;
     fn rasterizer_screen_count() -> u32 = input_direct::rasterizer_screen_count;
     fn rasterizer_release_screen(index: u32) = ui15a_direct::rasterizer_release_screen;
@@ -710,7 +778,7 @@ shims! {
     fn player_assign_towns(player: u32) = ui14a_direct::player_assign_towns;
     fn player_refresh_resource_centres(player: u32) = ui14a_direct::player_refresh_resource_centres;
     fn player_refresh_town_groups(player: u32) = uit_world::player_refresh_town_groups;
-    fn mini_map_redraw() = crate::gamecpp::minimap::ee_screenscpp_mini_map_redraw;
+    fn mini_map_redraw() = crate::gamecpp::minimap::ee_gamecpp_minimap_redraw;
     fn ambient_enable_from_settings() = crate::gamecpp::ambient_io::game_set_enabled_by_preference;
     fn ambient_restart() = crate::gamecpp::ambient_io::game_restart;
     fn world_options_set_load_type(load_type: i32) = uit_direct::world_options_set_load_type;
@@ -724,9 +792,6 @@ shims! {
     fn mouse_suspend() = input_direct::mouse_suspend;
     fn keyboard_suspend() = input_direct::keyboard_suspend;
     fn set_locale_all(locale: EeScreensShimText) = tk_direct::set_locale_all;
-    fn set_locale_numeric_english() = tk_direct::set_locale_numeric_english;
-    fn set_locale_ctype_c() = tk_direct::set_locale_ctype_c;
-    fn query_locale() = tk_direct::query_locale;
     fn gfx_push_ui_render_object() = gfx_direct::push_ui_render_object;
     fn request_redraw() = crate::frame::request_redraw;
     fn gfx_post_resume() = gfx_direct::post_resume;
@@ -749,10 +814,7 @@ shims! {
     fn ambient_pause() = crate::gamecpp::ambient_io::game_pause;
     fn chat_log_clear() = uit_direct::chat_log_clear;
     fn civ_builder_button_blinking(blinking: bool) = uit_globals::civ_builder_button_blinking;
-    fn player_civilization_chosen() = uit_direct::player_civilization_chosen;
-    fn player_civilization_locked() = uit_direct::player_civilization_locked;
-    fn event_process(event: usize, entity: usize) = scr_direct::event_process;
-    fn quick_save_set_load(action: usize) = uit_direct::quick_save_set_load;
+    fn new_editor_quick_load() -> usize = editor_more_direct::new_editor_quick_load;
     fn chat_entry_new() -> usize = crate::screens::chat_log_ffi::ee_screens_chat_entry_blank;
     fn chat_entry_text_from_dialog(entry: usize, dialog: usize) = tk_direct::chat_entry_text_from_dialog;
     fn chat_entry_set_type(entry: usize, kind: u32) = crate::screens::chat_log_ffi::ee_screens_chat_entry_set_kind;
@@ -783,10 +845,10 @@ shims! {
     fn ui_full_screen() -> bool = obj_direct::ui_full_screen;
     fn ui_minimize() = tk_direct::ui_minimize;
     // EEUIFMainGame.cpp's (main_form_calls.rs)
-    fn mf_set_ui_state(rec: usize, state: i32) = ui14a_direct::mf_set_ui_state;
-    fn mf_has_wall(rec: usize) -> bool = uit_direct::mf_has_wall;
-    fn mf_wall_cancel(rec: usize) = uit_direct::mf_wall_cancel;
-    fn mf_gate_cancel(rec: usize) = uit_direct::mf_gate_cancel;
+    fn mf_set_ui_state(rec: &FormCallHead, state: i32) = ui14a_direct::mf_set_ui_state;
+    fn mf_has_wall(rec: &FormCallHead) -> bool = uit_direct::mf_has_wall;
+    fn mf_wall_cancel(rec: &FormCallHead) = uit_direct::mf_wall_cancel;
+    fn mf_gate_cancel(rec: &FormCallHead) = uit_direct::mf_gate_cancel;
     fn mouse_left_just_pressed() -> bool = input_direct::mouse_left_just_pressed;
     fn mouse_left_down() -> bool = input_direct::mouse_left_down;
     fn mouse_left_just_unpressed() -> bool = input_direct::mouse_left_just_unpressed;
@@ -799,107 +861,107 @@ shims! {
     fn key_just_pressed(key: u32) -> bool = input_direct::key_just_pressed;
     fn rasterizer_view_contains(x: f32, y: f32) -> bool = obj_direct::rasterizer_view_contains;
     fn view_contains(x: f32, y: f32) -> bool = obj_direct::view_contains;
-    fn picked_owned_by_current(rec: usize) -> bool = ui14a_direct::picked_owned_by_current;
-    fn picked_owner_hostile(rec: usize) -> bool = player_direct::picked_owner_hostile;
-    fn picked_seen_by_current(rec: usize) -> bool = ui15a_direct::picked_seen_by_current;
-    fn mf_first_from_group(rec: usize) -> bool = ui14a_direct::mf_first_from_group;
-    fn mf_first_clear(rec: usize) = uit_direct::mf_first_clear;
-    fn mf_first_selected(rec: usize) -> bool = ui15a_direct::mf_first_selected;
-    fn mf_has_first(rec: usize) -> bool = uit_direct::mf_has_first;
-    fn first_distance_squared(rec: usize, x: f32, y: f32, z: f32) -> f32 = ui15a_direct::first_distance_squared;
-    fn first_min_range(rec: usize) -> f32 = ui14a_direct::first_min_range;
+    fn picked_owned_by_current(rec: &FormCallHead) -> bool = ui14a_direct::picked_owned_by_current;
+    fn picked_owner_hostile(rec: &FormCallHead) -> bool = player_direct::picked_owner_hostile;
+    fn picked_seen_by_current(rec: &FormCallHead) -> bool = ui15a_direct::picked_seen_by_current;
+    fn mf_first_from_group(rec: &mut FormCallHead) -> bool = ui14a_direct::mf_first_from_group;
+    fn mf_first_clear(rec: &mut FormCallHead) = uit_direct::mf_first_clear;
+    fn mf_first_selected(rec: &mut FormCallHead) -> bool = ui15a_direct::mf_first_selected;
+    fn mf_has_first(rec: &FormCallHead) -> bool = uit_direct::mf_has_first;
+    fn first_distance_squared(rec: &FormCallHead, x: f32, y: f32, z: f32) -> f32 = ui15a_direct::first_distance_squared;
+    fn first_min_range(rec: &FormCallHead) -> f32 = ui14a_direct::first_min_range;
     fn player_add_event(x: i64, y: i64, kind: i32) = ui15a_direct::player_add_event;
     fn ghost_count() -> u32 = uit_globals::ghost_count;
     fn ghost_can_place(ghost: u32) -> bool = uit_direct::ghost_can_place;
     fn ghost_type(ghost: u32) -> u32 = uit_direct::ghost_type;
     fn ghost_tile_x(ghost: u32) -> i64 = uit_direct::ghost_tile_x;
     fn ghost_tile_y(ghost: u32) -> i64 = uit_direct::ghost_tile_y;
-    fn build_set_queued(rec: usize, queued: bool) = uit_direct::build_set_queued;
-    fn build_at(rec: usize, x: f32, y: f32) = ui14a_direct::build_at;
+    fn build_set_queued(rec: &FormCallHead, queued: bool) = uit_direct::build_set_queued;
+    fn build_at(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::build_at;
     fn camera_clear_unit_a() = crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_a;
     fn camera_clear_unit_b() = crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_b;
-    fn hack_update(rec: usize, x: f32, y: f32) = ui14a_direct::hack_update;
-    fn hack_point(rec: usize, x: f32, y: f32) = ui14a_direct::hack_point;
-    fn hack_place(rec: usize, x: f32, y: f32) = ui14a_direct::hack_place;
-    fn mf_mouse_x(rec: usize) -> f32 = obj_direct::mf_mouse_x;
-    fn mf_mouse_y(rec: usize) -> f32 = obj_direct::mf_mouse_y;
-    fn mf_mouse_mode(rec: usize) -> i64 = uit_direct::mf_mouse_mode;
+    fn hack_update(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_update;
+    fn hack_point(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_point;
+    fn hack_place(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_place;
+    fn mf_mouse_x(rec: &FormCallHead) -> f32 = obj_direct::mf_mouse_x;
+    fn mf_mouse_y(rec: &FormCallHead) -> f32 = obj_direct::mf_mouse_y;
+    fn mf_mouse_mode(rec: &FormCallHead) -> i64 = uit_direct::mf_mouse_mode;
     fn cinematic_ending() -> bool = ui15a_direct::cinematic_ending;
     fn post_cinematic_screen_shot() = ui_make::post_cinematic_screen_shot;
     fn end_cinematic_event_new() -> usize = ui14a_direct::end_cinematic_event_new;
-    fn mf_start_selection(rec: usize) = ui15a_direct::mf_start_selection;
-    fn mf_start_command(rec: usize) = ui15a_direct::mf_start_command;
-    fn mf_wall_build(rec: usize) = uit_direct::mf_wall_build;
-    fn mf_gate_build(rec: usize, x: f32, y: f32, direction: i32) = uit_direct::mf_gate_build;
-    fn mf_gate_create_ghost(rec: usize) = ui14a_direct::mf_gate_create_ghost;
+    fn mf_start_selection(rec: &FormCallHead) = ui15a_direct::mf_start_selection;
+    fn mf_start_command(rec: &FormCallHead) = ui15a_direct::mf_start_command;
+    fn mf_wall_build(rec: &FormCallHead) = uit_direct::mf_wall_build;
+    fn mf_gate_build(rec: &FormCallHead, x: f32, y: f32, direction: i32) = uit_direct::mf_gate_build;
+    fn mf_gate_create_ghost(rec: &FormCallHead) = ui14a_direct::mf_gate_create_ghost;
     fn gate_preview(x: f32, y: f32, direction: EeScreensShimLongOut) = ui15a_direct::gate_preview;
-    fn mf_wall_update(rec: usize) = ui15a_direct::mf_wall_update;
-    fn mf_gate_update(rec: usize) = ui15a_direct::mf_gate_update;
-    fn mf_group_reset(rec: usize) = ui14a_direct::mf_group_reset;
-    fn mf_group_refresh(rec: usize) = ui14a_direct::mf_group_refresh;
-    fn mf_current_group(rec: usize) -> u32 = uit_direct::mf_current_group;
-    fn panel_group(rec: usize, kind: u32, call: u32) = crate::screens::panel_groups_ffi::ee_screens_group_call;
-    fn mf_group_wants_refresh(rec: usize) -> bool = ui14a_direct::mf_group_wants_refresh;
-    fn mf_pick(rec: usize) -> usize = tk_direct::mf_pick;
-    fn mf_picked_is_wall(rec: usize) -> bool = uit_direct::mf_picked_is_wall;
-    fn mf_picked_tile_x(rec: usize) -> i64 = uit_direct::mf_picked_tile_x;
-    fn mf_picked_tile_y(rec: usize) -> i64 = uit_direct::mf_picked_tile_y;
+    fn mf_wall_update(rec: &FormCallHead) = ui15a_direct::mf_wall_update;
+    fn mf_gate_update(rec: &FormCallHead) = ui15a_direct::mf_gate_update;
+    fn mf_group_reset(rec: &FormCallHead) = ui14a_direct::mf_group_reset;
+    fn mf_group_refresh(rec: &FormCallHead) = ui14a_direct::mf_group_refresh;
+    fn mf_current_group(rec: &FormCallHead) -> u32 = uit_direct::mf_current_group;
+    fn panel_group(rec: &FormCallHead, kind: u32, call: u32) = crate::screens::panel_groups_ffi::ee_screens_group_call;
+    fn mf_group_wants_refresh(rec: &FormCallHead) -> bool = ui14a_direct::mf_group_wants_refresh;
+    fn mf_pick(rec: &mut FormCallHead) -> usize = tk_direct::mf_pick;
+    fn mf_picked_is_wall(rec: &FormCallHead) -> bool = uit_direct::mf_picked_is_wall;
+    fn mf_picked_tile_x(rec: &FormCallHead) -> i64 = uit_direct::mf_picked_tile_x;
+    fn mf_picked_tile_y(rec: &FormCallHead) -> i64 = uit_direct::mf_picked_tile_y;
     fn mouse_tile(x: EeScreensShimLongOut, y: EeScreensShimLongOut) = ui15a_direct::mouse_tile;
-    fn mf_picked_dereference(rec: usize) = obj_direct::mf_picked_dereference;
-    fn mf_picked_clear(rec: usize) = uit_direct::mf_picked_clear;
-    fn mf_form_gate_create_ghost(rec: usize) = ui14a_direct::mf_form_gate_create_ghost;
+    fn mf_picked_dereference(rec: &FormCallHead) = obj_direct::mf_picked_dereference;
+    fn mf_picked_clear(rec: &mut FormCallHead) = uit_direct::mf_picked_clear;
+    fn mf_form_gate_create_ghost(rec: &FormCallHead) = ui14a_direct::mf_form_gate_create_ghost;
     fn gate_preview_at_mouse(direction: EeScreensShimLongOut) = ui15a_direct::gate_preview_at_mouse;
-    fn mf_wall_start_x(rec: usize) -> f32 = uit_direct::mf_wall_start_x;
-    fn mf_wall_start_y(rec: usize) -> f32 = uit_direct::mf_wall_start_y;
+    fn mf_wall_start_x(rec: &FormCallHead) -> f32 = uit_direct::mf_wall_start_x;
+    fn mf_wall_start_y(rec: &FormCallHead) -> f32 = uit_direct::mf_wall_start_y;
     fn team_wonder_countdown(team: u32, value: &mut u32) -> usize = crate::gamecpp::teams::ee_screenscpp_team_wonder_countdown;
-    fn mf_info_set_text(rec: usize) = tk_direct::mf_info_set_text;
-    fn mf_info_unit_type(rec: usize) -> u32 = uit_direct::mf_info_unit_type;
+    fn mf_info_set_text(rec: &FormCallHead) = tk_direct::mf_info_set_text;
+    fn mf_info_unit_type(rec: &FormCallHead) -> u32 = uit_direct::mf_info_unit_type;
     fn unit_class_count() -> u32 = ui14a_direct::unit_class_count;
     fn unit_class_exists(kind: u32) -> bool = ui14a_direct::unit_class_exists;
     fn player_class_has_button(kind: u32) -> bool = tech_direct::player_class_has_button;
-    fn mf_info_portrait_id(rec: usize) -> i64 = ui15a_direct::mf_info_portrait_id;
-    fn mf_info_load_sound(rec: usize, sample: EeScreensShimULongOut, length: EeScreensShimULongOut) = ui15a_direct::mf_info_load_sound;
-    fn mf_poll_new(rec: usize, milliseconds: u32) = ui14a_direct::mf_poll_new;
-    fn mf_poll_start(rec: usize) = ui14a_direct::mf_poll_start;
+    fn mf_info_portrait_id(rec: &FormCallHead) -> i64 = ui15a_direct::mf_info_portrait_id;
+    fn mf_info_load_sound(rec: &FormCallHead, sample: EeScreensShimULongOut, length: EeScreensShimULongOut) = ui15a_direct::mf_info_load_sound;
+    fn mf_poll_new(rec: &FormCallHead, milliseconds: u32) = ui14a_direct::mf_poll_new;
+    fn mf_poll_start(rec: &FormCallHead) = ui14a_direct::mf_poll_start;
     fn game_size_width() -> u32 = obj_direct::game_size_width;
     fn game_size_height() -> u32 = obj_direct::game_size_height;
-    fn mf_scroll_new(rec: usize) = ui14a_direct::mf_scroll_new;
-    fn mf_scroll_set_edges(rec: usize, left: f32, top: f32, right: f32, bottom: f32) = ui15a_direct::mf_scroll_set_edges;
-    fn mf_mouse_click_new(rec: usize) = ui14a_direct::mf_mouse_click_new;
-    fn mf_lasso_new(rec: usize) = ui14a_direct::mf_lasso_new;
-    fn mf_build_new(rec: usize) = ui14a_direct::mf_build_new;
-    fn mf_calamity_new(rec: usize) = ui14a_direct::mf_calamity_new;
-    fn mf_add_hot_key(rec: usize, key: u32, modifier1: u32, modifier2: u32, modifier3: u32, event1: usize, event2: usize, event3: usize, event4: usize, id: u32, flag: bool) = tk_direct::mf_add_hot_key;
-    fn mf_unit_load(rec: usize, unit: u32) = ui15a_direct::mf_unit_load;
-    fn mf_unit(rec: usize) -> usize = uit_direct::mf_unit;
-    fn mf_ghost_of_node(rec: usize) = ui15a_direct::mf_ghost_of_node;
-    fn mf_ghost_of_calamity(rec: usize) = ui15a_direct::mf_ghost_of_calamity;
-    fn mf_gate_set_technology(rec: usize, technology: i32) = uit_direct::mf_gate_set_technology;
-    fn mf_gate_wall_type_from_node(rec: usize) = ui14a_direct::mf_gate_wall_type_from_node;
-    fn mf_gate_class_from_node(rec: usize) = uit_direct::mf_gate_class_from_node;
-    fn mf_gate_initialize(rec: usize) = uit_direct::mf_gate_initialize;
-    fn mf_wall_set_technology(rec: usize, technology: i32) = uit_direct::mf_wall_set_technology;
-    fn mf_wall_initialize(rec: usize) = uit_direct::mf_wall_initialize;
+    fn mf_scroll_new(rec: &FormCallHead) = ui14a_direct::mf_scroll_new;
+    fn mf_scroll_set_edges(rec: &FormCallHead, left: f32, top: f32, right: f32, bottom: f32) = ui15a_direct::mf_scroll_set_edges;
+    fn mf_mouse_click_new(rec: &FormCallHead) = ui14a_direct::mf_mouse_click_new;
+    fn mf_lasso_new(rec: &FormCallHead) = ui14a_direct::mf_lasso_new;
+    fn mf_build_new(rec: &FormCallHead) = ui14a_direct::mf_build_new;
+    fn mf_calamity_new(rec: &FormCallHead) = ui14a_direct::mf_calamity_new;
+    fn mf_add_hot_key(rec: &FormCallHead, key: u32, modifier1: u32, modifier2: u32, modifier3: u32, event1: usize, event2: usize, event3: usize, event4: usize, id: u32, flag: bool) = tk_direct::mf_add_hot_key;
+    fn mf_unit_load(rec: &mut FormCallHead, unit: u32) = ui15a_direct::mf_unit_load;
+    fn mf_unit(rec: &FormCallHead) -> usize = uit_direct::mf_unit;
+    fn mf_ghost_of_node(rec: &FormCallHead) = ui15a_direct::mf_ghost_of_node;
+    fn mf_ghost_of_calamity(rec: &FormCallHead) = ui15a_direct::mf_ghost_of_calamity;
+    fn mf_gate_set_technology(rec: &FormCallHead, technology: i32) = uit_direct::mf_gate_set_technology;
+    fn mf_gate_wall_type_from_node(rec: &FormCallHead) = ui14a_direct::mf_gate_wall_type_from_node;
+    fn mf_gate_class_from_node(rec: &FormCallHead) = uit_direct::mf_gate_class_from_node;
+    fn mf_gate_initialize(rec: &FormCallHead) = uit_direct::mf_gate_initialize;
+    fn mf_wall_set_technology(rec: &FormCallHead, technology: i32) = uit_direct::mf_wall_set_technology;
+    fn mf_wall_initialize(rec: &FormCallHead) = uit_direct::mf_wall_initialize;
     fn selected_count() -> u32 = uit_world::selected_count;
-    fn mf_caster_first(rec: usize) = ui14a_direct::mf_caster_first;
-    fn mf_caster_clear(rec: usize) = uit_direct::mf_caster_clear;
-    fn mf_has_caster(rec: usize) -> bool = uit_direct::mf_has_caster;
-    fn mf_calamity_set(rec: usize, calamity: i32) = ui14a_direct::mf_calamity_set;
-    fn mf_calamity_set_caster(rec: usize) = ui14a_direct::mf_calamity_set_caster;
-    fn mf_calamity_target_kind(rec: usize) -> i64 = ui14a_direct::mf_calamity_target_kind;
+    fn mf_caster_first(rec: &mut FormCallHead) = ui14a_direct::mf_caster_first;
+    fn mf_caster_clear(rec: &mut FormCallHead) = uit_direct::mf_caster_clear;
+    fn mf_has_caster(rec: &FormCallHead) -> bool = uit_direct::mf_has_caster;
+    fn mf_calamity_set(rec: &FormCallHead, calamity: i32) = ui14a_direct::mf_calamity_set;
+    fn mf_calamity_set_caster(rec: &FormCallHead) = ui14a_direct::mf_calamity_set_caster;
+    fn mf_calamity_target_kind(rec: &FormCallHead) -> i64 = ui14a_direct::mf_calamity_target_kind;
     fn mouse_shift_off() = uit_direct::mouse_shift_off;
     fn mouse_set_pointer(pointer: i32) = uit_direct::mouse_set_pointer;
     fn mouse_set_bounds(left: f32, top: f32, right: f32, bottom: f32) = tk_direct::mouse_set_bounds;
     fn server_unpause(server: usize) = ui14a_direct::server_unpause;
     fn graphics() -> usize = gfx_direct::graphics;
     fn gfx_clear_render_objects() = gfx_direct::clear_render_objects;
-    fn mf_main_group_open(rec: usize) = ui14a_direct::mf_main_group_open;
-    fn mf_main_group_clear_l20(rec: usize) = ui14a_direct::mf_main_group_clear_l20;
+    fn mf_main_group_open(rec: &FormCallHead) = ui14a_direct::mf_main_group_open;
+    fn mf_main_group_clear_l20(rec: &FormCallHead) = ui14a_direct::mf_main_group_clear_l20;
     fn post_graphics_all() = gfx_direct::post_graphics_all;
     fn gfx_fade_in(value: u32) = gfx_direct::fade_in;
-    fn mf_media_load(rec: usize) = ui14a_direct::mf_media_load;
-    fn mf_old_media_unload(rec: usize) = ui14a_direct::mf_old_media_unload;
-    fn mf_fps(rec: usize) -> f32 = ui15a_direct::mf_fps;
+    fn mf_media_load(rec: &FormCallHead) = ui14a_direct::mf_media_load;
+    fn mf_old_media_unload(rec: &FormCallHead) = ui14a_direct::mf_old_media_unload;
+    fn mf_fps(rec: &FormCallHead) -> f32 = ui15a_direct::mf_fps;
     // EEUIShell.cpp's (shell_calls.rs)
     fn sound_unload_media(sound: usize) = ui14a_direct::sound_unload_media;
     fn selected_first_unit() -> usize = uit_world::selected_first_unit;
@@ -920,9 +982,7 @@ shims! {
     fn pick_unit_or_tile(x: f32, y: f32) = uit_pick::pick_unit_or_tile;
     fn shim_point_x() -> f32 = uit_pick::shim_point_x;
     fn shim_point_y() -> f32 = uit_pick::shim_point_y;
-    fn map_tile_load(x: u32, y: u32) = ui15a_direct::map_tile_load;
-    fn shim_map_tile_exists() -> bool = ui15a_direct::shim_map_tile_exists;
-    fn shim_map_tile_height() -> f32 = ui15a_direct::shim_map_tile_height;
+    fn map_tile_height(x: u32, y: u32, height: &mut f32) -> bool = ui15a_direct::map_tile_height;
     fn mouse_x() -> f32 = input_direct::mouse_x;
     fn mouse_y() -> f32 = input_direct::mouse_y;
     fn view_left() -> f32 = obj_direct::view_left;
@@ -930,7 +990,6 @@ shims! {
     fn view_right() -> f32 = obj_direct::view_right;
     fn view_bottom() -> f32 = obj_direct::view_bottom;
     // EEUIManager.cpp's (ui_manager_calls.rs)
-    fn um_call_manager(call: usize) -> usize = uit_direct::um_call_manager;
     fn um_load_database(manager: usize) = ui15a_direct::um_load_database;
     fn um_set_in_editor(manager: usize) = uit_direct::um_set_in_editor;
     fn um_clear_multiplayer() = uit_direct::um_clear_multiplayer;
@@ -942,11 +1001,9 @@ shims! {
     fn lobby_set_load_type(value: u32) = uit_lobby::lobby_set_load_type;
     fn lobby_set_epoch_prehistoric() = uit_lobby::lobby_set_epoch_prehistoric;
     fn lobby_set_variant(value: u32) = uit_lobby::lobby_set_variant;
-    fn um_name_human(call: usize) = ui15a_direct::um_name_human;
-    fn um_name_computer(call: usize) = ui15a_direct::um_name_computer;
+    fn um_player_name(id: u32, out: EeScreensShimOut) = ui15a_direct::um_player_name;
     fn lobby_player_reset(slot: u32) = ui15a_direct::lobby_player_reset;
     fn lobby_player_set_type(slot: u32, value: u32) = uit_lobby::lobby_player_set_type;
-    fn um_lobby_player_set_name(call: usize, slot: u32, name: u32) = ui15a_direct::um_lobby_player_set_name;
     fn lobby_player_set_slot(slot: u32, value: u32) = uit_lobby::lobby_player_set_slot;
     fn lobby_player_set_color(slot: u32, value: u32) = uit_lobby::lobby_player_set_color;
     fn lobby_player_set_citizens(slot: u32, value: u32) = uit_lobby::lobby_player_set_citizens;
@@ -960,25 +1017,25 @@ shims! {
     fn um_delete_editor(manager: usize) = ui_make::um_delete_editor;
     fn um_clear_editor(manager: usize) = uit_direct::um_clear_editor;
     // EEUIFMGStatusBox.cpp's (status_box_calls.rs)
-    fn sb_name_empty_fill(call: usize) -> bool = ui15a_direct::sb_name_empty_fill;
-    fn sb_name_empty(call: usize) -> bool = ui15a_direct::sb_name_empty;
-    fn sb_text_class_name(call: usize) = ui14a_direct::sb_text_class_name;
-    fn sb_text_stats_name(call: usize) = ui15a_direct::sb_text_stats_name;
-    fn sb_is_gate_fill(call: usize) -> bool = uit_direct::sb_is_gate_fill;
-    fn sb_is_gate(call: usize) -> bool = ui14a_direct::sb_is_gate;
-    fn sb_gate_locked(call: usize) -> bool = uit_direct::sb_gate_locked;
+    fn sb_name_empty_fill(call: &BoxCallHead) -> bool = ui15a_direct::sb_name_empty_fill;
+    fn sb_name_empty(call: &BoxCallHead) -> bool = ui15a_direct::sb_name_empty;
+    fn sb_text_class_name(call: &mut BoxCallHead) = ui14a_direct::sb_text_class_name;
+    fn sb_text_stats_name(call: &mut BoxCallHead) = ui15a_direct::sb_text_stats_name;
+    fn sb_is_gate_fill(call: &BoxCallHead) -> bool = uit_direct::sb_is_gate_fill;
+    fn sb_is_gate(call: &BoxCallHead) -> bool = ui14a_direct::sb_is_gate;
+    fn sb_gate_locked(call: &BoxCallHead) -> bool = uit_direct::sb_gate_locked;
     fn sb_suffix_clear() = str_direct::sb_suffix_clear;
     fn sb_suffix_locked() = str_direct::sb_suffix_locked;
     fn sb_suffix_unlocked() = str_direct::sb_suffix_unlocked;
-    fn sb_text_append_suffix(call: usize) = tk_direct::sb_text_append_suffix;
-    fn sb_text_civ(call: usize) = ui15a_direct::sb_text_civ;
+    fn sb_text_append_suffix(call: &mut BoxCallHead) = tk_direct::sb_text_append_suffix;
+    fn sb_text_civ(call: &mut BoxCallHead) = ui15a_direct::sb_text_civ;
     fn sb_verify_armor_count() = ui15a_direct::sb_verify_armor_count;
     fn sb_verify_count() = ui15a_direct::sb_verify_count;
-    fn sb_class_armor(call: usize, index: i64) -> i64 = ui14a_direct::sb_class_armor;
-    fn sb_stats_class_armor(call: usize, index: i64) -> i64 = uit_direct::sb_stats_class_armor;
-    fn sb_stats_armor(call: usize, index: i64) -> f32 = uit_direct::sb_stats_armor;
-    fn sb_complex_unit_type(call: usize) -> i64 = ui14a_direct::sb_complex_unit_type;
-    fn sb_count_queued(call: usize, improvement: i64, kind: i64) -> i64 = ui14a_direct::sb_count_queued;
+    fn sb_class_armor(call: &BoxCallHead, index: i64) -> i64 = ui14a_direct::sb_class_armor;
+    fn sb_stats_class_armor(call: &BoxCallHead, index: i64) -> i64 = uit_direct::sb_stats_class_armor;
+    fn sb_stats_armor(call: &BoxCallHead, index: i64) -> f32 = uit_direct::sb_stats_armor;
+    fn sb_complex_unit_type(call: &BoxCallHead) -> i64 = ui14a_direct::sb_complex_unit_type;
+    fn sb_count_queued(call: &BoxCallHead, improvement: i64, kind: i64) -> i64 = ui14a_direct::sb_count_queued;
     // EEUIFMGStatusButton.cpp's (status_button_calls.rs)
     fn sbt_unit(index: i64) -> usize = uit_world::sbt_unit;
     fn sbt_unit_get_power(unit: usize) -> i64 = ui14a_direct::sbt_unit_get_power;
@@ -986,9 +1043,9 @@ shims! {
     fn sbt_unit_cloaked(unit: usize) -> bool = ui14a_direct::sbt_unit_cloaked;
     fn sbt_unit_is_priest(unit: usize) -> bool = ui14a_direct::sbt_unit_is_priest;
     fn sbt_conversion_cost(unit: usize) -> i64 = ui15a_direct::sbt_conversion_cost;
-    fn sbt_first_category(rec: usize) -> i64 = ui14a_direct::sbt_first_category;
-    fn sbt_first_type(rec: usize) -> i64 = ui14a_direct::sbt_first_type;
-    fn sbt_send_unload(rec: usize) = ui14a_direct::sbt_send_unload;
+    fn sbt_first_category(rec: &FormCallHead) -> i64 = ui14a_direct::sbt_first_category;
+    fn sbt_first_type(rec: &FormCallHead) -> i64 = ui14a_direct::sbt_first_type;
+    fn sbt_send_unload(rec: &FormCallHead) = ui14a_direct::sbt_send_unload;
     fn sbt_game_resources() -> i64 = uit_direct::sbt_game_resources;
     fn sbt_game_clock() -> f32 = uit_globals::sbt_game_clock;
     fn sbt_world_long(constant: i64) -> i64 = uit_lobby::sbt_world_long;
@@ -1005,10 +1062,10 @@ shims! {
     fn sbt_class_upgrade_named(class: usize) -> bool = ui15a_direct::sbt_class_upgrade_named;
     fn sbt_class_population(class: usize) -> i64 = ui14a_direct::sbt_class_population;
     fn sbt_in_fanatic_set(unit: i64) -> bool = ui14a_direct::sbt_in_fanatic_set;
-    fn sbt_text_string(rec: usize, id: i64) = ui14a_direct::sbt_text_string;
+    fn sbt_text_string(rec: &mut FormCallHead, id: i64) = ui14a_direct::sbt_text_string;
     fn sbt_node_hot_key(node: usize) -> usize = uit_globals::sbt_node_hot_key;
-    fn sbt_text_upgrade_name(rec: usize, class: i64) = ui15a_direct::sbt_text_upgrade_name;
-    fn sbt_text_length(rec: usize) -> i64 = tk_direct::sbt_text_length;
+    fn sbt_text_upgrade_name(rec: &mut FormCallHead, class: i64) = ui15a_direct::sbt_text_upgrade_name;
+    fn sbt_text_length(rec: &FormCallHead) -> i64 = tk_direct::sbt_text_length;
     fn sbt_trade_price(resource: i64, buy: bool) -> i64 = ui14a_direct::sbt_trade_price;
     fn sbt_main_group_l1c(value: i64) = ui14a_direct::sbt_main_group_l1c;
     fn sbt_main_group_reset() = ui14a_direct::sbt_main_group_reset;
@@ -1017,7 +1074,7 @@ shims! {
     fn mg_hide(group: usize, control: u32) = tk_direct::mg_hide;
     fn mg_show(group: usize, control: u32) = tk_direct::mg_show;
     fn mg_cancel_hidden(group: usize) -> bool = tk_direct::mg_cancel_hidden;
-    fn mg_mode(group: usize) -> i64 = uit_direct::mg_mode;
+    fn mg_mode(group: usize) -> i64 = ui15a_direct::mg_mode;
     fn mg_unit_complex(unit: usize) -> usize = uit_direct::mg_unit_complex;
     fn mg_unit_alive(unit: usize) -> bool = uit_direct::mg_unit_alive;
     fn mg_unit_player(unit: usize) -> usize = uit_direct::mg_unit_player;
@@ -1079,7 +1136,6 @@ shims! {
     fn mg_queue_size(unit: usize) -> i64 = ui14a_direct::mg_queue_size;
     fn mg_queue_key(unit: usize, index: u32) -> i64 = ui14a_direct::mg_queue_key;
     // EEUIMiniMap.cpp's (mini_map_calls.rs)
-    fn mm_update_world_texture() = cpp_direct::mm_update_world_texture;
     fn mm_modifiers() -> u32 = input_direct::mm_modifiers;
     fn mm_window_width() -> u32 = obj_direct::mm_window_width;
     fn mm_window_height() -> u32 = obj_direct::mm_window_height;
@@ -1090,9 +1146,9 @@ shims! {
     fn mm_map_width() -> i32 = uit_direct::mm_map_width;
     fn mm_map_height() -> i32 = uit_direct::mm_map_height;
     fn mm_map_size() -> i32 = uit_direct::mm_map_size;
-    fn mm_update_map_to_pixel(minimap: usize, row: u32, column: u32) -> f32 = mm_direct::mm_update_map_to_pixel;
+    fn mm_update_map_to_pixel(row: u32, column: u32) -> f32 = mm_direct::mm_update_map_to_pixel;
     fn mm_set_bounds(left: f32, top: f32, right: f32, bottom: f32) = mm_direct::mm_set_bounds;
-    fn mm_set_transformation(minimap: usize) = ui15a_direct::mm_set_transformation;
+    fn mm_set_transformation() = mm_direct::mm_set_transformation;
     // EEScreens.cpp's campaign editor model (campaign_model_calls.rs)
     fn cem_kept_clear() = str_direct::cem_kept_clear;
     fn cem_string(id: u32) -> u32 = str_direct::cem_string;
@@ -1247,7 +1303,6 @@ shims! {
     fn lobby_copy() -> usize = es_direct::lobby_copy;
     fn game_options_ptr() -> usize = es_direct::game_options_ptr;
     fn options_player(options: usize, index: u32) -> usize = es_direct::options_player;
-    fn lobby_boot_new() = fs_direct::lobby_boot_new;
     fn lp_kind(p: usize) -> u64 = scr_rec::lp_kind;
     fn lp_loaded_type(p: usize) -> i64 = scr_rec::lp_loaded_type;
     fn lp_ping(p: usize) -> f32 = scr_rec::lp_ping;
@@ -1294,8 +1349,6 @@ shims! {
     fn lo_victory(o: usize) -> bool = scr_rec::lo_victory;
     fn lobby_set_option(option: u32, value: i64) = crate::screens::lobby_form_ffi::ee_screens_lobby_set_option;
     fn send_full_options() = es_direct::send_full_options;
-    fn lobby_boot_delete() = fs_direct::lobby_boot_delete;
-    fn lobby_boot_clear() = es_direct::lobby_boot_clear;
     fn world_lobby_single() = scr_rec::world_lobby_single;
     fn lobby_player_set_name(slot: u32, name: EeScreensShimText) = es_direct::lobby_player_set_name;
     fn ll_open_lobby(file: EeScreensShimText, directory: EeScreensShimText) -> i64 = ui15a_direct::ll_open_lobby;
@@ -1396,8 +1449,6 @@ shims! {
     fn sc_dsu_sound10() = ui15a_direct::sc_dsu_sound10;
     fn sc_dsu_has_sound() -> bool = es_direct::sc_dsu_has_sound;
     fn sc_dsu_volume(volume: f32) = ui15a_direct::sc_dsu_volume;
-    fn sc_won_net_clear() = es_direct::sc_won_net_clear;
-    fn sc_won_net_delete(won: usize) = cpp_direct::sc_won_net_delete;
     fn sc_send_player_information(a: u32, b: u32, value: i32) = es_direct::sc_send_player_information;
     fn sc_send_game_option(option: i32, value: i32) = es_direct::sc_send_game_option;
     fn sc_send_start_loading(flag: u8, time: i32) = es_direct::sc_send_start_loading;
@@ -1410,7 +1461,7 @@ shims! {
     fn tp_message_none_found(text: EeScreensShimText) = scr_direct::tp_message_none_found;
     fn tp_message_close_campaign(text: EeScreensShimText) = scr_direct::tp_message_close_campaign;
     fn tp_cs_scenario_name(text: EeScreensShimText) = es_direct::tp_cs_scenario_name;
-    fn tp_question(form: usize, text: EeScreensShimText) = scr_direct::tp_question;
+    fn tp_question(text: EeScreensShimText) = scr_direct::tp_question;
     fn tp_message(text: EeScreensShimText, close: bool) = scr_direct::tp_message;
     fn tp_mg_chat_log(text: EeScreensShimText) = es_direct::tp_mg_chat_log;
     fn tp_ch_chat(text: EeScreensShimText) = es_direct::tp_ch_chat;
@@ -1424,10 +1475,8 @@ shims! {
     fn tp_save_question(post: u32, text: EeScreensShimText) = scr_direct::tp_save_question;
     fn tp_le_map_type(text: EeScreensShimText) = es_direct::tp_le_map_type;
     fn tp_le_send_map_type(value: u32, text: EeScreensShimText) = es_direct::tp_le_send_map_type;
-    fn tp_le_boot_question(text: EeScreensShimText) = scr_direct::tp_le_boot_question;
     fn tp_ui_manager() -> usize = es_direct::tp_ui_manager;
     fn tp_go_question(yes: u32, text: EeScreensShimText) = scr_direct::tp_go_question;
-    fn tp_pgs_campaign_get() = es_direct::tp_pgs_campaign_get;
     fn tp_pgs_file_name(text: EeScreensShimText) = str_direct::tp_pgs_file_name;
     fn tp_pgs_error_clear() = str_direct::tp_pgs_error_clear;
     fn tp_pgs_campaign_load() -> u32 = ui15a_direct::tp_pgs_campaign_load;
@@ -1469,12 +1518,12 @@ shims! {
     fn tt_text_out(out: EeScreensShimOut) = str_direct::tt_text_out;
     fn tt_generator_display(index: u32, out: EeScreensShimOut) = es_direct::tt_generator_display;
     fn tt_generator_name(index: u32, out: EeScreensShimOut) = es_direct::tt_generator_name;
-    fn tt_engine_ai(choice: u64) -> usize = crate::cp_engine::engine_by_choice_addr;
+    fn tt_engine_ai(choice: u64) -> usize = ui15a_direct::tt_engine_ai;
     fn tt_engine_ai_name(ai: usize, out: EeScreensShimOut) = ui15a_direct::tt_engine_ai_name;
     // EEScreens.cpp's root calls (screens_calls.rs)
     fn rc_resize_menu() = es_direct::rc_resize_menu;
-    fn rc_srand_time() = es_direct::rc_srand_time;
-    fn rc_rand() -> u32 = es_direct::rc_rand;
+    fn rc_srand_time() = crate::native_runtime::seed_ui_random_from_clock;
+    fn rc_rand() -> u32 = crate::native_runtime::ui_random;
     fn rc_ui_music_volume(volume: f32) = scr_direct::rc_ui_music_volume;
     fn rc_music_start() = cpp_direct::rc_music_start;
     fn rc_music_stop() = cpp_direct::rc_music_stop;
@@ -1489,7 +1538,7 @@ shims! {
     fn rc_external_lobby() = crate::won_glue::entry::start_external_lobby;
     fn rc_delete_editor(manager: usize) = crate::screens::ui_manager_calls::ffi::ee_screens_um_delete_editor;
     fn rc_create_editor(manager: usize) = crate::screens::ui_manager_calls::ffi::ee_screens_um_create_editor;
-    fn rc_start_editor(manager: usize) = ui15a_direct::rc_start_editor;
+    fn rc_start_editor(manager: usize) = crate::screens::ui_manager_ffi::start_editor;
     fn rc_forget_main_form() = es_direct::rc_forget_main_form;
     fn rc_show_single_player() = cpp_direct::rc_show_single_player;
     fn rc_campaign_all_open(open: bool) = es_direct::rc_campaign_all_open;
@@ -1505,100 +1554,100 @@ shims! {
     fn rc_go_request_pause() = es_direct::rc_go_request_pause;
     fn rc_go_exit() = cpp_direct::rc_go_exit;
     // EEUIFMainGame.cpp's host whole (main_form_calls.rs)
-    fn mf_gate_direction(rec: usize) -> i64 = uit_direct::mf_gate_direction;
-    fn mf_set_gate_direction(rec: usize, value: i64) = uit_direct::mf_set_gate_direction;
-    fn mf_wall_state(rec: usize) -> i64 = uit_direct::mf_wall_state;
-    fn mf_set_wall_state(rec: usize, value: i64) = uit_direct::mf_set_wall_state;
-    fn mf_tooltip_shadow(rec: usize) -> bool = tk_direct::mf_tooltip_shadow;
-    fn mf_set_tooltip_shadow(rec: usize, value: bool) = tk_direct::mf_set_tooltip_shadow;
-    fn mf_build_tech(rec: usize) -> i64 = uit_direct::mf_build_tech;
-    fn mf_set_build_tech(rec: usize, value: i64) = ui14a_direct::mf_set_build_tech;
-    fn mf_poll(rec: usize) -> i64 = ui14a_direct::mf_poll;
-    fn mf_scroll(rec: usize) = ui14a_direct::mf_scroll;
+    fn mf_gate_direction(rec: &FormCallHead) -> i64 = uit_direct::mf_gate_direction;
+    fn mf_set_gate_direction(rec: &FormCallHead, value: i64) = uit_direct::mf_set_gate_direction;
+    fn mf_wall_state(rec: &FormCallHead) -> i64 = uit_direct::mf_wall_state;
+    fn mf_set_wall_state(rec: &FormCallHead, value: i64) = uit_direct::mf_set_wall_state;
+    fn mf_tooltip_shadow(rec: &FormCallHead) -> bool = tk_direct::mf_tooltip_shadow;
+    fn mf_set_tooltip_shadow(rec: &FormCallHead, value: bool) = tk_direct::mf_set_tooltip_shadow;
+    fn mf_build_tech(rec: &FormCallHead) -> i64 = uit_direct::mf_build_tech;
+    fn mf_set_build_tech(rec: &FormCallHead, value: i64) = ui14a_direct::mf_set_build_tech;
+    fn mf_poll(rec: &FormCallHead) -> i64 = ui14a_direct::mf_poll;
+    fn mf_scroll(rec: &FormCallHead) = ui14a_direct::mf_scroll;
     fn mf_tile_x(x: i64) = obj_direct::mf_tile_x;
     fn mf_tile_y(y: i64) = obj_direct::mf_tile_y;
     fn mf_find_gate_wall(direction: EeScreensShimLongOut) -> bool = ui15a_direct::mf_find_gate_wall;
     fn mf_clear_ghosts() = cpp_direct::world_clear_ghosts;
     fn mf_tiles_clear() = ui15a_direct::mf_tiles_clear;
     fn mf_tiles_add() = ui15a_direct::mf_tiles_add;
-    fn mf_preview_wall_call(rec: usize) = ui15a_direct::mf_preview_wall_call;
-    fn mf_preview_wall_form(rec: usize) = ui15a_direct::mf_preview_wall_form;
+    fn mf_preview_wall_call(rec: &FormCallHead) = ui15a_direct::mf_preview_wall_call;
+    fn mf_preview_wall_form(rec: &FormCallHead) = ui15a_direct::mf_preview_wall_form;
     fn mf_preview_placement_mouse() = ui15a_direct::mf_preview_placement_mouse;
     fn mf_population() -> i64 = ui14a_direct::mf_population;
     fn mf_population_limit() -> i64 = ui15a_direct::mf_population_limit;
     fn mf_num_teams() -> i64 = crate::gamecpp::teams::ee_screenscpp_mf_num_teams;
-    fn mf_label_player_color(rec: usize, control: i64, player: i64) = ui15a_direct::mf_label_player_color;
+    fn mf_label_player_color(rec: &FormCallHead, control: i64, player: i64) = ui15a_direct::mf_label_player_color;
     fn mf_wonder_format() = str_direct::mf_wonder_format;
-    fn mf_wonder_print(rec: usize, player: i64, time: i64) = ui15a_direct::mf_wonder_print;
-    fn mf_text_time(rec: usize) = ui15a_direct::mf_text_time;
+    fn mf_wonder_print(rec: &mut FormCallHead, player: i64, time: i64) = ui15a_direct::mf_wonder_print;
+    fn mf_text_time(rec: &mut FormCallHead) = ui15a_direct::mf_text_time;
     fn mf_comms_paused() -> bool = ui14a_direct::mf_comms_paused;
     fn mf_has_teams() -> bool = crate::gamecpp::teams::ee_screenscpp_mf_has_teams;
-    fn mf_pause_text(rec: usize, value: i64) = ui14a_direct::mf_pause_text;
+    fn mf_pause_text(rec: &FormCallHead, value: i64) = ui14a_direct::mf_pause_text;
     fn mf_lag_status() -> i64 = uit_world::mf_lag_status;
-    fn mf_lag_color(rec: usize, control: i64, player: i64) = ui15a_direct::mf_lag_color;
+    fn mf_lag_color(rec: &FormCallHead, control: i64, player: i64) = ui15a_direct::mf_lag_color;
     fn mf_has_instructions() -> bool = ui15a_direct::mf_has_instructions;
-    fn mf_update_cursor(rec: usize) = ui14a_direct::mf_update_cursor;
-    fn mf_info_duration(rec: usize) -> i64 = uit_direct::mf_info_duration;
-    fn mf_chat_top(rec: usize, value: i64) = ui14a_direct::mf_chat_top;
-    fn mf_hide_messages(rec: usize) = ui14a_direct::mf_hide_messages;
-    fn mf_create_group(rec: usize, index: i64) = ui14a_direct::mf_create_group;
-    fn mf_new_unit_hack(rec: usize) = ui14a_direct::mf_new_unit_hack;
-    fn mf_wall_terminate(rec: usize) = uit_direct::mf_wall_terminate;
-    fn mf_gate_terminate(rec: usize) = uit_direct::mf_gate_terminate;
-    fn mf_node_load(rec: usize, technology: i64) = ui14a_direct::mf_node_load;
-    fn mf_has_node(rec: usize) -> bool = uit_direct::mf_has_node;
-    fn mf_node_class_exists(rec: usize) -> bool = uit_direct::mf_node_class_exists;
-    fn mf_can_produce(rec: usize, technology: i64) -> i64 = ui14a_direct::mf_can_produce;
+    fn mf_update_cursor(rec: &FormCallHead) = ui14a_direct::mf_update_cursor;
+    fn mf_info_duration(rec: &FormCallHead) -> i64 = uit_direct::mf_info_duration;
+    fn mf_chat_top(rec: &FormCallHead, value: i64) = ui14a_direct::mf_chat_top;
+    fn mf_hide_messages(rec: &FormCallHead) = ui14a_direct::mf_hide_messages;
+    fn mf_create_group(rec: &FormCallHead, index: i64) = ui14a_direct::mf_create_group;
+    fn mf_new_unit_hack(rec: &FormCallHead) = ui14a_direct::mf_new_unit_hack;
+    fn mf_wall_terminate(rec: &FormCallHead) = uit_direct::mf_wall_terminate;
+    fn mf_gate_terminate(rec: &FormCallHead) = uit_direct::mf_gate_terminate;
+    fn mf_node_load(rec: &mut FormCallHead, technology: i64) = ui14a_direct::mf_node_load;
+    fn mf_has_node(rec: &FormCallHead) -> bool = uit_direct::mf_has_node;
+    fn mf_node_class_exists(rec: &FormCallHead) -> bool = uit_direct::mf_node_class_exists;
+    fn mf_can_produce(rec: &mut FormCallHead, technology: i64) -> i64 = ui14a_direct::mf_can_produce;
     fn mf_play_sound(sound: i64) = uit_sound::mf_play_sound;
-    fn mf_chat_log_error(rec: usize) = tk_direct::mf_chat_log_error;
+    fn mf_chat_log_error(rec: &FormCallHead) = tk_direct::mf_chat_log_error;
     fn mf_selected_count() -> i64 = uit_world::mf_selected_count;
-    fn mf_node_calamity(rec: usize) -> i64 = uit_direct::mf_node_calamity;
-    fn mf_calamity_load(rec: usize, calamity: i64) = ui15a_direct::mf_calamity_load;
-    fn mf_has_calamity(rec: usize) -> bool = uit_direct::mf_has_calamity;
-    fn mf_calamity_cast(rec: usize) = ui14a_direct::mf_calamity_cast;
+    fn mf_node_calamity(rec: &FormCallHead) -> i64 = uit_direct::mf_node_calamity;
+    fn mf_calamity_load(rec: &mut FormCallHead, calamity: i64) = ui15a_direct::mf_calamity_load;
+    fn mf_has_calamity(rec: &FormCallHead) -> bool = uit_direct::mf_has_calamity;
+    fn mf_calamity_cast(rec: &FormCallHead) = ui14a_direct::mf_calamity_cast;
     fn mf_user_paused() -> bool = uit_direct::mf_user_paused;
     fn mf_master_volume() = uit_sound::mf_master_volume;
     fn mf_mouse_position(x: f32, y: f32) = input_direct::mf_mouse_position;
-    fn mf_fill_hack(rec: usize) = ui14a_direct::mf_fill_hack;
+    fn mf_fill_hack(rec: &FormCallHead) = ui14a_direct::mf_fill_hack;
     fn mf_has_techs() -> bool = tech_direct::mf_has_techs;
-    fn mf_text_epoch_title(rec: usize) = ui14a_direct::mf_text_epoch_title;
-    fn mf_media_old_load(rec: usize) = ui14a_direct::mf_media_old_load;
-    fn mf_has_media_old(rec: usize) -> bool = uit_direct::mf_has_media_old;
+    fn mf_text_epoch_title(rec: &mut FormCallHead) = ui14a_direct::mf_text_epoch_title;
+    fn mf_media_old_load(rec: &mut FormCallHead) = ui14a_direct::mf_media_old_load;
+    fn mf_has_media_old(rec: &FormCallHead) -> bool = uit_direct::mf_has_media_old;
     fn mf_player_media_id() -> i64 = tech_direct::mf_player_media_id;
     fn mf_using_carbon() -> bool = uit_direct::mf_using_carbon;
-    fn mf_media_get(rec: usize, media: i64) = ui14a_direct::mf_media_get;
-    fn mf_has_media(rec: usize) -> bool = uit_direct::mf_has_media;
+    fn mf_media_get(rec: &mut FormCallHead, media: i64) = ui14a_direct::mf_media_get;
+    fn mf_has_media(rec: &FormCallHead) -> bool = uit_direct::mf_has_media;
     fn md_point_reset() = obj_direct::md_point_reset;
-    fn md_point(rec: usize, x: f32, y: f32) -> bool = ui15a_direct::md_point;
+    fn md_point(rec: &mut FormCallHead, x: f32, y: f32) -> bool = ui15a_direct::md_point;
     fn md_point_x() -> f32 = obj_direct::md_point_x;
     fn md_point_y() -> f32 = obj_direct::md_point_y;
     fn md_point_z() -> f32 = obj_direct::md_point_z;
-    fn md_point_xy(rec: usize, x: f32, y: f32, tile_x: EeScreensShimLongOut, tile_y: EeScreensShimLongOut) -> bool = ui15a_direct::md_point_xy;
-    fn md_tile_seen(rec: usize) -> bool = ui15a_direct::md_tile_seen;
-    fn md_pick(rec: usize, x: f32, y: f32) -> bool = tk_direct::md_pick;
-    fn md_can_be_attacked(rec: usize) -> bool = ui14a_direct::md_can_be_attacked;
-    fn md_has_picked(rec: usize) -> bool = uit_direct::md_has_picked;
-    fn md_in_wonder_set(rec: usize) -> bool = ui14a_direct::md_in_wonder_set;
+    fn md_point_xy(rec: &mut FormCallHead, x: f32, y: f32, tile_x: EeScreensShimLongOut, tile_y: EeScreensShimLongOut) -> bool = ui15a_direct::md_point_xy;
+    fn md_tile_seen(rec: &FormCallHead) -> bool = ui15a_direct::md_tile_seen;
+    fn md_pick(rec: &mut FormCallHead, x: f32, y: f32) -> bool = tk_direct::md_pick;
+    fn md_can_be_attacked(rec: &FormCallHead) -> bool = ui14a_direct::md_can_be_attacked;
+    fn md_has_picked(rec: &FormCallHead) -> bool = uit_direct::md_has_picked;
+    fn md_in_wonder_set(rec: &FormCallHead) -> bool = ui14a_direct::md_in_wonder_set;
     fn md_damage(a: i64, b: i64) -> f32 = uit_direct::md_damage;
-    fn md_is_caster(rec: usize) -> bool = uit_direct::md_is_caster;
+    fn md_is_caster(rec: &FormCallHead) -> bool = uit_direct::md_is_caster;
     fn md_in_range_set(value: bool) = obj_direct::md_in_range_set;
-    fn md_can_convert(rec: usize, unit: i64) -> bool = ui15a_direct::md_can_convert;
+    fn md_can_convert(rec: &FormCallHead, unit: i64) -> bool = ui15a_direct::md_can_convert;
     fn md_in_range() -> bool = obj_direct::md_in_range;
-    fn md_send_load_garrison(rec: usize) = ui14a_direct::md_send_load_garrison;
-    fn md_send_unload(rec: usize, x: i64, y: i64) = ui14a_direct::md_send_unload;
-    fn md_send_heal(rec: usize) = ui14a_direct::md_send_heal;
-    fn md_send_convert(rec: usize, shielded: bool) = ui14a_direct::md_send_convert;
-    fn md_send_rally(rec: usize, x: f32, y: f32, kind: i64, flag: i64) = ui14a_direct::md_send_rally;
+    fn md_send_load_garrison(rec: &FormCallHead) = ui14a_direct::md_send_load_garrison;
+    fn md_send_unload(rec: &FormCallHead, x: i64, y: i64) = ui14a_direct::md_send_unload;
+    fn md_send_heal(rec: &FormCallHead) = ui14a_direct::md_send_heal;
+    fn md_send_convert(rec: &FormCallHead, shielded: bool) = ui14a_direct::md_send_convert;
+    fn md_send_rally(rec: &FormCallHead, x: f32, y: f32, kind: i64, flag: i64) = ui14a_direct::md_send_rally;
     fn md_order_at_none(x: f32, y: f32) = uit_globals::md_order_at_none;
-    fn md_order_at_picked(rec: usize, x: f32, y: f32) = ui15a_direct::md_order_at_picked;
-    fn md_order_at_complex(rec: usize, x: f32, y: f32) = ui15a_direct::md_order_at_complex;
-    fn md_calamity_effect(rec: usize, x: f32, y: f32, z: f32) = ui15a_direct::md_calamity_effect;
-    fn md_preview(rec: usize) = ui15a_direct::md_preview;
-    fn md_calamity_check(rec: usize, x: f32, y: f32) -> i64 = ui14a_direct::md_calamity_check;
-    fn md_in_game_view(rec: usize, x: f32, y: f32) -> bool = ui14a_direct::md_in_game_view;
-    fn md_entity_enabled(rec: usize, group: i64) -> bool = tk_direct::md_entity_enabled;
-    fn md_set_entity_group(rec: usize, group: i64) = ui14a_direct::md_set_entity_group;
-    fn md_gate_clear(rec: usize) = uit_direct::md_gate_clear;
+    fn md_order_at_picked(rec: &FormCallHead, x: f32, y: f32) = ui15a_direct::md_order_at_picked;
+    fn md_order_at_complex(rec: &FormCallHead, x: f32, y: f32) = ui15a_direct::md_order_at_complex;
+    fn md_calamity_effect(rec: &FormCallHead, x: f32, y: f32, z: f32) = ui15a_direct::md_calamity_effect;
+    fn md_preview(rec: &FormCallHead) = ui15a_direct::md_preview;
+    fn md_calamity_check(rec: &FormCallHead, x: f32, y: f32) -> i64 = ui14a_direct::md_calamity_check;
+    fn md_in_game_view(rec: &FormCallHead, x: f32, y: f32) -> bool = ui14a_direct::md_in_game_view;
+    fn md_entity_enabled(rec: &FormCallHead, group: i64) -> bool = tk_direct::md_entity_enabled;
+    fn md_set_entity_group(rec: &FormCallHead, group: i64) = ui14a_direct::md_set_entity_group;
+    fn md_gate_clear(rec: &FormCallHead) = uit_direct::md_gate_clear;
     // EEUIShell.cpp's (shell_calls.rs)
     fn sh_ghost_count() -> u32 = uit_globals::sh_ghost_count;
     fn sh_ghosts_enter() = es_direct::ghosts_lock_enter;
@@ -1624,7 +1673,6 @@ shims! {
     fn sh_line_direction_x() -> f32 = obj_direct::sh_line_direction_x;
     fn sh_line_direction_y() -> f32 = obj_direct::sh_line_direction_y;
     fn sh_line_direction_z() -> f32 = obj_direct::sh_line_direction_z;
-    fn sh_paint_area(paint: usize, left: i32, top: i32, right: i32, bottom: i32) -> i64 = ui14a_direct::sh_paint_area;
     // EEUIEScenarioIntroEvents.cpp's (sci_calls.rs)
     fn sci_map(m: usize) -> usize = scr_rec::sci_map;
     fn sci_file(m: usize) -> usize = scr_rec::sci_file;
@@ -1680,34 +1728,34 @@ shims! {
     fn uh_in_view(x: f32, y: f32) -> bool = obj_direct::uh_in_view;
     // EEUIFMainGame.cpp's cursor (cursor_calls.rs)
     fn cursor_on_map() -> bool = crate::iced_ui::cursor_on_map;
-    fn cur_pick(ctx: usize, flags: u32) = tk_direct::cur_pick;
-    fn cur_has_target(ctx: usize) -> bool = uit_direct::cur_has_target;
-    fn cur_t_on_tile(ctx: usize) -> bool = uit_direct::cur_t_on_tile;
-    fn cur_t_disabled(ctx: usize) -> bool = uit_direct::cur_t_disabled;
-    fn cur_t_protected(ctx: usize) -> bool = ui14a_direct::cur_t_protected;
-    fn cur_t_has_complex(ctx: usize) -> bool = ui14a_direct::cur_t_has_complex;
-    fn cur_t_has_model(ctx: usize) -> bool = ui15a_direct::cur_t_has_model;
-    fn cur_t_scale(ctx: usize) -> f32 = ui14a_direct::cur_t_scale;
-    fn cur_t_default_point(ctx: usize, point: EeScreensShimF32Out) = ui15a_direct::cur_t_default_point;
-    fn cur_t_place(ctx: usize, x: f32, y: f32, z: f32, aim: EeScreensShimF32Out) = ui15a_direct::cur_t_place;
-    fn cur_t_tile_x(ctx: usize) -> i32 = ui14a_direct::cur_t_tile_x;
-    fn cur_t_tile_y(ctx: usize) -> i32 = ui14a_direct::cur_t_tile_y;
-    fn cur_t_tile_height(ctx: usize) -> f32 = ui14a_direct::cur_t_tile_height;
-    fn cur_can_gather(ctx: usize, flags: u32) -> bool = ui15a_direct::cur_can_gather;
+    fn cur_pick(ctx: &mut CursorRead, flags: u32) = tk_direct::cur_pick;
+    fn cur_has_target(ctx: &CursorRead) -> bool = uit_direct::cur_has_target;
+    fn cur_t_on_tile(ctx: &CursorRead) -> bool = uit_direct::cur_t_on_tile;
+    fn cur_t_disabled(ctx: &CursorRead) -> bool = uit_direct::cur_t_disabled;
+    fn cur_t_protected(ctx: &CursorRead) -> bool = ui14a_direct::cur_t_protected;
+    fn cur_t_has_complex(ctx: &CursorRead) -> bool = ui14a_direct::cur_t_has_complex;
+    fn cur_t_has_model(ctx: &CursorRead) -> bool = ui15a_direct::cur_t_has_model;
+    fn cur_t_scale(ctx: &CursorRead) -> f32 = ui14a_direct::cur_t_scale;
+    fn cur_t_default_point(ctx: &CursorRead, point: EeScreensShimF32Out) = ui15a_direct::cur_t_default_point;
+    fn cur_t_place(ctx: &CursorRead, x: f32, y: f32, z: f32, aim: EeScreensShimF32Out) = ui15a_direct::cur_t_place;
+    fn cur_t_tile_x(ctx: &CursorRead) -> i32 = ui14a_direct::cur_t_tile_x;
+    fn cur_t_tile_y(ctx: &CursorRead) -> i32 = ui14a_direct::cur_t_tile_y;
+    fn cur_t_tile_height(ctx: &CursorRead) -> f32 = ui14a_direct::cur_t_tile_height;
+    fn cur_can_gather(ctx: &CursorRead, flags: u32) -> bool = ui15a_direct::cur_can_gather;
     fn cur_set_shielded(shielded: bool) = obj_direct::cur_set_shielded;
-    fn cur_convert(ctx: usize, index: u32) -> bool = ui15a_direct::cur_convert;
+    fn cur_convert(ctx: &CursorRead, index: u32) -> bool = ui15a_direct::cur_convert;
     fn cur_shielded() -> bool = obj_direct::cur_shielded;
-    fn cur_flags(ctx: usize) -> i32 = uit_direct::cur_flags;
+    fn cur_flags(ctx: &CursorRead) -> i32 = uit_direct::cur_flags;
     fn cur_in_view() -> bool = obj_direct::cur_in_view;
-    fn cur_release(ctx: usize) = obj_direct::cur_release;
-    fn cur_seen(ctx: usize) -> bool = ui15a_direct::cur_seen;
-    fn cur_t_targetable(ctx: usize) -> bool = uit_direct::cur_t_targetable;
-    fn cur_can_heal(ctx: usize) -> bool = ui15a_direct::cur_can_heal;
-    fn cur_sel_air_base(ctx: usize, index: u32) -> bool = ui14a_direct::cur_sel_air_base;
-    fn cur_sel_crusader(ctx: usize, index: u32) -> bool = ui14a_direct::cur_sel_crusader;
-    fn cur_sel_priest(ctx: usize, index: u32) -> bool = ui14a_direct::cur_sel_priest;
-    fn cur_sel_can_attack(ctx: usize, index: u32) -> bool = ui15a_direct::cur_sel_can_attack;
-    fn cur_cargo_can_attack(ctx: usize, index: u32, cargo: u32) -> bool = ui15a_direct::cur_cargo_can_attack;
+    fn cur_release(ctx: &CursorRead) = obj_direct::cur_release;
+    fn cur_seen(ctx: &CursorRead) -> bool = ui15a_direct::cur_seen;
+    fn cur_t_targetable(ctx: &CursorRead) -> bool = uit_direct::cur_t_targetable;
+    fn cur_can_heal(ctx: &CursorRead) -> bool = ui15a_direct::cur_can_heal;
+    fn cur_sel_air_base(ctx: &CursorRead, index: u32) -> bool = ui14a_direct::cur_sel_air_base;
+    fn cur_sel_crusader(ctx: &CursorRead, index: u32) -> bool = ui14a_direct::cur_sel_crusader;
+    fn cur_sel_priest(ctx: &CursorRead, index: u32) -> bool = ui14a_direct::cur_sel_priest;
+    fn cur_sel_can_attack(ctx: &CursorRead, index: u32) -> bool = ui15a_direct::cur_sel_can_attack;
+    fn cur_cargo_can_attack(ctx: &CursorRead, index: u32, cargo: u32) -> bool = ui15a_direct::cur_cargo_can_attack;
     // EEScreens.cpp's hot keys (screens_more_calls.rs)
     fn hk_target_reset() = es_direct::hk_target_reset;
     fn hk_location_at() -> bool = ui15a_direct::hk_location_at;
@@ -1796,9 +1844,6 @@ shims! {
     fn civh_set_contains(set: i64, kind: i64) -> bool = civ_direct::civh_set_contains;
     fn civh_class_listed(kind: i64) -> bool = civ_direct::civh_class_listed;
     fn civh_upgrade(player: i32, kind: i64) -> usize = civ_direct::civh_upgrade;
-    fn civh_upgrade_class(up: usize) -> usize = civ_direct::civh_upgrade_class;
-    fn civh_upgrade_fields(up: usize) -> usize = civ_direct::civh_upgrade_fields;
-    fn civh_class_fields(k: usize) -> usize = civ_direct::civh_class_fields;
     fn civh_put_range(up: usize, v: f32) = civ_direct2::civh_put_range;
     fn civh_put_max_velocity(up: usize, v: f32) = civ_direct2::civh_put_max_velocity;
     fn civh_variant_factor(kind: i64) -> f32 = civ_direct2::civh_variant_factor;
@@ -1873,20 +1918,17 @@ shims! {
     fn ib_queued_goal(unit: usize, goal: u64) -> bool = ui15a_direct::ib_queued_goal;
     fn ib_goals_empty(unit: usize) -> bool = ui14a_direct::ib_goals_empty;
     fn ib_goal_front_none(unit: usize) -> bool = ui14a_direct::ib_goal_front_none;
-    fn ib_select_these(ids: usize, count: u64) -> usize = ui15a_direct::ib_select_these;
-    fn ib_send(message: usize) = ui14a_direct::ib_send;
     // EECBCivilizationFiles.cpp's (civ_file_calls.rs)
-    fn civf_load(ctx: usize, user: bool) -> i64 = civ_direct2::civf_load;
-    fn civf_name_string(ctx: usize, id: i64) = str_direct::civf_name_string;
-    fn civf_civ_clear(ctx: usize) = player_direct::civf_civ_clear;
-    fn civf_civ_points_to_max(ctx: usize) = player_direct::civf_civ_points_to_max;
-    fn civf_civ_set_points_and_max(ctx: usize, points: u64) = player_direct::civf_civ_set_points_and_max;
-    fn civf_civ_set_name(ctx: usize) = player_direct::civf_civ_set_name;
-    fn civf_civ_can_afford(ctx: usize, upgrade: u32) = player_direct::civf_civ_can_afford;
-    fn civf_cost() -> u64 = player_direct::civf_cost;
-    fn civf_civ_max_points(ctx: usize) -> u64 = player_direct::civf_civ_max_points;
-    fn civf_civ_buy(ctx: usize, upgrade: u32) = player_direct::civf_civ_buy;
-    fn civf_civ_set_points(ctx: usize) = player_direct::civf_civ_set_points;
+    fn civf_load(ctx: &mut crate::screens::civ_file_calls::CivFileContext, user: bool) -> i64 = civ_direct2::civf_load;
+    fn civf_name_string(ctx: &mut crate::screens::civ_file_calls::CivFileContext, id: i64) = str_direct::civf_name_string;
+    fn civf_civ_clear(ctx: &mut crate::screens::civ_file_calls::CivFileContext) = player_direct::civf_civ_clear;
+    fn civf_civ_points_to_max(ctx: &mut crate::screens::civ_file_calls::CivFileContext) = player_direct::civf_civ_points_to_max;
+    fn civf_civ_set_points_and_max(ctx: &mut crate::screens::civ_file_calls::CivFileContext, points: u64) = player_direct::civf_civ_set_points_and_max;
+    fn civf_civ_set_name(ctx: &mut crate::screens::civ_file_calls::CivFileContext) = player_direct::civf_civ_set_name;
+    fn civf_civ_cost(ctx: &mut crate::screens::civ_file_calls::CivFileContext, upgrade: u32) -> u32 = player_direct::civf_civ_cost;
+    fn civf_civ_max_points(ctx: &mut crate::screens::civ_file_calls::CivFileContext) -> u64 = player_direct::civf_civ_max_points;
+    fn civf_civ_buy(ctx: &mut crate::screens::civ_file_calls::CivFileContext, upgrade: u32) = player_direct::civf_civ_buy;
+    fn civf_civ_set_points(ctx: &mut crate::screens::civ_file_calls::CivFileContext) = player_direct::civf_civ_set_points;
     fn civf_can_buy() -> bool = civ_direct::civf_can_buy;
     fn civf_custom_civs() -> bool = civ_direct::civf_custom_civs;
     fn civf_scenario_game() -> bool = civ_direct::civf_scenario_game;
@@ -1952,8 +1994,6 @@ shims! {
     fn aem_collect_alive() = ae_direct::aem_collect_alive;
     fn aem_units_count() -> usize = ae_direct::aem_units_count;
     fn aem_unit_complex(index: usize) -> usize = ae_direct::aem_unit_complex;
-    fn aem_list_count(list: usize) -> usize = ae_direct::aem_list_count;
-    fn aem_list_at(list: usize, index: usize) -> usize = ae_direct::aem_list_at;
     fn aem_unit_protected(unit: usize) -> bool = ae_direct::aem_unit_protected;
     fn aem_effect_radius(effect: usize) -> f32 = civ_direct::aem_effect_radius;
     fn aem_effect_kind(effect: usize) -> i64 = civ_direct::aem_effect_kind;
@@ -2064,7 +2104,6 @@ shims! {
     fn aes_clear_effects() = civ_direct::aes_clear_effects;
     fn aes_add_active(effect: usize) = civ_direct::aes_add_active;
     fn aes_debug_lost(count: u64) = ae_direct::aes_debug_lost;
-    fn aes_after_load(state: usize) = ae_direct::aes_after_load;
     fn aes_file_open(file: usize) = ae_direct::aes_file_open;
     fn aes_file_read_count(file: usize, count: EeScreensShimULongOut) -> i32 = ae_direct::aes_file_read_count;
     fn aes_data_clear() = ae_direct::aes_data_clear;
@@ -2077,11 +2116,10 @@ shims! {
     fn aes_file_close(file: usize) = ae_direct::aes_file_close;
     fn aem_manager() -> usize = ae_direct::aem_manager;
     // EEAreaEffectTemplate.cpp's (area_effect_lists.rs)
-    fn ael_count(list: usize) -> usize = ae_direct::ael_count;
-    fn ael_at(list: usize, index: usize) -> usize = ae_direct::ael_at;
+    fn ael_count(list: EffectList) -> usize = ae_direct::ael_count;
+    fn ael_at(list: EffectList, index: usize) -> usize = ae_direct::ael_at;
     fn ael_strength(effect: usize) -> i64 = crate::screens::area_effect_ffi::ee_screens_ae_strength;
-    fn ael_remove(list: usize, effect: usize) = ae_direct::ael_remove;
-    fn ael_add(list: usize, effect: usize) = ae_direct::ael_add;
+    fn ael_remove(list: EffectList, effect: usize) = ae_direct::ael_remove;
     fn ael_modify(effect: usize, kind: i32, value: i32, out: &mut i32) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_modify;
     fn ael_show_on(effect: usize, unit: usize) = crate::screens::area_effect_ffi::ee_screens_ae_show_on;
     fn ael_mark_dirty(effect: usize) = crate::screens::area_effect_ffi::ee_screens_ae_mark_dirty;
@@ -2096,9 +2134,7 @@ shims! {
     fn ael_media_load(media: usize) = ae_direct::ael_media_load;
     fn ael_media_unload(media: usize) = ae_direct::ael_media_unload;
     // UI lane round 12: the area effects whole (area_effect_obj.rs, area_effect_capture.rs)
-    fn ae_fields(effect: usize) -> usize = civ_direct::ae_fields;
     fn ae_template(effect: usize) -> usize = civ_direct::ae_template;
-    fn ae_template_fields(t: usize) -> usize = civ_direct::ae_template_fields;
     fn ae_set_template(effect: usize, t: usize) = civ_direct::ae_set_template;
     fn ae_template_reference(t: usize) = ae_direct::ae_template_reference;
     fn ae_template_dereference(t: usize) = ae_direct::ae_template_dereference;
@@ -2118,7 +2154,6 @@ shims! {
     fn aem_for_each(pass: u32, arg: usize, player: u64, elapsed: f32, x: f32, y: f32) = ae_direct::aem_for_each;
     fn aem_apply_area_effects(unit: usize) = ae_direct::aem_apply_area_effects;
     fn aem_remove_affecting(unit: usize) = ae_direct::aem_remove_affecting;
-    fn aem_affecting_list(unit: usize) -> usize = ae_direct::aem_affecting_list;
     fn aem_update_area_effects(unit: usize, elapsed: f32) = ae_direct::aem_update_area_effects;
     fn aem_effects_release(manager: usize) = ae_direct::aem_effects_release;
     fn aem_effects_erase(manager: usize) = ae_direct::aem_effects_erase;
@@ -2128,9 +2163,7 @@ shims! {
     fn aem_templates_clear(manager: usize) = ae_direct::aem_templates_clear;
     fn aem_effect_new(t: usize) -> usize = ae_direct::aem_effect_new;
     fn aem_set_effect_player(effect: usize, unit: usize) = civ_direct::aem_set_effect_player;
-    fn ael_list_new() -> usize = ae_direct::ael_list_new;
-    fn ael_list_assign(list: usize, other: usize) = ae_direct::ael_list_assign;
-    fn ael_list_free(list: usize) = ae_direct::ael_list_free;
+    fn ael_replace(list: EffectList, kept: EeAreaEffectList) = ae_direct::ael_replace;
     fn aec_num_players() -> u64 = civ_direct::aec_num_players;
     fn aec_player(index: u64) -> usize = civ_direct::aec_player;
     fn aec_first_unit(player: usize) -> usize = civ_direct::aec_first_unit;
@@ -2143,16 +2176,9 @@ shims! {
     fn aec_effect_index(effect: usize) -> i32 = ae_direct::aec_effect_index;
     fn aec_media_count() -> u64 = ae_direct::aec_media_count;
     fn aec_media_at(index: u64) -> usize = ae_direct::aec_media_at;
-    fn aec_mem_new() -> usize = ae_direct::aec_mem_new;
-    fn aec_mem_save(file: usize) = ae_direct::aec_mem_save;
-    fn aec_mem_position(file: usize, out: EeScreensShimLongOut) = ae_direct::aec_mem_position;
-    fn aec_mem_bytes(file: usize, out: EeScreensShimOut, length: usize) = ae_direct::aec_mem_bytes;
-    fn aec_mem_free(file: usize) = ae_direct::aec_mem_free;
     fn aec_active() -> bool = ee_sim::app::capture::ee_app_capture_active;
     // the civilization capture (civ_capture.rs)
     fn civc_player(index: i64) -> usize = civ_direct::civc_player;
-    fn civc_player_saved(player: usize) -> usize = civ_direct::civc_player_saved;
-    fn civc_player_fields(player: usize) -> usize = civ_direct::civc_player_fields;
     fn civc_types_clear() = civ_direct::civc_types_clear;
     fn civc_collect(set: i64) = civ_direct::civc_collect;
     fn civc_types_count() -> usize = civ_direct::civc_types_count;
@@ -2192,8 +2218,6 @@ shims! {
     fn civm_byte() -> u8 = civ_direct2::civm_byte;
     fn civm_file_close(file: usize) = civ_direct2::civm_file_close;
     fn civm_powers_cost() -> i64 = civ_direct2::civm_powers_cost;
-    fn civm_purchased_count(player: usize) -> usize = civ_direct::civm_purchased_count;
-    fn civm_purchased_data(player: usize) -> usize = civ_direct::civm_purchased_data;
     // the civilization file load (civ_load.rs, UI lane round 12)
     fn civl_directory(user: bool, out: EeScreensShimOut) = civ_direct2::civl_directory;
     fn civl_global_close() = civ_direct2::civl_global_close;
@@ -2229,7 +2253,7 @@ shims! {
     fn disp_current_bits(screen: u32) -> u64 = es_direct::disp_current_bits;
     fn disp_game_size(percent: u32, windowed: bool, width: EeScreensShimULongOut, height: EeScreensShimULongOut) = ui15a_direct::disp_game_size;
     // the status button's bodies (hud_more.rs, UI lane round 13)
-    fn mff_read_bool(file: usize, field: usize) -> i64 = ui15a_direct::mff_read_bool;
+    fn mff_read_bool(file: usize, field: &mut bool) -> i64 = ui15a_direct::mff_read_bool;
     fn mff_write_bool(file: usize, value: bool) -> i64 = ui15a_direct::mff_write_bool;
     // the free UI helpers' (ui_helpers.rs; EEScreens.cpp, EEUIManager.cpp)
     fn uh_translate(text: EeScreensShimText, id: u32, reference: bool) = str_direct::uh_translate;

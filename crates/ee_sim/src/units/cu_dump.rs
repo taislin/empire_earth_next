@@ -6,7 +6,7 @@
 use crate::units::cu_body::*;
 use crate::units::cu_life::*;
 
-// ---- the statements (`op`; `a` the FILE* or the UWideString*)
+// ---- the statements (`op`; the report owns its output buffer)
 // the dump's input record (`EeUnitsComplexDumpIn`, the host's `sCuDumpIn`) filled from the unit by [`dump_fill`],
 // one statement each
 /// `mPlayer->mPlayerID`
@@ -25,7 +25,7 @@ pub const EE_UNITS_CU_DUMP_FRAME: i32 = 4047;
 pub const EE_UNITS_CU_DUMP_PROJECTILE_START: i32 = 4048;
 /// `mPhysicalModel.GetLocation().GetElement(b, c)` into `f[0]`
 pub const EE_UNITS_CU_DUMP_LOCATION_ELEMENT: i32 = 4049;
-/// `ee_units_complex_dump(b, this, this, this, GetUnitClass(), GetStats(), the input c, EEDumpWrite, (FILE*)a)`
+/// Part b of the formatted unit record.
 pub const EE_UNITS_CU_DUMP_PART: i32 = 901;
 /// the action line
 pub const EE_UNITS_CU_DUMP_ACTION: i32 = 902;
@@ -87,14 +87,12 @@ pub const EE_UNITS_CU_DUMP_NOT_AUTO_WAYPOINT: i32 = 935;
 
 /// `kGoalLocation`
 const GOAL_LOCATION: i64 = 1;
-fn locations<H: CuHost + ?Sized>(h: &mut H, unit: u64, file: u64, location: &mut [f32; 4]) {
+fn locations<H: CuHost + ?Sized>(h: &mut H, unit: u64, location: &mut [f32; 4]) {
     for op in [EE_UNITS_CU_DUMP_LOCATION, EE_UNITS_CU_DUMP_LOCATION_Y, EE_UNITS_CU_DUMP_LOCATION_Z] {
-        h.cu(op, unit, file, 0, 0, location);
+        h.cu(op, unit, 0, 0, 0, location);
     }
 }
 
-/// `OutOfSynchDump(file, flags)`: the unit's goals, physics, class stats, waypoints and area effects in the
-/// out-of-sync file `file` (a `FILE*`).
 /// The dump's input record filled from the unit: its player, tile, physics and queues.
 pub fn dump_fill<H: CuHost + ?Sized>(h: &mut H, unit: u64) -> crate::units::unit_bulk::EeUnitsComplexDumpIn {
     let mut f = [0.0f32; 4];
@@ -128,13 +126,10 @@ pub fn dump_fill<H: CuHost + ?Sized>(h: &mut H, unit: u64) -> crate::units::unit
     d
 }
 
-pub fn out_of_synch_dump<H: CuHost + ?Sized>(h: &mut H, unit: u64, file: u64) {
-    let q = |h: &mut H, op: i32, b: i64, c: i64| h.cu(op, unit, file, b, c, &mut [0.0; 4]);
-    // the dump's input record and goal location (units round 14: the body's, were C++ scratch statics)
-    let d = dump_fill(h, unit);
-    let input = &d as *const crate::units::unit_bulk::EeUnitsComplexDumpIn as usize as i64;
+fn out_of_synch_dump<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
+    let q = |h: &mut H, op: i32, b: i64, c: i64| h.cu(op, unit, 0, b, c, &mut [0.0; 4]);
     let mut location = [0.0f32; 4];
-    h.cu(EE_UNITS_CU_DUMP_PART, unit, file, 0, input, &mut [0.0; 4]);
+    h.cu(EE_UNITS_CU_DUMP_PART, unit, 0, 0, 0, &mut [0.0; 4]);
     q(h, EE_UNITS_CU_DUMP_ACTION, 0, 0);
     if q(h, EE_UNITS_CU_NO_ACTIVE_GROUP, 0, 0) != 0 {
         q(h, EE_UNITS_CU_DUMP_NO_GROUP, 0, 0);
@@ -149,8 +144,8 @@ pub fn out_of_synch_dump<H: CuHost + ?Sized>(h: &mut H, unit: u64, file: u64) {
         for j in 0..count {
             q(h, EE_UNITS_CU_DUMP_GOAL_KIND, i, j);
             q(h, EE_UNITS_CU_DUMP_GOAL, i, j);
-            h.cu(EE_UNITS_CU_DUMP_GOAL_LOCATION, unit, file, i, j, &mut location);
-            locations(h, unit, file, &mut location);
+            h.cu(EE_UNITS_CU_DUMP_GOAL_LOCATION, unit, 0, i, j, &mut location);
+            locations(h, unit, &mut location);
             let goal = h.cu(crate::units::cu_world::EE_UNITS_CU_QUEUE_GOAL_AT, unit, 0, i, j, &mut [0.0; 4]) as u64;
             if h.cu(EE_UNITS_CU_GOAL_KIND_OF, unit, goal, 0, 0, &mut [0.0; 4]) == GOAL_LOCATION {
                 if q(h, EE_UNITS_CU_GOAL_AUTO_WAYPOINT, i, j) != 0 {
@@ -165,10 +160,10 @@ pub fn out_of_synch_dump<H: CuHost + ?Sized>(h: &mut H, unit: u64, file: u64) {
     }
     if q(h, EE_UNITS_CU_HAS_GOAL_STATE_NOW, 0, 0) != 0 {
         q(h, EE_UNITS_CU_DUMP_GOAL_STATE, 0, 0);
-        h.cu(EE_UNITS_CU_DUMP_STATE_LOCATION, unit, file, 0, 0, &mut location);
-        locations(h, unit, file, &mut location);
+        h.cu(EE_UNITS_CU_DUMP_STATE_LOCATION, unit, 0, 0, 0, &mut location);
+        locations(h, unit, &mut location);
     }
-    h.cu(EE_UNITS_CU_DUMP_PART, unit, file, 1, input, &mut [0.0; 4]);
+    h.cu(EE_UNITS_CU_DUMP_PART, unit, 0, 1, 0, &mut [0.0; 4]);
     q(h, EE_UNITS_CU_DUMP_WAYPOINT_SIZE, 0, 0);
     let mut w = 0;
     while w < q(h, crate::units::cu_world::EE_UNITS_CU_WAYPOINT_COUNT, 0, 0) {
@@ -211,42 +206,169 @@ pub fn describe_text(action: Option<&str>, collision: u16, tile: (i32, i32), vel
 pub mod game {
     use super::*;
     use crate::units::cu_body::game::Game;
-    use std::os::raw::c_void;
 
-    /// `EEComplexUnit::OutOfSynchDump(file, flags)` on `unit`.
-    pub fn ee_units_cu_out_of_synch_dump(unit: *mut c_void, file: *mut c_void) {
-        out_of_synch_dump(&mut Game, unit as usize as u64, file as usize as u64);
+    use crate::ids::{AreaEffectHandle, GoalId, GroupId};
+    struct Report {
+        text: String,
+        parts: [String; 2],
+        goal: Option<GoalId>,
+        group: Option<GroupId>,
+        affecting: Vec<AreaEffectHandle>,
+        generated: Vec<AreaEffectHandle>,
+    }
+
+    /// Format one live complex unit. Release the world before asking any game host for more text.
+    pub fn unit_dump(unit: u64) -> Option<String> {
+        if !crate::units::cu_fwd_view::is_complex(unit) {
+            return None;
+        }
+        let input = dump_fill(&mut Game::default(), unit);
+        let mut report = crate::world::game_hooks::with_world(|w| {
+            let record = crate::units::rec::unit_in(w, unit)?;
+            let class = w.class(record.unit.mUnitClass?)?;
+            let stats = w.upgrade(record.unit.mStats?.raw_u64())?;
+            let parts = std::array::from_fn(|part| {
+                crate::units::unit_bulk::dump(
+                    part as u32,
+                    &record.rts,
+                    &record.unit,
+                    &record.complex,
+                    &class.fields,
+                    &stats.fields,
+                    &input,
+                )
+            });
+            Some(Report {
+                text: String::new(),
+                parts,
+                goal: record.complex.mGoalState,
+                group: record.complex.mActiveGroup,
+                affecting: record.complex.mAffectingAreaEffects.items().to_vec(),
+                generated: record.complex.mAreaEffects.items().to_vec(),
+            })
+        })?;
+        out_of_synch_dump(&mut report, unit);
+        Some(report.text)
+    }
+
+    impl CuHost for Report {
+        fn take_contacts(&mut self, unit: u64) -> Vec<u64> {
+            Game::default().take_contacts(unit)
+        }
+
+        fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 4]) -> i64 {
+            let mut put = |text: &str| {
+                self.text.push_str(text);
+                0
+            };
+            match op {
+                EE_UNITS_CU_NO_ACTIVE_GROUP => i64::from(self.group.is_none()),
+                EE_UNITS_CU_HAS_GOAL_STATE_NOW => i64::from(self.goal.is_some()),
+                EE_UNITS_CU_AFFECTING_SIZE | EE_UNITS_CU_AFFECTING_COUNT => self.affecting.len() as i64,
+                crate::units::cu_world::EE_UNITS_CU_AREA_EFFECTS_SIZE | EE_UNITS_CU_AREA_EFFECT_COUNT => self.generated.len() as i64,
+                EE_UNITS_CU_DUMP_PART => put(&self.parts[b as usize]),
+                EE_UNITS_CU_DUMP_ACTION => {
+                    let kind = Game::default().cu(EE_UNITS_CU_COMMAND_TYPE, unit, 0, 0, 0, &mut [0.0; 4]) as u32;
+                    let raw_name = crate::units::script::action_name(kind);
+                    let name_bytes = raw_name.strip_suffix(b"\0").unwrap_or(raw_name);
+                    let line = format!("OUT OF SYNCH DUMP:  Action:             {}({})\n", String::from_utf8_lossy(name_bytes), kind as i32);
+                    put(&line)
+                }
+                EE_UNITS_CU_DUMP_NO_GROUP => put("OUT OF SYNCH DUMP:  This unit has no active group\n"),
+                EE_UNITS_CU_DUMP_GOALS => put("OUT OF SYNCH DUMP:  **************    GOALS        *************\n"),
+                EE_UNITS_CU_DUMP_LOCATION | EE_UNITS_CU_DUMP_LOCATION_Y | EE_UNITS_CU_DUMP_LOCATION_Z => {
+                    let (axis, v) = match op {
+                        EE_UNITS_CU_DUMP_LOCATION => ('x', fl[0]),
+                        EE_UNITS_CU_DUMP_LOCATION_Y => ('y', fl[1]),
+                        _ => ('z', fl[2]),
+                    };
+                    if !v.is_finite() {
+                        return 0;
+                    }
+                    put(&format!("OUT OF SYNCH DUMP:  Goal Location ({axis}): {:6.6}\n", f64::from(v)))
+                }
+                EE_UNITS_CU_DUMP_AUTO_WAYPOINT => put("OUT OF SYNCH DUMP:  Location Goal Is An AutoWaypoint\n"),
+                EE_UNITS_CU_DUMP_NOT_AUTO_WAYPOINT => put("OUT OF SYNCH DUMP:  Location Goal Is Not An AutoWaypoint\n"),
+                EE_UNITS_CU_DUMP_GOAL_STATE => {
+                    let goal = self.goal.map_or(0,GoalId::to_raw) as usize;
+                    let kind = crate::units::goal_obj::goal_kind_at(goal);
+                    put(&format!("OUT OF SYNCH DUMP:  Current Goal:\t{:6}\n", kind as i32))
+                }
+                EE_UNITS_CU_DUMP_AREA_HEADER => put("OUT OF SYNCH DUMP:  **************************** Unit Area Effects ********************\n\n"),
+                EE_UNITS_CU_DUMP_AFFECTING_HEADER => put("OUT OF SYNCH DUMP:  **************************** Unit Area Effects Affected By ********************\n"),
+                EE_UNITS_CU_DUMP_GENERATED_HEADER => put("\nOUT OF SYNCH DUMP:  **************************** Unit Area Effects Generated ********************\n"),
+                EE_UNITS_CU_DUMP_QUEUE => {
+                    let len = crate::units::goals::with_queue(unit, b as usize, |q| q.len()).unwrap_or(0);
+                    put(&format!("OUT OF SYNCH DUMP:  ************** GOAL Queue({:6}) Number Of Goals({:6}) *************\n", b as i32, len))
+                }
+                EE_UNITS_CU_DUMP_WAYPOINT_SIZE => {
+                    let len = crate::units::waypoints::with_list(unit, |w| w.len()).unwrap_or(0);
+                    put(&format!("OUT OF SYNCH DUMP:  Waypoint Size:{}\n", len))
+                }
+                EE_UNITS_CU_DUMP_GOAL_KIND => {
+                    let g = crate::units::goals::with_queue(unit, b as usize, |q| q.goal(c as usize)).flatten().unwrap_or(0);
+                    put(&format!("OUT OF SYNCH DUMP:  Goal Number({:6}) Has a type of:\t{:6}\n", c as i32, i32::from(crate::units::goal_obj::goal_kind_at(g as usize))))
+                }
+                EE_UNITS_CU_DUMP_GROUP => {
+                    let group = self.group.map_or(0,GroupId::to_raw);
+                    let action = crate::units::group_obj::active_group_fields(group).mAction;
+                    let text = format!("OUT OF SYNCH DUMP:  This unit has an active group with an action of {action}\n");
+                    put(&text)
+                }
+
+                EE_UNITS_CU_DUMP_AFFECTING | EE_UNITS_CU_DUMP_AREA_EFFECT => {
+                    let effects=if op==EE_UNITS_CU_DUMP_AFFECTING {&self.affecting} else {&self.generated};
+                    let Some(&item) = effects.get(b as usize) else {return 0;};
+                    put(&(crate::host::game().ee_screens_ae_dump)(item))
+                }
+                EE_UNITS_CU_DUMP_GOAL => {
+                    let goal = crate::units::goals::with_queue(unit, b as usize, |q| q.goal(c as usize)).flatten().unwrap_or(0);
+                    put(&(crate::host::game().goal_dump)(goal as usize))
+                }
+                EE_UNITS_CU_DUMP_WAYPOINT => {
+                    let Some([x, y, z]) = crate::units::waypoints::with_list(unit, |w| w.get(b as usize).map(|wp| wp.location)).flatten() else { return 0 };
+                    put(&format!("OUT OF SYNCH DUMP:  Waypoint[{}]: X:{:.6}, Y:{:.6}, Z:{:.6}\n", b as i32, f64::from(x), f64::from(y), f64::from(z)))
+                }
+                _ => Game::default().cu(op, unit, a, b, c, fl),
+            }
+        }
     }
 
     /// `EEComplexUnit::Describe(text)` on `unit`.
     pub fn ee_units_cu_describe(unit: crate::ids::UnitId, text: &mut ee_base::ustring::EeUWideStringObj) {
         use crate::units::eu_describe::game::ee_units_eu_describe;
         ee_units_eu_describe(unit, text, false);
-        let Some(unit) = crate::world::game_hooks::with_world(|w| w.units().handle_of(unit)) else {
-            return;
-        };
-        let Some((has_cmd, tile, collision_state, velocity, has_goal)) = crate::units::rec::with_unit(unit, |u| {
-            let cx = &u.complex;
-            (
-                cx.mCommand.is_some(),
-                (cx.mCollisionTile.mX, cx.mCollisionTile.mY),
-                cx.mCollisionState,
-                cx.mVelocity,
-                cx.mGoalState.is_some(),
-            )
-        }) else {
+        let Some((unit, has_cmd, tile, collision_state, velocity, has_goal)) =
+            crate::world::game_hooks::with_world(|w| {
+                let unit = w.units().handle_of(unit)?;
+                let cx = &crate::units::rec::unit_in(w, unit)?.complex;
+                Some((
+                    unit,
+                    cx.mCommand.is_some(),
+                    (cx.mCollisionTile.mX, cx.mCollisionTile.mY),
+                    cx.mCollisionState,
+                    cx.mVelocity,
+                    cx.mGoalState.is_some(),
+                ))
+            })
+        else {
             return;
         };
         let action = has_cmd.then(|| {
-            let name = crate::units::script::action_name(
-                Game.cu(EE_UNITS_CU_COMMAND_TYPE, unit, 0, 0, 0, &mut [0.0; 4]) as u32,
-            );
+            let name = crate::units::script::action_name(Game::default().cu(
+                EE_UNITS_CU_COMMAND_TYPE,
+                unit,
+                0,
+                0,
+                0,
+                &mut [0.0; 4],
+            ) as u32);
             String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name)).into_owned()
         });
         text.append_str(&describe_text(action.as_deref(), collision_state, tile, velocity));
         if has_goal {
             let t = std::ptr::from_mut(text).addr() as u64;
-            Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, unit, t, 0, 0, &mut [0.0; 4]);
+            Game::default().cu(EE_UNITS_CU_DESCRIBE_GOAL, unit, t, 0, 0, &mut [0.0; 4]);
         }
     }
 }
@@ -263,7 +385,7 @@ mod tests {
 
     impl CuHost for Mock {
         fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, _f: &mut [f32; 4]) -> i64 {
-            assert_eq!((unit, a), (1, 9));
+            assert_eq!((unit, a), (1, 0));
             self.log.push((op, b, c));
             match op {
                 EE_UNITS_CU_GOAL_QUEUE_COUNT => {
@@ -290,9 +412,7 @@ mod tests {
     #[test]
     fn the_dump_writes_each_goal_twice_with_its_location() {
         let mut h = Mock { queue_count: vec![1, 1], ..Default::default() };
-        // the goal reads go through a = 0: the mock wants a = 9 for all, so check the lines through the counts
-        let mut h2 = Wrap(&mut h);
-        out_of_synch_dump(&mut h2, 1, 9);
+        out_of_synch_dump(&mut h, 1);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_GOAL), 4);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_LOCATION), 2);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_LOCATION_Z), 2);
@@ -312,8 +432,7 @@ mod tests {
     #[test]
     fn the_dump_record_is_filled_field_by_field() {
         let mut h = Mock::default();
-        let mut h2 = Wrap(&mut h);
-        dump_fill(&mut h2, 1);
+        dump_fill(&mut h, 1);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_ANGULAR_VELOCITY), 3);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_QUEUE_SIZE), 2);
         assert_eq!(h.count(EE_UNITS_CU_DUMP_COLLISION_TILE), 2);
@@ -322,14 +441,5 @@ mod tests {
             h.log.iter().filter(|e| e.0 == EE_UNITS_CU_DUMP_LOCATION_ELEMENT).map(|e| (e.1, e.2)).collect();
         assert_eq!(cells.len(), 16);
         assert_eq!((cells[0], cells[5], cells[15]), ((0, 0), (1, 1), (3, 3)));
-    }
-
-    /// the reads that pass another object than the file (the goal's kind) answered as if they named the file
-    struct Wrap<'a>(&'a mut Mock);
-
-    impl CuHost for Wrap<'_> {
-        fn cu(&mut self, op: i32, unit: u64, _a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-            self.0.cu(op, unit, 9, b, c, f)
-        }
     }
 }

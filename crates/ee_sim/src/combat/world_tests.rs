@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 /// A world of plain values: reads by (code, object) (0 when unset), handles by (code, object), the ignored lists as
 /// vectors, every operation logged with its answer from `answers` (0 when unset; an argument block out from `outs`).
-#[derive(Default)]
-struct World {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct World {
     reads: HashMap<(i32, u64), u32>,
     handles: HashMap<(i32, u64), u64>,
     ignored: HashMap<u64, Vec<Ignored>>,
@@ -758,15 +758,17 @@ fn the_ammunition_runs_down_and_the_last_round_ends_the_flight() {
 
 #[test]
 fn the_world_entry_point_dispatches_and_writes_the_tile_only_when_set() {
-    // the C ABI's dispatch over a table of extern functions answering from a thread-local world
+    // Exercise the complete callback table with a world owned by this invocation.
     use crate::combat::cg_query::QueryContext;
     use std::cell::RefCell;
-    thread_local!(static W: RefCell<World> = RefCell::new(World::default()));
-    fn read(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u32 {
-        W.with(|w| QueryHost::read(&mut *w.borrow_mut(), code, object, arg))
+    fn fixture(ctx: Option<&RefCell<QueryContext>>) -> std::cell::RefMut<'_, World> {
+        std::cell::RefMut::map(ctx.unwrap().borrow_mut(), |ctx| ctx.fixture.as_deref_mut().unwrap())
     }
-    fn handle(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u64 {
-        W.with(|w| QueryHost::handle(&mut *w.borrow_mut(), code, object, arg))
+    fn read(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u32 {
+        QueryHost::read(&mut *fixture(ctx), code, object, arg)
+    }
+    fn handle(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, arg: i32) -> u64 {
+        QueryHost::handle(&mut *fixture(ctx), code, object, arg)
     }
     fn act(_: Option<&RefCell<QueryContext>>, _: i32, _: u64, _: i32) {}
     fn location(_: Option<&RefCell<QueryContext>>, _: u64) -> [f32; 16] {
@@ -778,40 +780,47 @@ fn the_world_entry_point_dispatches_and_writes_the_tile_only_when_set() {
     fn footprint(_: Option<&RefCell<QueryContext>>, _: u64) -> [i32; 2] {
         [0, 0]
     }
-    fn op(_: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, args: &mut EeCombatWorldArgs) -> u64 {
-        W.with(|w| WorldHost::op(&mut *w.borrow_mut(), code, object, other, args))
+    fn op(
+        ctx: Option<&RefCell<QueryContext>>,
+        code: i32,
+        object: u64,
+        other: u64,
+        args: &mut EeCombatWorldArgs,
+    ) -> u64 {
+        WorldHost::op(&mut *fixture(ctx), code, object, other, args)
     }
+    let ctx = RefCell::new(QueryContext { fixture: Some(Box::new(reachable_world())), ..Default::default() });
     let host = EeCombatWorldHost {
-        query: EeCombatQueryHost { ctx: None, read, handle, act, location, intersects, footprint_tile: footprint },
+        query: EeCombatQueryHost {
+            ctx: Some(&ctx),
+            read,
+            handle,
+            act,
+            location,
+            intersects,
+            footprint_tile: footprint,
+        },
         op,
         class: 0,
     };
-    W.with(|w| *w.borrow_mut() = reachable_world());
     let mut tile = [7, 7];
     assert_eq!(combat_world(EE_COMBAT_WORLD_ATTACK_REACHABLE, UNIT, TARGET, &host, &mut tile), 0);
     assert_eq!(tile, [0, 0]);
-    W.with(|w| {
-        *w.borrow_mut() = reachable_world().tile(TARGET, -10000, 0).reads.clone().into_iter().fold(
-            World::default(),
-            |mut a, (k, v)| {
-                a.reads.insert(k, v);
-                a
-            },
-        )
-    });
+    *fixture(Some(&ctx)) =
+        World { reads: reachable_world().tile(TARGET, -10000, 0).reads.clone(), ..Default::default() };
     let mut tile = [7, 7];
     assert_eq!(combat_world(EE_COMBAT_WORLD_ATTACK_REACHABLE, UNIT, TARGET, &host, &mut tile), 0);
     assert_eq!(tile, [7, 7]);
-    W.with(|w| {
-        let mut w = w.borrow_mut();
+    {
+        let mut w = fixture(Some(&ctx));
         *w = World::default();
         w.ignored.insert(UNIT, vec![entry((0, 0), (0, 0), TARGET as u32, 10)]);
         w.set(EE_COMBAT_Q_GAME_TIME, 0, 5);
-    });
+    }
     assert_eq!(combat_world(EE_COMBAT_WORLD_IS_IGNORED_ANYWHERE, UNIT, TARGET, &host, &mut tile), 1);
     // with the location: the tiles (0, 0) match
     assert_eq!(combat_world(EE_COMBAT_WORLD_IS_IGNORED, UNIT, TARGET, &host, &mut tile), 1);
     assert_eq!(combat_world(EE_COMBAT_WORLD_IGNORE, UNIT, 0x999, &host, &mut tile), 0);
-    W.with(|w| assert_eq!(w.borrow().ignored[&UNIT].len(), 2));
+    assert_eq!(fixture(Some(&ctx)).ignored[&UNIT].len(), 2);
     assert_eq!(combat_world(99, UNIT, TARGET, &host, &mut tile), 0);
 }

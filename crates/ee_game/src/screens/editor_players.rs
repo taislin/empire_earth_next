@@ -279,6 +279,10 @@ pub trait SeplHost {
     /// The two hosts that change the active player notify the unit and technology tabs.
     fn player_changed(&mut self) {}
 
+    fn unit_handle(&mut self, _request: super::editor_unit::UnitHandle) -> usize {
+        0
+    }
+
     fn command_press(
         &mut self,
         _listener: usize,
@@ -329,6 +333,17 @@ pub trait SeplHost {
 
     fn diplomacy_name(&mut self, _player: u32) -> String {
         String::new()
+    }
+
+    /// Trigger pages borrow text and object lists only during a synchronous request.
+    fn trigger(
+        &mut self,
+        op: u32,
+        call: &mut super::editor_trigx::Statement<'_>,
+        i: &mut [i32; 4],
+        f: &mut [f32; 4],
+    ) -> i32 {
+        self.op(op, call.args, i, f)
     }
 
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32;

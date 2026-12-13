@@ -35,11 +35,6 @@ pub fn ug_create_editor() {
     crate::screens::ui_manager_calls::create_editor(&mut crate::screens::game_cpp::Ffi, get!(gUIManager) as usize);
 }
 
-/// The mini map's world texture updated (gMiniMap).
-pub fn mm_update_world_texture() {
-    crate::gamecpp::minimap::ee_gamecpp_minimap_update_world_texture(get!(gMiniMap));
-}
-
 /// `ee_gamecpp_startup_set_data_paths()`.
 pub fn set_data_paths() {
     crate::gamecpp::startup::ee_gamecpp_startup_set_data_paths();
@@ -63,12 +58,6 @@ pub fn gv_not_korean() -> bool {
 /// The texture resolution preference set.
 pub fn rc_texture_resolution(value: i32) {
     crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value);
-}
-
-/// `delete gWonNet`'s object `won` (its Rust object freed).
-pub fn sc_won_net_delete(won: usize) {
-    // SAFETY: the caller's live WON object, released once
-    unsafe { ee_won_lobby::wonnet::ee_won_wonnet_free(won as *mut _) }
 }
 
 /// The grab scroll released (`ee_screens_camera_grab_reset(0)`).
@@ -136,25 +125,22 @@ pub fn sc_preferences_save() -> i32 {
 /// `EESetGameViewRectangle(GERectangle(left, top, right, bottom))` (game core 24: was EEScreens.cpp's shim).
 pub fn set_game_view(left: f32, top: f32, right: f32, bottom: f32) {
     let r = ee_base::math::types::GeRectangle { bottom, left, right, top };
-    // SAFETY: a live rectangle for the call
-    unsafe { crate::gamecpp::startup::ee_gamecpp_startup_game_view(&r) };
+    crate::gamecpp::startup::set_game_view(r);
 }
 
 /// `gMusicManager->Start()` (LLE/UI round 12: was EEScreens.cpp's shim).
 pub fn rc_music_start() {
-    crate::gamecpp::music_io::request_start(get!(gMusicManager));
+    crate::gamecpp::music_io::request_start();
 }
 
 /// `gMusicManager->Stop()`.
 pub fn rc_music_stop() {
-    let manager = get!(gMusicManager);
-    // SAFETY: the live music manager
-    unsafe { crate::gamecpp::music_io::ee_musiccpp_request_stop(manager) };
+    crate::gamecpp::music_io::request_stop();
 }
 
 /// `gMouse->SetSensitivity(value)` (its RTSMouse record's member).
 pub fn rc_mouse_sensitivity(value: f32) {
-    crate::gamecpp::records::g_mouse_rts().mSensitivity = value;
+    ee_render::gfx::input_views::set_mouse_sensitivity(value);
 }
 
 /// `EECreateScreenEvent(event)` (EEScreens.cpp's event maker, shared with the toolkit's).

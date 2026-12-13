@@ -21,7 +21,12 @@
 #![allow(clippy::unnecessary_cast)]
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_char, c_void};
+use crate::gamecpp::wstr;
+use core::ffi::c_char;
+use std::sync::{
+    atomic::{AtomicPtr, Ordering},
+    OnceLock,
+};
 
 use ee_base::string_ids::{
     IDS_CAMPAIGN_HAS_SCENARIO_WHICH_DIFFERS, IDS_CAMPAIGN_IN_PROGRESS_OF_COMPLETED,
@@ -35,49 +40,31 @@ use ee_base::util::strings::resource_string_for_get;
 use crate::gamecpp::global_objects as gobj;
 use crate::screens::game_cpp::{EeScreensShimOut, EeScreensShimText};
 use crate::screens::hud_direct::CppWide;
-use crate::screens::scratch::{ee_screens_scratch, plain_slot, slot_get, EeScreensScratch as S};
+use crate::screens::scratch::{values, WideSlot as S};
 
 // ---- the helpers
 
-/// `EEScratchMake<UWideString>`: a default string's handle in the slot's fresh memory.
-unsafe fn make_wide(at: *mut c_void) {
-    // SAFETY: the slot's memory, sized and aligned for a handle
-    unsafe { at.cast::<CppWide>().write(CppWide::new()) };
+/// Native UI calls take either the handle or its record. Publish both together
+/// once. Assignments replace the character buffer, never the record itself.
+struct ScratchString {
+    handle: AtomicPtr<CppWide>,
+    record: AtomicPtr<EeUWideString>,
 }
 
-/// `EEScratch<UWideString>(slot)`'s record.
+fn scratch_string(slot: S) -> &'static ScratchString {
+    static STRINGS: [OnceLock<ScratchString>; S::COUNT] = [const { OnceLock::new() }; S::COUNT];
+    STRINGS[slot as usize].get_or_init(|| {
+        let value = Box::new(CppWide::new());
+        ScratchString { record: AtomicPtr::new(value.rec), handle: AtomicPtr::new(Box::into_raw(value)) }
+    })
+}
+
 pub(crate) fn scratch(slot: S) -> *mut EeUWideString {
-    // SAFETY: the slot's live handle
-    unsafe { (*scratch_handle(slot)).rec }
+    scratch_string(slot).record.load(Ordering::Relaxed)
 }
 
-/// `&EEScratch<UWideString>(slot)`: the slot's handle (a `UWideString*` for a C++ or Rust callee).
 pub(crate) fn scratch_handle(slot: S) -> *mut CppWide {
-    // SAFETY: the slot holds a UWideString (a handle), made by `make_wide` or C++'s EEScratchMake<UWideString>
-    unsafe {
-        ee_screens_scratch(slot, core::mem::size_of::<CppWide>(), core::mem::align_of::<CppWide>(), Some(make_wide))
-            as *mut CppWide
-    }
-}
-
-/// The record of the C++ `UWideString` at `p` (NULL for NULL).
-pub(crate) fn wide_at(p: *const c_void) -> *mut EeUWideString {
-    if p.is_null() {
-        core::ptr::null_mut()
-    } else {
-        // SAFETY: a live UWideString (a handle)
-        unsafe { (*(p as *const CppWide)).rec }
-    }
-}
-
-/// The record of the C++ `UString` at `p` (NULL for NULL).
-pub(crate) fn ustring_at(p: *const c_void) -> *mut EeUString {
-    if p.is_null() {
-        core::ptr::null_mut()
-    } else {
-        // SAFETY: a live UString (a handle)
-        unsafe { (*(p as *const EeUStringObj)).rec }
-    }
+    scratch_string(slot).handle.load(Ordering::Relaxed)
 }
 
 /// `EEShimOut(out, wide)`: its first `GetTCHARLength()` bytes.
@@ -86,13 +73,21 @@ pub(crate) fn out_wide(o: EeScreensShimOut, w: *const EeUWideString) {
     o.0.extend_from_slice(value.bytes());
 }
 
-/// Constructing a wide string from a C string preserves all bytes through the first terminator.
-pub(crate) fn out_wide_of_text(o: EeScreensShimOut, text: *const c_char) {
-    if !text.is_null() {
-        // SAFETY: the caller's C string lives for this call.
-        let bytes = unsafe { core::ffi::CStr::from_ptr(text) }.to_bytes();
-        o.0.extend_from_slice(bytes);
-    }
+/// Device names are fixed-size settings fields. Never scan beyond the record, even without a terminator.
+pub(crate) fn out_audio_device(o: EeScreensShimOut, name: &[c_char; 128]) {
+    o.0.extend(name.iter().copied().take_while(|&b| b != 0).map(|b| b as u8));
+}
+
+#[test]
+fn audio_device_output_stops_at_nul_or_the_end_of_the_field() {
+    let mut name = [b'x' as c_char; 128];
+    let mut out = Vec::new();
+    out_audio_device(EeScreensShimOut::of(&mut out), &name);
+    assert_eq!(out, [b'x'; 128]);
+    name[0] = 0xff_u8 as c_char;
+    name[1] = 0;
+    out_audio_device(EeScreensShimOut::of(&mut out), &name);
+    assert_eq!(&out[128..], &[0xff]);
 }
 
 /// `EEShimOut(out, ustring)` reads only as far as the first terminator.
@@ -137,14 +132,12 @@ pub(crate) fn assign_shim_text(w: *mut EeUWideString, t: EeScreensShimText) {
     temp.free_buffer();
 }
 
-// ---- the globals (gamecpp global_objects.rs: storage C++ constructs the strings in; NULL handles before)
-
-pub(crate) fn g_wide(storage: *mut c_void) -> *mut EeUWideString {
-    wide_at(storage)
-}
-
-pub(crate) fn g_ustring(storage: *mut c_void) -> *mut EeUString {
-    ustring_at(storage)
+/// Match the temporary's assignment semantics (including its capacity).
+pub(crate) fn assign_wide_text(target: usize, text: EeScreensShimText) {
+    if target != 0 {
+        let source = wstr::WStr::from_text(text.bytes());
+        wstr::assign_from(target, source.0);
+    }
 }
 
 // ---- EEScreens.cpp's
@@ -171,15 +164,15 @@ pub(crate) fn cem_kept(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, gScenarioExtension)`.
 pub(crate) fn cem_scenario_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(gobj::gScenarioExtension.as_mut_ptr().cast()));
+    o.0.extend(wstr::narrow::bytes(gobj::gScenarioExtension.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, gCampaignExtension)`.
 pub(crate) fn cem_campaign_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast()));
+    o.0.extend(wstr::narrow::bytes(gobj::gCampaignExtension.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, gU52A280)`.
 pub(crate) fn scenario_prefix(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gU52A280.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gU52A280.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, gScenarioExtension)`.
 pub(crate) fn scenario_extension(o: EeScreensShimOut) {
@@ -191,7 +184,7 @@ pub(crate) fn campaign_extension(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, gSavedGameExtension)`.
 pub(crate) fn saved_game_extension(o: EeScreensShimOut) {
-    out_ustring(o, g_ustring(gobj::gSavedGameExtension.as_mut_ptr().cast()));
+    o.0.extend(wstr::narrow::bytes(gobj::gSavedGameExtension.as_mut_ptr() as usize));
 }
 /// `EEScratch<UWideString>(kScratchCampaignError) = UWideString()`.
 pub(crate) fn campaign_error_reset() {
@@ -211,23 +204,23 @@ pub(crate) fn lobby_missing_clear() {
 }
 /// `EEShimOut(out, UWideString(gPlayerName))` (the copy's bytes are the string's).
 pub(crate) fn gt_player_name(o: EeScreensShimOut) {
-    out_wide(o, wide_at(gobj::gPlayerName.0 as *const c_void));
+    o.0.extend(wstr::bytes(gobj::settings() as usize + gobj::SET_PLAYER_NAME));
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCRoman))`.
 pub(crate) fn gt_campaign_roman(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gCampaignAOCRoman.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gCampaignAOCRoman.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCPacific))`.
 pub(crate) fn gt_campaign_pacific(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gCampaignAOCPacific.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gCampaignAOCPacific.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, UWideString(gCampaignAOCAsian))`.
 pub(crate) fn gt_campaign_asian(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gCampaignAOCAsian.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gCampaignAOCAsian.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, UWideString(gCampaignEELearning))`.
 pub(crate) fn gt_campaign_learning(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gCampaignEELearning.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gCampaignEELearning.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, UWideString(gSavedGameExtension))`.
 pub(crate) fn gt_saved_game_extension(o: EeScreensShimOut) {
@@ -243,7 +236,7 @@ pub(crate) fn gt_campaign_extension(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, UWideString(gU530BC8))`.
 pub(crate) fn gt_u530bc8(o: EeScreensShimOut) {
-    out_wide(o, g_wide(gobj::gU530BC8.as_mut_ptr().cast()));
+    o.0.extend(wstr::bytes(gobj::gU530BC8.as_mut_ptr() as usize));
 }
 /// `EEShimOut(out, EEScratch<UWideString>(kScratchCampaignError))`.
 pub(crate) fn gt_campaign_error(o: EeScreensShimOut) {
@@ -251,11 +244,11 @@ pub(crate) fn gt_campaign_error(o: EeScreensShimOut) {
 }
 /// `EEShimOut(out, UWideString(gLoadSavedGameName))`.
 pub(crate) fn gt_load_saved_game_name(o: EeScreensShimOut) {
-    out_ustring(o, ustring_at(gobj::gLoadSavedGameName.0.cast()));
+    o.0.extend(gobj::LoadName::SavedGame.bytes());
 }
 /// `EEShimOut(out, UWideString(gLoadScenarioName))`.
 pub(crate) fn gt_load_scenario_name(o: EeScreensShimOut) {
-    out_ustring(o, ustring_at(gobj::gLoadScenarioName.0.cast()));
+    o.0.extend(gobj::LoadName::Scenario.bytes());
 }
 /// `EEShimOut(out, UWideString(EEScratch<UWideString>(kScratchLobbyMissing)))`.
 pub(crate) fn gt_lobby_missing(o: EeScreensShimOut) {
@@ -269,15 +262,15 @@ pub(crate) fn gt_campaign_editor_translated(o: EeScreensShimOut) {
 /// temporaries made, concatenated and assigned as the C++ expression did.
 pub(crate) fn tp_pgs_file_name(t: EeScreensShimText) {
     let text = shim_c_text(t);
-    let ext = EeUStringObj { rec: g_ustring(gobj::gCampaignExtension.as_mut_ptr().cast()) };
+    let ext = wstr::narrow::bytes(gobj::gCampaignExtension.as_mut_ptr() as usize);
     let mut prefix = EeUWideString::from_str_bytes("Campaigns\\");
     let mut name = EeUWideString::from_bytes(&text);
     let mut first = EeUWideString::with_characters(prefix.length + name.length + 1);
     first.assign_from(&prefix);
     first.append_bytes(name.as_bytes());
-    let mut whole = EeUWideString::with_characters(first.length + ext.bytes().len() as u32 + 1);
+    let mut whole = EeUWideString::with_characters(first.length + ext.len() as u32 + 1);
     whole.assign_from(&first);
-    whole.append_bytes(ext.bytes());
+    whole.append_bytes(&ext);
     if let Some(dst) = (CppWide { rec: scratch(S::kScratchPgsFileName) }).as_record_mut() {
         dst.assign_from(&whole);
     }
@@ -408,90 +401,105 @@ pub(crate) fn pdcs_name_at() -> usize {
     scratch_handle(S::kScratchPdcsName) as usize
 }
 
-// The civilization file host's context's name and upgrades (player/tech round 13: were EECivilizationBuilder.cpp's
-// shims over the C++ EECivFileContext; the context is civ_file_calls.rs')
-use crate::screens::civ_file_calls::context as civf_context;
-
 /// `gResource->GetString((long)id, ctx->mName)`.
-pub(crate) fn civf_name_string(ctx: usize, id: i64) {
-    // SAFETY: the host's live context
-    get_string(id as i32, unsafe { civf_context(ctx) }.name.rec);
+pub(crate) fn civf_name_string(ctx: &mut crate::screens::civ_file_calls::CivFileContext, id: i64) {
+    wstr::resource(ctx.name.0, id);
 }
 /// `*(UWideString*)name = EEShimText(text)`.
 pub(crate) fn civl_set_name(name: usize, t: EeScreensShimText) {
-    assign_shim_text(wide_at(name as *const c_void), t);
+    assign_wide_text(name, t);
 }
 
-// ---- the file lists (LLE/UI round 7): `FSPath::ListFiles` into a `std::set<UString>` scratch slot, copied to a
-// `std::vector<UString>` and read by index, was fifteen C++ shims; the slot is a Rust name list (ee_base fs
-// path_obj.rs `EeFsNameList`, in the set's order) the path lists into, read in place
+// ---- the campaign editor and campaign selector file lists
 
-use ee_base::fs::path_obj::{list_names_of, EeFsNameList};
+use ee_base::fs::path_obj::{EeFsNameList, EeFsPath};
+use std::cell::RefCell;
 
-/// `EEScratch<...>(slot)` as a name list (the zeros: empty).
-fn with_names<R>(slot: S, f: impl FnOnce(&mut EeFsNameList) -> R) -> R {
-    // SAFETY: the slot holds a name list (zeroed until listed into); the screens' thread owns it
-    let list = unsafe { &mut *plain_slot::<EeFsNameList>(slot) };
-    f(list)
+thread_local! {
+    static EDITOR_FILES: RefCell<EeFsNameList> = const { RefCell::new(EeFsNameList::new()) };
+    static CAMPAIGN_FILES: RefCell<EeFsNameList> = const { RefCell::new(EeFsNameList::new()) };
 }
 
-/// `path->ListFiles(UString("*") + extension, list)`.
-fn list_with_extension(path: *const c_void, extension: *mut c_void, list: S) {
-    let ext = EeUStringObj { rec: g_ustring(extension) };
+/// Each enumeration replaces the previous result, including on an empty path.
+fn list_with_extension(path: &EeFsPath, extension: &[u8], files: &mut EeFsNameList) {
     let mut pattern = b"*".to_vec();
-    pattern.extend_from_slice(ext.bytes());
-    pattern.push(0);
-    // SAFETY: the slot's live C++ path, a C string
-    with_names(list, |n| unsafe { list_names_of(path, pattern.as_ptr().cast::<c_char>(), n) });
+    pattern.extend(extension.iter().copied().take_while(|&b| b != 0));
+    let pattern = std::ffi::CString::new(pattern).expect("extension ends before its first NUL");
+    files.clear();
+    path.list_into(&pattern, files);
 }
 
-/// `EEShimOut(out, list[index])`: the name up to its terminator.
-fn out_name(o: EeScreensShimOut, list: S, index: u32) {
-    with_names(list, |n| {
-        let s = &n.names()[index as usize];
-        o.0.extend_from_slice(s.as_bytes());
-    });
-}
-
-/// `EEScratch<std::set<UString>>(kScratchCampaignEditorFiles).clear()`.
 pub(crate) fn cem_files_clear() {
-    with_names(S::kScratchCampaignEditorFiles, |n| n.clear());
-}
-/// `EEScratch<FSPath*[2]>(kScratchCampaignEditorPaths)[1]->ListFiles(UString("*") + gScenarioExtension, files)`.
-pub(crate) fn cem_list_scenario_files() {
-    let path = slot_get::<[*const c_void; 2]>(S::kScratchCampaignEditorPaths)[1];
-    list_with_extension(path, gobj::gScenarioExtension.as_mut_ptr().cast(), S::kScratchCampaignEditorFiles);
-}
-/// `EEScratch<FSPath*[2]>(kScratchCampaignEditorPaths)[0]->ListFiles(UString("*") + gCampaignExtension, files)`.
-pub(crate) fn cem_list_campaign_files() {
-    let path = slot_get::<[*const c_void; 2]>(S::kScratchCampaignEditorPaths)[0];
-    list_with_extension(path, gobj::gCampaignExtension.as_mut_ptr().cast(), S::kScratchCampaignEditorFiles);
-}
-/// The files listed: their count.
-pub(crate) fn cem_file_count() -> u32 {
-    with_names(S::kScratchCampaignEditorFiles, |n| n.names().len() as u32)
-}
-/// `EEShimOut(out, files[index])`.
-pub(crate) fn cem_file_name(index: u32, o: EeScreensShimOut) {
-    out_name(o, S::kScratchCampaignEditorFiles, index);
+    EDITOR_FILES.with_borrow_mut(EeFsNameList::clear);
 }
 
-/// `EEScratch<std::set<UString>>(kScratchTextFiles).clear()`.
+pub(crate) fn cem_list_scenario_files() {
+    let mut ext = Vec::new();
+    scenario_extension(EeScreensShimOut::of(&mut ext));
+    values::with_campaign_path(1, |path| EDITOR_FILES.with_borrow_mut(|files| list_with_extension(path, &ext, files)));
+}
+
+pub(crate) fn cem_list_campaign_files() {
+    let mut ext = Vec::new();
+    campaign_extension(EeScreensShimOut::of(&mut ext));
+    values::with_campaign_path(0, |path| EDITOR_FILES.with_borrow_mut(|files| list_with_extension(path, &ext, files)));
+}
+
+pub(crate) fn cem_file_count() -> u32 {
+    EDITOR_FILES.with_borrow(|files| files.names().len() as u32)
+}
+
+pub(crate) fn cem_file_name(index: u32, out: EeScreensShimOut) {
+    EDITOR_FILES.with_borrow(|files| out.0.extend_from_slice(files.names()[index as usize].as_bytes()));
+}
+
 pub(crate) fn tt_cf_files_clear() {
-    with_names(S::kScratchTextFiles, |n| n.clear());
+    CAMPAIGN_FILES.with_borrow_mut(EeFsNameList::clear);
 }
-/// `EEScratch<FSPath*>(kScratchTextPath)->ListFiles(UString("*") + gCampaignExtension, files)`.
+
 pub(crate) fn tt_cf_list_campaigns() {
-    let path = slot_get::<*const c_void>(S::kScratchTextPath);
-    list_with_extension(path, gobj::gCampaignExtension.as_mut_ptr().cast(), S::kScratchTextFiles);
+    let mut ext = Vec::new();
+    campaign_extension(EeScreensShimOut::of(&mut ext));
+    values::with_picker_path(|path| CAMPAIGN_FILES.with_borrow_mut(|files| list_with_extension(path, &ext, files)));
 }
-/// The files listed: their count.
+
 pub(crate) fn tt_lines_count() -> u32 {
-    with_names(S::kScratchTextFiles, |n| n.names().len() as u32)
+    CAMPAIGN_FILES.with_borrow(|files| files.names().len() as u32)
 }
-/// `EEShimOut(out, files[index])`.
-pub(crate) fn tt_line(index: u32, o: EeScreensShimOut) {
-    out_name(o, S::kScratchTextFiles, index);
+
+pub(crate) fn tt_line(index: u32, out: EeScreensShimOut) {
+    CAMPAIGN_FILES.with_borrow(|files| out.0.extend_from_slice(files.names()[index as usize].as_bytes()));
+}
+
+#[test]
+fn listing_an_empty_path_replaces_stale_names() {
+    let mut files = EeFsNameList::new();
+    files.insert(c"previous.ssa");
+    list_with_extension(&EeFsPath::default(), b".ssa", &mut files);
+    assert!(files.names().is_empty());
+}
+
+#[test]
+fn editor_and_campaign_lists_keep_separate_ordered_names_until_cleared() {
+    cem_files_clear();
+    tt_cf_files_clear();
+    for name in [c"b", c"a", c"b"] {
+        EDITOR_FILES.with_borrow_mut(|files| files.insert(name));
+    }
+    CAMPAIGN_FILES.with_borrow_mut(|files| files.insert(c"campaign"));
+    assert_eq!(cem_file_count(), 2);
+    let mut output = Vec::new();
+    cem_file_name(0, EeScreensShimOut::of(&mut output));
+    cem_file_name(1, EeScreensShimOut::of(&mut output));
+    assert_eq!(output, b"ab");
+    cem_files_clear();
+    assert_eq!(cem_file_count(), 0);
+    assert_eq!(tt_lines_count(), 1);
+    output.clear();
+    tt_line(0, EeScreensShimOut::of(&mut output));
+    assert_eq!(output, b"campaign");
+    tt_cf_files_clear();
+    assert_eq!(tt_lines_count(), 0);
 }
 
 // ---- the prints (LLE/UI round 7): `sprintf(wide, format, ...)` of a language string, formatted here as the CRT
@@ -659,11 +667,11 @@ pub(crate) fn c_print(format: &[u8], args: &[PrintArg]) -> Vec<u8> {
     out
 }
 
-/// Publish both lobby messages while borrowing their wide-string records.
+/// Detach the messages before publishing them to the lobby.
 pub(crate) fn uim_motd(_ui: usize, game: usize, system: usize) {
-    let game = CppWide { rec: wide_at(game as *const c_void) };
-    let system = CppWide { rec: wide_at(system as *const c_void) };
-    ee_won_lobby::gameprv::set_message_of_the_day(&game.as_str_lossy(), &system.as_str_lossy());
+    let copy = |address| if address == 0 { Vec::new() } else { wstr::bytes(address) };
+    let (game, system) = (copy(game), copy(system));
+    ee_won_lobby::gameprv::set_message_of_the_day(&String::from_utf8_lossy(&game), &String::from_utf8_lossy(&system));
 }
 
 /// `sprintf(*out, format, ...)`: the formatted text assigned to `out`.
@@ -709,7 +717,7 @@ pub(crate) fn cem_differs_print(t: EeScreensShimText, name: EeScreensShimText) {
 pub(crate) fn gt_game_version(o: EeScreensShimOut) {
     #[cfg(not(test))]
     {
-        out_wide(o, g_wide(gobj::gGameVersion.as_mut_ptr().cast()));
+        o.0.extend(wstr::bytes(gobj::gGameVersion.as_mut_ptr() as usize));
     }
     #[cfg(test)]
     let _ = o;
@@ -718,6 +726,15 @@ pub(crate) fn gt_game_version(o: EeScreensShimOut) {
 #[cfg(test)]
 mod print_tests {
     use super::{c_print, PrintArg as A};
+
+    #[test]
+    fn assigning_a_handle_stops_at_nul_and_empty_text_clears_it() {
+        let text = super::wstr::WStr::new();
+        super::assign_wide_text(text.0, super::EeScreensShimText::of("é가\0discarded".as_bytes()));
+        assert_eq!(super::wstr::bytes(text.0), "é가".as_bytes());
+        super::assign_wide_text(text.0, super::EeScreensShimText::of(b""));
+        assert!(super::wstr::bytes(text.0).is_empty());
+    }
 
     #[test]
     fn shim_assignment_and_output_keep_whole_utf8_text_before_nul() {

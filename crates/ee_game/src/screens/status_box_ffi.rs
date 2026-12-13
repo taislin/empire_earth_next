@@ -2,7 +2,7 @@
 //! shims (`status_box_calls.rs`; `User Interface Thread/EEUIFMGStatusBox.cpp`): `call` is its record of one call (the box, the unit, the held
 //! text).
 
-use core::ffi::c_void;
+use super::hud_direct::BoxCallHead;
 
 use crate::screens::hud::EeScreensHudUnit;
 use crate::screens::status_box::{self, BoxHost};
@@ -10,7 +10,7 @@ use crate::screens::status_box::{self, BoxHost};
 use crate::iced_ui::hud_model::{self as hud, BarWrite, BoxWrite, HudModel};
 
 struct Host<'a> {
-    call: *mut c_void,
+    call: &'a mut BoxCallHead,
     editor: Option<&'a mut HudModel>,
 }
 
@@ -27,7 +27,6 @@ impl Host<'_> {
 impl BoxHost for Host<'_> {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         use status_box::*;
-        let call = self.call as usize;
         let editor = self.editor.is_some();
         if op == EE_SCREENS_BOX_OP_BACKGROUND {
             if !editor {
@@ -55,8 +54,8 @@ impl BoxHost for Host<'_> {
             // Slot numbers can also be data (e.g. a unit type) in unrelated operations.
             // Only handle control reads and writes here, leaving the shared unit reads below.
             if let Some(index) = hud::box_index(a) {
-                let bytes = || crate::screens::tk_direct::box_text(call);
-                let text = || String::from_utf8_lossy(&bytes()).into_owned();
+                let bytes = self.call.text.bytes();
+                let text = || String::from_utf8_lossy(bytes).into_owned();
                 let write = match op {
                     EE_SCREENS_BOX_OP_PRESENT => {
                         return i64::from(
@@ -72,10 +71,12 @@ impl BoxHost for Host<'_> {
                     EE_SCREENS_BOX_OP_MODE => return self.model(|m| m.box_shown(index)) as i64,
                     EE_SCREENS_BOX_OP_SET_MODE => Some(BoxWrite::Visible(b == 1)),
                     EE_SCREENS_BOX_OP_TEXT_DIFFERS => {
-                        return self.model(|m| m.label(index).unwrap_or_default().as_bytes() != bytes()) as i64
+                        return hud::with_status_model(self.editor.as_deref_mut(), |m| {
+                            m.label(index).unwrap_or_default().as_bytes() != bytes
+                        }) as i64
                     }
                     EE_SCREENS_BOX_OP_SET_TEXT => {
-                        self.model(|m| m.set_label(index, text()));
+                        hud::with_status_model(self.editor.as_deref_mut(), |m| m.set_label(index, text()));
                         return 0;
                     }
                     EE_SCREENS_BOX_OP_COST_LABEL => Some(BoxWrite::CostLabel(b)),
@@ -96,7 +97,9 @@ impl BoxHost for Host<'_> {
                     EE_SCREENS_BOX_OP_SET_BITMAP => Some(BoxWrite::Icon { pressed: b != 0, cell: c as usize }),
                     EE_SCREENS_BOX_OP_QUEUED => return 0,
                     EE_SCREENS_BOX_OP_VALUE_DIFFERS => {
-                        return self.model(|m| m.bar_line_changed(index, b != 0, &bytes())) as i64
+                        return hud::with_status_model(self.editor.as_deref_mut(), |m| {
+                            m.bar_line_changed(index, b != 0, bytes)
+                        }) as i64
                     }
                     EE_SCREENS_BOX_OP_BAR_ICON => Some(BoxWrite::BarIcon(b as usize)),
                     EE_SCREENS_BOX_OP_BAR_COLOR => {
@@ -120,9 +123,8 @@ impl BoxHost for Host<'_> {
                 }
             }
         }
-        // SAFETY: the host owns the live call record for shared unit data.
-        unsafe { crate::screens::hud_direct::status_box(self.call.cast(), op, a, b, c) }.unwrap_or_else(|| {
-            crate::screens::status_box_calls::call(&mut crate::screens::game_cpp::Ffi, call, op, a, b, c)
+        crate::screens::hud_direct::status_box(self.call, op, a, b, c).unwrap_or_else(|| {
+            crate::screens::status_box_calls::call(&mut crate::screens::game_cpp::Ffi, self.call, op, a, b, c)
         })
     }
     fn view(&mut self, fill: bool) -> EeScreensHudUnit {
@@ -133,26 +135,26 @@ impl BoxHost for Host<'_> {
 }
 
 /// `EEUIFMGStatusBox::Fill` (`unit`: the call's unit is set).
-pub fn ee_screens_status_box_fill(call: *mut c_void, unit: bool) {
+pub fn ee_screens_status_box_fill(call: &mut BoxCallHead, unit: bool) {
     status_box::fill(&mut Host { call, editor: None }, unit);
 }
 
 /// The editor uses the same status box plan with just the left and middle bars.
-pub(crate) fn fill_editor(call: *mut c_void, unit: bool, model: &mut HudModel) {
+pub(crate) fn fill_editor(call: &mut BoxCallHead, unit: bool, model: &mut HudModel) {
     status_box::fill(&mut Host { call, editor: Some(model) }, unit);
 }
 
 /// `EEUIFMGStatusBox::Refresh`.
-pub fn ee_screens_status_box_refresh(call: *mut c_void) {
+pub fn ee_screens_status_box_refresh(call: &mut BoxCallHead) {
     status_box::refresh(&mut Host { call, editor: None });
 }
 
 /// `EEUIFMGStatusBox::UpdateQueuedCounts`.
-pub fn ee_screens_status_box_update_queued(call: *mut c_void) {
+pub fn ee_screens_status_box_update_queued(call: &mut BoxCallHead) {
     status_box::update_queued_counts(&mut Host { call, editor: None });
 }
 
 /// `EEUIFMGStatusBox::HideBackgrounds`.
-pub fn ee_screens_status_box_hide_backgrounds(call: *mut c_void) {
+pub fn ee_screens_status_box_hide_backgrounds(call: &mut BoxCallHead) {
     status_box::hide_backgrounds(&mut Host { call, editor: None });
 }

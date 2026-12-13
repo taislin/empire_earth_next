@@ -167,6 +167,11 @@ const W_PATH_LIMIT: i32 = 0x23;
 
 /// The world of the bodies here: the reads plus the operations (`EeCombatWorldHost` over the C++, a mock in the tests).
 pub trait WorldHost: QueryHost {
+    /// Ordered snapshot for area damage. Hosts without a map have no occupants.
+    fn tile_units(&mut self, _x: i32, _y: i32) -> Vec<EeCombatHandle> {
+        Vec::new()
+    }
+
     /// `EE_COMBAT_W_*` on `object` and `other` with `args` (read and written).
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64;
     /// TEST ONLY: a formula's capture record (`tag`, input bytes, output bytes).
@@ -194,6 +199,10 @@ pub trait WorldHost: QueryHost {
 }
 
 impl<H: WorldHost> WorldHost for Stored<'_, H> {
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<EeCombatHandle> {
+        self.host.tile_units(x, y)
+    }
+
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         self.host.op(code, object, other, args)
     }
@@ -734,11 +743,21 @@ impl QueryHost for EeCombatWorldHost<'_> {
 }
 
 impl WorldHost for EeCombatWorldHost<'_> {
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<EeCombatHandle> {
+        if !crate::world::game_hooks::is_installed() {
+            return Vec::new();
+        }
+        crate::combat::world_views::read_world(|w| {
+            w.map()
+                .and_then(|m| m.tile(i64::from(x), i64::from(y)))
+                .map(crate::world::Tile::unit_snapshot)
+                .unwrap_or_default()
+        })
+    }
+
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         if crate::combat::world_views::answers(code) && crate::world::game_hooks::is_installed() {
-            if let Some(r) = crate::combat::world_views::with_read(|t| {
-                crate::combat::world_views::world_op(t, code, object, other, self.class, args)
-            }) {
+            if let Some(r) = crate::combat::world_views::world_op(code, object, other, self.class, args) {
                 return r;
             }
         }
@@ -794,9 +813,7 @@ impl WorldHost for EeCombatWorldHost<'_> {
         friendly: bool,
     ) {
         if crate::world::game_hooks::is_installed() {
-            crate::combat::world_views::with_read(|t| {
-                crate::combat::world_views::area_capture(t, unit, target, victims, tile, radius, friendly);
-            });
+            crate::combat::world_views::area_capture(unit, target, victims, tile, radius, friendly);
         }
     }
 }
@@ -856,4 +873,4 @@ pub fn combat_world(function: i32, unit: u64, target: u64, host: &EeCombatWorldH
 
 #[cfg(test)]
 #[path = "world_tests.rs"]
-mod tests;
+pub(crate) mod tests;

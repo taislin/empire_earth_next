@@ -15,6 +15,10 @@ use crate::scenario::sm_capture::{
 struct Game;
 
 impl CaptureWorld for Game {
+    fn session<R>(&mut self, f: impl FnOnce(&mut sm_capture::CaptureSession) -> R) -> R {
+        crate::scenario::store::with_mut(|s| f(s.capture_mut()))
+    }
+
     fn read(&mut self, op: u32, p: u64, a: i64, b: i64) -> i64 {
         use crate::scenario::{entry, world_views};
         if op == crate::scenario::sm_capture::EE_SCENARIO_CAP_UNIT {
@@ -115,9 +119,9 @@ pub fn ee_scenario_cap_object_end(
     sm_capture::object_end(&mut Game, h(object), include_dead, result, before);
 }
 
-/// SMCP (`players` null or a `std::vector<long>*`).
-pub fn ee_scenario_cap_players(kind: i32, single: bool, result: i32, players: *const c_void, seed: u32) {
-    sm_capture::players(&mut Game, kind as i32, single, result as i32, h(players), seed);
+/// SMCP. The caller owns the optional list throughout capture.
+pub fn ee_scenario_cap_players(kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32) {
+    sm_capture::players(&mut Game, kind, single, result, players, seed);
 }
 
 /// SMAR (`area` an `EESMArea*`).

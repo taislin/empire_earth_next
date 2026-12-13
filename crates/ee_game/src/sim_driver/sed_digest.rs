@@ -105,18 +105,11 @@ fn chunk_list() -> Vec<usize> {
 /// its tag, length and hash. The header (the date, the time) is not written.
 pub fn save_digest(out: &mut Vec<String>) {
     for persistent in chunk_list() {
-        let chunk = h(O::ChunkNew, 0, &[]) as usize;
-        let file = h(O::MemNew, 0, &[0x400, 1, 1000]) as usize;
-        let mut result = h(O::ChunkSavePersistent, chunk, &[persistent as i64]);
-        if result == 0 {
-            result = h(O::ChunkSaveToFile, chunk, &[file as i64]);
-        }
-        let data = x::mem_bytes(file, 0, x::mem_length(file));
-        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, result, &data)));
-        // SAFETY: the chunk list's own persistent, deleted once
-        unsafe { gc::persistent::ee_gamecpp_persistent_delete(persistent as *mut c_void) };
-        h(O::MemFree, file, &[]);
-        h(O::ChunkFree, chunk, &[]);
+        let mut chunk = gc::persist_save::Chunk::new();
+        let mut file = gc::persistent::MemFile::new(0x400, 1000);
+        let result = chunk.write_persistent(persistent, file.0);
+        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, result, file.contents())));
+        gc::persistent::delete_handle(persistent);
     }
 }
 
@@ -129,36 +122,33 @@ pub fn file_digest(name: &str, out: &mut Vec<String>) {
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
         return;
     }
-    let memory = h(O::MemNew, 0, &[1000, 1, 1]) as usize;
-    let header = gc::persist_parts::ee_gamecpp_hdr_new() as usize;
-    let result = h(O::MemLoad, memory, &[spec as i64]);
+    let mut file = gc::persistent::MemFile::new(1000, 1);
+    let memory = file.0;
+    let header = gc::persist_parts::Header::new();
+    let result = file.load(spec);
     crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
     let done = |out: &mut Vec<String>, line: &str| {
         out.push(line.into());
-        gc::persist_parts::ee_gamecpp_hdr_delete(header as *mut core::ffi::c_void);
-        h(O::MemFree, memory, &[]);
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
     };
     if result != 0
         || gc::persist_parts::ee_gamecpp_hdr_load(
-            header as *mut c_void,
+            header.0 as *mut c_void,
             core::ptr::with_exposed_provenance_mut::<c_void>(memory as usize),
         ) != 0
     {
         done(out, "  unreadable");
         return;
     }
-    let length = x::mem_length(memory);
+    let length = file.contents().len() as u32;
     for persistent in chunk_list() {
         let start = x::mem_position(memory);
-        let chunk = h(O::ChunkNew, 0, &[]) as usize;
-        let read = if (start as u32) < length { h(O::ChunkLoadFromFile, chunk, &[memory as i64]) } else { 9 };
+        let mut chunk = gc::persist_save::Chunk::new();
+        let read = if (start as u32) < length { chunk.load_from_file(memory) } else { 9 };
         let end = x::mem_position(memory);
-        let data = x::mem_bytes(memory, start as usize, end.wrapping_sub(start) as u32);
-        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, read, &data)));
-        // SAFETY: the chunk list's own persistent, deleted once
-        unsafe { gc::persistent::ee_gamecpp_persistent_delete(persistent as *mut c_void) };
-        h(O::ChunkFree, chunk, &[]);
+        let data = file.contents().get(start as usize..end as usize).unwrap_or_default();
+        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, read, data)));
+        gc::persistent::delete_handle(persistent as usize);
     }
     let end = x::mem_position(memory);
     done(out, &format!("  rest {}", length.wrapping_sub(end as u32)));
@@ -491,12 +481,7 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
         crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
         out.push(format!("  export {result}"));
         if x::hs(O::SpecFOpen, spec, "r") == 0 {
-            while let Some(mut line) = x::spec_gets(spec, 0x400) {
-                while matches!(line.last(), Some(b'\n' | b'\r')) {
-                    line.pop();
-                }
-                out.push(format!("  | {}", String::from_utf8_lossy(&line)));
-            }
+            append_export_lines(out, &x::spec_text(spec));
             crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
         }
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
@@ -1519,6 +1504,11 @@ pub fn players_digest(out: &mut Vec<String>) {
             });
         let caps: Vec<String> = (2..7).map(|i| (h(O::PlayerResourceCap, q, &[i]) as i32).to_string()).collect();
         let enemies: String = (0..n).map(|j| (h(O::PlayerEnemy, q, &[j as i64]) as i32).to_string()).collect();
+        let (upgrades, points, shared_los) = ee_sim::units::player::with_player(q as u64, |player| {
+            let civ = &player.civilization;
+            (civ.mPurchasedUpgrades.mCount, civ.mAvailablePoints, player.saved.mSharedLOS)
+        })
+        .unwrap_or_default();
         let mut line = format!(
             "  player {p} '{}' colour={} civ='{}' epochs={},{},{} caps={} los={} upgrades={} points={} enemies={enemies}",
             ht(O::PlayerName, q, 0),
@@ -1528,9 +1518,9 @@ pub fn players_digest(out: &mut Vec<String>) {
             start_epoch,
             end_epoch,
             caps.join(","),
-            (gc::map::shared_los(q) as i64),
-            crate::civilization::fields(ee_sim::units::player_objects::civilization_of(q as u64) as usize).mPurchasedUpgrades.mCount as u64,
-            format_g(crate::civilization::fields(ee_sim::units::player_objects::civilization_of(q as u64) as usize).mAvailablePoints as f64)
+            i64::from(shared_los),
+            upgrades,
+            format_g(points as f64)
         );
         if p > 0 {
             line += &format!(
@@ -1821,7 +1811,7 @@ fn sub_selection(k: u32) -> (i32, bool) {
     let mut selection = 0i32;
     let mut has = false;
     // SAFETY: the trigger tab's Rust object
-    x::ee_screens_sets_sub(x::trigger_tab(), k, Some(&mut selection), Some(&mut has));
+    x::ee_screens_sets_sub(x::trigger_tab(), k, &mut selection, &mut has);
     (selection, has)
 }
 
@@ -1911,18 +1901,111 @@ pub fn object_digest(out: &mut Vec<String>) {
     });
 }
 
+/// The condition has trailing alignment padding. Emit only the sixteen numeric fields and six flags.
+fn condition_numbers(f: &EeScenarioConditionFields) -> String {
+    let words = [
+        f.mType,
+        f.mOperator,
+        f.mDifficulty,
+        f.mDiplomacy,
+        f.mAttribute,
+        f.mOtherAttribute,
+        f.mTechnology as u32,
+        f.mAmount,
+        f.mObjectIndex,
+        f.mPlayer,
+        f.mOtherPlayer,
+        f.mMinTime,
+        f.mMaxTime,
+        f.mHour,
+        f.mTrigger,
+        f.mID,
+    ];
+    let flags = [
+        f.mIsTriggerOn,
+        f.mHasTriggerFired,
+        f.mUsesDifficulty,
+        f.mUsesElapsedTime,
+        f.mUsesHour,
+        f.mUsesPlayerAttribute,
+    ];
+    let mut text = word_list(&words);
+    text.push_str(" b");
+    for flag in flags {
+        text.push(if flag { '1' } else { '0' });
+    }
+    text
+}
+
+/// The effect digest includes twelve flags, packed four per little-endian word.
+fn effect_numbers(f: &EeScenarioEffectFields) -> String {
+    let [flags0, flags1, flags2] = [
+        [f.mIsOn, f.mUsesTargetArea, f.mIsAttack, f.mUsesFavorites],
+        [f.mIsAddTarget, f.mB18D, f.mIsClearText, f.mUsesLocationArea],
+        [f.mUsesPercent, f.mIsAddTechnology, f.mUsesPlaceArea, f.mB193],
+    ]
+    .map(|group| u32::from_le_bytes(group.map(u8::from)));
+    word_list(&[
+        f.mPlayerAttribute,
+        f.mDiplomacy,
+        f.mULD0,
+        f.mMessagePlayer,
+        f.mNewOwner,
+        f.mPlayer,
+        f.mDiplomacyPlayer,
+        f.mAIAction,
+        f.mAIAttribute,
+        f.mAIToggle,
+        f.mMediaAction,
+        f.mULF4,
+        f.mPlayerAction,
+        f.mTriggerState,
+        f.mType,
+        f.mObjectAction,
+        f.mAttributeMode,
+        f.mTechnology as u32,
+        f.mFloatValue.to_bits(),
+        f.mIntValue1 as u32,
+        f.mIntValue2 as u32,
+        f.mAttributePlayer as u32,
+        f.mTargetArea,
+        f.mTargetObject,
+        f.mPlacedEffect,
+        f.mPlaceArea,
+        f.mPlaceObject,
+        f.mDaylightHour,
+        f.mCycleTime,
+        f.mGameAction,
+        f.mDuration,
+        f.mTextObject,
+        f.mAttribute,
+        f.mAttributeAmount,
+        f.mAttributeUnitType,
+        f.mAttributeUnit,
+        f.mObject,
+        f.mStance,
+        f.mTaskAction,
+        f.mTaskArea,
+        f.mTaskObject,
+        f.mCivPoints,
+        f.mPlayerAttributeMode,
+        f.mPlayerAttributeAmount,
+        f.mLocationArea,
+        f.mLocationObject,
+        f.mTrigger,
+        f.mID,
+        flags0,
+        flags1,
+        flags2,
+    ])
+}
+
 /// Every condition: its numbers (EeScenarioConditionFields' words, then its six flags) and texts.
 pub fn condition_state(out: &mut Vec<String>) {
     for (i, &c) in sm_list(L_CONDITIONS).iter().enumerate() {
         let f = with_condition_fields(c, |f| *f);
-        let words = std::mem::offset_of!(EeScenarioConditionFields, mIsTriggerOn);
-        let bytes = super::combat_sweep::bytes(&f);
         let mut s = format!("  condition {} '{}' n", num(i as u32), ht(O::ConditionName, c, 0));
-        s += &word_list(&bytes[..words]);
-        s += " b";
-        for &b in &bytes[words..words + 6] {
-            s += if b != 0 { "1" } else { "0" };
-        }
+        s += &condition_numbers(&f);
         s += &format!(" text '{}' chat '{}'", ht(O::ConditionText, c, 0), ht(O::ConditionChatText, c, 0));
         out.push(s);
     }
@@ -1932,9 +2015,8 @@ pub fn condition_state(out: &mut Vec<String>) {
 pub fn effect_state(out: &mut Vec<String>) {
     for (i, &e) in sm_list(L_EFFECTS).iter().enumerate() {
         let f = with_effect_fields(e, |f| *f);
-        let bytes = super::combat_sweep::bytes(&f);
         let mut s = format!("  effect {} '{}' n", num(i as u32), ht(O::EffectName, e, 0));
-        s += &word_list(bytes);
+        s += &effect_numbers(&f);
         s += &format!(
             " new '{}' msg '{}' file '{}' desc '{}' text '{}' objects",
             ht(O::EffectNewName, e, 0),
@@ -1950,9 +2032,9 @@ pub fn effect_state(out: &mut Vec<String>) {
     }
 }
 
-/// " %lx" per whole 32-bit word of `bytes`.
-pub fn word_list(bytes: &[u8]) -> String {
-    bytes.as_chunks::<4>().0.iter().map(|w| format!(" {:x}", u32::from_le_bytes(*w))).collect()
+/// " %lx" per 32-bit word.
+fn word_list(words: &[u32]) -> String {
+    words.iter().map(|word| format!(" {word:x}")).collect()
 }
 
 /// The first `limit` bytes of `text`, cut back to a whole UTF-8 character.
@@ -1964,9 +2046,68 @@ pub fn head_of(text: &[u8], limit: usize) -> &[u8] {
     &text[..n]
 }
 
+/// Preserve the original 1024-byte fgets buffer. A newline counts toward
+/// the 1023-byte payload, even when it occupies a separate read.
+fn append_export_lines(out: &mut Vec<String>, text: &[u8]) {
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        for chunk in line.chunks(1023) {
+            let chunk = chunk.split(|&b| b == 0).next().unwrap_or_default();
+            let end = chunk.iter().rposition(|&b| !matches!(b, b'\n' | b'\r')).map_or(0, |i| i + 1);
+            out.push(format!("  | {}", String::from_utf8_lossy(&chunk[..end])));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_numbers_preserve_signed_words_float_bits_and_flag_packing() {
+        let c = EeScenarioConditionFields {
+            mTechnology: -1,
+            mID: 42,
+            mIsTriggerOn: true,
+            mUsesPlayerAttribute: true,
+            ..Default::default()
+        };
+        assert_eq!(condition_numbers(&c), " 0 0 0 0 0 0 ffffffff 0 0 0 0 0 0 0 0 2a b100001");
+        let e = EeScenarioEffectFields {
+            mFloatValue: -0.0,
+            mIntValue1: -2,
+            mID: 42,
+            mIsOn: true,
+            mUsesFavorites: true,
+            mB18D: true,
+            mB193: true,
+            ..Default::default()
+        };
+        let text = effect_numbers(&e);
+        let words: Vec<_> = text.split_whitespace().collect();
+        assert_eq!(words.len(), 51);
+        assert_eq!(&words[18..20], ["80000000", "fffffffe"]);
+        assert_eq!(&words[47..], ["2a", "1000001", "100", "1000000"]);
+    }
+
+    #[test]
+    fn export_lines_preserve_fgets_boundaries_and_c_string_termination() {
+        let mut out = Vec::new();
+        append_export_lines(&mut out, b"");
+        assert!(out.is_empty());
+        append_export_lines(&mut out, b"one\r\n\nfoo\0ignored\nlast");
+        assert_eq!(out, ["  | one", "  | ", "  | foo", "  | last"]);
+        for n in [1022, 1023] {
+            out.clear();
+            let text = "x".repeat(n);
+            append_export_lines(&mut out, format!("{text}\n").as_bytes());
+            assert_eq!(out[0], format!("  | {text}"));
+            if n == 1023 {
+                assert_eq!(out[1..], ["  | "]);
+            } else {
+                assert_eq!(out.len(), 1);
+            }
+        }
+    }
 
     #[test]
     fn effect_list_dump_tracks_visible_transfers_and_preserves_unresolved_targets() {
@@ -2021,7 +2162,7 @@ mod tests {
         assert_eq!(f6(1.5), "1.500000");
         assert_eq!(strip_class("class UIButton".into()), "UIButton");
         assert_eq!(strip_class("UIButton".into()), "UIButton");
-        assert_eq!(word_list(&[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 9]), " 1 ffffffff");
+        assert_eq!(word_list(&[1, u32::MAX]), " 1 ffffffff");
     }
 
     #[test]

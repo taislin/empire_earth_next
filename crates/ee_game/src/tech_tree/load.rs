@@ -14,7 +14,6 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use ee_sim::ids::TechNodeId;
-use ee_sim::tech::capture_rec::ee_tech_capture_walk_begin;
 use ee_sim::tech::ffi::{ee_tech_epoch_build_time, ee_tech_needs_unit_media};
 use ee_sim::tech::nodes::{
     assign as ee_tech_node_assign, ee_tech_walk_tree, fill_from_record, EeTechHostIo, EeTechNodeDataFields,
@@ -67,9 +66,10 @@ fn unit_classes(node: TechNodeId) -> Vec<u32> {
 /// The record and the unit classes of a node or an epoch, after `mData` is made: the record read, the unit class
 /// count (its status the result) and each class read, the record's fields filled in.
 fn read_record(node: TechNodeId, file: P, epoch: bool) -> (EeTechTreeRecord, i64) {
-    let mut record = EeTechTreeRecord::default();
+    let mut bytes = [0; std::mem::size_of::<EeTechTreeRecord>()];
     let f = Pf(file);
-    f.read_chars(&mut record as *mut EeTechTreeRecord as *mut u8, std::mem::size_of::<EeTechTreeRecord>() as u32);
+    f.read_chars(&mut bytes);
+    let record = EeTechTreeRecord::from_db_bytes(&bytes);
     let mut count: u32 = 0;
     let result = f.read_ulong(&mut count);
     // each class read in place (its read's result ignored, as the original's)
@@ -286,12 +286,12 @@ pub fn ee_gamecpp_tech_node_set_button(n: TechNodeId, button: u32) {
 /// node makes a building or mine whose media this game needs (ee_tech tree.rs needs_unit_media).
 pub fn ee_gamecpp_tech_needs_unit_media(n: TechNodeId, captured: bool) -> bool {
     // the node's class (none for an id 0 or less or an empty table entry) and its family
-    let class_family = || {
-        let unit_class = data_of(n).mUnitClass;
-        let class = if unit_class > 0 { ob::class_at(unit_class as i64) } else { 0 };
-        (unit_class, if class != 0 { Some(ob::class_family(class) as i32) } else { None })
+    let unit_class = data_of(n).mUnitClass;
+    let family = if unit_class > 0 {
+        crate::gamecpp::records::with_class_at(unit_class as usize, |class| class.family() as i32)
+    } else {
+        None
     };
-    let (_, family) = class_family();
     let f = node_record(n);
     let tree = ob::tree_of(n);
     let start = ob::with_tree(tree, |t| t.mStartEpoch);
@@ -303,37 +303,17 @@ pub fn ee_gamecpp_tech_needs_unit_media(n: TechNodeId, captured: bool) -> bool {
         start as i32,
     );
     if captured {
-        ee_tech_capture_walk_begin(); // TNMT (TEST ONLY: ee_sim tech nodes_capture.rs)
-        let (unit_class, family) = class_family();
         let nf = ob::nf(n);
         let nd = store::data_fields(n);
-        if let Some(tid) = ob::tree_id(tree) {
-            store::with_tree(tid, |tf| {
-                ee_tech_capture_node_walk(
-                    10,
-                    None,
-                    -1,
-                    Some(&nf),
-                    nd.as_ref(),
-                    Some(tf),
-                    unit_class,
-                    family.unwrap_or(-1),
-                    result as i32,
-                );
-            });
-        } else {
-            ee_tech_capture_node_walk(
-                10,
-                None,
-                -1,
-                Some(&nf),
-                nd.as_ref(),
-                None,
-                unit_class,
-                family.unwrap_or(-1),
-                result as i32,
-            );
-        }
+        ee_tech_capture_node_walk(
+            10,
+            Some(&nf),
+            nd.as_ref(),
+            ob::tree_id(tree),
+            unit_class,
+            family.unwrap_or(-1),
+            result as i32,
+        );
     }
     result
 }
@@ -344,25 +324,17 @@ pub fn ee_gamecpp_tech_epoch_build_time(e: TechNodeId) -> i32 {
     let human = i64::from(crate::gamecpp::records::player_is_human(tree_player(ob::tree_of(e)) as usize)) as i32;
     let build_time = data_of(e).mBuildTime as i32;
     let result = ee_tech_epoch_build_time(human, build_time);
-    ee_tech_capture_walk_begin(); // TNMT (TEST ONLY)
-    ee_tech_capture_node_walk(6, None, -1, None, None, None, human, build_time, result);
+    ee_tech_capture_node_walk(6, None, None, None, human, build_time, result);
     result as i32
-}
-
-/// The saved game's walks' context: the tree and the file.
-struct TbSave {
-    tree: P,
-    file: P,
 }
 
 /// The saved game's walks' host: the file's long and bool (as EESavePrimitive reads and writes them), the rest the
 /// tech host's.
-fn tb_save_host(context: ee_sim::tech::nodes::TechCtx, op: i32, io: &mut EeTechHostIo) -> i32 {
-    let c: &TbSave = crate::gamecpp::records::at_head_mut(context.as_ptr::<TbSave>() as usize, 0);
+fn tb_save_host(tree: ee_sim::tech::nodes::TechCtx, file: P, op: i32, io: &mut EeTechHostIo) -> i32 {
     if !(EE_TECH_HOST_READ_LONG..=EE_TECH_HOST_WRITE_BOOL).contains(&op) {
-        return ee_gamecpp_tech_host(ee_sim::tech::nodes::TechCtx(c.tree), op, io);
+        return ee_gamecpp_tech_host(tree, op, io);
     }
-    let f = Pf(c.file);
+    let f = Pf(file);
     let result = match op {
         EE_TECH_HOST_READ_LONG => {
             let mut v = io.v[0] as i32;
@@ -391,11 +363,10 @@ pub(crate) fn ee_gamecpp_tech_tree_save(
     major: u32,
     minor: u32,
 ) -> i32 {
-    let mut context = TbSave { tree: tree as P, file: file as P };
     let op = if load { EeTechTreeOp::Load } else { EeTechTreeOp::Save };
     ee_tech_walk_tree(
-        ee_sim::tech::nodes::TechCtx::from_ptr(core::ptr::from_mut(&mut context)),
-        tb_save_host,
+        ee_sim::tech::nodes::TechCtx(tree as P),
+        |tree, op, io| tb_save_host(tree, file as P, op, io),
         op,
         ob::live_tree(tree as P),
         major as i32,
@@ -430,8 +401,7 @@ thread_local! {
 
 /// EETechTree::SumCosts: the resource costs of a tech and every unresearched prerequisite and upgrade path to it;
 /// TSUM (TEST ONLY) records the outermost call: player, id, unit class, the seven costs before and after.
-pub unsafe fn ee_gamecpp_tech_sum_costs_captured(tree: *mut c_void, id: i32, unit_class: i32, costs: *mut i32) {
-    let costs = &mut *(costs as *mut [i32; 7]);
+pub fn ee_gamecpp_tech_sum_costs_captured(tree: *mut c_void, id: i32, unit_class: i32, costs: &mut [i32; 7]) {
     if ee_sim::app::capture::ee_app_capture_active() && TB_SUM_DEPTH.get() == 0 {
         TB_SUM_DEPTH.set(TB_SUM_DEPTH.get() + 1);
         let mut r = TbRecord::default();

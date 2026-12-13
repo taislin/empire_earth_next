@@ -12,11 +12,9 @@
 //!   CVAF  after one `EEApplyCivilizationFile`: the name, the player's fields, the result, its civilization after
 //! The tech tree's own records (the player's, an upgrade's, a tree's) are gamecpp tech_capture.rs'.
 
-use core::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ee_sim::tech::civ::EeTechCivEntry;
-use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved};
 
 use crate::gamecpp::tech_capture as tc;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut};
@@ -64,22 +62,20 @@ impl Record {
 
 /// The player's fields the levels and powers change (the tech capture's player record first; none past it for no
 /// player).
-fn player_fields<C: Cpp + ?Sized>(c: &mut C, r: &mut Record, player: usize) {
+fn player_fields(r: &mut Record, player: usize) -> bool {
     r.0.extend_from_slice(&tc::player_record(player));
     if player == 0 {
-        return;
+        return false;
     }
-    // SAFETY: the live player's records
-    let (saved, fields) = unsafe {
-        (
-            &*(c.civc_player_saved(player) as *const EeUnitsPlayerSaved),
-            &*(c.civc_player_fields(player) as *const EeUnitsPlayerFields),
-        )
-    };
+    // Both records belong to this capture's live player. Read them before
+    // the next host call, keeping only the flag needed at the end of CVAF.
+    let fields = crate::gamecpp::records::pl_fields_mut(player);
+    let saved = crate::gamecpp::records::pl_saved_mut(player);
     r.f32(fields.mConversionFactor);
     r.f32(saved.mHighGroundBonus);
     r.i32(fields.mShareBonus as i64);
     r.i32(fields.mMiningLimit as i64);
+    saved.mCivUpgradesPurchased
 }
 
 /// A class's upgrade record (none when the class does not exist).
@@ -106,10 +102,8 @@ fn loaded_name<C: Cpp + ?Sized>(c: &mut C) -> (Vec<u8>, u32) {
 }
 
 /// `MatchesPremadeCivilization(file, name, upgrades, &id)` -> (whether, the name id it always writes).
-fn matches(file: *const c_char, name: &[u8], characters: u32, upgrades: &[u32]) -> (bool, i32) {
+fn matches(file: &[u8], name: &[u8], characters: u32, upgrades: &[u32]) -> (bool, i32) {
     let mut id = -7;
-    // SAFETY: the C string lives for the call
-    let file = if file.is_null() { &[][..] } else { unsafe { std::ffi::CStr::from_ptr(file) }.to_bytes() };
     let m = ee_sim::tech::civ::ee_tech_civ_matches_premade(file, name, characters, upgrades, &mut id);
     (m, id)
 }
@@ -122,22 +116,21 @@ fn manager<C: Cpp + ?Sized>(c: &mut C, commit: &mut impl FnMut(u32, &[u8])) {
         .filter_map(ee_sim::tech::civ::ee_tech_civ_civilization)
         .collect();
     for civ in &civs {
-        // SAFETY: the entry's NUL-terminated file name
-        let file = unsafe { core::ffi::CStr::from_ptr(civ.mFileName.as_ptr()) }.to_bytes().to_vec();
+        let file = ee_sim::tech::civ::c_bytes(&civ.mFileName);
         c.civc_name_clear();
         let mut list = Vec::new();
         let out_name = c.civc_name_at();
         r.i32(crate::screens::civ_load::load_civilization(c, &file, false, out_name, &mut list) as i64);
         let (name, characters) = loaded_name(c);
-        let (m, id) = matches(civ.mFileName.as_ptr(), &name, characters, &list);
+        let (m, id) = matches(&file, &name, characters, &list);
         r.u32(m as u32);
         r.i32(id as i64);
         list.push(1);
-        let (m, id) = matches(civ.mFileName.as_ptr(), &name, characters, &list);
+        let (m, id) = matches(&file, &name, characters, &list);
         r.u32(m as u32);
         r.i32(id as i64);
     }
-    let (m, id) = matches(c"no such file".as_ptr(), b"x\0", 1, &[]);
+    let (m, id) = matches(b"no such file", b"x\0", 1, &[]);
     r.u32(m as u32);
     r.i32(id as i64);
     commit(tag(b"CVMG"), &r.0);
@@ -169,7 +162,7 @@ pub(crate) fn apply_begin<C: Cpp + ?Sized>(
     a.record.u32(upgrade);
     a.record.i32(player as i64);
     let p = player_of(c, player);
-    player_fields(c, &mut a.record, p);
+    player_fields(&mut a.record, p);
     if p != 0 {
         let set = ee_sim::tech::civ::ee_tech_civ_category(upgrade >> LEVEL_BITS).map(|c| c.mUnitSet);
         if let Some(set) = set {
@@ -193,7 +186,7 @@ pub(crate) fn apply_begin<C: Cpp + ?Sized>(
 pub(crate) fn apply_end<C: Cpp + ?Sized>(c: &mut C, mut a: Apply, result: bool, commit: &mut impl FnMut(u32, &[u8])) {
     a.record.u32(result as u32);
     let p = player_of(c, a.player);
-    player_fields(c, &mut a.record, p);
+    player_fields(&mut a.record, p);
     for i in 0..a.types.len() {
         let kind = a.types[i];
         class_upgrade(c, &mut a.record, p, kind);
@@ -201,13 +194,8 @@ pub(crate) fn apply_end<C: Cpp + ?Sized>(c: &mut C, mut a: Apply, result: bool, 
     let level = a.upgrade & LEVEL_MASK;
     if p != 0 && ee_sim::tech::civ::ee_tech_civ_is_power_level(level) {
         a.record.u32(c.civc_media_count(p) as u32);
-        let data = c.civm_purchased_data(p) as *const u32;
-        let count = c.civm_purchased_count(p);
-        // SAFETY: the player's purchased upgrades, unchanged across the loop
-        let purchased =
-            if data.is_null() || count == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, count) } };
         for id in POWER_FIRST..=POWER_JIT + 2 {
-            a.record.u32(ee_sim::tech::civ::ee_tech_civ_has_power(purchased, id) as u32);
+            a.record.u32(super::civ_manager_obj::has_power(p, id) as u32);
         }
         a.record.0.extend_from_slice(&tc::tree_nodes_record(p));
     }
@@ -254,7 +242,7 @@ pub(crate) fn apply_file<C: Cpp + ?Sized>(
     }
     let mut r = Record::default();
     r.text(name);
-    player_fields(c, &mut r, player);
+    let upgrades_purchased = player_fields(&mut r, player);
     r.i32(result as i64);
     if player != 0 {
         let civ = c.civc_civ(player);
@@ -268,8 +256,7 @@ pub(crate) fn apply_file<C: Cpp + ?Sized>(
         r.u32(c.civc_civ_available(civ));
         r.u32(c.civc_civ_max(civ));
         r.u32(c.civc_civ_no_points(civ) as u32 | (c.civc_civ_unchanged(civ) as u32) << 1);
-        // SAFETY: the live player's record
-        r.u32(unsafe { (*(c.civc_player_saved(player) as *const EeUnitsPlayerSaved)).mCivUpgradesPurchased } as u32);
+        r.u32(u32::from(upgrades_purchased));
     }
     commit(tag(b"CVAF"), &r.0);
 }

@@ -73,12 +73,14 @@ fn tree_and_nodes() {
     });
     let cp = EeCpFields { mDifficulty: 2, ..Default::default() };
     let player = fake_player(Some(tree), cp);
-    let _l = with_test_tech_host(Some(fake_host));
     let t = WorldRead::begin();
     let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
     let cpf = p.computer_fields();
     assert_eq!(cpf.get().mDifficulty, 2);
-    let tv = p.tech_tree().unwrap();
+    let plain = p.tech_tree().unwrap();
+    let tv = TechTreeView { host: Some(fake_host), ..plain };
+    assert_eq!(plain.epochs(), 0);
+    assert!(plain.node(1000).is_none());
     assert_eq!(tv.current_epoch(), 1);
     assert_eq!(tv.epochs(), 2);
     assert!(tv.epoch(2).is_none());
@@ -105,7 +107,6 @@ fn tree_and_nodes() {
 #[test]
 fn no_tree_no_data() {
     let player = fake_player(None, EeCpFields::default());
-    let _l = with_test_tech_host(None);
     let t = WorldRead::begin();
     let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
     assert!(p.tech_tree().is_none());

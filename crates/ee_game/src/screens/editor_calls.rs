@@ -21,8 +21,6 @@ pub(crate) fn with_players<T: Default>(group: usize, run: impl FnOnce(&Players, 
 
 #[cfg(not(test))]
 mod real {
-    use core::ffi::c_void;
-
     use crate::screens::{editor_form_ffi, editor_groups_ffi, editor_tscreen_ffi, editor_unit_ffi, editor_whole_ffi};
 
     pub use editor_tscreen_ffi::{
@@ -62,8 +60,8 @@ mod real {
         editor_form_ffi::editor_snapshot().trigger_area.center()
     }
     pub fn see_viewport(event: usize, rectangle: &[f32; 4], hidden: bool) {
-        if let Some(ev) = editor_whole_ffi::see_from_ui_event(event as *mut c_void) {
-            unsafe { editor_whole_ffi::ee_screens_see_viewport(&ev, rectangle.as_ptr(), hidden as u8) };
+        if let Some(ev) = editor_whole_ffi::see_from_ui_event(event) {
+            editor_whole_ffi::ee_screens_see_viewport(&ev, *rectangle, hidden);
         }
     }
 }

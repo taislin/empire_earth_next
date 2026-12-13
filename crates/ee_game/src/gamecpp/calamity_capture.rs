@@ -317,11 +317,11 @@ pub fn ee_gamecpp_capture_calamity_classes() {
 fn file_bytes(r: &mut Record, file: P) {
     let mut length: i32 = 0; // GetPosition's out value
     ee_base::fs::CppFile(file as *mut _).position(&mut length);
-    r.u32(length as u32);
-    if length > 0 {
-        let data = super::mem_file_data(file);
-        r.0.extend_from_slice(super::slice_from_raw(data, length as usize));
-    }
+    super::with_mem_bytes(file, |bytes| {
+        let end = (length.max(0) as usize).min(bytes.len());
+        r.u32(end as u32);
+        r.0.extend_from_slice(&bytes[..end]);
+    });
 }
 
 /// A calamity's numeric state as its Load leaves it (no pointers).
@@ -992,8 +992,8 @@ pub fn ee_gamecpp_capture_cast_calamities(call: i32) {
     }
 }
 
-/// A graphic effect's record (`EEGraphicEffect`: ee_render effect_reads.rs, the layout registered before `main`).
-pub(super) fn gfx_effect(e: P) -> &'static ee_data::tables::EeDataGraphicEffectFields {
+/// Snapshot of the graphic effect retained by this calamity.
+pub(super) fn gfx_effect(e: P) -> ee_data::tables::EeDataGraphicEffectFields {
     ee_render::gfx::effect_reads::GraphicEffect(e).fields()
 }
 

@@ -14,7 +14,7 @@ use crate::screens::main_form::{
     EeScreensMainFormIo, EE_SCREENS_MF_FIELD_CURSOR_LOCKED, EE_SCREENS_MF_OP_CHAT_LOG_ERROR,
     EE_SCREENS_MF_OP_MAIN_BACKGROUND, EE_SCREENS_MF_OP_MAIN_ENTITY_GROUP, EE_SCREENS_MF_OP_PLAY_SOUND,
     EE_SCREENS_MF_OP_REFRESH_MAIN_FORM, EE_SCREENS_MF_OP_RESOURCE, EE_SCREENS_MF_OP_SET_FIELD,
-    EE_SCREENS_MF_OP_TEXT_GET, EE_SCREENS_MF_OP_TEXT_STRING,
+    EE_SCREENS_MF_OP_TEXT_STRING,
 };
 use crate::screens::mouse_modes::{
     EE_SCREENS_MF_OP_MD_FIRST, EE_SCREENS_MF_OP_MD_POINTER, EE_SCREENS_MF_OP_MD_UI_STATE,
@@ -587,11 +587,19 @@ mod live {
     use crate::screens::{main_form_ffi, tk_direct, ui14a_direct as game, ui15a_direct, uit_direct, uit_globals};
 
     struct LiveHost<'a> {
-        call: *mut core::ffi::c_void,
+        call: &'a mut crate::screens::hud_direct::FormCallHead,
         target: CommandTarget,
         last_error: &'a mut u32,
         face: CommandFace,
     }
+    impl HelpHost for LiveHost<'_> {
+        fn read_help_text(&mut self, len: usize) -> Vec<u8> {
+            let bytes = self.call.text.bytes();
+            debug_assert_eq!(bytes.len(), len);
+            bytes.to_vec()
+        }
+    }
+
     impl ButtonHost for LiveHost<'_> {
         fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
             use CommandTarget::{Button, Research};
@@ -627,20 +635,20 @@ mod live {
                     if key == 0 {
                         return -1;
                     }
-                    ui15a_direct::sbt_hot_key_name(self.call as usize, key);
-                    return tk_direct::sbt_text_length(self.call as usize);
+                    ui15a_direct::sbt_hot_key_name(self.call, key);
+                    return tk_direct::sbt_text_length(self.call);
                 }
                 (EE_SCREENS_SB_OP_HELP_TEXT, Research(r)) if a == EE_SCREENS_SB_TEXT_NODE_HOT_KEY => {
                     let key = uit_globals::sbt_node_hot_key(game::research_node(r.technology));
                     if key == 0 {
                         return -1;
                     }
-                    ui15a_direct::sbt_hot_key_name(self.call as usize, key);
-                    return tk_direct::sbt_text_length(self.call as usize);
+                    ui15a_direct::sbt_hot_key_name(self.call, key);
+                    return tk_direct::sbt_text_length(self.call);
                 }
                 (EE_SCREENS_SB_OP_HELP_TEXT, Research(r)) if a == EE_SCREENS_SB_TEXT_COST => {
-                    game::hud_node_cost(self.call as usize, r);
-                    return tk_direct::sbt_text_length(self.call as usize);
+                    game::hud_node_cost(self.call, r);
+                    return tk_direct::sbt_text_length(self.call);
                 }
                 (EE_SCREENS_SB_OP_SHOW_CANCEL, _) => {
                     hud_model::record_visible(crate::iced_ui::hud::CTL_CANCEL_UI_MODE, true);
@@ -687,7 +695,7 @@ mod live {
                     return if calamity == 0 { 0 } else { game::sbt_calamity_cost(calamity) };
                 }
                 (EE_SCREENS_SB_OP_CAN_PRODUCE, Research(r)) => {
-                    return i64::from(game::can_produce_research(self.call as usize, r, a))
+                    return i64::from(game::can_produce_research(self.call, r, a))
                 }
                 (EE_SCREENS_SB_OP_SEND, Research(r)) if a == EE_SCREENS_SB_SEND_RESEARCH => {
                     game::send_research(r.unit_id, r.technology, b != 0)
@@ -726,7 +734,7 @@ mod live {
 
     /// Reuse the current form call after its group refresh. Do all game queries outside
     /// the mailbox lock, then publish the command panel as one update.
-    pub(crate) fn refresh_commands(call: *mut core::ffi::c_void) {
+    pub(crate) fn refresh_commands(call: &mut crate::screens::hud_direct::FormCallHead) {
         let mut buttons = hud_model::command_snapshot();
         for (_, target, face) in &mut buttons {
             face.icon_id = game::command_icon(*target);
@@ -741,10 +749,6 @@ mod live {
 /// The help text's held text = a text of kind a (`EE_SCREENS_SB_TEXT_*`) with b; its length in bytes, -1 when there is
 /// none (a button without a hot key).
 pub const EE_SCREENS_SB_OP_HELP_TEXT: u32 = 65;
-/// The held text's bytes copied to a (b bytes at most); its length.
-pub const EE_SCREENS_SB_OP_HELP_TEXT_READ: u32 = 66;
-/// The help string = the b bytes at a (UTF-8).
-pub const EE_SCREENS_SB_OP_HELP_OUT: u32 = 67;
 /// `EEGetTradePrice(current player, a, b != 0)`.
 pub const EE_SCREENS_SB_OP_TRADE_PRICE: u32 = 68;
 /// The selected group's unit a exists and its class is a priest.
@@ -783,16 +787,19 @@ pub const EE_SCREENS_SB_IDS_RESOURCE_NAME_GOLD: i64 = 30119;
 pub const EE_SCREENS_SB_IDS_IMPROVEMENT_POWER: i64 = 30024;
 pub const EE_SCREENS_SB_IDS_POP_COST: i64 = 30469;
 
-impl<H: ButtonHost> Ops<'_, H> {
+/// Help lookups return owned bytes before the next lookup can replace the held text.
+trait HelpHost: ButtonHost {
+    fn read_help_text(&mut self, len: usize) -> Vec<u8>;
+}
+
+impl<H: HelpHost> Ops<'_, H> {
     /// A text of `kind` with `arg`, `None` when there is none.
     fn text(&mut self, kind: i64, arg: i64) -> Option<Vec<u8>> {
         let len = self.0.op(EE_SCREENS_SB_OP_HELP_TEXT, kind, arg, 0);
         if len < 0 {
             return None;
         }
-        let mut out = vec![0u8; len as usize];
-        self.0.op(EE_SCREENS_SB_OP_HELP_TEXT_READ, out.as_mut_ptr() as i64, len, 0);
-        Some(out)
+        Some(self.0.read_help_text(len as usize))
     }
     fn string(&mut self, id: i64) -> Vec<u8> {
         self.text(EE_SCREENS_SB_TEXT_STRING, id).unwrap_or_default()
@@ -808,17 +815,8 @@ fn hot_key(out: &mut Vec<u8>, name: Option<Vec<u8>>) {
     }
 }
 
-/// `EEUIFMGStatusButton::GetHelpString` (0x26ebdf): the tooltip, handed to the host (`EE_SCREENS_SB_OP_HELP_OUT`);
-/// always true. A command: the market's trade and its price, or the command's help (a priest's conversion cost for
-/// the flares), then its hot key. A technology: the name, the cost (a calamity's power), the population cost, the
-/// unit's name, the hot key.
-pub fn help_string(host: &mut impl ButtonHost) -> bool {
-    let out = help_bytes(host);
-    host.op(EE_SCREENS_SB_OP_HELP_OUT, out.as_ptr() as i64, out.len() as i64, 0);
-    true
-}
-
-fn help_bytes(host: &mut impl ButtonHost) -> Vec<u8> {
+/// Compute the complete command or technology tooltip, including any hot key.
+fn help_bytes(host: &mut impl HelpHost) -> Vec<u8> {
     let mut h = Ops(host);
     let mut out: Vec<u8> = Vec::new();
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
@@ -952,7 +950,6 @@ pub fn form_op(
         EE_SCREENS_SB_OP_FIRST_SELECTED => form(EE_SCREENS_MF_OP_MD_FIRST, 0, 0, &mut io) & 1,
         EE_SCREENS_SB_OP_CHAT_REASON => form(EE_SCREENS_MF_OP_CHAT_LOG_ERROR, 0, 0, &mut io),
         EE_SCREENS_SB_OP_REASON_STRING => form(EE_SCREENS_MF_OP_TEXT_STRING, a, 0, &mut io),
-        EE_SCREENS_SB_OP_HELP_TEXT_READ => form(EE_SCREENS_MF_OP_TEXT_GET, b, a, &mut io),
         EE_SCREENS_SB_OP_DECODE_TRADE => match decode_trade(a) {
             Some((resource, sell)) => resource * 2 + sell as i64,
             // (the original's outputs are unset then; the presses ask only the market's buttons)
@@ -1028,8 +1025,6 @@ mod form_tests {
         );
         assert_eq!(ops(EE_SCREENS_SB_OP_CHAT_REASON, 0, 0, 0).0, [(EE_SCREENS_MF_OP_CHAT_LOG_ERROR, 0, 0, 0)]);
         assert_eq!(ops(EE_SCREENS_SB_OP_REASON_STRING, 10062, 0, 0).0, [(EE_SCREENS_MF_OP_TEXT_STRING, 10062, 0, 0)]);
-        // the read's (destination, capacity) are TEXT_GET's (capacity, destination)
-        assert_eq!(ops(EE_SCREENS_SB_OP_HELP_TEXT_READ, 0x1000, 12, 0).0, [(EE_SCREENS_MF_OP_TEXT_GET, 12, 0x1000, 0)]);
     }
 
     /// The button op's answer over a form host answering `answer(op, a)`.
@@ -1087,7 +1082,6 @@ mod form_tests {
             EE_SCREENS_SB_OP_FIRST_SELECTED,
             EE_SCREENS_SB_OP_CHAT_REASON,
             EE_SCREENS_SB_OP_REASON_STRING,
-            EE_SCREENS_SB_OP_HELP_TEXT_READ,
             EE_SCREENS_SB_OP_DECODE_TRADE,
             EE_SCREENS_SB_OP_CAN_AFFORD_TRADE,
         ];

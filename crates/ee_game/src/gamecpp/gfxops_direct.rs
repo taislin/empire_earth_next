@@ -13,11 +13,10 @@ pub(crate) use stubs::*;
 
 #[cfg(test)]
 mod stubs {
-    use core::ffi::{c_char, c_void};
+    use core::ffi::{c_void, CStr};
 
     use super::super::P;
-    use ee_base::math::types::{Ge3DPoint, GeColor, GeRectangle, GeVector};
-    use ee_render::gfx::scene::EeGfxSceneFade;
+    use ee_base::math::types::{Ge3DPoint, GeRectangle};
 
     pub(crate) fn light_set_attenuation(_: u8, _: f32) {}
     pub(crate) fn light_set_style(_: u32) {}
@@ -25,18 +24,6 @@ mod stubs {
     pub(crate) fn light_set_intensity(_: f32) {}
     pub(crate) fn light_set_direction(_: [f32; 3]) {}
     pub(crate) fn rast_light(_: bool) {}
-    pub(crate) fn scene_fade_mut<'a>() -> &'a mut EeGfxSceneFade {
-        unreachable!("no scene in tests")
-    }
-    pub(crate) fn ambient_color_mut<'a>() -> &'a mut GeColor {
-        unreachable!("no scene in tests")
-    }
-    pub(crate) fn fog_color_mut<'a>() -> &'a mut GeColor {
-        unreachable!("no scene in tests")
-    }
-    pub(crate) fn sun_direction_mut<'a>() -> &'a mut GeVector {
-        unreachable!("no scene in tests")
-    }
     pub(crate) fn draw_screen_line(_: f32, _: f32, _: f32, _: f32, _: f32, _: f32) -> i32 {
         0
     }
@@ -55,14 +42,15 @@ mod stubs {
         GeRectangle { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     }
     pub(crate) fn set_viewport_ortho_rect(_: &GeRectangle) {}
-    pub(crate) fn create_surface(_: Option<u32>, _: *const c_void, _: *mut *mut c_void) -> i32 {
+    pub(crate) fn create_surface(
+        _: Option<u32>,
+        _: &mut ee_render::dx7::api::SurfaceDescription,
+        _: &mut *mut c_void,
+    ) -> i32 {
         0
     }
-    pub(crate) fn find_texture(_: *const c_char, _: &mut usize) -> i32 {
-        0
-    }
-    pub(crate) fn surface_load_png(_: P, _: P) -> i32 {
-        0
+    pub(crate) fn load_texture(_: P, _: &CStr) -> Result<i32, i32> {
+        Ok(0)
     }
     pub(crate) fn area_effect(_: P, _: i32, _: u32, _: f32, _: f32) -> bool {
         false
@@ -73,27 +61,22 @@ mod stubs {
     pub(crate) fn gobj_frame_count(_: P, _: usize) -> u32 {
         0
     }
-    pub(crate) fn weapon_point(_: P, _: i32, _: P, _: P, _: bool) -> Ge3DPoint {
+    pub(crate) fn weapon_point(
+        _: P,
+        _: i32,
+        _: P,
+        _: Option<(ee_sim::geom::model_handle::ModelHandle, u32)>,
+        _: bool,
+    ) -> Ge3DPoint {
         Ge3DPoint::default()
     }
     pub(crate) fn dx7_screen_info(
-        _: *mut ee_render::dx7::scrobj::EeDx7Screen,
+        _: super::super::rast::Rast,
     ) -> (Vec<u8>, bool, Vec<(u32, super::super::utilities::EeGamecppVideoMode)>) {
         (Vec::new(), false, Vec::new())
     }
-    pub(crate) fn fill_unit_opacity(
-        _: &ee_render::gfx::fill::EeGfxUnitOpacityFacts,
-        _: i32,
-        _: bool,
-        _: bool,
-        _: *mut ee_render::geval::viewport::GeViewport,
-        _: &ee_render::gfx::fill::EeGfxOpacityHost,
-        _: *mut f32,
-    ) -> bool {
-        false
-    }
     pub(crate) fn draw_unit_lists(
-        _: *const ee_render::gfx::raster::EeGfxRaster,
+        _: &ee_render::gfx::raster::EeGfxRaster,
         _: &ee_render::gfx::rfil::EeGfxRfilFrame,
         _: ee_render::gfx::ro_units::EeGfxUnitsScene<'_>,
         _: bool,
@@ -104,17 +87,16 @@ mod stubs {
 /// cbindgen:ignore
 #[cfg(not(test))]
 mod imp {
-    use std::ffi::{c_char, c_void};
+    use std::ffi::{c_void, CStr};
 
     use super::super::global_objects as gobj;
     use super::super::globals;
     use super::super::records as rec;
     use super::super::{rast, P};
     use crate::rts::ge_direct as ge;
+    use ee_base::math::types::GeRectangle;
     use ee_base::math::types::{Ge2DPoint, Ge3DPoint};
-    use ee_base::math::types::{GeColor, GeRectangle, GeVector};
     use ee_render::dx7::draw_ffi::ee_dx7r_draw_lines;
-    use ee_render::dx7::surfobj::{ee_dx7sf_lock, ee_dx7sf_unlock};
     use ee_render::ge::cppobj::plain;
     use ee_render::ge::game_hosts::ee_ge_game_prim_new;
     use ee_render::ge::light::{
@@ -124,16 +106,10 @@ mod imp {
     use ee_render::ge::smallobj::ee_ge_win_size;
     use ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle;
     use ee_render::gfx::effect_reads::Gobj;
-    use ee_render::gfx::scene::EeGfxSceneFade;
-    use ee_render::gfx::tags::EeGfxTagList;
     use ee_sim::combat::captured::effect_weapon_point;
     use ee_sim::combat::geometry::{
         EeCombatWeaponIn, EE_COMBAT_WEAPON_KIND_DEFAULT, EE_COMBAT_WEAPON_KIND_POINT, EE_COMBAT_WEAPON_KIND_TURRET,
     };
-
-    fn pref<T: Copy>(r: &gobj::EeRef) -> T {
-        *rec::at_head_mut::<T>(r.0 as P, 0)
-    }
 
     fn rasterizer() -> usize {
         globals::get!(gRasterizer) as usize
@@ -188,55 +164,6 @@ mod imp {
         });
     }
 
-    struct Scene {
-        fade: EeGfxSceneFade,
-        ambient: GeColor,
-        fog: GeColor,
-        sun: GeVector,
-    }
-    struct SceneCell(std::cell::UnsafeCell<Scene>);
-    // SAFETY: the graphics thread alone reads and writes it
-    unsafe impl Sync for SceneCell {}
-    const WHITE: GeColor = GeColor { red: 1.0, green: 1.0, blue: 1.0 };
-    static SCENE: SceneCell = SceneCell(std::cell::UnsafeCell::new(Scene {
-        fade: EeGfxSceneFade {
-            light_fade: 1.0,
-            light_fade_start: 1.0,
-            fade_down: 0,
-            fade_rate: 0.0,
-            fade_time: 0.0,
-            letterbox_direction: 1,
-            letterbox_start: 1.0,
-            letterbox_rate: 0.0,
-            letterbox_time: 0.0,
-            bars_cleared: false,
-        },
-        ambient: WHITE,
-        fog: WHITE,
-        sun: GeVector { x: 0.0, y: 0.0, z: 0.0 },
-    }));
-
-    fn scene<'a>() -> &'a mut Scene {
-        // SAFETY: the graphics thread's storage (see SceneCell)
-        unsafe { &mut *SCENE.0.get() }
-    }
-
-    pub(crate) fn scene_fade_mut<'a>() -> &'a mut EeGfxSceneFade {
-        &mut scene().fade
-    }
-
-    pub(crate) fn ambient_color_mut<'a>() -> &'a mut GeColor {
-        &mut scene().ambient
-    }
-
-    pub(crate) fn fog_color_mut<'a>() -> &'a mut GeColor {
-        &mut scene().fog
-    }
-
-    pub(crate) fn sun_direction_mut<'a>() -> &'a mut GeVector {
-        &mut scene().sun
-    }
-
     fn physical_frame(cx: P) -> u32 {
         rec::with_unit(cx, |u| u.physical_model.frame)
     }
@@ -246,7 +173,7 @@ mod imp {
     }
 
     fn texture_manager() -> usize {
-        globals::get!(gTextureManager) as usize
+        crate::gamecpp::texture_manager::current().map_or(0, |m| m.address() as usize)
     }
 
     fn game_window() -> usize {
@@ -254,7 +181,7 @@ mod imp {
     }
 
     fn screen_index() -> u32 {
-        pref::<u32>(&gobj::gScreenIndex)
+        gobj::with_pref(|p| p.mScreenID as u32)
     }
 
     pub(crate) fn show_all_backgrounds(show: bool) {
@@ -273,18 +200,30 @@ mod imp {
         ee_ge_viewport_set_orthographic_rectangle(vp, rect);
     }
 
-    pub(crate) fn create_surface(screen: Option<u32>, desc: *const c_void, out: *mut *mut c_void) -> i32 {
+    pub(crate) fn create_surface(
+        screen: Option<u32>,
+        desc: &mut ee_render::dx7::api::SurfaceDescription,
+        out: &mut *mut c_void,
+    ) -> i32 {
         ge::raster_create_surface(rasterizer(), screen.unwrap_or_else(screen_index), desc, out)
     }
 
-    pub(crate) fn find_texture(name: *const c_char, out: &mut usize) -> i32 {
-        ge::find_in_manager(texture_manager(), name, out)
+    /// Keep lookup failures distinct from PNG decode status for the callers' verification sites.
+    pub(crate) fn load_texture(surface: P, name: &CStr) -> Result<i32, i32> {
+        let file = ge::find_in_manager(texture_manager(), name).0?;
+        Ok(ge::surf_load_png(surface, &file))
     }
 
     pub(crate) fn area_effect(cx: P, kind: i32, player: u32, x: f32, y: f32) -> bool {
-        let manager = gobj::gAEManager.as_mut_ptr().cast::<c_void>();
-        let list = std::ptr::addr_of_mut!(rec::cx(cx).mAreaEffects) as *mut c_void;
-        !crate::screens::civ_whole_ffi::ee_screens_aem_find(manager, kind, x, y, player, false, list).is_null()
+        crate::screens::civ_whole_ffi::ee_screens_aem_find(
+            kind,
+            x,
+            y,
+            player,
+            false,
+            ee_sim::ids::AreaOwnerHandle::from_raw(cx),
+        )
+        .is_some()
     }
 
     pub(crate) fn world_placed_effect(point: &Ge3DPoint, effect: P) -> i32 {
@@ -301,24 +240,9 @@ mod imp {
     enum GfxCmd<'a> {
         ScreenLine(f32, f32, f32, f32, f32, f32),
         WindowSize(bool),
-        SurfaceLock(P, bool),
-        SurfaceLoadPng(P, P),
         GobjFrameCount(P, usize),
-        ScreenInfo(
-            *mut ee_render::dx7::scrobj::EeDx7Screen,
-            &'a mut (Vec<u8>, bool, Vec<(u32, super::super::utilities::EeGamecppVideoMode)>),
-        ),
-        FillUnitOpacity(
-            &'a ee_render::gfx::fill::EeGfxUnitOpacityFacts,
-            i32,
-            bool,
-            bool,
-            *mut ee_render::geval::viewport::GeViewport,
-            &'a ee_render::gfx::fill::EeGfxOpacityHost,
-            *mut f32,
-        ),
         DrawUnitLists(
-            *const ee_render::gfx::raster::EeGfxRaster,
+            &'a ee_render::gfx::raster::EeGfxRaster,
             &'a ee_render::gfx::rfil::EeGfxRfilFrame,
             Box<ee_render::gfx::ro_units::EeGfxUnitsScene<'a>>,
             bool,
@@ -336,7 +260,7 @@ mod imp {
                     ee_ge_prim_set_xy(prim, 1, &Ge2DPoint { x: x1, y: y1 });
                     ee_ge_prim_set_opacities(prim, 2, op0, op1, 0.0, 0.0);
                     let r = ee_dx7r_draw_lines(
-                        ge::dx7r(rasterizer()),
+                        rast::rasterizer_objects().1,
                         screen_index(),
                         core::ptr::addr_of_mut!(prim).cast(),
                         1,
@@ -344,47 +268,19 @@ mod imp {
                     ee_ge_prim_destroy(prim);
                     r as i64
                 }
-                GfxCmd::WindowSize(height) => ee_ge_win_size(plain(game_window()), height) as i64,
-                GfxCmd::SurfaceLock(p, lock) => {
-                    if lock {
-                        ee_dx7sf_lock(ge::sf(p));
+                GfxCmd::WindowSize(height) => {
+                    let window: *mut ee_render::ge::smallobj::EeGeWin = plain(game_window());
+                    if window.is_null() {
+                        0
                     } else {
-                        ee_dx7sf_unlock(ge::sf(p));
+                        i64::from(ee_ge_win_size(window, height))
                     }
-                    0
                 }
-                GfxCmd::SurfaceLoadPng(surface, file) => ee_render::openformats::surface_file::surf_load(
-                    core::ptr::with_exposed_provenance_mut(surface),
-                    core::ptr::with_exposed_provenance_mut(file),
-                    4,
-                ) as i64,
                 GfxCmd::GobjFrameCount(gobj, idx) => {
                     ee_render::gfx::effect_reads::model_info(Gobj(gobj).model(idx)).frame_count() as i64
                 }
-                GfxCmd::ScreenInfo(dx7, out) => {
-                    use ee_render::dx7::scrobj::{ee_dx7sc_flag, ee_dx7sc_mode, ee_dx7sc_mode_count, ee_dx7sc_name};
-                    let name = rast::ustring_bytes(ee_dx7sc_name(dx7));
-                    let supports_32 = ee_dx7sc_flag(dx7, 5);
-                    let count = ee_dx7sc_mode_count(dx7);
-                    let modes = (0..count)
-                        .map(|k| (k, *(ee_dx7sc_mode(dx7, k) as *const super::super::utilities::EeGamecppVideoMode)))
-                        .collect();
-                    *out = (name, supports_32, modes);
-                    0
-                }
-                GfxCmd::FillUnitOpacity(facts, show_hidden, cinematic, ortho, vp, host, opacity) => {
-                    ee_render::gfx::fill::ee_gfx_fill_unit_opacity(
-                        facts,
-                        show_hidden,
-                        cinematic,
-                        ortho,
-                        vp,
-                        host,
-                        opacity,
-                    ) as i64
-                }
                 GfxCmd::DrawUnitLists(raster, frame, scene, labels) => {
-                    ee_render::gfx::units_lists::draw_lists(&*raster, frame, *scene, labels);
+                    ee_render::gfx::units_lists::draw_lists(raster, frame, *scene, labels);
                     0
                 }
                 GfxCmd::WeaponTagChain(pt_model, frame, idx, pt_out, chain) => {
@@ -418,10 +314,7 @@ mod imp {
         exec(GfxCmd::WindowSize(height)) as u32
     }
     pub(crate) fn surface_lock(p: P, lock: bool) {
-        exec(GfxCmd::SurfaceLock(p, lock));
-    }
-    pub(crate) fn surface_load_png(surface: P, file: P) -> i32 {
-        exec(GfxCmd::SurfaceLoadPng(surface, file)) as i32
+        ge::surface_lock(p, lock);
     }
     /// The visible window's tile dimensions (`dims`) or its bottom-left point.
     pub(crate) fn visible_rect(dims: bool) -> (u32, u32) {
@@ -440,25 +333,18 @@ mod imp {
         exec(GfxCmd::GobjFrameCount(gobj, idx)) as u32
     }
     pub(crate) fn dx7_screen_info(
-        dx7: *mut ee_render::dx7::scrobj::EeDx7Screen,
+        rasterizer: rast::Rast,
     ) -> (Vec<u8>, bool, Vec<(u32, super::super::utilities::EeGamecppVideoMode)>) {
-        let mut out = (Vec::new(), false, Vec::new());
-        exec(GfxCmd::ScreenInfo(dx7, &mut out));
-        out
-    }
-    pub(crate) fn fill_unit_opacity(
-        facts: &ee_render::gfx::fill::EeGfxUnitOpacityFacts,
-        show_hidden: i32,
-        cinematic: bool,
-        ortho: bool,
-        vp: *mut ee_render::geval::viewport::GeViewport,
-        host: &ee_render::gfx::fill::EeGfxOpacityHost,
-        opacity: *mut f32,
-    ) -> bool {
-        exec(GfxCmd::FillUnitOpacity(facts, show_hidden, cinematic, ortho, vp, host, opacity)) != 0
+        rasterizer
+            .with_display(|screen| {
+                let name = rast::ustring_bytes(screen.name);
+                let modes = (0..screen.mode_count()).map(|k| (k, screen.video_mode(k).into())).collect();
+                (name, screen.device32, modes)
+            })
+            .unwrap_or_default()
     }
     pub(crate) fn draw_unit_lists(
-        raster: *const ee_render::gfx::raster::EeGfxRaster,
+        raster: &ee_render::gfx::raster::EeGfxRaster,
         frame: &ee_render::gfx::rfil::EeGfxRfilFrame,
         scene: ee_render::gfx::ro_units::EeGfxUnitsScene<'_>,
         labels: bool,
@@ -466,7 +352,13 @@ mod imp {
         exec(GfxCmd::DrawUnitLists(raster, frame, Box::new(scene), labels));
     }
 
-    pub(crate) fn weapon_point(cx: P, site: i32, ee_model: P, list: P, has_list: bool) -> Ge3DPoint {
+    pub(crate) fn weapon_point(
+        cx: P,
+        site: i32,
+        ee_model: P,
+        point: Option<(ee_sim::geom::model_handle::ModelHandle, u32)>,
+        has_list: bool,
+    ) -> Ge3DPoint {
         let loc = rec::with_unit(cx, |u| u.physical_model.location);
         let mut input = EeCombatWeaponIn { list_present: 1, scale: physical_scale(cx), ..Default::default() };
         for r in 0..4 {
@@ -475,19 +367,15 @@ mod imp {
             }
         }
         let mut chain: Vec<[f32; 16]> = Vec::new();
-        let gobj = rec::at_head_mut::<crate::preload_media::EeGameGraphicObject>(ee_model, 0);
         if !has_list {
             input.kind = EE_COMBAT_WEAPON_KIND_DEFAULT;
-            let def = gobj.mDefaultPoint;
-            input.top = [def.x, def.y, def.z];
+            input.top = crate::gamecpp::unit_gfx::ee_units_gobj_point(ee_model as u64, false);
         } else {
-            let tag_idx = rec::cx(cx).mWeaponTagPoint as usize;
-            let point = rec::at_head_mut::<EeGfxTagList>(list, 0).point(tag_idx);
-            if gobj.mTurretParts.first != gobj.mTurretParts.last {
+            let (model, index) = point.expect("weapon tag for active animation");
+            if crate::preload_media::graphic_part_count(ee_model, true) != 0 {
                 input.kind = EE_COMBAT_WEAPON_KIND_TURRET;
                 let mut part: u32 = 0;
-                if crate::preload_media::ee_preload_find_turret_part(ee_model as u64, Some(point.model), &mut part) == 0
-                {
+                if crate::preload_media::ee_preload_find_turret_part(ee_model as u64, Some(model), &mut part) == 0 {
                     input.turret = 1;
                     input.yaw = rec::cx(cx).mTurretAngles[part as usize];
                 }
@@ -495,7 +383,7 @@ mod imp {
                 input.kind = EE_COMBAT_WEAPON_KIND_POINT;
             }
             let frame = physical_frame(cx) as usize;
-            exec(GfxCmd::WeaponTagChain(point.model, frame, point.index, &mut input.point, &mut chain));
+            exec(GfxCmd::WeaponTagChain(model, frame, index, &mut input.point, &mut chain));
             input.chain = chain.len() as i32;
         }
         let mut start = [0.0f32; 3];

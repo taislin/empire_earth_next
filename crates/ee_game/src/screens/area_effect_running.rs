@@ -10,11 +10,7 @@ use ee_sim::tech::calamity_record::CalamityIo;
 
 use crate::screens::game_cpp::{Cpp, EeScreensShimULongOut};
 
-/// The effect's record (`EEAreaEffect`'s `EeAreaEffectFields`), read and written in place.
-fn fields<'a, C: Cpp + ?Sized>(c: &mut C, effect: usize) -> &'a mut ee_sim::tech::area_effect::EeAreaEffectFields {
-    // SAFETY: a live effect's record
-    unsafe { &mut *(c.ae_fields(effect) as *mut ee_sim::tech::area_effect::EeAreaEffectFields) }
-}
+use super::area_effect_store::EFFECTS;
 
 /// `EEAEManager::Load(file)` on the manager: the record count, then each record (an empty slot for an id of 0; 3
 /// when a template fails to initialize, as the original, until the next read's result).
@@ -96,7 +92,7 @@ pub(crate) fn save<C: Cpp + ?Sized, H: CalamityIo>(c: &mut C, io: &mut H) {
                 state.add_unit(c.aes_unit_id(u) as u32);
                 for i in 0..c.aes_own_count(u) {
                     let e = c.aes_own_at(u, i);
-                    let f = fields(c, e);
+                    let f = super::area_effect_obj::fields(e);
                     let morale = f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
                     let (dirty, count) = (f.mDirty, f.mCount);
                     let own = EeAreaEffectSavedOwn {
@@ -126,13 +122,74 @@ pub(crate) fn save<C: Cpp + ?Sized, H: CalamityIo>(c: &mut C, io: &mut H) {
     state.save_to(io);
 }
 
-#[cfg_attr(test, allow(dead_code))]
-/// `EEAELoadRunningState`: the record read through `io`; when read, its fix-up registered for the loaded game's
-/// first tick (the record, boxed, owned by it). The read's result.
-pub(crate) fn load<C: Cpp + ?Sized, H: CalamityIo>(c: &mut C, io: &mut H) -> i32 {
+/// A byte buffer implementing [`CalamityIo`] (each value as 4 bytes; a bool as 1).
+#[derive(Default)]
+struct SaveBuffer {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+impl SaveBuffer {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let v = self.bytes.get(self.at..self.at + n)?;
+        self.at += n;
+        Some(v)
+    }
+}
+
+impl CalamityIo for SaveBuffer {
+    fn read_ulong(&mut self, out: &mut u32) -> i32 {
+        let Some(v) = self.take(4) else { return 1 };
+        *out = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+        0
+    }
+    fn read_long(&mut self, out: &mut i32) -> i32 {
+        let Some(v) = self.take(4) else { return 1 };
+        *out = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+        0
+    }
+    fn read_f32(&mut self, out: &mut f32) -> i32 {
+        let Some(v) = self.take(4) else { return 1 };
+        *out = f32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+        0
+    }
+    fn read_bool(&mut self, out: &mut bool) -> i32 {
+        let Some(v) = self.take(1) else { return 1 };
+        *out = v[0] != 0;
+        0
+    }
+    fn write_ulong(&mut self, value: u32) -> i32 {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+        0
+    }
+    fn write_long(&mut self, value: i32) -> i32 {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+        0
+    }
+    fn write_f32(&mut self, value: f32) -> i32 {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+        0
+    }
+    fn write_bool(&mut self, value: bool) -> i32 {
+        self.bytes.push(value as u8);
+        0
+    }
+}
+
+/// Capture the same little-endian record as the file writer, including each
+/// single-byte bool, without retaining a memory-file pointer.
+pub(super) fn save_bytes<C: Cpp + ?Sized>(c: &mut C) -> Vec<u8> {
+    let mut buf = SaveBuffer::default();
+    save(c, &mut buf);
+    buf.bytes
+}
+
+/// Register a fixup only after reading the entire record. Ownership passes to
+/// the queue so dropping a queued fixup also drops its saved state.
+pub(crate) fn load<H: CalamityIo>(io: &mut H, register: impl FnOnce(EeAreaEffectRunning)) -> i32 {
     match EeAreaEffectRunning::load_from(io) {
         Ok(state) => {
-            c.aes_after_load(Box::into_raw(Box::new(state)) as usize);
+            register(state);
             0
         }
         Err(result) => result,
@@ -154,11 +211,13 @@ pub(crate) fn restore<C: Cpp + ?Sized>(c: &mut C, s: &EeAreaEffectRunning) {
             let effect = c.aes_own_at(unit, i);
             c.aes_set_x(effect, saved.mX);
             c.aes_set_y(effect, saved.mY);
-            let f = fields(c, effect);
-            if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS && saved.mIsMorale {
-                f.mDirty = saved.mDirty;
-                f.mCount = saved.mCount;
-            }
+            EFFECTS.update(effect, |record| {
+                let f = &mut record.fields;
+                if f.mKind == EE_AREA_EFFECT_MORALE_FROM_BUILDINGS && saved.mIsMorale {
+                    f.mDirty = saved.mDirty;
+                    f.mCount = saved.mCount;
+                }
+            });
         }
     }
     // the effects acting on each unit (every list is empty after a load), in their saved order
@@ -229,57 +288,10 @@ mod tests {
         assert_eq!(effect_of(&mut fake, EeAreaEffectSavedRef { mOwner: 1, mIndex: 1 }), 0);
     }
 
-    /// A byte buffer implementing [`CalamityIo`] (each value as 4 bytes; a bool as 1).
-    struct Buf {
-        bytes: Vec<u8>,
-        at: usize,
-    }
-
-    impl Buf {
-        fn take(&mut self, n: usize) -> Option<&[u8]> {
-            let v = self.bytes.get(self.at..self.at + n)?;
-            self.at += n;
-            Some(v)
-        }
-    }
-
-    impl CalamityIo for Buf {
-        fn read_ulong(&mut self, out: &mut u32) -> i32 {
-            let Some(v) = self.take(4) else { return 1 };
-            *out = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-            0
-        }
-        fn read_long(&mut self, out: &mut i32) -> i32 {
-            let Some(v) = self.take(4) else { return 1 };
-            *out = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-            0
-        }
-        fn read_f32(&mut self, out: &mut f32) -> i32 {
-            let Some(v) = self.take(4) else { return 1 };
-            *out = f32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-            0
-        }
-        fn read_bool(&mut self, out: &mut bool) -> i32 {
-            let Some(v) = self.take(1) else { return 1 };
-            *out = v[0] != 0;
-            0
-        }
-        fn write_ulong(&mut self, value: u32) -> i32 {
-            self.bytes.extend_from_slice(&value.to_le_bytes());
-            0
-        }
-        fn write_long(&mut self, value: i32) -> i32 {
-            self.bytes.extend_from_slice(&value.to_le_bytes());
-            0
-        }
-        fn write_f32(&mut self, value: f32) -> i32 {
-            self.bytes.extend_from_slice(&value.to_le_bytes());
-            0
-        }
-        fn write_bool(&mut self, value: bool) -> i32 {
-            self.bytes.push(value as u8);
-            0
-        }
+    #[test]
+    fn a_truncated_save_does_not_queue_a_partial_fixup() {
+        let mut buf = SaveBuffer { bytes: vec![0; 7], at: 0 };
+        assert_ne!(load(&mut buf, |_| panic!("partial state registered")), 0);
     }
 
     #[test]
@@ -287,38 +299,40 @@ mod tests {
         // the save: one player, one unit with one morale effect acting on itself, active too
         let mut fake = Fake::default();
         fake.answer("cbh_num_players", &[2]).answer("aeh_player", &[100]).answer("civh_first_unit", &[10]);
-        fake.answer("aes_unit_complex", &[11]).answer("aes_own_count", &[1; 6]).answer("aes_own_at", &[50; 4]);
-        let mut effect = ee_sim::tech::area_effect::EeAreaEffectFields {
+        use crate::screens::area_effect_store::fixture;
+        use ee_sim::tech::area_effect::EeAreaEffectFields;
+        let effect = fixture::effect(EeAreaEffectFields {
             mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
             mCount: 4,
             mDirty: true,
             ..Default::default()
-        };
-        let e = &mut effect as *mut _ as i64;
-        fake.answer("ae_fields", &[e]);
+        });
+        let e = effect.id as i64;
+        fake.answer("aes_unit_complex", &[11]).answer("aes_own_count", &[1; 6]).answer("aes_own_at", &[e; 4]);
         fake.answer("aes_effect_x", &[2]).answer("aes_effect_y", &[3]);
-        fake.answer("aes_affecting_count", &[1, 1]).answer("aes_affecting_at", &[50]);
+        fake.answer("aes_affecting_count", &[1, 1]).answer("aes_affecting_at", &[e]);
         fake.answer("aeh_owner", &[11, 11]).answer("aes_unit_id", &[77; 3]).answer("aem_manager", &[9]);
-        fake.answer("aem_effects_count", &[1]).answer("aem_effects_at", &[50]);
-        let mut buf = Buf { bytes: Vec::new(), at: 0 };
-        save(&mut fake, &mut buf);
-        assert!(!buf.bytes.is_empty());
-        // the load registers the fix-up; the fix-up puts the effect back
+        fake.answer("aem_effects_count", &[1]).answer("aem_effects_at", &[e]);
+        let bytes = save_bytes(&mut fake);
+        assert!(!bytes.is_empty());
+        let mut buf = SaveBuffer { bytes, at: 0 };
+        let mut queued = None;
+        assert_eq!(load(&mut buf, |state| queued = Some(state)), 0);
+        assert_eq!(buf.at, buf.bytes.len());
+        let state = queued.expect("the saved state");
         let mut fake = Fake::default();
-        fake.answer("aes_after_load", &[0]);
-        let state = EeAreaEffectRunning::load_from(&mut buf).expect("the saved state");
         fake.answer("aes_world_unit", &[10; 4]).answer("aes_unit_complex", &[11; 4]).answer("aes_own_count", &[1; 3]);
-        let mut loaded = ee_sim::tech::area_effect::EeAreaEffectFields {
-            mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
-            ..Default::default()
-        };
-        fake.answer("aes_own_at", &[50; 3]).answer("ae_fields", &[&mut loaded as *mut _ as i64]);
+        let restored =
+            fixture::effect(EeAreaEffectFields { mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS, ..Default::default() });
+        let id = restored.id;
+        fake.answer("aes_own_at", &[id as i64; 3]);
         restore(&mut fake, &state);
         let calls = fake.calls();
-        assert!(calls.contains("aes_set_x(50, 2.0)\naes_set_y(50, 3.0)\nae_fields(50)"));
+        assert!(calls.contains(&format!("aes_set_x({id}, 2.0)\naes_set_y({id}, 3.0)")));
+        let loaded = crate::screens::area_effect_obj::fields(id);
         assert_eq!((loaded.mDirty, loaded.mCount), (true, 4));
         assert!(calls.contains("aes_affecting_clear(11)"));
-        assert!(calls.contains("aem_affecting_add(11, 50)"));
-        assert!(calls.ends_with("aes_clear_effects()\naes_world_unit(77)\naes_unit_complex(10)\naes_own_count(11)\naes_own_at(11, 0)\naes_add_active(50)"));
+        assert!(calls.contains(&format!("aem_affecting_add(11, {id})")));
+        assert!(calls.ends_with(&format!("aes_clear_effects()\naes_world_unit(77)\naes_unit_complex(10)\naes_own_count(11)\naes_own_at(11, 0)\naes_add_active({id})")));
     }
 }

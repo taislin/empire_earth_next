@@ -1,7 +1,7 @@
 //! The pass tests' device: wgpu's fallback adapter (WARP on Windows, llvmpipe on Linux) when there is one, else the
 //! test is skipped with a message. One device at a time (WARP faulted with devices made in parallel: gx/gpu.rs).
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 pub struct TestGpu {
     pub device: wgpu::Device,
@@ -23,8 +23,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 
 /// The fallback adapter's device, or None (and a "skipped" line) where there is none.
 pub fn fallback() -> Option<TestGpu> {
-    static DEVICE: Mutex<()> = Mutex::new(());
-    let guard = DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = crate::gx::gpu::device_lock();
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::default(),

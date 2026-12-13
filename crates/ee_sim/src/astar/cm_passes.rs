@@ -99,10 +99,7 @@ struct Fill {
 impl Fill {
     fn new(kind: EeAStarFloodKind, machine: i32, p: &Pass) -> Fill {
         let f = Box::new(EeAStarFlood::new(kind, machine, p.size));
-        let cb = world_view_callbacks(EeAStarWorldView {
-            map: core::ptr::with_exposed_provenance_mut(p.handle as usize),
-            quiet: false,
-        });
+        let cb = world_view_callbacks(EeAStarWorldView { map: p.handle, quiet: false, ..Default::default() });
         Fill { f, cb }
     }
     fn state_ref(&self) -> &EeAStarFloodState {
@@ -195,11 +192,15 @@ fn hull_bounds(h: u64) -> AStarRect {
 
 /// `EEAITileUnits`: the units of a map tile, in its list's order.
 pub(crate) fn tile_units(tl: &TileView<'_>) -> Vec<EeTileUnit> {
-    tl.units().flatten().map(|u| tile_unit(&u)).collect()
+    crate::astar::world_view::read_world(|world| tile_units_in(world, tl))
 }
 
-fn tile_unit(u: &UnitView<'_>) -> EeTileUnit {
-    let c = u.class();
+pub(crate) fn tile_units_in(world: &crate::World, tl: &TileView<'_>) -> Vec<EeTileUnit> {
+    tl.units_in(world).flatten().map(|u| tile_unit(world, &u)).collect()
+}
+
+fn tile_unit(world: &crate::World, u: &UnitView<'_>) -> EeTileUnit {
+    let c = u.class_in(world);
     let unit_type = c.map_or(0, |c| c.unit_type());
     EeTileUnit {
         wood: c.is_some_and(|c| c.unit_class().fields.mResourceType as i64 == RESOURCE_WOOD),
@@ -384,39 +385,34 @@ impl Cm {
     fn assign_kind_ids(&mut self, pf: &PathAreaFill, tiles: &[EePoint]) {
         let mode = pf.fill.state_ref().path_area.mode;
         let kind_id = pf.fill.state_ref().next_kind_id;
-        let mut areas: BTreeSet<crate::ids::AreaId> = BTreeSet::new(); // H2: deterministic AreaId slot order
-        for t in tiles.iter().rev() {
-            let (x, y) = (t.x as u32 as usize, t.y as u32 as usize);
-            let h = if x < pf.size && y < pf.size { pf.areas[pf.size * x + y] } else { 0 };
-            if let Some(id) = objects::area_id_of(h) {
-                areas.insert(id);
+        let cm = self.rec();
+        crate::astar::world_view::write_world(|world| {
+            let store = world.areas_mut();
+            // Keep deterministic AreaId slot order, independent of the transient handles.
+            let mut ids = BTreeSet::new();
+            for t in tiles.iter().rev() {
+                let (x, y) = (t.x as u32 as usize, t.y as u32 as usize);
+                if x < pf.size && y < pf.size {
+                    if let Some(id) = store.id_of(pf.areas[pf.size * x + y]) {
+                        ids.insert(id);
+                    }
+                }
             }
-            objects::with_path_area(h, |a| match mode {
-                PATH_WATER_BODY => a.water_body = kind_id,
-                PATH_SPACE_REGION => a.space_region = kind_id,
-                PATH_LAND_MASS => a.land_mass = kind_id,
-                _ => a.surface_region = kind_id,
-            });
-        }
-        for id in areas {
-            let Some(h) = objects::area_handle(id) else {
-                continue;
-            };
-            let Some(continent_id) = objects::with_path_area(h, |a| a.continent_id) else {
-                continue;
-            };
-            let c = self.at(EeAStarCmTable::Continents, continent_id as usize);
-            if c == 0 {
-                continue;
+            for id in ids {
+                let Some(area) = store.path_area_mut(id) else { continue };
+                let (field, list) = match mode {
+                    PATH_WATER_BODY => (&mut area.rec.water_body, EeAStarContinentList::IdsBc),
+                    PATH_SPACE_REGION => (&mut area.rec.space_region, EeAStarContinentList::IdsDc),
+                    PATH_LAND_MASS => (&mut area.rec.land_mass, EeAStarContinentList::IdsCc),
+                    _ => (&mut area.rec.surface_region, EeAStarContinentList::IdsEc),
+                };
+                *field = kind_id;
+                let c = cm.table_at(EeAStarCmTable::Continents, area.rec.continent_id as usize);
+                if let Some(continent) = store.continent_mut(c) {
+                    continent.rec.lists_mut().add_id(list, kind_id);
+                }
             }
-            let list = match mode {
-                PATH_WATER_BODY => EeAStarContinentList::IdsBc,
-                PATH_SPACE_REGION => EeAStarContinentList::IdsDc,
-                PATH_LAND_MASS => EeAStarContinentList::IdsCc,
-                _ => EeAStarContinentList::IdsEc,
-            };
-            objects::with_continent(c, |rec| rec.lists_mut().add_id(list, kind_id));
-        }
+        });
     }
 }
 
@@ -932,24 +928,25 @@ impl Cm {
                 infos[(x * size + y) as usize] = self.choke_tile_info(p.tile(x, y), x, y);
             }
         }
-        crate::astar::choke::ee_astar_choke_grids_build(size, passes, &infos);
-        self.choke_create(p);
-        crate::astar::choke::ee_astar_choke_grids_free();
+        let grids = crate::astar::choke::Grids::build(size, passes, &infos);
+        self.choke_create(p, grids);
     }
 }
 
 impl Cm {
     /// `EEAIChokeCreate`: every flagged tile not yet in a choke point flood-filled into one.
-    fn choke_create(&mut self, p: &Pass) {
+    fn choke_create(&mut self, p: &Pass, grids: crate::astar::choke::Grids) {
         let size = p.size;
         let mut fill = Fill::new(EeAStarFloodKind::Choke, 9, p);
+        fill.cb.view.choke = Some(Box::new(grids));
         let mut chokes: BTreeMap<i32, u64> = BTreeMap::new();
         fill.init(size, size);
         fill.corners(false);
         for x in (0..size).rev() {
             for y in (0..size).rev() {
-                let mut serial = 0u32;
-                if !crate::astar::choke::ee_astar_choke_grids_tile(x * size + y, &mut serial) || fill.id(x, y) != 0 {
+                if fill.cb.view.choke.as_ref().and_then(|grids| grids.choke_tile(x * size + y)).is_none()
+                    || fill.id(x, y) != 0
+                {
                     continue;
                 }
                 fill.run(x, y, size, size);
@@ -1033,11 +1030,16 @@ impl PruneHost for Prune<'_> {
     }
     fn remove(&mut self, choke: usize) {
         let h = self.choke(choke);
-        if let Some(serial) = objects::with_area(h, |a, _| a.serial) {
+        let serial = crate::astar::world_view::write_world(|world| {
+            let store = world.areas_mut();
+            let serial = store.serial(h);
+            store.free_by_handle(h);
+            serial
+        });
+        if let Some(serial) = serial {
             self.cm.rec_mut().tables_mut().remove_area(serial);
         }
         self.cm.set(EeAStarCmTable::ChokePoints, choke, 0);
-        objects::free_object(h);
     }
 }
 

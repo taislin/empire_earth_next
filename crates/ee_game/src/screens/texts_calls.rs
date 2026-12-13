@@ -3,10 +3,6 @@
 //! `ee_screenscpp_tt_*` and `_tp_*` in `EEScreens.cpp`). `game_texts.rs` has round 7's; the dispatchers' adapter
 //! (`menus_ffi.rs` `Form`) asks [`text`] and [`put`] after it: with these the C++ hosts are gone.
 
-use core::ffi::c_void;
-
-use ee_base::codec::ffi::ee_ue_decrypt_ustring;
-
 use crate::screens::campaign_editor::{EE_SCREENS_TEXT_CE_QUESTION, EE_SCREENS_TEXT_CE_TRANSLATE};
 use crate::screens::chat::EE_SCREENS_TEXT_CH_CHAT;
 use crate::screens::civ_choice::{EE_SCREENS_TEXT_PDCS_CIV_FILE, EE_SCREENS_TEXT_PDCS_CIV_NAME};
@@ -17,8 +13,8 @@ use crate::screens::game_calls::string;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out, EeScreensShimText as Text};
 use crate::screens::game_texts::parts;
 use crate::screens::lobby_form::{
-    EE_SCREENS_TEXT_LE_BOOT_QUESTION, EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY,
-    EE_SCREENS_TEXT_LE_GENERATOR_NAME, EE_SCREENS_TEXT_LE_MAP_TYPE, EE_SCREENS_TEXT_LE_SEND_MAP_TYPE,
+    EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY, EE_SCREENS_TEXT_LE_GENERATOR_NAME,
+    EE_SCREENS_TEXT_LE_MAP_TYPE, EE_SCREENS_TEXT_LE_SEND_MAP_TYPE,
 };
 use crate::screens::main_game::EE_SCREENS_TEXT_MG_CHAT_LOG;
 use crate::screens::main_game_options::{
@@ -58,15 +54,9 @@ const TT_ENGINE_CLASSIC_STRING: u32 = 33170;
 
 /// A decrypted line (`UEDecryptUString` into a `UString`: up to its first 0).
 fn decrypted(text: &[u8]) -> Vec<u8> {
-    unsafe extern "C" fn sink(context: *mut c_void, bytes: *const u8, length: usize) {
-        if length != 0 {
-            // SAFETY: the codec's sink contract (`bytes` valid for `length`); `context` is `out` below
-            unsafe { (*(context as *mut Vec<u8>)).extend_from_slice(core::slice::from_raw_parts(bytes, length)) };
-        }
-    }
-    let mut out = Vec::new();
-    // SAFETY: `text` is a live slice; the sink is called once, during the call
-    unsafe { ee_ue_decrypt_ustring(text.as_ptr(), text.len(), sink, &mut out as *mut Vec<u8> as *mut c_void) };
+    // Loading lines historically display the decoded bytes even when the
+    // stored checksum is wrong.
+    let (mut out, _) = ee_base::codec::encryption::decrypt_ustring(text);
     if let Some(n) = out.iter().position(|b| *b == 0) {
         out.truncate(n);
     }
@@ -215,7 +205,7 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             0
         }
         EE_SCREENS_TEXT_QUESTION => {
-            c.tp_question(form, t);
+            c.tp_question(t);
             0
         }
         EE_SCREENS_TEXT_MESSAGE => {
@@ -274,10 +264,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             c.tp_le_send_map_type(arg, t);
             0
         }
-        EE_SCREENS_TEXT_LE_BOOT_QUESTION => {
-            c.tp_le_boot_question(t);
-            0
-        }
         EE_SCREENS_TEXT_GO_QUESTION => {
             let yes = match arg {
                 EE_SCREENS_GO_RESIGN_YES => 0,
@@ -290,7 +276,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
         }
         // the post-game summary's (post_game.rs)
         EE_SCREENS_TEXT_PGS_CAMPAIGN_LOAD => {
-            c.tp_pgs_campaign_get();
             c.tp_pgs_file_name(t);
             c.tp_pgs_error_clear();
             c.tp_pgs_campaign_load()
@@ -324,6 +309,18 @@ mod tests {
         assert!(!title.is_empty() && !title.contains(&0));
         assert!(f.log.is_empty());
         assert!(!decrypted(TT_REPORT_FILE).is_empty());
+    }
+
+    #[test]
+    fn loading_text_keeps_later_blocks_and_retains_bytes_on_checksum_failure() {
+        use ee_base::codec::encryption::{decrypt_ustring, encrypt_ustring};
+        // Each four-byte block stops at NUL, and the next block still contributes.
+        let mut line = encrypt_ustring(b"ab\0Xtail", 32);
+        assert_eq!(decrypted(&line), b"abtail");
+        line.truncate(line.len() - 8);
+        assert!(!decrypt_ustring(&line).1);
+        assert_eq!(decrypted(&line), b"abtail");
+        assert!(decrypted(b"").is_empty());
     }
 
     #[test]
@@ -423,7 +420,6 @@ mod tests {
             EE_SCREENS_TEXT_SAVE_MESSAGE,
             EE_SCREENS_TEXT_LE_MAP_TYPE,
             EE_SCREENS_TEXT_LE_SEND_MAP_TYPE,
-            EE_SCREENS_TEXT_LE_BOOT_QUESTION,
             EE_SCREENS_TEXT_PGS_CAMPAIGN_NAME,
             EE_SCREENS_TEXT_CE_TRANSLATE,
         ] {

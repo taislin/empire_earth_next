@@ -54,12 +54,8 @@ pub const EE_UNITS_UC_MAX_VELOCITY: i32 = 435;
 pub const EE_UNITS_UC_YAW_VELOCITY: i32 = 436;
 /// `f[0] = class->mMaxAngularVelocity`
 pub const EE_UNITS_UC_MAX_ANGULAR_VELOCITY: i32 = 437;
-/// `unit->SetIsAnimationPaused(b != 0)`
-pub const EE_UNITS_UC_SET_PAUSED: i32 = 438;
 /// `unit->SetAnimationFrame(b)`
 pub const EE_UNITS_UC_SET_ANIMATION_FRAME: i32 = 439;
-/// `unit->SetAnimationTime(b)`
-pub const EE_UNITS_UC_SET_ANIMATION_TIME: i32 = 440;
 /// `unit->mSound`
 pub const EE_UNITS_UC_SOUND_INSTANCE: i32 = 441;
 /// `gSoundManager->Stop(instance a, !gSoundManager->GetIsLooping(instance a))`
@@ -86,12 +82,6 @@ pub const EE_UNITS_UC_HORSE_BREATH: i32 = 451;
 pub const EE_UNITS_UC_MODEL_SOUNDS1_AT: i32 = 452;
 /// `unit->GetModel()->mSounds2[b]`
 pub const EE_UNITS_UC_MODEL_SOUNDS2_AT: i32 = 453;
-/// `f[0] = unit->mAnimationFraction`
-pub const EE_UNITS_UC_FRACTION: i32 = 454;
-/// `unit->mAnimationFraction = f[0]`
-pub const EE_UNITS_UC_SET_FRACTION: i32 = 455;
-/// `unit->SetNextFrame(b)`
-pub const EE_UNITS_UC_SET_NEXT_FRAME: i32 = 456;
 /// `gSoundManager->GetIsLooping(instance a)`
 pub const EE_UNITS_UC_IS_LOOPING: i32 = 457;
 /// `gSoundManager->PlayAndReturnReferencedNode(sound a->GetSampleID(), f[0], f[1], f[2], sound a->GetLooping(),
@@ -113,14 +103,12 @@ pub const EE_UNITS_UC_TICK_SECONDS: i32 = 464;
 pub const EE_UNITS_UC_TURRET_PART_COUNT: i32 = 465;
 /// `f[0..3] = unit->GetModel()->mTurretParts[b]->mPosition`
 pub const EE_UNITS_UC_TURRET_PART_POSITION: i32 = 466;
-/// the transformation at `a` = `unit->GetModel()->mTurretParts[b]->mTransformation`
+/// Copy the transformation of the turret part at b.
 pub const EE_UNITS_UC_TURRET_PART_TRANSFORM: i32 = 467;
 /// `unit->mTurretAngles[b] = f[0]`
 pub const EE_UNITS_UC_SET_TURRET_ANGLE: i32 = 468;
 /// `unit->mTrailEffectTimer`
 pub const EE_UNITS_UC_TRAIL_TIMER: i32 = 469;
-/// `unit->SetTrailEffectTimer(b)`
-pub const EE_UNITS_UC_SET_TRAIL_TIMER: i32 = 470;
 /// `gEffectManager->CreateUnitEffect(unit, class->mTrailEffect, NULL, 0, 0, 0)`
 pub const EE_UNITS_UC_TRAIL_EFFECT_ON: i32 = 471;
 /// `unit->SetTrailEffectTimer(class->mTrailEffect->mTime1)`
@@ -147,7 +135,7 @@ pub const EE_UNITS_UC_TAGS_SCALE: i32 = 481;
 pub const EE_UNITS_UC_TAG_POINT_AT: i32 = 482;
 /// `f[0] = ` tile `a`'s `mHeight`
 pub const EE_UNITS_UC_TILE_HEIGHT_OF: i32 = 483;
-/// `gEffectManager->CreateTransformationEffect(the transformation at a, class->mRippleEffect, NULL)`
+/// `gEffectManager->CreateTransformationEffect(the supplied transformation, class->mRippleEffect, NULL)`
 pub const EE_UNITS_UC_RIPPLE_EFFECT_AT: i32 = 484;
 /// `unit->mStats->mHealingPoints`
 pub const EE_UNITS_UC_HEALING_POINTS: i32 = 485;
@@ -175,8 +163,6 @@ pub const EE_UNITS_UC_IS_CURRENT_PLAYER: i32 = 494;
 pub const EE_UNITS_UC_GROUP_CONTAINS: i32 = 495;
 /// `gUIManager->GetMainGameForm()->mGroups[0]->Reset()`
 pub const EE_UNITS_UC_RESET_GROUP_PANEL: i32 = 496;
-/// `unit->SetRegenerationTimer(b)`
-pub const EE_UNITS_UC_SET_REGENERATION_TIMER: i32 = 497;
 /// the regeneration scratch = `EECombatRegenerate({unit->mRegenerationTimer, gPhysics->mTickTimeMs,
 /// unit->mHitPoints, unit->mStats->mRegeneration, unit->mStats->mMaxHitPoints, the rules' mRegenerationInterval})`
 /// (CBRG); its `set`
@@ -230,10 +216,65 @@ pub trait UcRegions {
     fn regions_remove(&mut self, table: u64, x: u32, y: u32, unit: u64);
 }
 
-/// `Animate(unit)`: the unit's animation advanced by this tick (the clock animate.rs's), the idle pick and the
-/// horse's breath, the frame sounds; the number of frames stepped.
-pub fn animate<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> i64 {
-    let mut s = S { h, class, unit };
+/// Tick-local copy. No reference to a unit or class survives the graphics lookup.
+pub(super) struct AnimationSnapshot {
+    pub(super) model: u64,
+    input: EeUnitsAnimateIn,
+}
+
+impl AnimationSnapshot {
+    pub(super) fn read(w: &crate::World, unit: &crate::world::Unit, class: u64, tick_ms: u32) -> Option<Self> {
+        let cx = &unit.complex;
+        // Foundations select a player-specific model through a callback. Keep
+        // that lookup on the ordered statement path, as for unregistered data.
+        if cx.mIsFoundation {
+            return None;
+        }
+        let stats = w.upgrade(crate::ids::StatsHandle::opt_u64(unit.unit.mStats))?;
+        let fields = &w.unit_classes().by_handle(class)?.fields;
+        Some(Self {
+            model: stats.links.mModel.raw() as u64,
+            input: EeUnitsAnimateIn {
+                paused: cx.mIsAnimationPaused,
+                state: cx.mAnimation,
+                time: cx.mAnimationTime,
+                frame: unit.physical_model.frame,
+                tick_ms,
+                can_fire_over_walls: stats.fields.mCanFireOverWalls,
+                velocity: cx.mVelocity,
+                yaw_velocity: cx.mAngularVelocity.yaw,
+                max_velocity: fields.mMaxVelocity,
+                max_angular_velocity: fields.mMaxAngularVelocity,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub(super) fn input(self, graphic: &ee_data::tables::EeDataGraphicObjectFields) -> EeUnitsAnimateIn {
+        let mut input = self.input;
+        let i = input.state as usize;
+        input.loops = graphic.mLoops[i];
+        input.speed_scaled = graphic.mIsSpeedScaled[i];
+        input.shares_frames = graphic.mSharesFrames[i];
+        input.hold_time = graphic.mHoldTimes[i];
+        input.start_frame = graphic.mStartFrames[i];
+        input.last_frame = graphic.mLastFrames[i];
+        input.frame_count = graphic.mFrameCounts[i];
+        input.frame_time = graphic.mFrameTimes[i];
+        input.sound1_frame = graphic.mSound1Frames[i];
+        input.sound2_frame = graphic.mSound2Frames[i];
+        input.can_fire_over_walls &= input.paused && input.loops && input.state == 8;
+        if input.paused || !input.speed_scaled {
+            input.velocity = 0.0;
+            input.yaw_velocity = 0.0;
+            input.max_velocity = 0.0;
+            input.max_angular_velocity = 0.0;
+        }
+        input
+    }
+}
+
+fn animation_fields<H: UcHost + ?Sized>(s: &mut S<'_, H>) -> EeUnitsAnimateIn {
     let state = s.s(EE_UNITS_UC_ANIMATION);
     let mut i = EeUnitsAnimateIn { paused: s.s(EE_UNITS_UC_PAUSED) != 0, ..Default::default() };
     i.loops = s.b(EE_UNITS_UC_MODEL_LOOPS, state) != 0;
@@ -259,15 +300,26 @@ pub fn animate<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> i64 {
         i.yaw_velocity = s.float(EE_UNITS_UC_YAW_VELOCITY, 0, 0);
         i.max_angular_velocity = s.float(EE_UNITS_UC_MAX_ANGULAR_VELOCITY, 0, 0);
     }
+    i
+}
+
+/// `Animate(unit)`: the unit's animation advanced by this tick (the clock animate.rs's), the idle pick and the
+/// horse's breath, the frame sounds; the number of frames stepped.
+pub fn animate<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> i64 {
+    let mut s = S { h, class, unit };
+    let mut input = None;
+    s.h.uc_typed(UcTypedOp::AnimationInput { class, unit, out: &mut input });
+    let i = input.unwrap_or_else(|| animation_fields(&mut s));
+    let state = i64::from(i.state);
     let o = animate_clock(&i);
     if o.set_paused {
-        s.b(EE_UNITS_UC_SET_PAUSED, i64::from(o.paused));
+        s.h.edit_unit(s.unit, UnitEdit::AnimationPaused(o.paused));
     }
     if o.set_frame {
         s.b(EE_UNITS_UC_SET_ANIMATION_FRAME, i64::from(o.frame));
     }
     if o.set_time {
-        s.b(EE_UNITS_UC_SET_ANIMATION_TIME, i64::from(o.time));
+        s.h.edit_unit(s.unit, UnitEdit::AnimationTime(o.time));
     }
     if o.stop_sound {
         let instance = s.s(EE_UNITS_UC_SOUND_INSTANCE) as u64;
@@ -304,10 +356,7 @@ pub fn animate<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> i64 {
         _ => 0,
     };
     if !i.paused {
-        if s.float(EE_UNITS_UC_FRACTION, 0, 0) != o.fraction {
-            s.with_float(EE_UNITS_UC_SET_FRACTION, 0, o.fraction);
-        }
-        s.b(EE_UNITS_UC_SET_NEXT_FRAME, i64::from(o.next_frame));
+        s.h.edit_unit(s.unit, UnitEdit::AnimationFrame { next: o.next_frame as i32, fraction: o.fraction });
     }
     let steps = i64::from(o.steps);
     if sound == 0 {
@@ -381,7 +430,12 @@ fn turn_turrets_toward<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, aim
     for (k, part) in parts.iter_mut().enumerate() {
         let k = k as i64;
         s.point(EE_UNITS_UC_TURRET_PART_POSITION, 0, k, 0, &mut part.position);
-        s.ab(EE_UNITS_UC_TURRET_PART_TRANSFORM, addr(&mut part.transform), k);
+        s.h.uc_typed(UcTypedOp::TurretTransform {
+            class: s.class,
+            unit: s.unit,
+            index: k as usize,
+            out: &mut part.transform,
+        });
         part.angle = s.float(EE_UNITS_UC_TURRET_ANGLE, 0, k);
     }
     turn(&i, &mut parts);
@@ -437,7 +491,7 @@ pub fn update_trail<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         if left < 0 {
             left = 0;
         }
-        s.b(EE_UNITS_UC_SET_TRAIL_TIMER, left as i64);
+        s.h.edit_unit(s.unit, UnitEdit::TrailTimer(left));
     } else {
         s.s(EE_UNITS_UC_TRAIL_EFFECT_ON);
         s.s(EE_UNITS_UC_RESET_TRAIL_TIMER);
@@ -487,11 +541,19 @@ pub fn create_ripples<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         return;
     }
     s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut model.m);
-    s.ab(EE_UNITS_UC_TAGS_SCALE, tags, addr(&mut model.m) as i64);
+    s.h.uc_typed(UcTypedOp::ScaleTags { class, unit, list: tags, from_stats: false, matrix: &mut model });
     let mut i = 0i64;
     while (i as u64) < s.a(EE_UNITS_UC_TAGS_SIZE, tags) as u64 {
         let mut location = [0.0f32; 3];
-        s.point(EE_UNITS_UC_TAG_POINT_AT, tags, i, addr(&mut model.m) as i64, &mut location);
+        s.h.uc_typed(UcTypedOp::ProjectedTag {
+            class,
+            unit,
+            list: tags,
+            index: i as usize,
+            cargo: None,
+            matrix: &model,
+            out: &mut location,
+        });
         let y = floor(location[1]);
         let x = floor(location[0]);
         let tile = s.abc(EE_UNITS_UC_GET_TILE, 0, i64::from(x), i64::from(y)) as u64;
@@ -503,7 +565,7 @@ pub fn create_ripples<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         effect.m[0][3] = location[0];
         effect.m[1][3] = location[1];
         effect.m[2][3] = location[2];
-        s.a(EE_UNITS_UC_RIPPLE_EFFECT_AT, addr(&mut effect.m));
+        s.h.uc_typed(UcTypedOp::Ripple { class: s.class, unit: s.unit, matrix: &effect.m });
     }
 }
 
@@ -535,7 +597,7 @@ pub fn heal_garrison<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             s.s(EE_UNITS_UC_RESET_GROUP_PANEL);
         }
     }
-    s.b(EE_UNITS_UC_SET_REGENERATION_TIMER, timer);
+    s.h.edit_unit(s.unit, UnitEdit::RegenerationTimer(timer as i32));
 }
 
 /// `Regenerate(unit)`: a living unit's hit points regenerated each second up to its maximum (not in cinematics).
@@ -553,7 +615,7 @@ pub fn regenerate<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             s.s(EE_UNITS_UC_RESET_GROUP_PANEL);
         }
     }
-    s.b(EE_UNITS_UC_SET_REGENERATION_TIMER, timer);
+    s.h.edit_unit(s.unit, UnitEdit::RegenerationTimer(timer as i32));
 }
 
 /// `BaseAddToRegion(unit)` (`add`) / `BaseRemoveFromRegion(unit)`: a placed unit (not a path marker) added to or

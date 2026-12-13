@@ -81,13 +81,14 @@ pub struct Group {
 /// Arena of live simulation unit groups.
 #[derive(Debug, Default)]
 pub struct Groups {
+    pub(crate) areas_shown: bool,
     arena: Arena<GroupId, Group>,
 }
 
 impl Groups {
     /// Creates an empty group arena.
     pub fn new() -> Self {
-        Self { arena: Arena::new() }
+        Self { arena: Arena::new(), areas_shown: false }
     }
 
     /// Inserts `group` into the arena and returns its generational [`GroupId`].
@@ -138,6 +139,7 @@ impl Groups {
     /// Clears all groups.
     pub fn clear(&mut self) {
         self.arena.clear();
+        self.areas_shown = false;
     }
 }
 

@@ -4,9 +4,6 @@
 //! and the steps a ResearchToEpoch, an effect's unit walk and a tree walk collect before their record.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use std::cell::RefCell;
-use std::sync::Mutex;
-
 use crate::app::capture;
 use crate::tech::civ::{self, CivRecord, EeTechCivEntry, EeTechCivPower, EeTechCivUpgrade};
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields};
@@ -160,115 +157,73 @@ pub fn ee_tech_capture_calamity(
     capture::commit(tag(b"CALC"), &r.0);
 }
 
-// ---- the collections: TRTE's epoch steps, EVUN's units, TNWK's walks (per thread: the media loader asks too)
+/// Nested TNWK walks belong to the current tech host. A nested host has its
+/// own stack, including when a callback starts a separate tree operation.
+#[derive(Default)]
+pub(super) struct Walks(Vec<Vec<[i32; 2]>>);
 
-static EPOCH_STEPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-static UNIT_STEPS: Mutex<(Vec<u8>, u32)> = Mutex::new((Vec::new(), 0));
+impl Walks {
+    pub(super) fn begin(&mut self) {
+        self.0.push(Vec::new());
+    }
 
-thread_local! {
-    static WALKS: RefCell<Vec<Vec<i32>>> = const { RefCell::new(Vec::new()) };
+    pub(super) fn step(&mut self, id: i32, action: i32) {
+        if let Some(steps) = self.0.last_mut() {
+            steps.push([id, action]);
+        }
+    }
+
+    pub(super) fn finish(&mut self) -> Vec<[i32; 2]> {
+        self.0.pop().unwrap_or_default()
+    }
 }
 
-/// TRTE: one step of ResearchToEpoch (0 unlock, 1 research all, 2 research self, 3 research kind 7, 4 show the
-/// name); a negative step clears the collection.
-pub fn ee_tech_capture_epoch_step(step: i32, epoch: i32) {
-    if !capture::ee_app_capture_active() {
-        return;
-    }
-    let mut s = EPOCH_STEPS.lock().unwrap();
-    if step < 0 {
-        s.clear();
-        return;
-    }
-    s.push(step as i32);
-    s.push(epoch as i32);
-}
-
-/// TRTE's head (the epoch, the tree's epoch count, whether the player is the local one, the collected steps) into
-/// `TRTE` header bytes, clearing the collected epoch steps.
-pub fn research_to_epoch_bytes(epoch: i32, epochs: i32, local: bool) -> Vec<u8> {
-    let mut s = EPOCH_STEPS.lock().unwrap();
+/// TRTE's head and the steps executed by this ResearchToEpoch.
+pub(super) fn research_to_epoch_bytes(epoch: i32, epochs: i32, local: bool, steps: &[[i32; 2]]) -> Vec<u8> {
     let mut r = Bytes::default();
-    r.i32(epoch as i64).i32(epochs as i64).u32(local as u32).u32((s.len() / 2) as u32);
-    for &v in s.iter() {
-        r.i32(v as i64);
+    r.i32(epoch as i64).i32(epochs as i64).u32(local as u32).u32(steps.len() as u32);
+    for &[step, id] in steps {
+        r.i32(step as i64).i32(id as i64);
     }
-    s.clear();
     r.0
 }
 
-/// EVUN: one unit an effect walks: its id, unit type, hit points, the flags (complex, built, on a tile, a part),
-/// its flight time, whether the effect applies and the value written.
-#[allow(clippy::too_many_arguments)]
-pub fn ee_tech_capture_unit_step(
-    id: u32,
-    unit_type: i32,
-    hit_points: i32,
-    flags: u32,
-    flight_time: i32,
-    applies: bool,
-    value: i32,
-) {
-    if !capture::ee_app_capture_active() {
-        return;
+/// EVUN records belong to the event host executing the unit walk.
+#[derive(Default)]
+pub(crate) struct UnitSteps(Vec<[i32; 7]>);
+
+impl UnitSteps {
+    pub(crate) fn push(&mut self, step: [i32; 7]) {
+        if capture::ee_app_capture_active() {
+            self.0.push(step);
+        }
     }
-    let mut s = UNIT_STEPS.lock().unwrap();
-    for v in
-        [id as i32, unit_type as i32, hit_points as i32, flags as i32, flight_time as i32, applies as i32, value as i32]
-    {
-        s.0.extend_from_slice(&v.to_le_bytes());
+
+    fn bytes(&mut self, header: [i32; 5]) -> Vec<u8> {
+        let mut r = Bytes::default();
+        for field in header {
+            r.i32(field as i64);
+        }
+        r.u32(self.0.len() as u32);
+        for field in self.0.drain(..).flatten() {
+            r.i32(field as i64);
+        }
+        r.0
     }
-    s.1 += 1;
+
+    pub(crate) fn commit(&mut self, header: [i32; 5]) {
+        if capture::ee_app_capture_active() {
+            capture::commit(tag(b"EVUN"), &self.bytes(header));
+        }
+    }
 }
 
-/// EVUN's record of the walk whose units were collected (`inLoop`: 0 sight off, 1 sight on, 2 hit points, 3 pending
-/// hit points, 4 flight time, 5 pending flight time, 6 area effects, 7 conversion).
-pub fn ee_tech_capture_unit_walk(walk: i32, effect: i32, unit_type: i32, a: i32, b: i32) {
-    if !capture::ee_app_capture_active() {
-        return;
-    }
-    let mut s = UNIT_STEPS.lock().unwrap();
+/// TNWK and TNMT share a header. Media queries have no steps.
+pub(super) fn capture_walk(kind: i32, player_index: i32, a: i32, b: i32, result: i32, steps: &[[i32; 2]]) -> Vec<u8> {
     let mut r = Bytes::default();
-    r.i32(walk as i64).i32(effect as i64).i32(unit_type as i64).i32(a as i64).i32(b as i64).u32(s.1);
-    r.0.extend_from_slice(&s.0);
-    capture::commit(tag(b"EVUN"), &r.0);
-    s.0.clear();
-    s.1 = 0;
-}
-
-/// TNWK: a tree walk begins (its steps nest per thread).
-pub fn ee_tech_capture_walk_begin() {
-    if capture::ee_app_capture_active() {
-        WALKS.with(|w| w.borrow_mut().push(Vec::new()));
-    }
-}
-
-/// TNWK: one step of the innermost walk (a node's id and what the walk did).
-pub fn ee_tech_capture_walk_step(id: i32, action: i32) {
-    if capture::ee_app_capture_active() {
-        WALKS.with(|w| {
-            if let Some(v) = w.borrow_mut().last_mut() {
-                v.push(id as i32);
-                v.push(action as i32);
-            }
-        });
-    }
-}
-
-/// TNWK's (TNMT's, for the walks other threads ask: GetBuildTime, kind 6, and NeedsUnitMedia, 10) head: the kind,
-/// the player index, two arguments, the result and the innermost walk's steps (taken off). The caller appends the
-/// node's and tree's states and commits it under [`ee_tech_capture_walk_tag`].
-pub fn capture_walk(kind: i32, player_index: i32, a: i32, b: i32, result: i32) -> Vec<u8> {
-    let steps = WALKS.with(|w| w.borrow_mut().pop()).unwrap_or_default();
-    let mut r = Bytes::default();
-    r.i32(kind as i64)
-        .i32(player_index as i64)
-        .i32(a as i64)
-        .i32(b as i64)
-        .i32(result as i64)
-        .u32((steps.len() / 2) as u32);
-    for v in steps {
-        r.i32(v as i64);
+    r.i32(kind as i64).i32(player_index as i64).i32(a as i64).i32(b as i64).i32(result as i64).u32(steps.len() as u32);
+    for &[id, action] in steps {
+        r.i32(id as i64).i32(action as i64);
     }
     r.0
 }
@@ -457,29 +412,36 @@ mod tests {
 
     #[test]
     fn the_collections() {
-        // no capture in a test: the steps are not collected
-        ee_tech_capture_epoch_step(1, 3);
-        assert_eq!(research_to_epoch_bytes(5, 15, true).len(), 16);
-        EPOCH_STEPS.lock().unwrap().extend([1, 3, 4, 3]);
-        let out = research_to_epoch_bytes(5, 15, true);
-        assert_eq!(out.len(), 32);
+        assert_eq!(research_to_epoch_bytes(5, 15, true, &[]).len(), 16);
+        let out = research_to_epoch_bytes(5, 15, true, &[[1, 3], [4, 3]]);
         assert_eq!(words(&out), [5, 15, 1, 2, 1, 3, 4, 3]);
-        assert!(EPOCH_STEPS.lock().unwrap().is_empty());
-        WALKS.with(|w| w.borrow_mut().push(vec![1004, 2]));
-        let b = capture_walk(3, 1, 7, 8, 9);
+        let mut walks = Walks::default();
+        walks.begin();
+        walks.step(1004, 2);
+        walks.begin();
+        walks.step(17, 1);
+        assert_eq!(walks.finish(), [[17, 1]]);
+        let b = capture_walk(3, 1, 7, 8, 9, &walks.finish());
         assert_eq!(words(&b), [3, 1, 7, 8, 9, 1, 1004, 2]);
         assert_eq!(ee_tech_capture_walk_tag(6), tag(b"TNMT"));
         assert_eq!(ee_tech_capture_walk_tag(3), tag(b"TNWK"));
     }
 
     #[test]
+    fn simultaneous_event_hosts_drain_only_their_own_units() {
+        let mut outer = UnitSteps(vec![[1, 2, 3, 4, 5, 1, 7]]);
+        let mut nested = UnitSteps(vec![[8, 9, 10, 11, 12, 0, 13]]);
+        let header = [2, 3, 4, 5, 6];
+        assert_eq!(words(&nested.bytes(header)), [2, 3, 4, 5, 6, 1, 8, 9, 10, 11, 12, 0, 13]);
+        assert_eq!(words(&outer.bytes(header)), [2, 3, 4, 5, 6, 1, 1, 2, 3, 4, 5, 1, 7]);
+        assert_eq!(words(&outer.bytes(header)), [2, 3, 4, 5, 6, 0]);
+    }
+
+    #[test]
     fn the_civ_manager_head() {
         // the head starts with the category count, and each category's known flag; it always ends with the 0x23
-        // powers' records (a flag and 152 bytes each). Independent of the test order: under civ_tests.rs's lock (every
-        // test that loads tables takes it) with the tables it resets to the empty ones, which the head is then made of
-        // (a branch without this lock saw a premade civilization another test loaded between the two heads: 132
-        // bytes, its record and its era's)
-        let _g = crate::tech::civ_tests::locked();
+        // powers' records (a flag and 152 bytes each). Both heads use the same empty test tables.
+        let _fixture = crate::tech::civ_tests::CivFixture::empty();
         let empty = || {
             civ::ee_tech_civ_category_count() == 0
                 && civ::ee_tech_civ_civilization_count() == 0

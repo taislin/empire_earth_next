@@ -12,8 +12,7 @@ use crate::units::player_diplomacy::{
 use crate::units::player_units::{
     EE_UNITS_PLAYER_CAMOUFLAGE, EE_UNITS_PLAYER_COMPLEX_SIGHT, EE_UNITS_PLAYER_REMOVE_FOREST,
     EE_UNITS_PLAYER_SET_VALUE, EE_UNITS_PLAYER_SHARE_BONUS, EE_UNITS_PLAYER_SIGHT_SHARER, EE_UNITS_PLAYER_STATS_RESET,
-    EE_UNITS_PLAYER_TECH_ALLOW, EE_UNITS_PLAYER_UPGRADE_TYPE, EE_UNITS_PLAYER_WONDER_LIST,
-    EE_UNITS_PLAYER_WONDER_STARTED,
+    EE_UNITS_PLAYER_TECH_ALLOW, EE_UNITS_PLAYER_WONDER_LIST, EE_UNITS_PLAYER_WONDER_STARTED,
 };
 
 // ---- the one-statement operations (EEPlayerHost's cases)
@@ -89,12 +88,6 @@ pub const EE_UNITS_PLAYER_X_RESOURCE_CLEAR: i32 = 333;
 pub const EE_UNITS_PLAYER_X_FOREST_REMOVE: i32 = 334;
 /// node `i[0]`'s `mIsAllowed = i[1] != 0`
 pub const EE_UNITS_PLAYER_X_NODE_ALLOW: i32 = 335;
-/// `mUnitClassUpgrades.size()`
-pub const EE_UNITS_PLAYER_X_UPGRADE_SLOTS: i32 = 336;
-/// `mUnitClassUpgrades[i[0]]` (an `EEUnitClassUpgrade*`)
-pub const EE_UNITS_PLAYER_X_UPGRADE_AT: i32 = 337;
-/// upgrade `i[0]`'s `mUnitClass->GetUnitType()`
-pub const EE_UNITS_PLAYER_X_UPGRADE_UNIT_TYPE: i32 = 338;
 /// `mTechnologies->Get(i[0])` (0 none)
 pub const EE_UNITS_PLAYER_X_NODE: i32 = 339;
 
@@ -200,13 +193,6 @@ pub(crate) fn split(op: i32, io: &mut EeUnitsPlayerIo, f: Call) -> Option<i64> {
                 ask(f, EE_UNITS_PLAYER_X_NODE_ALLOW, &[node, a[1]]);
             }
         }
-        EE_UNITS_PLAYER_UPGRADE_TYPE => {
-            if a[0] as u64 >= ask(f, EE_UNITS_PLAYER_X_UPGRADE_SLOTS, &[]) as u64 {
-                return Some(-2);
-            }
-            let up = ask(f, EE_UNITS_PLAYER_X_UPGRADE_AT, &[a[0]]);
-            return Some(if up != 0 { ask(f, EE_UNITS_PLAYER_X_UPGRADE_UNIT_TYPE, &[up]) } else { -1 });
-        }
         EE_UNITS_PLAYER_REASON => {
             ask(f, EE_UNITS_PLAYER_X_STRING, &[REASONS[a[1] as usize], a[0]]);
         }
@@ -311,18 +297,5 @@ mod tests {
         assert_eq!(run(EE_UNITS_PLAYER_WONDER_STARTED, &[2, 0x40], &[(EE_UNITS_PLAYER_X_IS_SELF, 1)]).1.len(), 1);
         // a missing node is not allowed
         assert_eq!(run(EE_UNITS_PLAYER_TECH_ALLOW, &[1025, 1], &[]).1.len(), 1);
-        // the upgrade's unit type: -2 past the slots, -1 for an empty one
-        assert_eq!(run(EE_UNITS_PLAYER_UPGRADE_TYPE, &[5], &[(EE_UNITS_PLAYER_X_UPGRADE_SLOTS, 5)]).0, Some(-2));
-        assert_eq!(run(EE_UNITS_PLAYER_UPGRADE_TYPE, &[4], &[(EE_UNITS_PLAYER_X_UPGRADE_SLOTS, 5)]).0, Some(-1));
-        let r = run(
-            EE_UNITS_PLAYER_UPGRADE_TYPE,
-            &[4],
-            &[
-                (EE_UNITS_PLAYER_X_UPGRADE_SLOTS, 5),
-                (EE_UNITS_PLAYER_X_UPGRADE_AT, 0x99),
-                (EE_UNITS_PLAYER_X_UPGRADE_UNIT_TYPE, 32),
-            ],
-        );
-        assert_eq!(r.0, Some(32));
     }
 }

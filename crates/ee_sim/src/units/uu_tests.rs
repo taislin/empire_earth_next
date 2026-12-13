@@ -785,3 +785,56 @@ fn a_resource_spot_prefers_the_units_path_area() {
     assert!(wall_spot(&mut m, me, mine, &mut at3));
     assert_eq!(at2, at3);
 }
+
+#[test]
+fn unit_snapshots_resolve_links_in_the_caller_world_and_refresh_after_mutation() {
+    use crate::ids::{ClassId, PlayerId, StatsHandle};
+    use crate::units::player_views::unit_info;
+    use crate::world::{unit::Unit, unit_class::UnitClass, unit_class_upgrade::UnitClassUpgrade};
+
+    let mut world = crate::World::new();
+    let owner = PlayerId::new(2).unwrap();
+    let mut player = Box::new(crate::world::Player::new());
+    player.rts.mPlayerID = 2;
+    world.set_player(owner, player);
+    let class = ClassId::new(3);
+    let mut c = UnitClass::new();
+    c.fields.mWeight = 4;
+    c.fields.mIsWall = true;
+    world.unit_classes_mut().insert(class, c);
+    let mut upgrade = UnitClassUpgrade::new(Some(class));
+    upgrade.fields.mAttack = 45.0;
+    let stats = world.register_upgrade(upgrade);
+    let mut link = Box::new(Unit::new(true));
+    link.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    link.unit.mStats = StatsHandle::from_u64(stats);
+    link.complex.mIsBuilt = true;
+    link.physical_model.location.m[0][3] = 5.5;
+    let (complex, cx) = world.units_mut().insert(link, true);
+    let mut unit = Box::new(Unit::new(false));
+    unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_UNIT;
+    unit.rts.mPlayer = Some(owner);
+    unit.unit.mUnitClass = Some(class);
+    unit.unit.mComplexUnit = Some(complex);
+    let (id, obj) = world.units_mut().insert(unit, false);
+    let linked = world.units_mut().get_mut(complex).unwrap();
+    linked.complex.mContainer = Some(id);
+    linked.complex.mPreviousPart = Some(id);
+
+    let utility = unit_record(&world, obj);
+    let bookkeeping = unit_info(&world, obj);
+    assert_eq!(utility.player_id, 2);
+    assert_eq!(utility.complex, cx);
+    assert_eq!(utility.location[0], 5.5);
+    assert_eq!(utility.stats_attack, 45.0);
+    assert_eq!(bookkeeping.container, obj);
+    assert!(!bookkeeping.first_part);
+    assert!(bookkeeping.built && bookkeeping.wall);
+    assert_eq!(bookkeeping.population, 4);
+
+    world.units_mut().remove(complex);
+    assert_eq!(unit_record(&world, obj).complex, 0);
+    assert!(!unit_info(&world, obj).built);
+    assert_eq!(unit_record(&crate::World::new(), obj).obj, 0);
+    assert_eq!(utility.complex, cx);
+}

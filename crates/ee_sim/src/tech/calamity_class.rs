@@ -119,6 +119,69 @@ pub struct EeCalamityData {
 
 const _: () = assert!(core::mem::size_of::<EeCalamityData>() == 236);
 
+impl EeCalamityData {
+    /// Decode a little-endian database record without copying padding or
+    /// constructing an invalid Rust boolean from a noncanonical flag.
+    pub fn from_db_bytes(bytes: &[u8; std::mem::size_of::<Self>()]) -> Self {
+        use std::mem::offset_of;
+        let word = |at: usize| bytes[at..at + 4].try_into().unwrap();
+        Self {
+            mLabel: std::array::from_fn(|i| bytes[offset_of!(Self, mLabel) + i]),
+            mFloatParam1: f32::from_le_bytes(word(offset_of!(Self, mFloatParam1))),
+            mFloatParam2: f32::from_le_bytes(word(offset_of!(Self, mFloatParam2))),
+            mQuakeMinimumStrength: f32::from_le_bytes(word(offset_of!(Self, mQuakeMinimumStrength))),
+            mQuakeStrength: f32::from_le_bytes(word(offset_of!(Self, mQuakeStrength))),
+            mUnused1: f32::from_le_bytes(word(offset_of!(Self, mUnused1))),
+            mRange: f32::from_le_bytes(word(offset_of!(Self, mRange))),
+            mUnusedDatabaseID: i32::from_le_bytes(word(offset_of!(Self, mUnusedDatabaseID))),
+            mID: i32::from_le_bytes(word(offset_of!(Self, mID))),
+            mClassEnum: i32::from_le_bytes(word(offset_of!(Self, mClassEnum))),
+            mUnusedTargetKind: i32::from_le_bytes(word(offset_of!(Self, mUnusedTargetKind))),
+            mLifeTime: i32::from_le_bytes(word(offset_of!(Self, mLifeTime))),
+            mUnused2: i32::from_le_bytes(word(offset_of!(Self, mUnused2))),
+            mGraphicEffectID1: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID1))),
+            mGraphicEffectID2: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID2))),
+            mGraphicEffectID3: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID3))),
+            mGraphicEffectID4: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID4))),
+            mUnused3: i32::from_le_bytes(word(offset_of!(Self, mUnused3))),
+            mUnused4: i32::from_le_bytes(word(offset_of!(Self, mUnused4))),
+            mUnused5: i32::from_le_bytes(word(offset_of!(Self, mUnused5))),
+            mUnitClassIndex: i32::from_le_bytes(word(offset_of!(Self, mUnitClassIndex))),
+            mIntParam1: i32::from_le_bytes(word(offset_of!(Self, mIntParam1))),
+            mIntParam2: i32::from_le_bytes(word(offset_of!(Self, mIntParam2))),
+            mIntParam3: i32::from_le_bytes(word(offset_of!(Self, mIntParam3))),
+            mIntParam4: i32::from_le_bytes(word(offset_of!(Self, mIntParam4))),
+            mIntParam5: i32::from_le_bytes(word(offset_of!(Self, mIntParam5))),
+            mIntParam6: i32::from_le_bytes(word(offset_of!(Self, mIntParam6))),
+            mUnused6: bytes[offset_of!(Self, mUnused6)] != 0,
+            mBoolParam1: bytes[offset_of!(Self, mBoolParam1)] != 0,
+            mUnused7: bytes[offset_of!(Self, mUnused7)] != 0,
+            mUnused8: bytes[offset_of!(Self, mUnused8)] != 0,
+            mIsCastByAllSelected: bytes[offset_of!(Self, mIsCastByAllSelected)] != 0,
+            mIsBlockedByImmunity: bytes[offset_of!(Self, mIsBlockedByImmunity)] != 0,
+            mSoundID: i32::from_le_bytes(word(offset_of!(Self, mSoundID))),
+            mSecondarySoundID: i32::from_le_bytes(word(offset_of!(Self, mSecondarySoundID))),
+            mCost: i32::from_le_bytes(word(offset_of!(Self, mCost))),
+            mUnitSet: u32::from_le_bytes(word(offset_of!(Self, mUnitSet))),
+            mNameID: i32::from_le_bytes(word(offset_of!(Self, mNameID))),
+            mUnusedClassFlag: bytes[offset_of!(Self, mUnusedClassFlag)] != 0,
+        }
+    }
+}
+
+#[test]
+fn database_flags_and_words_do_not_depend_on_padding() {
+    let mut bytes = [0; std::mem::size_of::<EeCalamityData>()];
+    bytes[128..132].copy_from_slice(&(-27i32).to_le_bytes());
+    bytes[std::mem::offset_of!(EeCalamityData, mBoolParam1)] = 255;
+    bytes[std::mem::offset_of!(EeCalamityData, mSoundID) - 1] = 47;
+    let record = EeCalamityData::from_db_bytes(&bytes);
+    assert_eq!(record.mID, -27);
+    assert!(record.mBoolParam1);
+    assert!(!record.mIsBlockedByImmunity);
+    assert_eq!(record.mSoundID, 0);
+}
+
 impl Default for EeCalamityData {
     fn default() -> Self {
         Self {

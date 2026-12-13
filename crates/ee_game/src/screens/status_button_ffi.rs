@@ -1,11 +1,11 @@
 //! Gameplay operations shared by command input, presentation and hover help.
 
-use core::ffi::c_void;
+use super::hud_direct::FormCallHead;
 
 use crate::screens::status_button::*;
 
 /// One button op (`EE_SCREENS_SB_OP_*`) over the form's call record, as [`form_op`] sends it to the form's host.
-pub fn ee_screens_status_button_op(call: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> i64 {
+pub fn ee_screens_status_button_op(call: &mut FormCallHead, op: u32, a: i64, b: i64, c: i64) -> i64 {
     if let Some(r) = crate::screens::hud_views::status_button(op, a) {
         return r;
     }

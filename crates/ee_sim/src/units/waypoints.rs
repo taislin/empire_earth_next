@@ -206,6 +206,30 @@ pub fn merge(path: &mut Vec<[f32; 3]>, waypoints: &[[f32; 3]]) {
     }
 }
 
+enum PathRemoval {
+    Next,
+    All,
+}
+
+/// Removing a waypoint resets collision resolution even for a missing path.
+fn take_waypoints(unit: &mut crate::world::Unit, removal: PathRemoval) -> i32 {
+    unit.complex.mCollisionResolutionCount = 0.0;
+    let Some(list) = unit.waypoints.as_deref_mut() else { return EE_UNITS_WAYPOINTS_NONE };
+    match removal {
+        PathRemoval::Next => {
+            if list.pop_front().is_some() {
+                0
+            } else {
+                EE_UNITS_WAYPOINTS_NONE
+            }
+        }
+        PathRemoval::All => {
+            list.clear();
+            0
+        }
+    }
+}
+
 #[cfg(not(test))]
 pub use game::*;
 
@@ -217,12 +241,7 @@ mod game {
     use crate::units::goal_obj;
     use crate::units::rec::{unit_view, with_unit_mut};
     use crate::units::rust_goal::{EeUnitsGoalIo, EE_UNITS_GOAL_LOCATION, EE_UNITS_GOAL_PATH_TAKEN};
-    use crate::world::{UnitView, WorldRead, WorldView};
-
-    #[inline]
-    fn ptr_mut<T>(h: u64) -> *mut T {
-        std::ptr::with_exposed_provenance_mut(h as usize)
-    }
+    use crate::world::{WorldRead, WorldView};
 
     /// the path bodies' calls (`EE_UNITS_WP_*`)
     fn ee_units_wp_host(op: i32, unit: u64, arg: u64, point: Option<&mut [f32; 3]>) -> i64 {
@@ -240,7 +259,7 @@ mod game {
                 0
             }
             EE_UNITS_WP_GOAL_POINT => {
-                let pt = crate::units::goal_calls::ee_units_goal_location_point_any(arg as usize as *const _);
+                let pt = crate::units::goal_calls::ee_units_goal_location_point_any(arg);
                 if let Some(p) = point {
                     *p = [pt.x, pt.y, pt.z];
                 }
@@ -296,17 +315,24 @@ mod game {
     /// `EEComplexUnit::RefreshPath`: the unit's pending group path completed (`CompleteAutoPath` of its active
     /// group's request for it, while not done) and, with at most two waypoints left, its own (`CompletePath`).
     pub fn refresh_path(unit: u64) {
-        let (group, id) = read(|t| unit_view(t, unit).map_or((0, 0), |u| (u.active_group_handle(), u.id())));
-        if group != 0 {
-            // the group's GetUnitPath (group_obj.rs)
-            let path = crate::units::group_host::ee_units_group_get(ptr_mut(group), 6, i64::from(id)) as u64;
-            let pending = (path != 0 && crate::astar::request::with_request(path, |q| !q.r.done).unwrap_or(false))
-                .then_some(path);
-            if let Some(path) = pending {
-                pm::call(PathCall::CompleteAutoPath { request: path });
-            }
-        }
-        if with_list(unit, |l| l.len()).unwrap_or(0) <= 2 {
+        let (path, count) = crate::units::host_fwd::with_world_unit(unit, |world, u| {
+            let path = u
+                .complex
+                .mActiveGroup
+                .and_then(|id| world.groups().get(id))
+                .map_or(0, |group| crate::units::group_obj::path_for_member(group, u.rts.mUnitID));
+            (path, u.waypoints.as_deref().map_or(0, EeUnitsWaypoints::len))
+        })
+        .unwrap_or_default();
+        let pending = path != 0 && crate::astar::request::with_request(path, |q| !q.r.done).unwrap_or(false);
+        let count = if pending {
+            pm::call(PathCall::CompleteAutoPath { request: path });
+            // Completion can replace or clear the path.
+            with_list(unit, |l| l.len()).unwrap_or(0)
+        } else {
+            count
+        };
+        if count <= 2 {
             pm::call(PathCall::CompletePath { unit });
         }
     }
@@ -342,13 +368,15 @@ mod game {
 
     /// `ShouldMoveToNextAutoWaypoint()`.
     pub fn next_auto(unit: u64) -> bool {
-        let (goal, location) = read(|t| {
-            let Some(u) = unit_view(t, unit) else { return (0, false) };
-            (u.goal_handle(), u.goal().is_some_and(|(k, _)| k == crate::units::location::GOAL_LOCATION))
-        });
-        if !location
-            || !crate::units::location::get(goal).auto_waypoint
-            || host(EE_UNITS_WP_QUEUE_LENGTH, unit, 0) <= 1
+        let Some(queued) = crate::units::host_fwd::with_world_unit(unit, |world, u| {
+            let goal = u.complex.mGoalState?;
+            crate::units::goals::auto_waypoint_in(world.goals(), goal.to_raw())
+                .then(|| u.owned_goal_queue(0).map(|q| q.len()))
+        })
+        .flatten() else {
+            return false;
+        };
+        if queued.map_or_else(|| host(EE_UNITS_WP_QUEUE_LENGTH, unit, 0), |n| n as i64) <= 1
             || !is_path_done(unit)
             || has_auto_path(unit)
         {
@@ -395,26 +423,30 @@ mod game {
                 f
             }
             1 => {
-                if len() == 0 {
+                let count = len();
+                if count == 0 {
                     refresh_path(unit);
                     return i64::from(len() > 0);
                 }
-                if len() == 1 {
+                if count == 1 {
                     refresh_path(unit);
                 }
                 return 1;
             }
-            2 => read(|t| unit_view(t, unit).is_some_and(|u| u.complex_fields().mHasArrived)),
+            2 => true,
             _ => return i64::from(len() == 1 && is_path_done(unit)),
         };
-        if flag {
-            with_unit_mut(unit, |u| {
-                if u.complex.mCollisionState != 0 {
-                    u.complex.mCollisionState = 0;
-                }
-            });
+        if !flag {
+            return 0;
         }
-        i64::from(flag)
+        with_unit_mut(unit, |u| {
+            if c == 2 && !u.complex.mHasArrived {
+                return 0;
+            }
+            u.complex.mCollisionState = 0;
+            1
+        })
+        .unwrap_or_else(|| i64::from(c == 0))
     }
 
     /// `FindWaypointAtTile(x, y)`: the first waypoint on the tile (an off-map one at its closest tile).
@@ -496,8 +528,7 @@ mod game {
     }
 
     fn finish(unit: u64) {
-        host(EE_UNITS_WP_REFRESH_GOALS, unit, 0);
-        host(EE_UNITS_WP_REFRESH_ACTIVE_GOAL, unit, 0);
+        crate::units::goals::refresh_both(unit);
     }
 
     /// `SetGroupPathGoals(path)`: a group path given to the unit as auto-waypoint location goals (replacing its
@@ -562,8 +593,7 @@ mod game {
                 }
             }
         }
-        host(EE_UNITS_WP_REFRESH_GOALS, unit, 0);
-        host(EE_UNITS_WP_REFRESH_ACTIVE_GOAL, unit, 0);
+        crate::units::goals::refresh_both(unit);
         if !replaced {
             let current = goal_of(unit);
             let k = goal_kind(current);
@@ -596,12 +626,6 @@ mod game {
         with_unit_mut(unit, |u| u.waypoints.as_deref_mut().map(f)).flatten()
     }
 
-    fn reset_collision_count(u: &UnitView<'_>) {
-        with_unit_mut(u.handle(), |unit| {
-            unit.complex.mCollisionResolutionCount = 0.0;
-        });
-    }
-
     fn add_safe(unit: u64, at: [f32; 3], snap: bool) {
         let Some(from) = read(|t| {
             let u = unit_view(t, unit)?;
@@ -628,13 +652,7 @@ mod game {
     }
 
     pub(crate) fn next_safe(unit: u64) -> i32 {
-        let r = if with_list(unit, |l| l.pop_front().is_some()).unwrap_or(false) { 0 } else { EE_UNITS_WAYPOINTS_NONE };
-        read(|t| {
-            if let Some(u) = unit_view(t, unit) {
-                reset_collision_count(&u);
-            }
-        });
-        r
+        with_unit_mut(unit, |u| take_waypoints(u, PathRemoval::Next)).unwrap_or(EE_UNITS_WAYPOINTS_NONE)
     }
 
     /// `NextWaypoint()`: the first dropped (7: none); the collision count reset either way.
@@ -643,12 +661,7 @@ mod game {
     }
 
     pub(crate) fn drop_path_safe(unit: u64) {
-        with_list(unit, |l| l.clear());
-        read(|t| {
-            if let Some(u) = unit_view(t, unit) {
-                reset_collision_count(&u);
-            }
-        });
+        with_unit_mut(unit, |u| take_waypoints(u, PathRemoval::All));
     }
 
     /// `DropPath()`

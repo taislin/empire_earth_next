@@ -16,12 +16,12 @@ const SLOTS: usize = 6;
 
 /// The box's host, `ee_screenscpp_dialog(box, slots, op, a, b)`.
 pub(crate) trait DialogCpp {
-    fn dialog(&self, form: Cpp, slots: *mut usize, op: u32, a: u32, b: u32) -> u32;
+    fn dialog(&self, form: Cpp, slots: &[Cell<usize>; SLOTS], op: u32, a: u32, b: u32) -> u32;
 }
 
 /// `EEUIFError`: the slots and the mode (`mMode`, 0..4).
 pub(crate) struct Dialog<D: DialogCpp> {
-    slots: Cell<[usize; SLOTS]>,
+    slots: [Cell<usize>; SLOTS],
     mode: Cell<u32>,
     cpp: D,
 }
@@ -38,7 +38,7 @@ impl<D: DialogCpp> DialogHost for Plan<'_, D> {
             self.dialog.mode.set(a);
             return 0;
         }
-        self.dialog.cpp.dialog(self.form, self.dialog.slots.as_ptr().cast(), op, a, b)
+        self.dialog.cpp.dialog(self.form, &self.dialog.slots, op, a, b)
     }
 }
 
@@ -50,13 +50,13 @@ pub const EE_SCREENS_DLG_POST_CLOSED: u32 = 0x42;
 
 impl<D: DialogCpp> Dialog<D> {
     pub(crate) fn new(cpp: D) -> Self {
-        Dialog { slots: Cell::new([0; SLOTS]), mode: Cell::new(0), cpp }
+        Dialog { slots: Default::default(), mode: Cell::new(0), cpp }
     }
     fn plan(&self, c: &Ctx) -> Plan<'_, D> {
         Plan { form: c.ctl, dialog: self }
     }
     fn host(&self, c: &Ctx, op: u32) {
-        self.cpp.dialog(c.ctl, self.slots.as_ptr().cast(), op, 0, 0);
+        self.cpp.dialog(c.ctl, &self.slots, op, 0, 0);
     }
 }
 

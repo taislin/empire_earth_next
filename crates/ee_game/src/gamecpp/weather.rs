@@ -200,40 +200,9 @@ fn effect_reference(eff: P) {
     ee_render::gfx::effect_obj::ee_gfx_effect_reference(eff as *mut EeGfxEffectHead);
 }
 
-enum WeatherCmd<'a> {
-    EffectRelease(P),
-    PointIo(Pf, &'a mut [i32; 2], bool),
-    RectIo(Pf, &'a mut EeGamecppStormRect, bool),
-}
-
-fn exec_weather(cmd: WeatherCmd<'_>) -> i64 {
-    // SAFETY: live effect and FSFile handles
-    unsafe {
-        match cmd {
-            WeatherCmd::EffectRelease(eff) => {
-                ee_render::gfx::effect_obj::ee_gfx_effect_release(eff as *mut EeGfxEffectHead);
-                0
-            }
-            WeatherCmd::PointIo(file, pt, save) => {
-                ee_base::math::u2d::ee_u2d_point_io(file.0 as *mut c_void, pt.as_mut_ptr().cast(), false, save) as i64
-            }
-            WeatherCmd::RectIo(file, rect, save) => {
-                let f = file.0 as *mut c_void;
-                ee_base::math::u2d::ee_u2d_rect_io(
-                    f,
-                    ee_base::fs::cppfile::file_is_open(f),
-                    rect as *mut EeGamecppStormRect as *mut _,
-                    false,
-                    save,
-                );
-                0
-            }
-        }
-    }
-}
-
 fn effect_release(eff: P) {
-    exec_weather(WeatherCmd::EffectRelease(eff));
+    // SAFETY: the storm holds a reference to this live effect until release.
+    unsafe { ee_render::gfx::effect_obj::ee_gfx_effect_release(eff as *mut EeGfxEffectHead) }
 }
 
 fn effect_tile_count(eff: P) -> u32 {
@@ -241,11 +210,16 @@ fn effect_tile_count(eff: P) -> u32 {
 }
 
 fn point_io(pt: &mut [i32; 2], file: Pf, save: bool) -> i64 {
-    exec_weather(WeatherCmd::PointIo(file, pt, save))
+    i64::from(ee_base::math::u2d::point_io_long(&mut file.f(), pt, save))
 }
 
 fn rect_io(rect: &mut EeGamecppStormRect, file: Pf, save: bool) {
-    exec_weather(WeatherCmd::RectIo(file, rect, save));
+    let mut fields = [rect.bottom, rect.left, rect.right, rect.top];
+    ee_base::math::u2d::rect_io_long(&mut file.f(), file.is_open(), &mut fields, save);
+    if !save {
+        // A short read still updates the fields read before the error.
+        [rect.bottom, rect.left, rect.right, rect.top] = fields;
+    }
 }
 
 /// `Begin`: the goal in a random player's town (else the largest land, else any continent), the start over the
@@ -319,8 +293,7 @@ fn storm_begin(s: P) {
         super::records::g_fields().mEffectManager as P,
         0,
     );
-    let tile_ptr = if visited.is_empty() { core::ptr::null() } else { visited.as_ptr() as *const i32 };
-    super::fx_world::ee_gamecpp_fw_weather(eff_mgr, tile_ptr, visited.len(), graphic as *mut c_void, &mut eff_handle);
+    super::fx_world::ee_gamecpp_fw_weather(eff_mgr, &visited, graphic as *mut c_void, &mut eff_handle);
     *effect(s) = crate::gamecpp::gameops_direct::eff_get(0, &[eff_handle as i64], &[]) as usize;
     effect_reference(*effect(s));
     effect_bounds(s);

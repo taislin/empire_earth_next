@@ -18,7 +18,7 @@ casts to raw pointers, and C types (`c_void`, `c_long`, ...). The ratchet covers
 
 "World" forms (docs/progress/world-threading-plan.md: the World stops being a global and is passed down as
 `&World` / `&mut World`), counted outside test files and outside `#[cfg(test)]` items:
-- `world_hook`: direct calls of the global World hooks: `with_world(`, `with_world_mut(`, `with_world_at(`,
+- `world_hook`: direct calls of the global World hooks: `with_world(`, `try_with_world(`, `with_world_mut(`, `with_world_at(`,
   `with_world_mut_at(` (ee_sim world/game_hooks.rs, ee_game sim_world.rs), `ai_world(`, `ai_world_mut(` (ee_sim
   ai/mod.rs);
 - `world_token`: unscoped global reads that bypass the hooks: `WorldRead::begin(`, ee_sim's `read_token()` and
@@ -83,7 +83,8 @@ CRUST = {
 }
 
 # Global World access (see the module doc).
-HOOK_NAMES = ("with_world", "with_world_mut", "with_world_at", "with_world_mut_at", "ai_world", "ai_world_mut")
+HOOK_NAMES = ("with_world", "try_with_world", "with_world_mut", "with_world_at", "with_world_mut_at",
+              "ai_world", "ai_world_mut")
 WORLD_HOOK = re.compile(r"(?<![.\w])(?<!fn )(?:" + "|".join(HOOK_NAMES) + r")\s*(?:::<[^>()]*>)?\(")
 WORLD_TOKEN = re.compile(
     r"\bWorldRead::begin\s*\(|(?<![.\w])(?<!fn )read_token\s*\(\s*\)|\bWorldView::global\s*\(")
@@ -299,6 +300,7 @@ def selftest() -> int:
     )
     stripped = strip_cfg_test(hooks)
     checks = [
+        (world_counts(["try_with_world(|w| w.x())"])["world_hook"] == 1, "optional probes count as hooks"),
         (stripped.count("\n") == hooks.count("\n"), "strip keeps the line count"),
         ("fn g()" not in stripped and "fn h()" in stripped, "strip removes only the cfg(test) module"),
         # every thin fn over a hook is a wrapper (`a`, `b`, `d`, `h` too); `new` is not, as it is defined twice

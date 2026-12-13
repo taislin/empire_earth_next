@@ -140,12 +140,9 @@ pub struct EeCombatAreaIn {
 
 /// The world `area_victims` walks.
 pub trait AreaHost {
-    /// The first unit node of tile (x, y), 0 for none or no tile.
-    fn tile_first(&mut self, x: i32, y: i32) -> EeCombatHandle;
-    /// The node after `node` (read after the previous victim's hit, as the C++ did), 0 at the end.
-    fn node_next(&mut self, node: EeCombatHandle) -> EeCombatHandle;
-    /// The node's unit's complex unit, 0 for none.
-    fn node_unit(&mut self, node: EeCombatHandle) -> EeCombatHandle;
+    /// Freeze list membership before hits, but resolve each complex unit only at its turn.
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<EeCombatHandle>;
+    fn complex_unit(&mut self, unit: EeCombatHandle) -> EeCombatHandle;
     /// `inUnit->DistanceSquaredTo(unit)`.
     fn distance_squared(&mut self, unit: EeCombatHandle) -> f32;
     /// `EEUUGetIsUnitClassTargetable(inUnit, unit's class)`.
@@ -170,9 +167,8 @@ pub fn area_victims(i: &EeCombatAreaIn, host: &mut dyn AreaHost) {
     while x <= i.tile_x.wrapping_add(range) {
         let mut y = i.tile_y.wrapping_sub(range);
         while y <= i.tile_y.wrapping_add(range) {
-            let mut node = host.tile_first(x, y);
-            while node != 0 {
-                let unit = host.node_unit(node);
+            for handle in host.tile_units(x, y) {
+                let unit = host.complex_unit(handle);
                 if unit != 0
                     && !hit.contains(&unit)
                     && !(host.distance_squared(unit) > radius_squared)
@@ -182,7 +178,6 @@ pub fn area_victims(i: &EeCombatAreaIn, host: &mut dyn AreaHost) {
                     hit.push(unit);
                     host.hit(unit);
                 }
-                node = host.node_next(node);
             }
             y = y.wrapping_add(1);
         }

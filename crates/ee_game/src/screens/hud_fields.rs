@@ -1,14 +1,9 @@
-//! The game UI classes' members as Rust records the C++ classes derive from (UI lane round 15), under their C++
-//! names: the plain values as they were, the C++ objects as untyped pointers the C++ casts at its uses (the
-//! pattern of `EeScreensMainFormFields`, main_form_fields.rs). Each record is the class's second base, made zero by
-//! the class's constructor.
+//! State owned by the scenario introduction and HUD status box.
 
 #![allow(non_snake_case)]
 
-use core::ffi::c_void;
-
 /// `EEUISCIFormManager`'s flags and its open files (ee/EEUISCIFormManager.h).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScreensSciFormFields {
     /// (Clear)
     pub mBA0: bool,
@@ -20,24 +15,16 @@ pub struct EeScreensSciFormFields {
     pub mIsCampaign: bool,
     /// SIE Open sets it, Briefing scrolls to the end and clears it
     pub mScrollBriefingToEnd: bool,
-    /// the open files, `FSFileSpec*` (the C++ casts them at its uses): the map picture (OpenMap), the scenario
+    /// Open file handles (zero if closed) for the map picture (OpenMap), the scenario
     /// (SetFile, OpenScenario), the sound (OpenSound)
-    pub mMap: *mut c_void,
-    pub mFile: *mut c_void,
-    pub mSound: *mut c_void,
+    pub mMap: usize,
+    pub mFile: usize,
+    pub mSound: usize,
 }
 
-/// The UI manager's call record's pointers (the C++ `EEUIManagerCall` derives from it; StartScenarioEditor's two
-/// names follow).
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EeScreensManagerCallObjects {
-    pub mManager: *mut c_void,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct EeScreensStatusBoxCallObjects {
-    pub mBox: *mut c_void,
-    pub mUnit: *mut c_void,
-    pub mComplex: *mut c_void,
+    pub mBox: super::main_form_fields::StatusFields,
+    pub mUnit: Option<ee_sim::ids::UnitId>,
+    pub mComplex: Option<ee_sim::ids::UnitId>,
 }

@@ -119,10 +119,6 @@ pub const EE_UNITS_CU_UNIT_TILE: i32 = 751;
 pub const EE_UNITS_CU_NUM_TOWNS: i32 = 752;
 /// `mPlayer->mTowns[b]`
 pub const EE_UNITS_CU_TOWN_AT: i32 = 753;
-/// town `a`'s `Contains(U2DPoint<long>(b, c))`
-pub const EE_UNITS_CU_TOWN_CONTAINS: i32 = 754;
-/// town `a`'s hull outline point's squared distance from (b, c)
-pub const EE_UNITS_CU_TOWN_DISTANCE: i32 = 755;
 /// `mTile`
 pub const EE_UNITS_CU_TILE_POINTER: i32 = 756;
 /// `mIsCollidable`
@@ -173,8 +169,8 @@ pub const EE_UNITS_CU_COLLECT_EFFECTS: i32 = 778;
 pub const EE_UNITS_CU_PLAYER_ID: i32 = 779;
 /// `mAffectingAreaEffects.mItems[b]->mTemplate->mKind`
 pub const EE_UNITS_CU_AFFECTING_KIND: i32 = 780;
-/// `*(EEGraphicEffect**)a = mAffectingAreaEffects.mItems[b]->mTemplate->mGraphicEffect`
-pub const EE_UNITS_CU_SET_OUT_EFFECT: i32 = 781;
+/// Graphic of the affecting template at index `b` (zero for an invisible effect).
+pub const EE_UNITS_CU_AFFECTING_GRAPHIC: i32 = 781;
 /// `mCitizenBuildQueue.front()`
 pub const EE_UNITS_CU_CITIZEN_FRONT: i32 = 782;
 /// `mCitizenBuildQueue.pop_front()`
@@ -209,19 +205,7 @@ pub const EE_UNITS_CU_HELD_DEREFERENCE: i32 = 796;
 pub const EE_UNITS_CU_HELD_CLEAR: i32 = 797;
 /// `mCitizenBuildQueue.front()->Dereference()`
 pub const EE_UNITS_CU_CITIZEN_FRONT_DEREFERENCE: i32 = 798;
-/// `mContacts.mHead`
-pub const EE_UNITS_CU_CONTACTS_HEAD: i32 = 799;
-/// contact node `a`'s `mNext`
-pub const EE_UNITS_CU_CONTACT_NEXT: i32 = 800;
-/// contact node `a`'s `mData->RemoveContactUnit(this)`
-pub const EE_UNITS_CU_CONTACT_REMOVE_THIS: i32 = 801;
-/// contact node `a`'s `mData->Dereference()`
-pub const EE_UNITS_CU_CONTACT_DEREFERENCE: i32 = 802;
-/// `mContacts.Clear()`
-pub const EE_UNITS_CU_CONTACTS_CLEAR: i32 = 803;
-/// `mContacts.Find(unit a)`
-pub const EE_UNITS_CU_CONTACTS_FIND: i32 = 804;
-/// `mContacts.Remove(node a)`
+/// Remove the first occurrence of unit `a`, returning whether a reference was held.
 pub const EE_UNITS_CU_CONTACTS_REMOVE: i32 = 805;
 /// `mAffectingAreaEffects.mItems.size()` is EE_UNITS_CU_AFFECTING_COUNT; its `[b]->RemovedFrom(this)`
 pub const EE_UNITS_CU_AFFECTING_REMOVED_FROM: i32 = 806;
@@ -276,7 +260,6 @@ pub const EE_UNITS_CU_DO_MAKE_AREA_EFFECTS: i32 = 92;
 pub const EE_UNITS_CU_DO_QUEUE_SQUADRON_GOALS: i32 = 93;
 pub const EE_UNITS_CU_DO_SET_SQUADRON_GOALS: i32 = 94;
 pub const EE_UNITS_CU_DO_APPLY_AREA_EFFECTS: i32 = 95;
-pub const EE_UNITS_CU_DO_GET_EFFECT: i32 = 96;
 pub const EE_UNITS_CU_DO_POP_BUILD_TARGET: i32 = 97;
 pub const EE_UNITS_CU_DO_GO_FANATIC: i32 = 98;
 pub const EE_UNITS_CU_DO_CAN_DELETE: i32 = 99;
@@ -655,18 +638,33 @@ pub fn find_area_tile<H: CuHost + ?Sized>(h: &mut H, unit: u64, land: bool, rang
 
 /// `FindNearestTown()`: the player's town containing the unit's tile, else the town whose outline is nearest.
 pub fn find_nearest_town<H: CuHost + ?Sized>(h: &mut H, unit: u64) -> u64 {
+    find_nearest_town_with_capture(h, unit, crate::astar::area_ops::GeometryCapture::TopLevel)
+}
+
+pub(super) fn find_nearest_town_with_capture<H: CuHost + ?Sized>(
+    h: &mut H,
+    unit: u64,
+    capture: crate::astar::area_ops::GeometryCapture,
+) -> u64 {
+    use crate::astar::area_ops::{hull_closest_outline_point_with_capture, hull_contains_with_capture};
+    use crate::astar::hull::EeHullPoint;
+
     let s = &mut S { h, unit };
-    let (x, y) = (s.q(EE_UNITS_CU_GET_TILE_X), s.q(EE_UNITS_CU_TILE_Y));
-    let mut result = 0u64;
-    let mut best: i32 = 0x7fff_ffff;
+    let pt = EeHullPoint::new(s.q(EE_UNITS_CU_GET_TILE_X) as i32, s.q(EE_UNITS_CU_TILE_Y) as i32);
+    let mut result = 0;
+    let mut best = i32::MAX;
     let count = s.q(EE_UNITS_CU_NUM_TOWNS);
     for i in 0..count {
         let town = s.qb(EE_UNITS_CU_TOWN_AT, i) as u64;
-        if s.qabc(EE_UNITS_CU_TOWN_CONTAINS, town, x, y) != 0 {
-            result = town;
-            break;
-        }
-        let distance = s.qabc(EE_UNITS_CU_TOWN_DISTANCE, town, x, y) as i32;
+        // A containing town wins immediately. Missing areas kept the original
+        // zero outline point, so they participate in the same distance comparison.
+        let outline = crate::astar::objects::with_area(town, |area, _| {
+            (!hull_contains_with_capture(area, pt, capture))
+                .then(|| hull_closest_outline_point_with_capture(area, pt, capture))
+        })
+        .unwrap_or_else(|| Some(EeHullPoint::default()));
+        let Some(closest) = outline else { return town };
+        let distance = crate::astar::hull::distance_squared(pt, closest);
         if distance < best {
             result = town;
             best = distance;
@@ -810,19 +808,22 @@ pub fn apply_area_effects<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
     s.qbc(EE_UNITS_CU_COLLECT_EFFECTS, bits(radius), player);
 }
 
-/// `GetEffect(kind, out)`: the graphic effect of the first area effect of a kind acting on the unit into `out`
-/// (an `EEGraphicEffect**`); whether found.
-pub fn get_effect<H: CuHost + ?Sized>(h: &mut H, unit: u64, kind: i64, out: u64) -> bool {
+/// The first matching effect can grant immunity even if its graphic is zero.
+fn get_effect<H: CuHost + ?Sized>(h: &mut H, unit: u64, kind: i64) -> Option<usize> {
     let s = &mut S { h, unit };
     let mut k = 0;
     while k < s.q(EE_UNITS_CU_AFFECTING_COUNT) {
         if s.qb(EE_UNITS_CU_AFFECTING_KIND, k) == kind {
-            s.qab(EE_UNITS_CU_SET_OUT_EFFECT, out, k);
-            return true;
+            return Some(s.qb(EE_UNITS_CU_AFFECTING_GRAPHIC, k) as usize);
         }
         k += 1;
     }
-    false
+    None
+}
+
+#[cfg(not(test))]
+pub fn immunity_graphic(unit: u64) -> Option<usize> {
+    get_effect(&mut crate::units::cu_body::game::Game::default(), unit, 3)
 }
 
 /// `PopBuildTarget()`: the citizen's build queue popped until a still-valid unit comes out (0 when it runs out).
@@ -905,21 +906,20 @@ pub fn clear_build_targets<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
 /// `ClearContacts()`: the contact list emptied, this unit removed from each contact's list too.
 pub fn clear_contacts<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
     let s = &mut S { h, unit };
-    let mut node = s.obj(EE_UNITS_CU_CONTACTS_HEAD);
-    while node != 0 {
-        s.qa(EE_UNITS_CU_CONTACT_REMOVE_THIS, node);
-        s.qa(EE_UNITS_CU_CONTACT_DEREFERENCE, node);
-        node = s.qa(EE_UNITS_CU_CONTACT_NEXT, node) as u64;
+    // Each detached entry owns its peer reference until released. A nested clear (including
+    // one triggered by the reciprocal release) cannot consume the same references twice.
+    for other in s.h.take_contacts(unit) {
+        if other != 0 {
+            remove_contact_unit(s.h, other, unit);
+            s.qa(EE_UNITS_CU_DEREFERENCE, other);
+        }
     }
-    s.q(EE_UNITS_CU_CONTACTS_CLEAR);
 }
 
 /// `RemoveContactUnit(other)`: a unit removed from this unit's contact list.
 pub fn remove_contact_unit<H: CuHost + ?Sized>(h: &mut H, unit: u64, other: u64) {
     let s = &mut S { h, unit };
-    let node = s.qa(EE_UNITS_CU_CONTACTS_FIND, other) as u64;
-    if node != 0 {
-        s.qa(EE_UNITS_CU_CONTACTS_REMOVE, node);
+    if other != 0 && s.qa(EE_UNITS_CU_CONTACTS_REMOVE, other) != 0 {
         s.qa(EE_UNITS_CU_DEREFERENCE, other);
     }
 }
@@ -1107,7 +1107,6 @@ pub fn run<H: CuHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: i64, 
             apply_area_effects(h, unit);
             0
         }
-        EE_UNITS_CU_DO_GET_EFFECT => i64::from(get_effect(h, unit, a, ub)),
         EE_UNITS_CU_DO_POP_BUILD_TARGET => pop_build_target(h, unit) as i64,
         EE_UNITS_CU_DO_GO_FANATIC => {
             go_fanatic(h, unit);
@@ -1182,7 +1181,7 @@ pub(crate) mod game {
 
     /// `EEComplexUnit::SightMoved(old x, old y, new x, new y)` on `unit` (the tiles as `long`s).
     pub fn ee_units_cu_sight_moved(unit: *mut c_void, ox: i64, oy: i64, nx: i64, ny: i64) {
-        sight_moved(&mut Game, unit as usize as u64, ox, oy, nx, ny);
+        sight_moved(&mut Game::default(), unit as usize as u64, ox, oy, nx, ny);
     }
 }
 

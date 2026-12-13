@@ -11,9 +11,6 @@
 // (the casts of `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-#[cfg(not(test))]
-use core::ffi::c_void;
-
 use crate::screens::editor_calls as calls;
 use crate::screens::editor_sefmx::*;
 
@@ -26,14 +23,10 @@ pub const EE_SCREENS_SEMPX_TERRAIN_NAME: u32 = 3;
 /// `(new EESEARust(kSEABlankMap, NULL, i0, i1, i2))->Dereference()`, `(kSEARandomMap, NULL, i0, i1)`.
 pub const EE_SCREENS_SEMPX_BLANK_MAP: u32 = 21;
 pub const EE_SCREENS_SEMPX_RANDOM_MAP: u32 = 22;
-/// `new URandomIntegers` (a handle), p0's `SetSeed(TMGetTime())`, `Generate(0, 1000000)`, `delete`;
-/// `gUserInterface->mRandomSeed = i0`, its read.
-pub const EE_SCREENS_SEMPX_RANDOM_SEED: u32 = 23;
+/// Draw one seed from a time-seeded generator.
 pub const EE_SCREENS_SEMPX_RANDOM_DRAW: u32 = 24;
 pub const EE_SCREENS_SEMPX_SEED_SET: u32 = 25;
 pub const EE_SCREENS_SEMPX_SEED: u32 = 26;
-pub const EE_SCREENS_SEMPX_RANDOM_NEW: u32 = 29;
-pub const EE_SCREENS_SEMPX_RANDOM_DELETE: u32 = 30;
 // ---- the elevation tab's statements (`ee_screenscpp_seelx`; p0 the object, p1 the form)
 /// `gMouse->mPosition`'s x, y into f0; the form p0 is its manager's current form.
 pub const EE_SCREENS_SEELX_MOUSE_X: u32 = 9;
@@ -115,6 +108,13 @@ fn mk(x: &mut Sefmx, op: u32, p: [usize; 3], a: [i32; 4], f: [f32; 4]) -> usize 
     (a[0] as u32 as usize) | ((a[1] as u32 as usize) << 32)
 }
 
+/// The first integer draw from a fresh generator seeded with the current clock.
+pub(crate) fn map_seed(seed: u32) -> i32 {
+    let mut random =
+        ee_base::random::EeURandom { seed, multiplier: 0x343fd, modulus: 0x8000_0000, increment: 0x269ec3 };
+    random.generate_int(0, 1_000_000)
+}
+
 /// Resolve visible terrain table IDs and submit map and seed actions.
 pub fn semp(y: &mut Sefmx, op: u32, i: &mut [i32; 4]) -> Option<i32> {
     use crate::screens::editor_map::*;
@@ -135,13 +135,9 @@ pub fn semp(y: &mut Sefmx, op: u32, i: &mut [i32; 4]) -> Option<i32> {
         EE_SCREENS_SEMP_OP_BLANK_MAP => st(y, EE_SCREENS_SEMPX_BLANK_MAP, [0; 3], ii, none),
         EE_SCREENS_SEMP_OP_RANDOM_MAP => st(y, EE_SCREENS_SEMPX_RANDOM_MAP, [0; 3], ii, none),
         EE_SCREENS_SEMP_OP_SEED_DRAW => {
-            let random = mk(y, EE_SCREENS_SEMPX_RANDOM_NEW, [0; 3], [0; 4], none);
-            on(y, EE_SCREENS_SEMPX_RANDOM_SEED, random, 0);
-            let seed = on(y, EE_SCREENS_SEMPX_RANDOM_DRAW, random, 0);
+            let seed = on(y, EE_SCREENS_SEMPX_RANDOM_DRAW, 0, 0);
             st(y, EE_SCREENS_SEMPX_SEED_SET, [0; 3], at(seed), none);
-            let r = on(y, EE_SCREENS_SEMPX_SEED, 0, 0);
-            on(y, EE_SCREENS_SEMPX_RANDOM_DELETE, random, 0);
-            r
+            on(y, EE_SCREENS_SEMPX_SEED, 0, 0)
         }
         EE_SCREENS_SEMP_OP_SEED_SET => st(y, EE_SCREENS_SEMPX_SEED_SET, [0; 3], ii, none),
         _ => return None,
@@ -637,20 +633,17 @@ mod sys {
 #[cfg(not(test))]
 fn sempx_record(op: u32, i: &[i32; 4]) -> Option<i32> {
     let ui = || crate::screens::ui_objects::ui().expect("gUserInterface");
-    // SAFETY: the live UI object's record.
-    unsafe {
-        match op {
-            EE_SCREENS_SEMPX_SEED_SET => (*ui()).mRandomSeed = i[0] as u32,
-            EE_SCREENS_SEMPX_SEED => return Some((*ui()).mRandomSeed as i32),
-            _ => return None,
-        }
+    match op {
+        EE_SCREENS_SEMPX_SEED_SET => ui().set_seed(i[0] as u32),
+        EE_SCREENS_SEMPX_SEED => return Some(ui().seed() as i32),
+        _ => return None,
     }
     Some(0)
 }
 
 #[cfg(not(test))]
-pub fn sempx(op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
-    crate::screens::editor_sefmx_direct::sempx(op, p, i).or_else(|| sempx_record(op, i)).unwrap_or(0)
+pub fn sempx(op: u32, _p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
+    crate::screens::editor_sefmx_direct::sempx(op, i).or_else(|| sempx_record(op, i)).unwrap_or(0)
 }
 
 /// The elevation tab's picks (once EEUIFSEElevation.cpp's sSeelxPoint, sSeelxX, sSeelxY): the ground point's x and
@@ -754,44 +747,31 @@ pub fn seex(op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 
         (i[0], i[1]) = (v as u32 as i32, (v as u64 >> 32) as u32 as i32);
         0
     };
-    // SAFETY: (every call) the statement's contract: p0 (and p1) live objects of the op's kind
-    unsafe {
-        match op {
-            EE_SCREENS_SEEX_REFERENCE => {
-                crate::screens::obj_direct::ref_reference(p[0] as usize);
-                0
-            }
-            EE_SCREENS_SEEX_NEW_VIEWPORT => {
-                use crate::screens::editor_events::EE_SCREENS_SEE_CHANGE_VIEWPORT;
-                let e = crate::screens::editor_whole_ffi::ee_screens_see_new(
-                    EE_SCREENS_SEE_CHANGE_VIEWPORT,
-                    core::ptr::null_mut(),
-                );
-                out(i, sys::ee_screenscpp_see_wrap(e) as usize)
-            }
-            // pass the UIEvent* itself through so `see_viewport` extracts its typed payload
-            EE_SCREENS_SEEX_EVENT_RUST => out(i, p[0]),
-            EE_SCREENS_SEEX_POST_EVENT => match crate::screens::ui_objects::ui() {
-                Some(ui) => crate::screens::ui_objects_ffi::ee_screens_ui_post_event(
-                    ui,
-                    p[0] as *mut c_void,
-                    core::ptr::null_mut(),
-                ) as i32,
-                None => 0,
-            },
-            EE_SCREENS_SEEX_NEW_QUICK_SAVE => {
-                use crate::screens::editor_whole::EE_SCREENS_SEW_QUICK_SAVE;
-                let args = [0i32; 4];
-                out(
-                    i,
-                    sys::ee_screenscpp_sea_new(EE_SCREENS_SEW_QUICK_SAVE, p[0] as *mut c_void, args.as_ptr()) as usize,
-                )
-            }
-            crate::screens::editor_events::EE_SCREENS_SEEX_HAS_EDITOR => {
-                !crate::screens::ui_objects::editor_form().is_null() as i32
-            }
-            _ => 0,
+    match op {
+        EE_SCREENS_SEEX_REFERENCE => {
+            crate::gamecpp::game_actions_cpp_host::retain(p[0]);
+            0
         }
+        EE_SCREENS_SEEX_NEW_VIEWPORT => {
+            use crate::screens::editor_events::EE_SCREENS_SEE_CHANGE_VIEWPORT;
+            let e = crate::screens::editor_whole_ffi::ee_screens_see_new(
+                EE_SCREENS_SEE_CHANGE_VIEWPORT,
+                core::ptr::null_mut(),
+            );
+            out(i, sys::ee_screenscpp_see_wrap(e))
+        }
+        // pass the UIEvent* itself through so `see_viewport` extracts its typed payload
+        EE_SCREENS_SEEX_EVENT_RUST => out(i, p[0]),
+        EE_SCREENS_SEEX_POST_EVENT => crate::screens::ui_objects::ui_post_event(p[0]),
+        EE_SCREENS_SEEX_NEW_QUICK_SAVE => {
+            use crate::screens::editor_whole::EE_SCREENS_SEW_QUICK_SAVE;
+            let args = [0i32; 4];
+            out(i, sys::ee_screenscpp_sea_new(EE_SCREENS_SEW_QUICK_SAVE, p[0], args))
+        }
+        crate::screens::editor_events::EE_SCREENS_SEEX_HAS_EDITOR => {
+            !crate::screens::ui_objects::editor_form().is_null() as i32
+        }
+        _ => 0,
     }
 }
 
@@ -952,18 +932,6 @@ fn general(v: f64, precision: usize, alt: bool, upper: bool) -> Vec<u8> {
         out = digits;
     }
     out
-}
-
-/// The elevation tab's host (also the terrain tab's ops from 900): every op composed here.
-///
-/// # Safety
-/// `p` points at the op's three handles, `i` and `f` at four values each.
-#[cfg(not(test))]
-pub(crate) unsafe fn seel_host(op: u32, p: *const *mut c_void, i: *mut i32, f: *mut f32) -> i32 {
-    unsafe {
-        let q = [*p as usize, *p.add(1) as usize, *p.add(2) as usize];
-        seel(&mut seelx, op, q, &*(i as *const [i32; 4]), &mut *(f as *mut [f32; 4]))
-    }
 }
 
 #[cfg(test)]

@@ -9,11 +9,10 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::GeRectangle;
-use ee_render::dx7::rastobj::{ee_dx7r_deactivate, ee_dx7r_show_scene, ee_dx7r_video_memory, EeDx7Rasterizer};
+use ee_render::dx7::rastobj::{ee_dx7r_deactivate, ee_dx7r_video_memory, EeDx7Rasterizer};
 use ee_render::ge::cppobj;
 use ee_render::ge::rastobj::{
-    ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set, EeGeRastColor, EeGeRastScreen,
-    EeGeRastState, EeGeRastVal, EeGeRasterizer,
+    ee_ge_rast_get, ee_ge_rast_set, EeGeRastColor, EeGeRastScreen, EeGeRastState, EeGeRastVal, EeGeRasterizer,
 };
 pub(crate) use ee_render::ge::texobj_tex::EeGeTexStageField as TexStage;
 use ee_render::ge::texobj_tex::{ee_ge_tex_set_stage, ee_ge_tex_set_stage_bias, EeGeTexture};
@@ -62,11 +61,11 @@ pub(crate) fn rasterizer_objects() -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer
 }
 
 /// A `GERasterizer*`'s two Rust objects (null for null).
-fn objects_of(rasterizer: *mut c_void) -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer) {
+pub(crate) fn objects_of(rasterizer: *mut c_void) -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer) {
     if rasterizer.is_null() {
         return (std::ptr::null_mut(), std::ptr::null_mut());
     }
-    let cxx = super::records::at_head_mut::<GeRasterizerCxx>(rasterizer as usize, 0);
+    let cxx = super::records::ref_of(rasterizer.cast::<GeRasterizerCxx>());
     (cxx.ge, cxx.dx7)
 }
 
@@ -93,8 +92,8 @@ pub(crate) fn rast_on(screen: u32) -> Rast {
 }
 
 enum RastCmd<'a> {
-    Screen(Rast, &'a mut *mut EeGeRastScreen),
-    ScreenSet(Rast, EeGeRastState, isize),
+    ReadScreen(Rast, &'a mut dyn FnMut(&EeGeRastScreen)),
+    SetScreenState(Rast, EeGeRastState, isize),
     GetVal(Rast, EeGeRastVal),
     ShowScene(Rast),
     Activate(Rast),
@@ -109,16 +108,16 @@ fn exec(cmd: RastCmd<'_>) -> isize {
     // SAFETY: live rasterizer/texture/terrain-mesh objects owned by the game globals
     unsafe {
         match cmd {
-            RastCmd::Screen(r, out) => {
-                *out = ee_ge_rast_screen(r.ge, r.screen);
+            RastCmd::ReadScreen(r, read) => {
+                read((*r.ge).screen(r.screen));
                 0
             }
-            RastCmd::ScreenSet(r, state, val) => {
-                ee_ge_rast_screen_set(r.ge, r.screen, state, val);
+            RastCmd::SetScreenState(r, state, value) => {
+                (*r.ge).screen_mut(r.screen).set_state(state, value);
                 0
             }
             RastCmd::GetVal(r, val) => ee_ge_rast_get(r.ge, val),
-            RastCmd::ShowScene(r) => ee_dx7r_show_scene(r.dx7, r.screen) as isize,
+            RastCmd::ShowScene(r) => EeDx7Rasterizer::show_scene(r.dx7, r.screen) as isize,
             RastCmd::Activate(r) => ee_render::ge::rastobj::EeGeRasterizer::activate(r.ge) as isize,
             RastCmd::Deactivate(r) => ee_dx7r_deactivate(r.dx7) as isize,
             RastCmd::VideoMemory(r, out) => ee_dx7r_video_memory(r.dx7, r.screen, true, out) as isize,
@@ -139,40 +138,52 @@ fn exec(cmd: RastCmd<'_>) -> isize {
 }
 
 impl Rast {
-    fn dx7_mut<'a>(self) -> &'a mut EeDx7Rasterizer {
-        super::records::at_head_mut(self.dx7 as usize, 0)
+    pub(crate) fn dx7(&self) -> &EeDx7Rasterizer {
+        assert!(!self.dx7.is_null(), "rasterizer not initialized");
+        super::records::ref_of(self.dx7)
     }
-    fn screen_state_mut<'a>(self) -> &'a mut EeGeRastScreen {
-        let mut p = std::ptr::null_mut();
-        exec(RastCmd::Screen(self, &mut p));
-        super::records::at_head_mut(p as usize, 0)
+
+    fn update_dx7(self, update: impl FnOnce(&mut EeDx7Rasterizer)) {
+        assert!(!self.dx7.is_null(), "rasterizer not initialized");
+        update(super::records::ref_mut(self.dx7));
     }
-    fn screen_state<'a>(self) -> &'a EeGeRastScreen {
-        self.screen_state_mut()
+    /// Copy just the requested field. A screen borrow cannot outlive the
+    /// command or be retained across a callback that deactivates the rasterizer.
+    fn read_screen<T: Copy>(self, field: fn(&EeGeRastScreen) -> T) -> T {
+        let mut value = None;
+        exec(RastCmd::ReadScreen(self, &mut |screen| value = Some(field(screen))));
+        value.expect("ReadScreen always runs its reader")
     }
     fn set_screen_state(self, state: EeGeRastState, value: isize) {
-        exec(RastCmd::ScreenSet(self, state, value));
+        exec(RastCmd::SetScreenState(self, state, value));
     }
     fn get_val(self, val: EeGeRastVal) -> isize {
         exec(RastCmd::GetVal(self, val))
     }
+    #[cfg(not(test))]
+    pub(crate) fn frames_per_second(self) -> f32 {
+        self.read_screen(|state| state.frames_per_second)
+    }
+    pub(crate) fn window_handle(self) -> usize {
+        self.read_screen(|state| state.window as usize)
+    }
     /// `GetPrimarySurface(screen)`: the screen's primary `GESurface*`.
     pub(crate) fn primary_surface(self) -> *mut c_void {
-        self.screen_state().primary_surface
+        self.read_screen(|state| state.primary_surface)
     }
     /// `GetSecondarySurface(screen)`: the screen's secondary `GESurface*`.
     #[cfg_attr(test, allow(dead_code))] // (won_glue.rs's game host, not built for the tests)
     pub(crate) fn secondary_surface(self) -> *mut c_void {
-        self.screen_state().secondary_surface
+        self.read_screen(|state| state.secondary_surface)
     }
     /// `SetFog`.
     pub(crate) fn set_fog(self, state: u32) {
-        self.dx7_mut().set_fog(state, self.screen);
+        self.dx7().set_fog(state, self.screen);
     }
     /// `SetFogColor(GEColor(rgb))`.
     pub(crate) fn set_fog_color(self, rgb: &[f32]) {
         let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
-        self.dx7_mut().set_fog_color(&color, self.screen);
+        self.update_dx7(|d| d.set_fog_color(&color, self.screen));
     }
     /// `SetFogType` (only recorded in the screen's state).
     pub(crate) fn set_fog_type(self, kind: u32) {
@@ -185,47 +196,47 @@ impl Rast {
     /// `SetAmbientColor(GEColor(rgb))`.
     pub(crate) fn set_ambient_color(self, rgb: &[f32]) {
         let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
-        self.dx7_mut().set_ambient(Some(&color), 0.0, self.screen);
+        self.dx7().set_ambient(Some(&color), 0.0, self.screen);
     }
     /// `SetAmbientIntensity`.
     pub(crate) fn set_ambient_intensity(self, intensity: f32) {
-        self.dx7_mut().set_ambient(None, intensity, self.screen);
+        self.dx7().set_ambient(None, intensity, self.screen);
     }
     /// `SetAlphaTestingRefValue`.
     pub(crate) fn set_alpha_ref(self, value: f32) {
-        self.dx7_mut().set_alpha_testing_ref_value(value, self.screen);
+        self.dx7().set_alpha_testing_ref_value(value, self.screen);
     }
     /// `SetLighting`.
     pub(crate) fn set_lighting(self, state: u32) {
-        self.dx7_mut().set_lighting(state, self.screen);
+        self.dx7().set_lighting(state, self.screen);
     }
     /// `SetColorKeying`.
     pub(crate) fn set_color_keying(self, state: u32) {
-        self.dx7_mut().set_color_keying(state, self.screen);
+        self.dx7().set_color_keying(state, self.screen);
     }
     /// `SetShading`.
     pub(crate) fn set_shading(self, state: u32) {
-        self.dx7_mut().set_shading(state, self.screen);
+        self.dx7().set_shading(state, self.screen);
     }
     /// `SetSpecular`.
     pub(crate) fn set_specular(self, state: u32) {
-        self.dx7_mut().set_specular(state, self.screen);
+        self.dx7().set_specular(state, self.screen);
     }
     /// `SetDithering`.
     pub(crate) fn set_dithering(self, state: u32) {
-        self.dx7_mut().set_dithering(state, self.screen);
+        self.dx7().set_dithering(state, self.screen);
     }
     /// `SetAntiAliasing`.
     pub(crate) fn set_anti_aliasing(self, state: u32) {
-        self.dx7_mut().set_anti_aliasing(state, self.screen);
+        self.dx7().set_anti_aliasing(state, self.screen);
     }
     /// `SetAlphaTesting`.
     pub(crate) fn set_alpha_testing(self, state: u32) {
-        self.dx7_mut().set_alpha_testing(state, self.screen);
+        self.dx7().set_alpha_testing(state, self.screen);
     }
     /// `SetAlphaTestingCompareState`.
     pub(crate) fn set_alpha_compare(self, compare: u32) {
-        self.dx7_mut().set_alpha_testing_compare_state(compare, self.screen);
+        self.dx7().set_alpha_testing_compare_state(compare, self.screen);
     }
     /// `SetWaitForVSync` (only recorded in the screen's state).
     pub(crate) fn set_wait_for_vsync(self, state: bool) {
@@ -256,12 +267,26 @@ impl Rast {
         ustring_bytes(self.get_val(EeGeRastVal::Name) as *const c_void)
     }
     /// `GetScreen(screen)`: the screen's `GEScreen*`.
+    #[cfg(not(test))]
     pub(crate) fn screen_object(self) -> *mut c_void {
-        self.screen_state().screen
+        self.read_screen(|state| state.screen)
+    }
+    /// Borrow only the display owned by this rasterizer slot. Never retain it
+    /// after returning or across reconfiguration of the rasterizer.
+    #[cfg(not(test))]
+    pub(crate) fn with_display<R>(
+        self,
+        visit: impl FnOnce(&mut ee_render::dx7::scrobj::EeDx7Screen) -> R,
+    ) -> Option<R> {
+        let screen = self.screen_object().cast::<ee_render::ge::cppobj::CppScreen>();
+        if screen.is_null() {
+            return None;
+        }
+        super::records::ref_mut(screen).dx7.as_deref_mut().map(visit)
     }
     /// `GetRenderTarget(screen)`: the screen's render target `GESurface*`.
     pub(crate) fn render_target(self) -> *mut c_void {
-        self.screen_state().render_target
+        self.read_screen(|state| state.render_target)
     }
     /// `GetTotalVideoMemory(screen, out)` -> (the result, the bytes).
     pub(crate) fn total_video_memory(self) -> (i32, u32) {
@@ -275,15 +300,15 @@ impl Rast {
     }
     /// `SetZBuffer`.
     pub(crate) fn set_z_buffer(self, mode: u32) {
-        self.dx7_mut().set_z_buffer(mode, self.screen);
+        self.update_dx7(|d| d.set_z_buffer(mode, self.screen));
     }
     /// `SetZCompare`.
     pub(crate) fn set_z_compare(self, compare: u32) {
-        self.dx7_mut().set_z_compare(compare, self.screen);
+        self.dx7().set_z_compare(compare, self.screen);
     }
     /// `SetCulling` (every screen's).
     pub(crate) fn set_culling(self, mode: u32) {
-        self.dx7_mut().set_culling(mode);
+        self.dx7().set_culling(mode);
     }
     /// The 3D scene's render states (`scene`) set on the rasterizer, for a draw of the 3D scene still made by the
     /// old UI's 2D path (the effects' screen lines): it draws in the states the scene's draws set, as when the two
@@ -291,39 +316,40 @@ impl Rast {
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn set_scene_states(self) {
         let s = scene(|s| s.clone());
-        let d = self.dx7_mut();
-        d.set_lighting(s.lighting, self.screen);
-        d.set_fog(s.fog_state, self.screen);
-        d.set_blending(s.blending.0, s.blending.1, self.screen);
-        d.set_z_buffer(s.z_buffer, self.screen);
-        d.set_z_compare(s.z_compare, self.screen);
-        d.set_alpha_testing(s.alpha_testing, self.screen);
-        d.set_alpha_testing_compare_state(s.alpha_compare, self.screen);
-        d.set_alpha_testing_ref_value(s.alpha_ref, self.screen);
-        d.set_shading_color_source(s.shading_color_source, self.screen);
-        d.set_color_keying(s.color_keying, self.screen);
-        d.set_culling(s.culling);
+        self.update_dx7(|d| {
+            d.set_lighting(s.lighting, self.screen);
+            d.set_fog(s.fog_state, self.screen);
+            d.set_blending(s.blending.0, s.blending.1, self.screen);
+            d.set_z_buffer(s.z_buffer, self.screen);
+            d.set_z_compare(s.z_compare, self.screen);
+            d.set_alpha_testing(s.alpha_testing, self.screen);
+            d.set_alpha_testing_compare_state(s.alpha_compare, self.screen);
+            d.set_alpha_testing_ref_value(s.alpha_ref, self.screen);
+            d.set_shading_color_source(s.shading_color_source, self.screen);
+            d.set_color_keying(s.color_keying, self.screen);
+            d.set_culling(s.culling);
+        });
     }
     /// `ClearZBuffer(z, rectangle)`.
     pub(crate) fn clear_z(self, z: f32, rectangle: &GeRectangle) {
-        self.dx7_mut().clear_z(clear_rect(rectangle), z, self.screen);
+        self.dx7().clear_z(clear_rect(rectangle), z, self.screen);
     }
     /// `Clear(GEColor(0, 0, 0), rectangle)`.
     pub(crate) fn clear_black(self, rectangle: &GeRectangle) {
-        self.dx7_mut().clear(clear_rect(rectangle), [0.0, 0.0, 0.0], self.screen);
+        self.dx7().clear(clear_rect(rectangle), [0.0, 0.0, 0.0], self.screen);
     }
     /// `GetCanModulateTextureAlpha` (the card flags' first).
     pub(crate) fn can_modulate_alpha(self) -> bool {
-        self.dx7_mut().card_flags(self.screen).0
+        self.dx7().card_flags(self.screen).0
     }
     /// `SetViewport(viewport)`.
     pub(crate) fn set_viewport(self, viewport: *const GeViewport) {
-        self.dx7_mut().set_viewport(viewport_ref(viewport), self.screen);
+        self.update_dx7(|d| d.set_viewport(viewport_ref(viewport), self.screen));
     }
-    /// `&GetViewport()`: the screen's viewport (the old UI's: the minimap, the pointer's view test).
+    /// Copy the active screen bounds for pointer hit testing.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn viewport(self) -> *mut GeViewport {
-        &mut self.screen_state_mut().viewport
+    pub(crate) fn view_rectangle(self) -> GeRectangle {
+        self.read_screen(|state| state.viewport.view_rectangle)
     }
 }
 
@@ -476,23 +502,6 @@ pub(crate) fn ustring_bytes(s: *const c_void) -> Vec<u8> {
     }
     // SAFETY: a live UString record
     super::records::at_head_mut::<ee_base::ustring::EeUString>(s as usize, 0).as_bytes().to_vec()
-}
-
-/// `GEScreen`'s members (lle/GEScreen.h, no vtable): the texture manager, the rasterizer index, `mDX7`.
-#[repr(C)]
-struct GeScreenCxx {
-    texture_manager: *mut c_void,
-    rasterizer_index: u32,
-    dx7: *mut ee_render::dx7::scrobj::EeDx7Screen,
-}
-
-/// A `GEScreen*`'s screen object (`mDX7`; NULL for NULL).
-pub(crate) fn screen_dx7(screen: *mut c_void) -> *mut ee_render::dx7::scrobj::EeDx7Screen {
-    if screen.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: a live GEScreen
-    super::records::at_head_mut::<GeScreenCxx>(screen as usize, 0).dx7
 }
 
 #[cfg(test)]

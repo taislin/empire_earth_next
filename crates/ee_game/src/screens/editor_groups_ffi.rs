@@ -4,6 +4,7 @@
 use core::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::mouse_modes::UnitPartsOwner;
 use crate::screens::editor_elevation::*;
 use crate::screens::editor_elevation_ffi::*;
 use crate::screens::editor_form::*;
@@ -32,7 +33,8 @@ struct GroupState {
     tab: u32,
     // Registration precedes construction. Reentrant reads during setup see no tab.
     obj: OnceLock<TabObj>,
-    parts: usize,
+    // Drop after the tab itself, outside the GROUPS lock.
+    parts: Option<UnitPartsOwner>,
 }
 
 const TAB_COUNT: usize = 7;
@@ -111,7 +113,11 @@ pub(crate) fn create(tab: u32, form: *mut c_void, parts: *mut c_void, index: &mu
         return 0;
     }
     let id = idx + 1;
-    let group = Arc::new(GroupState { tab, obj: OnceLock::new(), parts: parts as usize });
+    let group = Arc::new(GroupState {
+        tab,
+        obj: OnceLock::new(),
+        parts: (tab == TAB_UNITS).then(|| UnitPartsOwner::take(parts as usize)),
+    });
     // Dropping the previous group's trigger pages can call back into the registry.
     let previous = GROUPS.lock().unwrap_or_else(|e| e.into_inner())[idx].replace(group.clone());
     drop(previous);
@@ -131,22 +137,17 @@ pub(crate) fn create(tab: u32, form: *mut c_void, parts: *mut c_void, index: &mu
     id
 }
 
-/// Unregister the group before releasing its actions. Return the Units build
-/// tools to their owner for destruction, or zero on the other tabs.
-pub(crate) fn remove(g: usize) -> usize {
-    let Some(idx) = group_slot(g) else {
-        return 0;
-    };
-    let Some(group) = GROUPS.lock().unwrap_or_else(|e| e.into_inner())[idx].take() else {
-        return 0;
-    };
+/// Unregister before callbacks. The last GroupState owner releases the tools.
+pub(crate) fn remove(g: usize) {
+    let Some(idx) = group_slot(g) else { return };
+    let group = GROUPS.lock().unwrap_or_else(|e| e.into_inner())[idx].take();
+    let Some(group) = group else { return };
     match group.obj.get() {
         Some(TabObj::Elevation(t)) => t.canvas.cancel(),
         Some(TabObj::Terrain(t)) => t.canvas.cancel(),
         Some(TabObj::Units(t)) => ee_screens_seun_free(t),
         _ => {}
     }
-    group.parts
 }
 
 /// Resolve a one-based group token, returning zero while the tab is still being made.
@@ -161,7 +162,7 @@ pub(crate) fn initialized(g: usize) -> usize {
 
 /// The Units placement tools for the scripted editor.
 pub(crate) fn unit_parts(g: usize) -> usize {
-    get_group(g).map_or(0, |group| group.parts)
+    get_group(g).and_then(|group| group.parts.as_ref().map(UnitPartsOwner::id)).unwrap_or_default()
 }
 
 pub(crate) fn dispatch(g: usize, slot: i32, x: f32, y: f32) {

@@ -11,23 +11,45 @@ use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
 use crate::screens::civ_whole::CbHost;
 use crate::screens::game_cpp::Cpp;
 
-/// The class upgrade's record (`EEUnitClassUpgrade`'s `EeUnitsUnitClassUpgradeFields`), read and written in place.
-fn upgrade_fields<C: Cpp + ?Sized>(c: &mut C, u: usize) -> *mut EeUnitsUnitClassUpgradeFields {
-    c.civh_upgrade_fields(u) as *mut EeUnitsUnitClassUpgradeFields
+/// The records are borrowed only for arithmetic and field copies. Host calls
+/// must happen before or after the operation, never under a world borrow.
+trait Records {
+    fn class(&mut self, handle: usize, read: impl FnOnce(&EeUnitsUnitClassUpgradeFields, &EeUnitsUnitClassFields));
+    fn upgrade(&mut self, handle: usize, write: impl FnOnce(&mut EeUnitsUnitClassUpgradeFields));
+    fn player(&mut self, handle: usize, visit: impl FnOnce(&mut EeUnitsPlayerSaved, &mut EeUnitsPlayerFields));
 }
 
-/// The player's records (`EEPlayer`'s `EeUnitsPlayerSaved` and `EeUnitsPlayerFields`), read and written in place.
-fn player_records<'a, C: Cpp + ?Sized>(
-    c: &mut C,
-    player: i32,
-) -> (&'a mut EeUnitsPlayerSaved, &'a mut EeUnitsPlayerFields) {
-    let pl = c.civc_player(player as i64);
-    // SAFETY: the live player's records (no other reference to them lives across the caller's use)
-    unsafe { (&mut *(c.civc_player_saved(pl) as *mut _), &mut *(c.civc_player_fields(pl) as *mut _)) }
+struct WorldRecords;
+
+impl Records for WorldRecords {
+    fn class(&mut self, handle: usize, read: impl FnOnce(&EeUnitsUnitClassUpgradeFields, &EeUnitsUnitClassFields)) {
+        ee_sim::world::unit_class_upgrade::with_upgrade_class(handle as u64, |upgrade, class| {
+            if let Some(class) = class {
+                read(&upgrade.fields, &class.fields);
+            }
+        });
+    }
+
+    fn upgrade(&mut self, handle: usize, write: impl FnOnce(&mut EeUnitsUnitClassUpgradeFields)) {
+        ee_sim::world::unit_class_upgrade::with_upgrade_mut(handle as u64, |u| write(&mut u.fields));
+    }
+
+    fn player(&mut self, handle: usize, visit: impl FnOnce(&mut EeUnitsPlayerSaved, &mut EeUnitsPlayerFields)) {
+        ee_sim::world::player_fields::with_player_fields_mut(handle as u64, visit);
+    }
 }
 
 /// One call of the civilization simulation's host (`EeTechCivHost`'s): its reply in `r`.
 pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeTechCivReply) {
+    host_with_records(c, &mut WorldRecords, call, r);
+}
+
+fn host_with_records<C: Cpp + ?Sized>(
+    c: &mut C,
+    records: &mut impl Records,
+    call: &EeTechCivCall,
+    r: &mut EeTechCivReply,
+) {
     let player = call.player;
     let kind = call.a;
     match call.op {
@@ -42,42 +64,39 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             if u == 0 {
                 return;
             }
-            // the upgrade's class: the base values and the category
-            let k = c.civh_upgrade_class(u);
-            // SAFETY: the live upgrade's and its class's records, read in place
-            let (up, cl) =
-                unsafe { (&*upgrade_fields(c, u), &*(c.civh_class_fields(k) as *const EeUnitsUnitClassFields)) };
-            let s = &mut r.stats;
-            s.up_attack = up.mAttack;
-            s.up_reload_time = up.mReloadTime as i64;
-            s.up_range = up.mRange;
-            s.up_line_of_sight = up.mLineOfSight;
-            s.up_max_velocity = up.mMaxVelocity;
-            s.up_flight_time = up.mFlightTime as i64;
-            s.up_area_effect = up.mAreaEffect;
-            s.up_build_time_scale = up.mBuildTimeScale;
-            s.up_repair_rate = up.mRepairRate as i64;
-            s.up_area_effect_scale = up.mAreaEffectScale;
-            s.up_cost_scale = up.mCostScale;
-            s.class_attack = cl.mAttack as i64;
-            s.class_reload_time = cl.mReloadTime as i64;
-            s.class_range = cl.mRange;
-            s.class_line_of_sight = cl.mLineOfSight;
-            s.class_max_velocity = cl.mMaxVelocity;
-            s.class_flight_time = cl.mFlightTime as i64;
-            s.class_area_effect = cl.mAreaEffect;
-            s.class_repair_rate = cl.mRepairRate as i64;
-            s.class_area_effect_scale = cl.mAreaEffectScale;
-            s.class_category = cl.mCategory as i32 as i64;
-            for i in 0..6 {
-                s.up_armor[i] = up.mArmor[i];
-                s.class_armor[i] = cl.mArmor[i] as i64;
-            }
-            for i in 0..7 {
-                s.up_gather_times[i] = up.mGatherTimes[i] as i64;
-                s.class_gather_times[i] = cl.mGatherTimes[i] as i64;
-            }
-            r.value = 1;
+            records.class(u, |up, cl| {
+                let s = &mut r.stats;
+                s.up_attack = up.mAttack;
+                s.up_reload_time = up.mReloadTime as i64;
+                s.up_range = up.mRange;
+                s.up_line_of_sight = up.mLineOfSight;
+                s.up_max_velocity = up.mMaxVelocity;
+                s.up_flight_time = up.mFlightTime as i64;
+                s.up_area_effect = up.mAreaEffect;
+                s.up_build_time_scale = up.mBuildTimeScale;
+                s.up_repair_rate = up.mRepairRate as i64;
+                s.up_area_effect_scale = up.mAreaEffectScale;
+                s.up_cost_scale = up.mCostScale;
+                s.class_attack = cl.mAttack as i64;
+                s.class_reload_time = cl.mReloadTime as i64;
+                s.class_range = cl.mRange;
+                s.class_line_of_sight = cl.mLineOfSight;
+                s.class_max_velocity = cl.mMaxVelocity;
+                s.class_flight_time = cl.mFlightTime as i64;
+                s.class_area_effect = cl.mAreaEffect;
+                s.class_repair_rate = cl.mRepairRate as i64;
+                s.class_area_effect_scale = cl.mAreaEffectScale;
+                s.class_category = cl.mCategory as i32 as i64;
+                for i in 0..6 {
+                    s.up_armor[i] = up.mArmor[i];
+                    s.class_armor[i] = cl.mArmor[i] as i64;
+                }
+                for i in 0..7 {
+                    s.up_gather_times[i] = up.mGatherTimes[i] as i64;
+                    s.class_gather_times[i] = cl.mGatherTimes[i] as i64;
+                }
+                r.value = 1;
+            });
         }
         EE_TECH_CIV_OP_PUT => {
             let u = c.civh_upgrade(player, kind);
@@ -88,9 +107,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
                 EE_TECH_CIV_STAT_SPEED => return c.civh_put_max_velocity(u, s.up_max_velocity),
                 _ => {}
             }
-            // SAFETY: the live upgrade's record
-            let up = unsafe { &mut *upgrade_fields(c, u) };
-            match call.b {
+            records.upgrade(u, |up| match call.b {
                 EE_TECH_CIV_STAT_ATTACK => up.mAttack = s.up_attack,
                 EE_TECH_CIV_STAT_RELOAD_TIME => up.mReloadTime = s.up_reload_time as i32,
                 EE_TECH_CIV_STAT_ARMOR => up.mArmor = s.up_armor,
@@ -107,7 +124,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
                 EE_TECH_CIV_STAT_AREA_EFFECT_SCALE => up.mAreaEffectScale = s.up_area_effect_scale,
                 EE_TECH_CIV_STAT_COST => up.mCostScale = s.up_cost_scale,
                 _ => {}
-            }
+            });
         }
         EE_TECH_CIV_OP_VARIANT_FACTOR => r.real = c.civh_variant_factor(kind),
         EE_TECH_CIV_OP_HIT_POINTS => c.civh_hit_points(player, kind, call.real),
@@ -126,8 +143,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
                 unit = c.civh_next_unit(unit);
             }
         }
-        EE_TECH_CIV_OP_GET_FIELD => {
-            let (saved, fields) = player_records(c, player);
+        EE_TECH_CIV_OP_GET_FIELD => records.player(c.civc_player(player as i64), |saved, fields| {
             if call.a == EE_TECH_CIV_FIELD_CONVERSION as i64 {
                 r.real = fields.mConversionFactor;
             } else if call.a == EE_TECH_CIV_FIELD_HIGH_GROUND as i64 {
@@ -135,9 +151,8 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             } else {
                 r.value = fields.mShareBonus as i64;
             }
-        }
-        EE_TECH_CIV_OP_SET_FIELD => {
-            let (saved, fields) = player_records(c, player);
+        }),
+        EE_TECH_CIV_OP_SET_FIELD => records.player(c.civc_player(player as i64), |saved, fields| {
             if call.a == EE_TECH_CIV_FIELD_CONVERSION as i64 {
                 fields.mConversionFactor = call.real;
             } else if call.a == EE_TECH_CIV_FIELD_HIGH_GROUND as i64 {
@@ -145,7 +160,7 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             } else {
                 fields.mShareBonus = call.b as i32;
             }
-        }
+        }),
         EE_TECH_CIV_OP_POPULATION_LIMIT => r.value = c.civh_population_limit(player),
         EE_TECH_CIV_OP_AREA_EFFECTS => {
             c.civh_recompute_area_effects(player);
@@ -183,7 +198,9 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
             }
         }
         EE_TECH_CIV_OP_PULSE_SIGHT => c.civh_pulse_sight(player, call.real, kind),
-        EE_TECH_CIV_OP_MINING_LIMIT => player_records(c, player).1.mMiningLimit = kind as i32,
+        EE_TECH_CIV_OP_MINING_LIMIT => {
+            records.player(c.civc_player(player as i64), |_, fields| fields.mMiningLimit = kind as i32)
+        }
         EE_TECH_CIV_OP_CAMOUFLAGE => c.civh_camouflage(player),
         EE_TECH_CIV_OP_ALLOW_TECH => {
             let node = c.civh_node(player, kind);
@@ -233,6 +250,29 @@ mod tests {
     use super::*;
     use crate::screens::game_cpp::Fake;
 
+    #[derive(Default)]
+    struct TestRecords {
+        up: EeUnitsUnitClassUpgradeFields,
+        class: EeUnitsUnitClassFields,
+        saved: EeUnitsPlayerSaved,
+        fields: EeUnitsPlayerFields,
+    }
+
+    impl Records for TestRecords {
+        fn class(&mut self, handle: usize, read: impl FnOnce(&EeUnitsUnitClassUpgradeFields, &EeUnitsUnitClassFields)) {
+            assert_eq!(handle, 100);
+            read(&self.up, &self.class);
+        }
+        fn upgrade(&mut self, handle: usize, write: impl FnOnce(&mut EeUnitsUnitClassUpgradeFields)) {
+            assert_eq!(handle, 100);
+            write(&mut self.up);
+        }
+        fn player(&mut self, handle: usize, visit: impl FnOnce(&mut EeUnitsPlayerSaved, &mut EeUnitsPlayerFields)) {
+            assert_eq!(handle, 9);
+            visit(&mut self.saved, &mut self.fields);
+        }
+    }
+
     fn call(op: u32, a: i64, b: i64) -> EeTechCivCall {
         EeTechCivCall { op, player: 2, a, b, real: 1.5, stats: EeTechCivStats::default() }
     }
@@ -249,33 +289,30 @@ mod tests {
 
     #[test]
     fn a_class_reads_the_upgrade_and_its_class() {
-        // SAFETY: plain records of numbers
-        let (mut up, mut cl): (EeUnitsUnitClassUpgradeFields, EeUnitsUnitClassFields) =
-            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        let mut up = EeUnitsUnitClassUpgradeFields::default();
+        let mut cl = EeUnitsUnitClassFields::default();
         (up.mAttack, up.mArmor[2], cl.mCategory, cl.mGatherTimes[1]) = (3.0, 4.0, 5, 9);
         let mut fake = Fake::default();
-        fake.answer("civh_class_listed", &[1]).answer("civh_upgrade", &[100]).answer("civh_upgrade_class", &[200]);
-        fake.answer("civh_upgrade_fields", &[&mut up as *mut _ as i64]);
-        fake.answer("civh_class_fields", &[&mut cl as *mut _ as i64]);
+        fake.answer("civh_class_listed", &[1]).answer("civh_upgrade", &[100]);
+        let mut records = TestRecords { up, class: cl, ..Default::default() };
         let mut r = EeTechCivReply::default();
-        host(&mut fake, &call(EE_TECH_CIV_OP_CLASS, 7, 0), &mut r);
+        host_with_records(&mut fake, &mut records, &call(EE_TECH_CIV_OP_CLASS, 7, 0), &mut r);
         assert_eq!(r.value, 1);
         assert_eq!((r.stats.up_attack, r.stats.class_category), (3.0, 5));
         assert_eq!((r.stats.up_armor[2], r.stats.class_gather_times[1]), (4.0, 9));
-        assert_eq!(fake.log.len(), 5);
+        assert_eq!(fake.calls(), "civh_class_listed(7)\ncivh_upgrade(2, 7)");
     }
 
     #[test]
     fn a_put_writes_its_stat_only() {
-        // SAFETY: a plain record of numbers
-        let mut up: EeUnitsUnitClassUpgradeFields = unsafe { std::mem::zeroed() };
+        let mut records = TestRecords::default();
         let mut fake = Fake::default();
-        fake.answer("civh_upgrade", &[100]).answer("civh_upgrade_fields", &[&mut up as *mut _ as i64]);
+        fake.answer("civh_upgrade", &[100]);
         let mut c = call(EE_TECH_CIV_OP_PUT, 7, EE_TECH_CIV_STAT_GATHER_TIMES);
         c.stats.up_gather_times[6] = 12;
-        host(&mut fake, &c, &mut EeTechCivReply::default());
-        assert_eq!(fake.calls(), "civh_upgrade(2, 7)\ncivh_upgrade_fields(100)");
-        assert_eq!((up.mGatherTimes[6], up.mGatherTimes[5]), (12, 0));
+        host_with_records(&mut fake, &mut records, &c, &mut EeTechCivReply::default());
+        assert_eq!(fake.calls(), "civh_upgrade(2, 7)");
+        assert_eq!((records.up.mGatherTimes[6], records.up.mGatherTimes[5]), (12, 0));
     }
 
     #[test]
@@ -304,16 +341,52 @@ mod tests {
     }
 
     #[test]
-    fn the_fields_by_their_code() {
-        let (mut saved, mut fields) = (EeUnitsPlayerSaved::default(), EeUnitsPlayerFields::default());
-        fields.mShareBonus = 3;
-        let (s, f) = (&mut saved as *mut _ as i64, &mut fields as *mut _ as i64);
+    fn a_missing_player_does_not_project_any_records() {
         let mut fake = Fake::default();
-        fake.answer("civc_player", &[9, 9]).answer("civc_player_saved", &[s, s]).answer("civc_player_fields", &[f, f]);
+        let mut reply = EeTechCivReply::default();
+        host(&mut fake, &call(EE_TECH_CIV_OP_GET_FIELD, EE_TECH_CIV_FIELD_SHARE_BONUS as i64, 0), &mut reply);
+        assert_eq!(reply, EeTechCivReply::default());
+        assert_eq!(fake.calls(), "civc_player(2)");
+    }
+
+    #[test]
+    fn a_mining_limit_changes_only_the_live_player_field() {
+        let mut records = TestRecords::default();
+        records.saved.mHighGroundBonus = 3.5;
+        let mut fake = Fake::default();
+        fake.answer("civc_player", &[9]);
+        host_with_records(
+            &mut fake,
+            &mut records,
+            &call(EE_TECH_CIV_OP_MINING_LIMIT, 12, 0),
+            &mut EeTechCivReply::default(),
+        );
+        assert_eq!(records.fields.mMiningLimit, 12);
+        assert_eq!(records.saved.mHighGroundBonus, 3.5);
+        assert_eq!(fake.calls(), "civc_player(2)");
+    }
+
+    #[test]
+    fn the_fields_by_their_code() {
+        let mut records = TestRecords::default();
+        records.fields.mShareBonus = 3;
+        let mut fake = Fake::default();
+        fake.answer("civc_player", &[9, 9]);
         let mut r = EeTechCivReply::default();
-        host(&mut fake, &call(EE_TECH_CIV_OP_GET_FIELD, EE_TECH_CIV_FIELD_SHARE_BONUS as i64, 0), &mut r);
+        host_with_records(
+            &mut fake,
+            &mut records,
+            &call(EE_TECH_CIV_OP_GET_FIELD, EE_TECH_CIV_FIELD_SHARE_BONUS as i64, 0),
+            &mut r,
+        );
         assert_eq!(r.value, 3);
-        host(&mut fake, &call(EE_TECH_CIV_OP_SET_FIELD, EE_TECH_CIV_FIELD_HIGH_GROUND as i64, 0), &mut r);
-        assert_eq!(saved.mHighGroundBonus, 1.5);
+        host_with_records(
+            &mut fake,
+            &mut records,
+            &call(EE_TECH_CIV_OP_SET_FIELD, EE_TECH_CIV_FIELD_HIGH_GROUND as i64, 0),
+            &mut r,
+        );
+        assert_eq!(records.saved.mHighGroundBonus, 1.5);
+        assert_eq!(records.fields.mShareBonus, 3);
     }
 }

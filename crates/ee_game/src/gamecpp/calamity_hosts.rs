@@ -72,10 +72,9 @@ pub fn ee_gamecpp_contagion_near(unit: u64, radius: f32, out: &mut Vec<u64>) -> 
 /// EE_CONTAGION_WORLD_IMMUNE: the unit is immune (its effect 3 played on it, CONT's record first).
 pub fn ee_gamecpp_contagion_immune(unit: u64) -> i64 {
     let cx = crate::gamecpp::records::complex_of(unit as P);
-    let mut effect: P = 0;
-    if crate::gamecpp::gameops_direct::cx_get_effect(cx, &[3, ptr(&mut effect)], &[]) == 0 {
+    let Some(effect) = ee_sim::units::cu_world::immunity_graphic(cx as u64) else {
         return 0;
-    }
+    };
     // SAFETY: the unit's record
     let id = crate::gamecpp::records::un_rts_mut(unit as P).mUnitID;
     crate::gamecpp::calamity_capture::ee_gamecpp_capture_contagion_event(

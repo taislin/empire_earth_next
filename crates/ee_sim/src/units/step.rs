@@ -87,7 +87,7 @@ pub fn regenerate_power(r: &EeUnitRecord, inp: &EeUnitsPowerIn) -> EeUnitsPowerO
 /// before it leaves the stepped list: USCK counted up to 4 in seed 2's game), so the C++ hands the member's value
 /// too: the record's is used when the record is that object's, and a record that differs from the member is
 /// counted (`mismatches`: USCK adds them; the holders keep the two equal).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Reads {
     pub mismatches: u32,
     pub unrecorded: u32,
@@ -179,35 +179,12 @@ pub fn step_power<S: crate::units::store::StoreLookup + ?Sized>(
     }
 }
 
-/// The leaves' read counts since the process started (TEST ONLY: USCK reads them).
-pub static READS: std::sync::Mutex<Reads> = std::sync::Mutex::new(Reads { mismatches: 0, unrecorded: 0 });
-
-pub(crate) fn with_reads<R>(f: impl FnOnce(&mut Reads) -> R) -> R {
-    let mut guard = READS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
-}
-
-/// Counts one read: `Some(differs)` for a unit with a record (whether it differed from the members), `None` for one
-/// without.
-pub(crate) fn count_read(differs: Option<bool>) {
-    with_reads(|r| match differs {
-        Some(d) => r.mismatches += u32::from(d),
-        None => r.unrecorded += 1,
+/// Refresh the mirrored record and count its differences under the same world borrow.
+pub(crate) fn with_step_store<R>(f: impl FnOnce(&mut crate::units::store::StoreCtx<'_>, &mut Reads) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.with_unit_store_ctx(|store, diagnostics| f(store, &mut diagnostics.reads))
     })
 }
-
-/// `UpdateReloadTimer` / `UpdateTargetSearchTimer` (`which`: `EE_UNITS_STEP_*`) over the store.
-pub fn store_step_countdown(id: u32, object: u64, which: u32, member: i64, tick_ms: i64) -> Option<i64> {
-    crate::units::store::with_store(|s| {
-        with_reads(|reads| step_countdown(s, reads, id, object, which, member, tick_ms))
-    })
-}
-
-/// `UpdateHealSearchTimer` over the store.
-pub fn store_step_heal(id: u32, object: u64, member: f32, tick_time: f32) -> Option<f32> {
-    crate::units::store::with_store(|s| with_reads(|reads| step_heal(s, reads, id, object, member, tick_time)))
-}
-
 /// `RegeneratePower` over the store (`member_*`: the unit members, used when the unit has no record).
 #[allow(clippy::too_many_arguments)]
 pub fn store_step_power(
@@ -226,7 +203,7 @@ pub fn store_step_power(
         land_building: u8::from(member_land_building),
         ..Default::default()
     };
-    crate::units::store::with_store(|s| with_reads(|reads| step_power(s, reads, id, object, &member, inp)))
+    crate::units::step::with_step_store(|s, reads| step_power(s, reads, id, object, &member, inp))
 }
 
 // ---- the eleventh round: the rotting countdowns, the camouflage timers, the cloak fade
@@ -446,24 +423,6 @@ pub fn step_camouflage<S: crate::units::store::StoreLookup + ?Sized>(
     camouflage(timer, second, no_vital, tick_ms)
 }
 
-/// `UpdateRottingAwayTime` over the store: the new time (the C++ writes it through the holder).
-pub fn ee_units_step_rotting(id: u32, object: u64, member: i64, tick_ms: i64) -> i64 {
-    crate::units::store::with_store(|s| with_reads(|reads| step_rotting(s, reads, id, object, member, tick_ms)))
-}
-
-/// `UpdateResourcesRotting` over the store.
-pub fn store_step_resources_rotting(
-    id: u32,
-    object: u64,
-    member_time: i64,
-    member_amount: i64,
-    tick_ms: i64,
-) -> (i64, Option<i64>) {
-    crate::units::store::with_store(|s| {
-        with_reads(|reads| step_resources_rotting(s, reads, id, object, member_time, member_amount, tick_ms))
-    })
-}
-
 /// `UpdateCamouflageTimer`'s timers over the store.
 pub fn store_step_camouflage(
     id: u32,
@@ -473,8 +432,8 @@ pub fn store_step_camouflage(
     no_vital: bool,
     tick_ms: i64,
 ) -> Vec<EeUnitsCamoEvent> {
-    crate::units::store::with_store(|s| {
-        with_reads(|reads| step_camouflage(s, reads, id, object, member_timer, second, no_vital, tick_ms))
+    crate::units::step::with_step_store(|s, reads| {
+        step_camouflage(s, reads, id, object, member_timer, second, no_vital, tick_ms)
     })
 }
 

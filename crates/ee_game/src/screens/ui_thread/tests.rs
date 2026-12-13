@@ -2,7 +2,6 @@ use super::*;
 
 /// The host's recorded ops of one golden line: each `(op, a, b, c)` must come in order, answered with its result.
 struct Replay {
-    event: bool,
     ops: Vec<[i64; 5]>,
     at: usize,
     line: usize,
@@ -10,14 +9,6 @@ struct Replay {
 
 impl UiHost for Replay {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        let a = if self.event && op == EE_SCREENS_UI_EV_TRANSLATED_KEY {
-            // the key's eight bytes, as the driver recorded them
-            let mut k = [0u8; 8];
-            unsafe { core::ptr::copy_nonoverlapping(a as *const u8, k.as_mut_ptr(), 8) };
-            i64::from_le_bytes(k)
-        } else {
-            a
-        };
         let want = self.ops.get(self.at).copied().unwrap_or_else(|| panic!("line {}: extra op {op}", self.line));
         assert_eq!([op as i64, a, b, c], want[..4], "line {}: op {}", self.line, self.at);
         self.at += 1;
@@ -127,7 +118,7 @@ fn golden_ui_thread() {
         if !event && matches!(head[1], "1031" | "1034" | "1090" | "1091") {
             recorded = splash_by_id(recorded);
         }
-        let mut h = Replay { event, ops: recorded, at: 0, line: k + 1 };
+        let mut h = Replay { ops: recorded, at: 0, line: k + 1 };
         if !event {
             handle_message(&mut h, head[1].parse().unwrap(), head[2].parse().unwrap(), head[3].parse().unwrap());
             messages += 1;

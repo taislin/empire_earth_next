@@ -15,34 +15,7 @@ impl Rec {
 
 impl SeplHost for Rec {
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        let out = |p0: usize, v: usize| unsafe { *(p0 as *mut usize) = v };
         match op {
-            EE_SCREENS_SETN_OP_TABLES => {
-                let v: &[usize] = if i[0] == 0 { &[0x10, 0x20, 0x30] } else { &[0x100, 0x200, 0x300] };
-                if p[0] != 0 {
-                    for (k, x) in v.iter().enumerate().take(i[1] as usize) {
-                        unsafe { *(p[0] as *mut usize).add(k) = *x };
-                    }
-                }
-                v.len() as i32
-            }
-            EE_SCREENS_SETN_OP_COLOR_TYPE => (p[0] / 0x10) as i32,
-            EE_SCREENS_SETN_OP_TERRAIN => {
-                let k = (p[0] / 0x100) as i32;
-                *i = [6 + k, [2, 9, 1][k as usize - 1], i32::from(k == 3), i32::from(k == 3)];
-                if p[1] != 0 {
-                    out(p[1], 0x7000 + k as usize);
-                }
-                if k == 3 {
-                    44
-                } else {
-                    -1
-                }
-            }
-            EE_SCREENS_SETN_OP_TYPE_TABLE => {
-                out(p[0], if (1..=3).contains(&i[0]) { 0x10 * i[0] as usize } else { 0 });
-                0
-            }
             EE_SCREENS_SEEL_OP_MOUSE => {
                 *f = [5.0, 6.0, 0.0, 0.0];
                 i32::from(self.current)
@@ -55,9 +28,21 @@ impl SeplHost for Rec {
     }
 }
 
-fn tab(h: &mut Rec) -> TerrainTab {
+fn tables() -> Tables {
+    use super::super::editor_setnx::Colour;
+    Tables {
+        colours: (1..=3).map(|index| Colour { index, table: index * 0x10, id: index as i32 }).collect(),
+        terrains: [2, 9, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(k, colour_type)| Terrain { table: (k + 1) * 0x100, id: 7 + k as i32, colour_type })
+            .collect(),
+    }
+}
+
+fn tab(_h: &mut Rec) -> TerrainTab {
     let mut index = 20;
-    let t = TerrainTab::from_tables(h, 0x50, SharedEditorModel::default());
+    let t = TerrainTab::from_tables(tables(), 0x50, SharedEditorModel::default());
     t.mount(&mut index);
     assert_eq!(index, 28);
     t
@@ -160,7 +145,7 @@ fn mouse_and_check() {
 fn model_picks_publish_terrain_and_colour_without_reading_controls() {
     let mut h = Rec::new();
     let form = crate::screens::editor_form::EditorForm::new(0x50);
-    let t = TerrainTab::from_tables(&mut h, 0x50, form.model.clone());
+    let t = TerrainTab::from_tables(tables(), 0x50, form.model.clone());
     h.log.clear();
     t.pick_type(&mut h, 2);
     let selection = form.snapshot().terrain;
@@ -194,7 +179,7 @@ fn palette_follows_the_paint_tables_instead_of_control_handles() {
 fn model_panel_loads_and_unloads_the_selected_terrain_without_preview_controls() {
     let mut h = Rec::new();
     let mut index = 20;
-    let t = TerrainTab::from_tables(&mut h, 0x50, SharedEditorModel::default());
+    let t = TerrainTab::from_tables(tables(), 0x50, SharedEditorModel::default());
     t.mount(&mut index);
     assert_eq!(index, 28);
     assert_eq!(t.sets, [1, 0, 0]);

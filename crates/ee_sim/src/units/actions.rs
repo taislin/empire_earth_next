@@ -1613,8 +1613,11 @@ mod tests {
     #[test]
     fn the_queued_goals_come_from_the_queues() {
         // a citizen in a container with two queued goals keeps them when it idles (its queue 0)
-        let object = 0x60a1_0000_0001u64;
-        crate::units::goals::tests::fake_lens(object, &[2]);
+        use crate::units::{goals, rec};
+        let mut citizen = Box::new(crate::world::unit::Unit::new(true));
+        goals::resize_unit_goal_queues(&mut citizen, 1);
+        citizen.owned_goal_queue_mut(0).unwrap().goals.extend([1, 2]);
+        let (id, object) = rec::with_units_mut(|units| units.insert(citizen, false));
         let record = EeUnitRecord {
             object,
             command: ACTION_IDLE,
@@ -1628,11 +1631,19 @@ mod tests {
         assert!(!ops(&m.log).contains(&EE_UNITS_ACT_CLEAR_GOALS));
         assert!(!m.asked.contains(&EE_UNITS_ACT_R_QUEUED_GOALS));
         // one goal: cleared
-        crate::units::goals::tests::fake_lens(object, &[1]);
+        assert_eq!(goals::with_queue(object, 0, |q| q.goals.pop()), Some(Some(2)));
         let mut m = unit(ACTION_IDLE);
         assert!(action_changed(EE_UNITS_ACTION_BASE, &mut m, &mut || Some(record)));
         assert!(ops(&m.log).contains(&EE_UNITS_ACT_CLEAR_GOALS));
-        crate::units::goals::tests::fake_lens(object, &[]);
+        assert!(!m.asked.contains(&EE_UNITS_ACT_R_QUEUED_GOALS));
+        assert!(rec::with_units_mut(|units| units.remove(id)).is_some());
+        assert_eq!(goals::queue_len(object, 0), None);
+        // Without an arena queue the action must ask its host.
+        let mut m = unit(ACTION_IDLE);
+        m.reads.insert(EE_UNITS_ACT_R_QUEUED_GOALS, 1);
+        assert!(action_changed(EE_UNITS_ACTION_BASE, &mut m, &mut || Some(record)));
+        assert!(m.asked.contains(&EE_UNITS_ACT_R_QUEUED_GOALS));
+        assert!(!ops(&m.log).contains(&EE_UNITS_ACT_CLEAR_GOALS));
     }
 
     #[test]

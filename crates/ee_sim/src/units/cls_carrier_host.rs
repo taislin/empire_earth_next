@@ -12,8 +12,6 @@ use crate::units::cls_host::{EE_UNITS_CLS_HOME_BASE, EE_UNITS_CLS_IS_SPACE_MAP, 
 use crate::units::uu_host::Game;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 
-/// tag list `d`'s point `c` at plane `b`'s frame in the transformation `io.list` into `io.p`
-pub const EE_UNITS_CLS_CR_TAG: i32 = 73;
 /// unit `a`'s `mOrientation = (io.p[0], io.p[1], io.p[2])`
 pub const EE_UNITS_CLS_CR_SET_ORIENTATION: i32 = 74;
 /// unit `a`'s `mPhysicalModel.SetScale(io.f)`
@@ -97,10 +95,11 @@ impl CarrierHost for ClsGame {
         if tags == 0 || self.cr0(EE_UNITS_CLS_CR_TAG_COUNT, 0, tags).0 == 0 {
             return None;
         }
-        let mut scratch = carrier_location(carrier, true);
-        let mut io = EeUnitsClsIo { list: (&mut scratch as *mut GeTransformation).cast(), ..Default::default() };
-        self.call(EE_UNITS_CLS_CR_TAG, carrier, plane, i64::from(index), tags as i64, &mut io);
-        Some(point(io.p))
+        let location = carrier_location(carrier, true);
+        let tag = (crate::host::game().ee_units_tag_at)(tags, usize::try_from(index).ok()?)?;
+        let frame = crate::units::host_fwd::unit_frame(plane);
+        let offset = (crate::host::game().ee_gfx_tag_offset)(tag, frame);
+        Some(location.apply_point(offset))
     }
     fn set_orientation(&mut self, unit: u64, o: GeOrientation) {
         self.cr(EE_UNITS_CLS_CR_SET_ORIENTATION, unit, 0, 0, 0, Ge3DPoint { x: o.yaw, y: o.pitch, z: o.roll }, 0.0);

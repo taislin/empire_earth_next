@@ -3,6 +3,7 @@ use super::*;
 /// Every op and an answer from a closure.
 struct Log<F: FnMut(u32, i64, i64, i64) -> i64> {
     ops: Vec<(u32, i64, i64)>,
+    queue: std::collections::VecDeque<[i64; 3]>,
     answer: F,
 }
 
@@ -13,22 +14,22 @@ impl<F: FnMut(u32, i64, i64, i64) -> i64> UiHost for Log<F> {
     }
 }
 
+impl<F: FnMut(u32, i64, i64, i64) -> i64> UiQueue for Log<F> {
+    fn receive(&mut self) -> Option<[i64; 3]> {
+        self.ops.push((EE_SCREENS_UG_OP_RECEIVE, 0, 0));
+        self.queue.pop_front()
+    }
+}
+
 /// Two queued messages handled in order after the queue's unlock; the free camera moved by the elapsed seconds.
 #[test]
 fn run_handles_the_queue_then_quits() {
-    let mut queue = vec![[0x401i64, 7, 8], [0x402, 9, 10]].into_iter();
     let mut quitting = 0;
     let mut time = 1000;
     let mut h = Log {
         ops: Vec::new(),
-        answer: move |op, _a, _b, c| match op {
-            EE_SCREENS_UG_OP_RECEIVE => match queue.next() {
-                Some(m) => {
-                    unsafe { core::ptr::copy_nonoverlapping(m.as_ptr(), c as *mut i64, 3) };
-                    0
-                }
-                None => 1,
-            },
+        queue: [[0x401, 7, 8], [0x402, 9, 10]].into(),
+        answer: move |op, _a, _b, _c| match op {
             EE_SCREENS_UG_OP_QUITTING => {
                 quitting += 1;
                 (quitting > 2) as i64
@@ -52,7 +53,7 @@ fn run_handles_the_queue_then_quits() {
 /// An invalid header: only the message, then the file deleted.
 #[test]
 fn invalid_save_is_reported_and_deleted() {
-    let mut h = Log { ops: Vec::new(), answer: |_, _, _, _| 0 };
+    let mut h = Log { ops: Vec::new(), queue: Default::default(), answer: |_, _, _, _| 0 };
     load_saved_game(&mut h, 42);
     let ops: Vec<u32> = h.ops.iter().map(|o| o.0).collect();
     assert_eq!(ops, [EE_SCREENS_UG_OP_LOAD_HEADER, EE_SCREENS_UG_OP_INVALID_SAVE, EE_SCREENS_UG_OP_DELETE_FILE]);
@@ -72,13 +73,18 @@ impl UiHost for Replay {
         let (line, at) = (self.line, self.at);
         let want = self.ops.get(at).unwrap_or_else(|| panic!("line {line}: extra op {op}"));
         assert_eq!([op as i64, a, b], want[..3], "line {line}: op {at}");
-        if op == EE_SCREENS_UG_OP_RECEIVE {
-            unsafe { core::ptr::copy_nonoverlapping(want[4..7].as_ptr(), c as *mut i64, 3) };
-        } else {
-            assert_eq!(c, want[4], "line {line}: op {at}'s c");
-        }
+        assert_eq!(c, want[4], "line {line}: op {at}'s c");
         self.at += 1;
         want[3]
+    }
+}
+
+impl UiQueue for Replay {
+    fn receive(&mut self) -> Option<[i64; 3]> {
+        let want = &self.ops[self.at];
+        assert_eq!(want[..3], [i64::from(EE_SCREENS_UG_OP_RECEIVE), 0, 0], "line {}: op {}", self.line, self.at);
+        self.at += 1;
+        (want[3] == 0).then(|| [want[4], want[5], want[6]])
     }
 }
 
@@ -182,8 +188,11 @@ fn golden_ui_members() {
 #[test]
 fn cancel_game_swaps_to_the_summary_by_id_unless_only_gaia_was_recorded() {
     for one in [false, true] {
-        let mut h =
-            Log { ops: Vec::new(), answer: move |op, _, _, _| i64::from(op == EE_SCREENS_UG_OP_ONE_RECORD && one) };
+        let mut h = Log {
+            ops: Vec::new(),
+            queue: Default::default(),
+            answer: move |op, _, _, _| i64::from(op == EE_SCREENS_UG_OP_ONE_RECORD && one),
+        };
         cancel_game(&mut h);
         assert!(!h.ops.iter().any(|o| o.0 == EE_SCREENS_UG_OP_FORM || o.0 == EE_SCREENS_UG_OP_SWAP));
         assert_eq!(h.ops.contains(&(EE_SCREENS_UG_OP_SWAP_ID, 25, 0)), !one);
@@ -197,6 +206,7 @@ fn a_lost_server_boots_the_client() {
     for lobby in [0, 1] {
         let mut h = Log {
             ops: Vec::new(),
+            queue: Default::default(),
             answer: move |op, _a, _b, _c| match op {
                 EE_SCREENS_UG_OP_SERVER_LOST => 1,
                 EE_SCREENS_UG_OP_LOBBY_OPEN => lobby,
@@ -252,4 +262,51 @@ fn only_active_game_lag_posts_the_localized_waiting_message() {
     assert!(chat.0.is_empty());
     publish_lag_status(&mut chat, lag_status(true, false, 2, true));
     assert_eq!(chat.0, [b"localized waiting text".to_vec()]);
+}
+
+#[test]
+fn returning_from_play_waits_for_the_outstanding_tick_before_locking_the_world() {
+    let mut timer = [1, 1, 0].into_iter();
+    let mut h = Log {
+        ops: Vec::new(),
+        queue: Default::default(),
+        answer: |op, _, _, _| {
+            if op == EE_SCREENS_UG_OP_TIMER_RUNNING {
+                timer.next().unwrap()
+            } else {
+                0
+            }
+        },
+    };
+    enter_editor_request(&mut h, true);
+    let events: Vec<_> = h
+        .ops
+        .iter()
+        .filter_map(|&(op, a, _)| match op {
+            EE_SCREENS_UG_OP_TIMER_RUNNING
+            | EE_SCREENS_UG_OP_SLEEP
+            | EE_SCREENS_UG_OP_PHYSICS_POST
+            | EE_SCREENS_UG_OP_WORLD_LOCK
+            | EE_SCREENS_UG_OP_LOAD_SCENDEFAULT => Some((op, a)),
+            _ => None,
+        })
+        .collect();
+    let poll = (EE_SCREENS_UG_OP_TIMER_RUNNING, 0);
+    let wait = (EE_SCREENS_UG_OP_SLEEP, 1);
+    assert_eq!(
+        events,
+        [
+            poll,
+            wait,
+            poll,
+            wait,
+            poll,
+            (EE_SCREENS_UG_OP_WORLD_LOCK, 1),
+            (EE_SCREENS_UG_OP_LOAD_SCENDEFAULT, 0),
+            (EE_SCREENS_UG_OP_WORLD_LOCK, 0)
+        ]
+    );
+    h.ops.clear();
+    enter_editor_request(&mut h, false);
+    assert!(!h.ops.iter().any(|o| o.0 == EE_SCREENS_UG_OP_LOAD_SCENDEFAULT));
 }

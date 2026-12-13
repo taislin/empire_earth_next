@@ -18,11 +18,9 @@ pub(crate) fn show(kind: u32, request: Request, flag: bool) {
 }
 
 pub(crate) fn post_answer(answer: Answer) {
-    if ui_objects::ui().is_some() {
-        let data = Box::into_raw(Box::new(Some(answer)));
-        // No form to delete. The message takes ownership of its answer on success.
-        if ui_objects::ui_post(0x417, null_mut(), data.cast()) != 0 {
-            crate::screens::ui14a_direct::uim_delete_error_data(data as usize);
-        }
+    let Some(ui) = ui_objects::ui().filter(|ui| ui.mThread.is_some()) else { return };
+    let key = ui.queue_answer(answer);
+    if ui.post(0x417, null_mut(), core::ptr::without_provenance_mut(key), true) != 0 {
+        drop(ui.take_answer(key));
     }
 }

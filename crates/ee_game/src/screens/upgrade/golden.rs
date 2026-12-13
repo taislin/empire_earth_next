@@ -27,15 +27,14 @@ struct Replay<'a> {
 }
 
 impl UpgradeHost for Replay<'_> {
+    fn append_help(&mut self, text: &str) {
+        let want = self.ops.as_slice().first().expect("extra help text");
+        assert_eq!(text, want.bytes, "{}: the bytes", self.case);
+        self.op(EE_SCREENS_UP_OP_OUT_BYTES, 0, text.len() as i64, 0);
+    }
+
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         let want = self.ops.next().unwrap_or_else(|| panic!("{}: an extra op {op} {a} {b} {c}", self.case));
-        let a = if op == EE_SCREENS_UP_OP_OUT_BYTES {
-            let bytes = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
-            assert_eq!(bytes, want.bytes.as_bytes(), "{}: the bytes", self.case);
-            0
-        } else {
-            a
-        };
         assert_eq!((op, a, b, c), (want.op, want.a, want.b, want.c), "{}", self.case);
         want.ret
     }
@@ -98,6 +97,9 @@ fn replays_the_golden() {
 fn the_tint_follows_the_greyed_out_state() {
     struct Tint(Vec<(u32, i64)>, bool);
     impl UpgradeHost for Tint {
+        fn append_help(&mut self, _: &str) {
+            panic!("unexpected help in a cost update");
+        }
         fn op(&mut self, op: u32, a: i64, _: i64, _: i64) -> i64 {
             self.0.push((op, a));
             match op {

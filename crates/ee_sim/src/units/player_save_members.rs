@@ -133,26 +133,13 @@ pub fn answer(
                 0
             }
             #[allow(clippy::unnecessary_cast)]
-            EE_UNITS_PLAYER_SAVE_CIV_LOAD => (crate::host::game().ee_gamecpp_civ_load)(
-                std::ptr::from_mut(&mut pl.civilization).cast(),
-                major as u32,
-                minor as u32,
-                f,
-            ) as i32,
-            #[allow(clippy::unnecessary_cast)]
-            EE_UNITS_PLAYER_SAVE_CIV_SAVE => {
-                (crate::host::game().ee_gamecpp_civ_save)(std::ptr::from_mut(&mut pl.civilization).cast(), f) as i32
+            EE_UNITS_PLAYER_SAVE_CIV_LOAD => {
+                (crate::host::game().ee_gamecpp_civ_load)(&mut pl.civilization, major as u32, minor as u32, f) as i32
             }
-            EE_UNITS_PLAYER_SAVE_CIVFILE_LOAD => pl
-                .names
-                .mCivilizationFile
-                .with_record_mut(|rec| ee_base::ustring::ustring_load(rec, &mut ee_base::fs::CppFile(f)))
-                .unwrap_or(0),
-            EE_UNITS_PLAYER_SAVE_CIVFILE_SAVE => pl
-                .names
-                .mCivilizationFile
-                .with_record(|rec| ee_base::ustring::ustring_save(rec, &mut ee_base::fs::CppFile(f)))
-                .unwrap_or(0),
+            #[allow(clippy::unnecessary_cast)]
+            EE_UNITS_PLAYER_SAVE_CIV_SAVE => (crate::host::game().ee_gamecpp_civ_save)(&pl.civilization, f) as i32,
+            EE_UNITS_PLAYER_SAVE_CIVFILE_LOAD => pl.names.mCivilizationFile.load(&mut ee_base::fs::CppFile(f)),
+            EE_UNITS_PLAYER_SAVE_CIVFILE_SAVE => pl.names.mCivilizationFile.save(&mut ee_base::fs::CppFile(f)),
             EE_UNITS_PLAYER_SAVE_EVENTS_LOAD | EE_UNITS_PLAYER_SAVE_EVENTS_SAVE => {
                 crate::units::player_events::ee_units_events_file(&mut pl.events, f, file_primitive, save)
             }

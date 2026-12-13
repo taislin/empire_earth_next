@@ -150,6 +150,11 @@ const REASON_IMPROVEMENTS: i64 = 6;
 
 /// The player's C++ side: one call per operation.
 pub trait PlayerHost {
+    /// Scenario games ignore the normal hero cap.
+    fn is_scenario_game(&self) -> bool {
+        crate::world::view::world_options(false).mIsScenarioGame
+    }
+
     fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64;
 
     fn ask(&mut self, op: i32, args: &[i64]) -> i64 {
@@ -165,6 +170,12 @@ pub trait PlayerHost {
     /// Snapshot of unit `unit` for player bookkeeping (`EE_UNITS_PLAYER_UNIT_INFO`).
     fn unit_info(&mut self, _unit: u64) -> crate::units::player_units::EeUnitsPlayerUnit {
         crate::units::player_units::EeUnitsPlayerUnit::default()
+    }
+    /// Resolve one link and its bookkeeping record. The next link must be read
+    /// after any intervening callback that could change the owner's unit list.
+    fn next_unit_info(&mut self, previous: i64) -> Option<(i64, crate::units::player_units::EeUnitsPlayerUnit)> {
+        let unit = self.ask(crate::units::player_units::EE_UNITS_PLAYER_NEXT_UNIT, &[previous]);
+        (unit != 0).then(|| (unit, self.unit_info(unit as u64)))
     }
     /// Moves patrol goals referencing any group in `old` onto `town`'s patrol group and dereferences `old` (through
     /// the host's own operations; the default was an empty body that dropped the move for any host not overriding it).
@@ -249,10 +260,9 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     }
     pub(crate) fn fields_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
         match &self.backing {
-            PlayerBacking::World(handle) => crate::world::game_hooks::with_world(|w| {
-                let pl = w.player_by_handle(*handle).expect("player: player handle not in World");
-                f(&pl.fields)
-            }),
+            PlayerBacking::World(handle) => {
+                with_player(*handle, |pl| f(&pl.fields)).expect("player: player handle not in World")
+            }
             #[cfg(test)]
             PlayerBacking::Test { fields, .. } => f(&fields.borrow()),
             #[cfg(not(test))]
@@ -267,9 +277,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     }
     fn stats_last(&mut self, series: usize) -> u32 {
         match &self.backing {
-            PlayerBacking::World(handle) => crate::world::game_hooks::with_world(|w| {
-                w.player_by_handle(*handle).map_or(0, |pl| pl.stats_store.last(series))
-            }),
+            PlayerBacking::World(handle) => with_player(*handle, |pl| pl.stats_store.last(series)).unwrap_or(0),
             #[cfg(test)]
             PlayerBacking::Test { stats, .. } => stats.map_or(0, |s| s.last(series)),
             #[cfg(not(test))]
@@ -471,11 +479,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
                             self.reason(reason, REASON_MAXIMUM_BUILT);
                         }
                     }
-                    if allowed
-                        && class.hero
-                        && !crate::world::view::world_options(false).mIsScenarioGame
-                        && wonder_mode != 0
-                    {
+                    if allowed && class.hero && !self.h.is_scenario_game() && wonder_mode != 0 {
                         let heroes = |me: &mut Self, a: bool, b: bool| {
                             me.h.ask(EE_UNITS_PLAYER_HERO_COUNT, &[i64::from(a), i64::from(b)]) as i32
                         };
@@ -879,7 +883,7 @@ pub fn ee_units_player_set_host(host: EeUnitsPlayerFn) {
 
 /// Runs `f` on a live `World`-owned `Player` handle (placed or unplaced).
 #[track_caller]
-pub(crate) fn with_player<R>(player: u64, f: impl FnOnce(&crate::world::player::Player) -> R) -> Option<R> {
+pub fn with_player<R>(player: u64, f: impl FnOnce(&crate::world::player::Player) -> R) -> Option<R> {
     if player == 0 {
         return None;
     }
@@ -888,7 +892,7 @@ pub(crate) fn with_player<R>(player: u64, f: impl FnOnce(&crate::world::player::
 
 /// Runs `f` mutably on a live `World`-owned `Player` handle (placed or unplaced).
 #[track_caller]
-pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::player::Player) -> R) -> Option<R> {
+pub fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::player::Player) -> R) -> Option<R> {
     if player == 0 {
         return None;
     }
@@ -928,8 +932,15 @@ impl PlayerHost for FnHost {
         if !crate::world::game_hooks::is_installed() {
             return crate::units::player_units::EeUnitsPlayerUnit::default();
         }
-        crate::units::rec::with_read(|t| {
-            crate::units::rec::unit_view(t, unit).map(|u| crate::units::player_views::unit_info(&u)).unwrap_or_default()
+        crate::world::game_hooks::with_world(|world| crate::units::player_views::unit_info(world, unit))
+    }
+
+    fn next_unit_info(&mut self, previous: i64) -> Option<(i64, crate::units::player_units::EeUnitsPlayerUnit)> {
+        if !crate::world::game_hooks::is_installed() {
+            return None;
+        }
+        crate::world::game_hooks::with_world(|world| {
+            crate::units::player_units::next_unit_info_in(world, self.player as u64, previous as u64)
         })
     }
 
@@ -938,9 +949,6 @@ impl PlayerHost for FnHost {
         let (player, f, stats) = (self.player, self.f, self.stats);
         let direct = |op: i32, io: &mut EeUnitsPlayerIo| -> Option<i64> {
             if let Some(v) = crate::units::player_views::answer(player as u64, op, io) {
-                return Some(v);
-            }
-            if let Some(v) = crate::units::player_upgrades::player(op, player as u64, io) {
                 return Some(v);
             }
             #[cfg(not(test))]

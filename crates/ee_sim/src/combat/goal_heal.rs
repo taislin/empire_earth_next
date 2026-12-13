@@ -164,8 +164,15 @@ pub fn suits<H: GoalHost>(h: &mut H, goal: u64, unit: u64) -> bool {
 /// the outcome.
 pub fn work<H: GoalHost>(h: &mut H, goal: u64, unit: u64) {
     let target = heal_of(goal).target;
-    let mut input = crate::combat::shots::EeCombatHealWorkIn::default();
-    crate::combat::store::fill_heal_work(&mut input, unit, target);
+    let mut input = crate::combat::store::read_records(
+        #[cfg(test)]
+        h.records_world(),
+        |w| {
+            let mut input = crate::combat::shots::EeCombatHealWorkIn::default();
+            crate::combat::store::fill_heal_work(w, &mut input, unit, target);
+            input
+        },
+    );
     let mut env: EeCombatGoalArgs = [0; 8];
     h.op(EE_COMBAT_G_HEAL_ENV, 0, &mut env);
     input.cinematic = env[0] as i32;

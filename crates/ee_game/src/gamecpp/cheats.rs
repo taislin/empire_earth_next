@@ -8,7 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_void, CString};
 
 use ee_base::math::types::Ge3DPoint;
 use ee_sim::app::cheats::{CheatAction, CheatHost, EeAppCheats};
@@ -160,7 +160,7 @@ fn action(action: CheatAction, player: u32) {
                     super::mrecord::new_record(ee_sim::message_ids::EEMessageID::kMessageMakeWorldVisible as u8, &[]);
                 // SAFETY: the player's record
                 crate::lle::nemsg::set_originating_slot(message, super::records::pl_rts_mut(pl).mSlot);
-                super::net::global().local_input(message as *mut c_void, 0xff);
+                super::net::global().local_input(message, 0xff);
             }
         }
         CheatAction::ResearchAll => research_all(pl),
@@ -265,7 +265,7 @@ impl CheatHost for Host {
     fn chat(&mut self, line: &[u8]) {
         let line = c_line(line);
         super::wstr::add_chat_text(line.as_bytes());
-        super::capture_cheat_list(line.as_ptr());
+        crate::app::world_capture::ee_app_capture_cheat_list(&line);
     }
     fn goto(&mut self, x: f32, y: f32) {
         // the camera to the map's closest tile of the point
@@ -303,18 +303,11 @@ pub fn ee_gamecpp_cheats_apply(cheats: &EeAppCheats, code: i32, player: i32, par
     cheats.apply(&mut Host, code, player, parameter);
 }
 
-/// `ParseCheatCode(text)`: `code` and (when the line ends in a number) `parameter`.
-///
-/// # Safety
-/// `cheats` is live, `text` a C string, the outputs live.
-pub unsafe fn ee_gamecpp_cheats_parse(
-    cheats: *const EeAppCheats,
-    text: *const c_char,
-    code: *mut i32,
-    parameter: *mut i32,
-) {
-    let text = if text.is_null() { &[][..] } else { CStr::from_ptr(text).to_bytes() };
-    (*cheats).parse(&mut Host, text, &mut *code, &mut *parameter);
+/// Parse the screen text up to the first terminator, preserving the original
+/// parameter when the line does not provide a number.
+pub(crate) fn parse(text: &[u8], code: &mut i32, parameter: &mut i32) {
+    let text = text.split(|&byte| byte == 0).next().unwrap_or_default();
+    super::records::ref_of(game_cheats()).parse(&mut Host, text, code, parameter);
 }
 
 // ---- the app profile's cheat sweep's C++ calls (TEST ONLY: ee_game app cheat_capture.rs)
@@ -330,7 +323,7 @@ struct SweepHost;
 impl CheatSweepHost for SweepHost {
     fn parse(&mut self, line: &str) -> (i32, i32) {
         let (mut code, mut parameter) = (0i32, 0i32);
-        super::records::ref_of(game_cheats()).parse(&mut Host, line.as_bytes(), &mut code, &mut parameter);
+        parse(line.as_bytes(), &mut code, &mut parameter);
         (code, parameter)
     }
 

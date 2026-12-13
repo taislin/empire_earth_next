@@ -3,9 +3,20 @@
 //! the modifiers, the removal by kind, the recount marks, the move, the tick), in the original's order; the lists
 //! are walked by index with the count asked afresh each step (the original's `!= end()`).
 
-use ee_sim::tech::area_effect::same_group;
-
 use crate::screens::game_cpp::Cpp;
+use ee_sim::ids::AreaEffectHandle;
+use ee_sim::tech::area_effect::{same_group, EeAreaEffectList, UnitEffectList};
+
+/// The unit and list kind are resolved on each access. No address into a
+/// unit survives a callback, even when a pass changes the unit arena.
+#[derive(Clone, Copy)]
+pub(crate) struct EffectList(pub usize, pub UnitEffectList);
+
+impl std::fmt::Debug for EffectList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}({})", self.1, self.0)
+    }
+}
 
 /// The template's graphic effects' and sound media's load.
 pub(crate) fn template_load<C: Cpp + ?Sized>(c: &mut C, t: usize, on_demand: bool) {
@@ -47,48 +58,36 @@ pub(crate) fn media_unload<C: Cpp + ?Sized>(c: &mut C, [effect, effect18, media]
     }
 }
 
-/// `AddAreaEffect`: unless the list holds an effect of the same group at least as strong (as unsigned longs), the
-/// effect added in place of a weaker one.
-pub(crate) fn add_area_effect<C: Cpp + ?Sized>(c: &mut C, list: usize, effect: usize) {
-    let kind = c.aem_effect_kind(effect) as i32;
-    let mut i = 0;
-    let mut found = 0;
-    while i < c.ael_count(list) {
-        let other = c.ael_at(list, i);
-        if same_group(kind, c.aem_effect_kind(other) as i32) {
-            found = other;
-            break;
-        }
-        i += 1;
-    }
-    if found != 0 {
-        let strength = c.ael_strength(effect) as i32 as u32;
-        if strength <= c.ael_strength(found) as i32 as u32 {
+/// Pick the first effect of the group unless a strictly stronger one
+/// arrives. Replacements go to the end, preserving retail application order.
+fn add_area_effect<C: Cpp + ?Sized>(c: &mut C, kept: &mut EeAreaEffectList, effect: AreaEffectHandle) {
+    let kind = c.aem_effect_kind(effect.raw()) as i32;
+    if let Some(at) = kept.items.iter().position(|e| same_group(kind, c.aem_effect_kind(e.raw()) as i32)) {
+        let strength = c.ael_strength(effect.raw()) as u32;
+        if strength <= c.ael_strength(kept.items[at].raw()) as u32 {
             return;
         }
-        c.ael_remove(list, found);
+        kept.items.remove(at);
     }
-    if effect != 0 {
-        c.ael_add(list, effect);
-    }
+    kept.items.push(effect);
 }
 
-/// `KeepStrongest` 0x27c721: the list rebuilt through `AddAreaEffect` (a new list, assigned back, then freed).
-pub(crate) fn keep_strongest<C: Cpp + ?Sized>(c: &mut C, list: usize) {
-    let kept = c.ael_list_new();
+/// The original list holds every reference during selection. The host
+/// retains the survivors before releasing the old list.
+pub(crate) fn keep_strongest<C: Cpp + ?Sized>(c: &mut C, list: EffectList) {
+    let mut kept = EeAreaEffectList::default();
     let mut i = 0;
     while i < c.ael_count(list) {
-        let effect = c.ael_at(list, i);
-        add_area_effect(c, kept, effect);
+        let effect = AreaEffectHandle::from_raw(c.ael_at(list, i)).expect("live effect");
+        add_area_effect(c, &mut kept, effect);
         i += 1;
     }
-    c.ael_list_assign(list, kept);
-    c.ael_list_free(kept);
+    c.ael_replace(list, kept);
 }
 
 /// Each effect reads the original value. Only a matching effect replaces the result.
 /// Both host callers start the result at the input and keep it in a separate slot.
-pub(crate) fn apply_modifiers<C: Cpp + ?Sized>(c: &mut C, list: usize, kind: i32, value: i32, unit: usize) -> i32 {
+pub(crate) fn apply_modifiers<C: Cpp + ?Sized>(c: &mut C, list: EffectList, kind: i32, value: i32, unit: usize) -> i32 {
     let mut out = value;
     let mut i = 0;
     while i < c.ael_count(list) {
@@ -102,7 +101,7 @@ pub(crate) fn apply_modifiers<C: Cpp + ?Sized>(c: &mut C, list: usize, kind: i32
 }
 
 /// `Remove(kind)`: the first effect of the kind removed; whether there was one.
-pub(crate) fn remove<C: Cpp + ?Sized>(c: &mut C, list: usize, kind: i64) -> bool {
+pub(crate) fn remove<C: Cpp + ?Sized>(c: &mut C, list: EffectList, kind: i64) -> bool {
     let mut i = 0;
     while i < c.ael_count(list) {
         let effect = c.ael_at(list, i);
@@ -116,7 +115,7 @@ pub(crate) fn remove<C: Cpp + ?Sized>(c: &mut C, list: usize, kind: i64) -> bool
 }
 
 /// `MarkDirty`, `MoveAndUpdate(x, y, value)` and `Tick(unit, elapsed)` over every effect.
-pub(crate) fn mark_dirty<C: Cpp + ?Sized>(c: &mut C, list: usize) {
+pub(crate) fn mark_dirty<C: Cpp + ?Sized>(c: &mut C, list: EffectList) {
     let mut i = 0;
     while i < c.ael_count(list) {
         let effect = c.ael_at(list, i);
@@ -125,7 +124,7 @@ pub(crate) fn mark_dirty<C: Cpp + ?Sized>(c: &mut C, list: usize) {
     }
 }
 
-pub(crate) fn move_and_update<C: Cpp + ?Sized>(c: &mut C, list: usize, x: f32, y: f32, value: f32) {
+pub(crate) fn move_and_update<C: Cpp + ?Sized>(c: &mut C, list: EffectList, x: f32, y: f32, value: f32) {
     let mut i = 0;
     while i < c.ael_count(list) {
         let effect = c.ael_at(list, i);
@@ -135,7 +134,7 @@ pub(crate) fn move_and_update<C: Cpp + ?Sized>(c: &mut C, list: usize, x: f32, y
     }
 }
 
-pub(crate) fn tick<C: Cpp + ?Sized>(c: &mut C, list: usize, unit: usize, elapsed: f32) {
+pub(crate) fn tick<C: Cpp + ?Sized>(c: &mut C, list: EffectList, unit: usize, elapsed: f32) {
     let mut i = 0;
     while i < c.ael_count(list) {
         let effect = c.ael_at(list, i);
@@ -148,42 +147,44 @@ pub(crate) fn tick<C: Cpp + ?Sized>(c: &mut C, list: usize, unit: usize, elapsed
 mod tests {
     use super::*;
     use crate::screens::game_cpp::Fake;
+    const LIST: EffectList = EffectList(1, UnitEffectList::Affecting);
     use ee_sim::tech::area_effect::{
         EE_AREA_EFFECT_HEALING, EE_AREA_EFFECT_MORALE, EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,
     };
 
-    #[test]
-    fn a_weaker_effect_of_the_group_is_replaced() {
-        let mut fake = Fake::default();
-        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_MORALE as i64, EE_AREA_EFFECT_HEALING as i64]);
-        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i64]);
-        fake.answer("ael_count", &[2, 2]).answer("ael_at", &[40, 41]).answer("ael_strength", &[5, 3]);
-        add_area_effect(&mut fake, 1, 50);
-        assert!(fake.calls().ends_with("ael_strength(50)\nael_strength(41)\nael_remove(1, 41)\nael_add(1, 50)"));
+    fn effect(id: usize) -> AreaEffectHandle {
+        AreaEffectHandle::from_raw(id).unwrap()
     }
 
     #[test]
-    fn an_equal_or_stronger_one_stays() {
+    fn a_weaker_effect_is_removed_and_the_winner_appended_after_other_groups() {
         let mut fake = Fake::default();
-        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_HEALING as i64; 2]).answer("ael_count", &[1]);
-        fake.answer("ael_at", &[40]).answer("ael_strength", &[-1, 3]);
-        add_area_effect(&mut fake, 1, 50);
-        // -1 as an unsigned long is the largest: it replaces
-        assert!(fake.calls().ends_with("ael_add(1, 50)"));
-        let mut fake = Fake::default();
-        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_HEALING as i64; 2]).answer("ael_count", &[1]);
-        fake.answer("ael_at", &[40]).answer("ael_strength", &[3, 3]);
-        add_area_effect(&mut fake, 1, 50);
-        assert!(fake.calls().ends_with("ael_strength(40)"));
+        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_MORALE as i64, EE_AREA_EFFECT_MORALE_FROM_BUILDINGS as i64]);
+        fake.answer("ael_strength", &[5, 3]);
+        let mut kept = EeAreaEffectList { items: vec![effect(40), effect(41)] };
+        add_area_effect(&mut fake, &mut kept, effect(50));
+        assert_eq!(kept.items, [effect(41), effect(50)]);
+    }
+
+    #[test]
+    fn ties_keep_the_first_and_strength_is_unsigned() {
+        for (strength, winner) in [(3, 40), (2, 40), (-1, 50)] {
+            let mut fake = Fake::default();
+            fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_HEALING as i64; 2]);
+            fake.answer("ael_strength", &[strength, 3]);
+            let mut kept = EeAreaEffectList { items: vec![effect(40)] };
+            add_area_effect(&mut fake, &mut kept, effect(50));
+            assert_eq!(kept.items, [effect(winner)]);
+        }
     }
 
     #[test]
     fn modifiers_read_the_original_input_and_keep_the_last_matching_result() {
         let mut fake = Fake::default();
-        assert_eq!(apply_modifiers(&mut fake, 1, 1, -7, 9), -7);
+        assert_eq!(apply_modifiers(&mut fake, LIST, 1, -7, 9), -7);
         fake.answer("ael_count", &[3; 4]).answer("ael_at", &[40, 41, 42]).answer("ael_modify", &[1, 1, 0]);
         fake.out("ael_modify", 8).out("ael_modify", 0);
-        assert_eq!(apply_modifiers(&mut fake, 1, 3, -7, 9), 0);
+        assert_eq!(apply_modifiers(&mut fake, LIST, 3, -7, 9), 0);
         let calls = fake.calls();
         assert!(calls.contains("ael_modify(41, 3, -7, 8)"));
         assert!(calls.contains("ael_modify(42, 3, -7, 0)"));
@@ -195,12 +196,12 @@ mod tests {
         let mut fake = Fake::default();
         fake.answer("ael_count", &[2, 2, 2]).answer("ael_at", &[40, 41]).answer("ael_modify", &[0, 1]);
         fake.out("ael_modify", 100).out("ael_modify", 200);
-        assert_eq!(apply_modifiers(&mut fake, 1, 2, 100, 9), 200);
-        assert!(fake.calls().ends_with("ael_modify(41, 2, 100, 100)\nael_show_on(41, 9)\nael_count(1)"));
+        assert_eq!(apply_modifiers(&mut fake, LIST, 2, 100, 9), 200);
+        assert!(fake.calls().ends_with("ael_modify(41, 2, 100, 100)\nael_show_on(41, 9)\nael_count(Affecting(1))"));
         let mut fake = Fake::default();
         fake.answer("ael_count", &[1]).answer("ael_at", &[40]).answer("aem_effect_kind", &[3]);
-        assert!(remove(&mut fake, 1, 3));
-        assert!(!remove(&mut fake, 1, 3));
+        assert!(remove(&mut fake, LIST, 3));
+        assert!(!remove(&mut fake, LIST, 3));
     }
 
     #[test]
@@ -212,33 +213,24 @@ mod tests {
     }
 
     #[test]
-    fn keep_strongest_rebuilds_through_add_area_effect() {
+    fn keep_strongest_delivers_only_surviving_handles() {
         let mut fake = Fake::default();
-        fake.answer("ael_list_new", &[60]).answer("ael_count", &[1, 0, 1]).answer("ael_at", &[40]);
-        fake.answer("aem_effect_kind", &[1]);
-        keep_strongest(&mut fake, 1);
-        assert_eq!(
-            fake.calls(),
-            "ael_list_new()
-ael_count(1)
-ael_at(1, 0)
-aem_effect_kind(40)
-ael_count(60)
-ael_add(60, 40)
-ael_count(1)
-ael_list_assign(1, 60)
-ael_list_free(60)"
-        );
+        fake.answer("ael_count", &[2, 2, 2]).answer("ael_at", &[40, 50]);
+        fake.answer("aem_effect_kind", &[EE_AREA_EFFECT_HEALING as i64; 3]);
+        fake.answer("ael_strength", &[9, 5]);
+        keep_strongest(&mut fake, LIST);
+        let kept = EeAreaEffectList { items: vec![effect(50)] };
+        assert!(fake.calls().ends_with(&format!("ael_replace({LIST:?}, {kept:?})")));
     }
 
     #[test]
     fn the_walks_over_every_effect() {
         let mut fake = Fake::default();
         fake.answer("ael_count", &[1, 1, 1, 1, 1, 1]).answer("ael_at", &[40, 40, 40]);
-        mark_dirty(&mut fake, 1);
-        move_and_update(&mut fake, 1, 2.0, 3.0, 4.5);
-        tick(&mut fake, 1, 9, 0.5);
+        mark_dirty(&mut fake, LIST);
+        move_and_update(&mut fake, LIST, 2.0, 3.0, 4.5);
+        tick(&mut fake, LIST, 9, 0.5);
         template_unload(&mut fake, 2);
-        assert_eq!(fake.calls(), "ael_count(1)\nael_at(1, 0)\nael_mark_dirty(40)\nael_count(1)\nael_count(1)\nael_at(1, 0)\nael_set_location(40, 2.0, 3.0)\nael_recount(40, 4.5)\nael_count(1)\nael_count(1)\nael_at(1, 0)\nael_tick(40, 9, 0.5)\nael_count(1)\nael_t_effect(2)\nael_t_effect18(2)\nael_t_media(2)");
+        assert_eq!(fake.calls(), "ael_count(Affecting(1))\nael_at(Affecting(1), 0)\nael_mark_dirty(40)\nael_count(Affecting(1))\nael_count(Affecting(1))\nael_at(Affecting(1), 0)\nael_set_location(40, 2.0, 3.0)\nael_recount(40, 4.5)\nael_count(Affecting(1))\nael_count(Affecting(1))\nael_at(Affecting(1), 0)\nael_tick(40, 9, 0.5)\nael_count(Affecting(1))\nael_t_effect(2)\nael_t_effect18(2)\nael_t_media(2)");
     }
 }

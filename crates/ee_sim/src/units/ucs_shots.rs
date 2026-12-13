@@ -23,8 +23,7 @@ pub const EE_UNITS_UCS_SET_CONTACT_LOCATION: i32 = 1200;
 pub const EE_UNITS_UCS_FULL_SPEED: i32 = 1201;
 /// `unit->mUnitClass->mUnitType`
 pub const EE_UNITS_UCS_UNIT_TYPE: i32 = 1202;
-/// `EEGetBallisticPitch(unit->mOwner, unit->mPlayer->mUnitClassUpgrades[unit->mLauncherClass->mUnitType], the point
-/// at a, the point at b, &f[0])`
+/// `EEGetBallisticPitch(unit->mOwner, unit->mPlayer->mUnitClassUpgrades[unit->mLauncherClass->mUnitType], from, to, pitch)`
 pub const EE_UNITS_UCS_BALLISTIC_PITCH: i32 = 1203;
 /// `unit->SetFlightTime(b)`
 pub const EE_UNITS_UCS_SET_FLIGHT_TIME: i32 = 1204;
@@ -46,8 +45,6 @@ pub const EE_UNITS_UCS_RIPPLE_DETAILED: i32 = 1211;
 pub const EE_UNITS_UCS_COMPLEX_CAST: i32 = 1212;
 /// `unit->mFlightTime`
 pub const EE_UNITS_UCS_FLIGHT_TIME: i32 = 1213;
-/// complex unit `a`'s `SetIsTinted(b != 0)`
-pub const EE_UNITS_UCS_SET_TINTED: i32 = 1214;
 /// complex unit `a`'s `SetColor(the SAS explosive's blink colour)`
 pub const EE_UNITS_UCS_SET_BLINK_COLOR: i32 = 1215;
 /// `class->ProjectileUpdate(unit)`
@@ -74,10 +71,6 @@ pub const EE_UNITS_UCS_TILE_SIZE_OF: i32 = 1225;
 pub const EE_UNITS_UCS_TILE_X_OF: i32 = 1226;
 /// complex unit `a`'s `mTileY`
 pub const EE_UNITS_UCS_TILE_Y_OF: i32 = 1227;
-/// `unit->mCloaked = 300000`
-pub const EE_UNITS_UCS_SET_LIFETIME: i32 = 1228;
-/// `unit->SetFlightTime(unit->mLauncherClass->mMissileDelayTime)`
-pub const EE_UNITS_UCS_SET_LAUNCH_DELAY: i32 = 1229;
 
 // ---- the bodies (`ee_units_ucs_call`'s `what`)
 pub const EE_UNITS_UCS_DO_PROJECTILE_CREATED: i32 = 1;
@@ -148,7 +141,7 @@ fn launch<H: UcHost + ?Sized>(s: &mut S<'_, H>, t: &mut GeTransformation, yaw: f
     s.point(EE_UNITS_UC_SET_PROJECTILE_START, unit, 0, 0, &mut p);
     s.with_float(EE_UNITS_UC_SET_VELOCITY_OF, unit, velocity);
     t.set_orientation(RotationOrder::Ypr, yaw, pitch, 0.0);
-    s.a(EE_UNITS_UC_UPDATE_UNIT_TILE, addr(&mut t.m));
+    s.update_tile(&t.m);
 }
 
 /// The unit's forward direction (its transformation's y axis) and the yaw it gives
@@ -163,11 +156,14 @@ pub fn projectile_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, l
     let mut s = S { h, class, unit };
     let mut t = GeTransformation::IDENTITY;
     s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
-    let mut from = position(&t);
-    let mut to = location;
-    let mut f = [0.0f32; 4];
-    let result = s.f(EE_UNITS_UCS_BALLISTIC_PITCH, addr(&mut from), addr(&mut to) as i64, 0, &mut f) != 0;
-    let angle = f[0];
+    let mut angle = 0.;
+    let result = s.h.uc_typed(crate::units::uc_body::UcTypedOp::Ballistic {
+        class,
+        unit,
+        from: position(&t),
+        to: location,
+        pitch: &mut angle,
+    }) != 0;
     let (_, yaw) = forward(&t);
     let speed = s.float(EE_UNITS_UCS_LAUNCH_SPEED, 0, 0);
     launch(&mut s, &mut t, yaw, angle, um_cos(angle) * speed);
@@ -198,10 +194,9 @@ pub fn missile_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> b
     rotation.set_orientation(RotationOrder::Ypr, 0.0, pitch, 0.0);
     let mut here = GeTransformation::IDENTITY;
     s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut here.m);
-    let mut t = here.compose(&rotation);
-    s.a(EE_UNITS_UC_UPDATE_UNIT_TILE, addr(&mut t.m));
-    s.s(EE_UNITS_UCS_SET_LAUNCH_DELAY);
-    s.s(EE_UNITS_UCS_SET_LIFETIME);
+    let t = here.compose(&rotation);
+    s.update_tile(&t.m);
+    s.h.edit_unit(unit, UnitEdit::LaunchTimers);
     s.a(EE_UNITS_UC_STOP, unit);
     true
 }
@@ -237,10 +232,10 @@ pub fn bomb_update<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             if target != 0 {
                 let time = (s.s(EE_UNITS_UCS_FLIGHT_TIME) as u32) % 1000;
                 if time > 500 {
-                    s.ab(EE_UNITS_UCS_SET_TINTED, target, 1);
+                    s.h.edit_unit(target, UnitEdit::Tinted(true));
                     s.a(EE_UNITS_UCS_SET_BLINK_COLOR, target);
                 } else {
-                    s.ab(EE_UNITS_UCS_SET_TINTED, target, 0);
+                    s.h.edit_unit(target, UnitEdit::Tinted(false));
                 }
             }
         }
@@ -328,7 +323,10 @@ pub(crate) mod game {
     pub(crate) use crate::units::uc_body::game::uc_host;
 
     /// The shots' host (`ee_units_uc_host`; the class host's statements pass through it).
-    struct GameS;
+    #[derive(Default)]
+    struct GameS {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
 
     impl UcHost for GameS {
         #[allow(clippy::too_many_arguments)]
@@ -339,15 +337,23 @@ pub(crate) mod game {
             if let Some(v) = crate::units::player_upgrades::ucs(op, unit, f) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Shots, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Shots,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
@@ -355,7 +361,7 @@ pub(crate) mod game {
     /// the choice, or 0.
     pub fn ee_units_ucs_call(what: i32, objs: (u64, u64), a: u64, f: Option<&[f32; 3]>) -> i64 {
         let point = f.copied().unwrap_or([0.0; 3]);
-        run(&mut GameS, what, objs.0, objs.1, a, point)
+        run(&mut GameS::default(), what, objs.0, objs.1, a, point)
     }
 }
 

@@ -914,12 +914,11 @@ fn toolkit_top_call(member: Slot) {
 #[cfg(test)]
 fn toolkit_top_call(_: Slot) {}
 
-/// The campaign scenario selection screen's manager (an `EECampaignFormManager*`), made on first use: the screens'
-/// runtime owns it until the UI manager goes ([`drop_form_managers`]; the screen is model-backed, so no form
-/// holds it).
+/// Borrow the campaign selection for a local read or write. Copy out any
+/// inputs before calling the host or performing file I/O.
 #[cfg(not(test))]
-pub(crate) fn campaign_form_manager() -> *mut crate::screens::form_managers::EeScreensCampaignForm {
-    mailbox(|m| m.campaign_form.get_or_insert_with(crate::screens::form_managers::CampaignManager::new).as_ptr())
+pub(crate) fn with_campaign_manager<R>(f: impl FnOnce(&mut crate::screens::form_managers::CampaignManager) -> R) -> R {
+    mailbox(|m| f(m.campaign_form.get_or_insert_with(crate::screens::form_managers::CampaignManager::new)))
 }
 
 /// The scenario intro screen's manager (an `EEUISCIFormManager*`), made on first use, kept as the campaign's is.

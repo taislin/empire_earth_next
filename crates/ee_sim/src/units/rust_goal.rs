@@ -110,38 +110,24 @@ pub fn base_condition(event: i64) -> bool {
 
 // ---- the C++ host: one operation callback
 /// The argument block of one operation (ints, floats, text, a tile sink, a list of handles).
+#[derive(Default)]
 pub struct EeUnitsGoalIo {
     pub i: [i64; 8],
     pub f: [f32; 8],
-    pub text: *const u8,
-    pub len: usize,
+    pub text: String,
     /// Tiles collected by `EE_UNITS_GOAL_HOST_SURROUNDING_TILES`.
     pub tiles: Vec<(i32, i32)>,
     /// Handles (units) handed with the operation: the load goals' units.
     pub list: Vec<u64>,
 }
 
-impl Default for EeUnitsGoalIo {
-    fn default() -> Self {
-        EeUnitsGoalIo { i: [0; 8], f: [0.0; 8], text: std::ptr::null(), len: 0, tiles: Vec::new(), list: Vec::new() }
-    }
-}
-
-/// Where a goal body's file calls and text go (EEUGRust.cpp's `Goal` hands it as its table's `context`): the
-/// C++ `FSFile*` of a Load or Save (Rust reads and writes it: goal_obj.rs), the `UWideString*` of a debug line and
-/// the `FILE*` of an out-of-synch dump (the C++ appends to those).
-/// Context carried into `EeUnitsGoalHost::op` (pure Rust).
-#[derive(Clone, Copy, Debug)]
+/// Load/save file, debug string and per-command out-of-sync dump buffer.
+/// The callback borrows this context only for the duration of the command.
+#[derive(Debug, Default)]
 pub struct EeUnitsGoalContext {
     pub file: *mut c_void,
     pub text: *mut c_void,
-    pub dump: *mut c_void,
-}
-
-impl Default for EeUnitsGoalContext {
-    fn default() -> Self {
-        Self { file: std::ptr::null_mut(), text: std::ptr::null_mut(), dump: std::ptr::null_mut() }
-    }
+    pub dump: std::cell::RefCell<String>,
 }
 
 /// The host: `op(context, operation, [a, b], io)` (`EE_UNITS_GOAL_HOST_*`).
@@ -546,31 +532,52 @@ pub(crate) fn class_drop_site(c: &crate::world::view::ClassView) -> bool {
 
 /// The build/repair and gather goals' reads of a unit (`EE_UNITS_GOAL_HOST_BUILD_UNIT`, once a C++ record fill) over
 /// the views; `basic`: RepairPointers' (the unit's other pointers are still saved ids: the class, player and tile
-/// only). The second value: the unit has a player, whose `IsHuman()` the caller asks the host.
-fn build_unit_fields(u: &crate::world::UnitView, basic: bool) -> (EeUnitsBuildUnit, bool) {
+/// only). The host is queried after collecting all unit fields.
+fn build_unit_fields(unit: u64, basic: bool) -> EeUnitsBuildUnit {
+    let mut fields = with_read(|token| {
+        crate::world::game_hooks::with_world(|world| {
+            let u = crate::units::rec::unit_view_in(token, world, unit).expect("a unit handle");
+            build_unit_in(world, token, &u, basic)
+        })
+    });
+    // IsHuman may call into the game and must see an unborrowed world.
+    if !basic && fields.player != 0 {
+        fields.human = crate::units::uu_direct::with_game(|game| game.is_human(fields.player));
+    }
+    fields
+}
+
+fn build_unit_in(
+    world: &crate::World,
+    token: &crate::world::WorldRead,
+    u: &crate::world::UnitView,
+    basic: bool,
+) -> EeUnitsBuildUnit {
     let mut f = EeUnitsBuildUnit::default();
-    let class = u.class();
-    let player = u.player();
-    f.complex = u.complex_unit_handle();
+    let class = u.class_in(world);
+    let player = u.player_in(world);
+    f.complex = u.complex_unit_handle_in(world);
     f.unit_class = class.map_or(0, |c| c.handle());
     f.player = player.map_or(0, |p| p.handle());
     if let Some(c) = class {
         f.unit_type = c.unit_type() as i32;
         f.tile_size = c.tile_size() as i32;
         f.category = c.category() as i32;
-        f.table_technology = with_read(|token| {
-            crate::world::view::ClassView::by_index(token, c.unit_type() as usize)
-                .map_or(TECH_NONE, |t| t.technology() as i32)
-        });
+        f.table_technology = world
+            .unit_classes()
+            .handle_at(c.unit_type() as usize)
+            .and_then(|handle| crate::world::ClassView::of(token, handle))
+            .map_or(TECH_NONE, |t| t.technology() as i32);
     }
     let (x, y) = u.tile_xy();
     f.tile_x = x as i32;
     f.tile_y = y as i32;
     if basic {
-        return (f, false);
+        return f;
     }
-    let mut first = u.complex_unit();
-    while let Some(p) = first.and_then(|v| v.previous_part()) {
+    let complex = u.complex_unit_in(world);
+    let mut first = complex;
+    while let Some(p) = first.and_then(|v| crate::world::UnitView::of_id_in(token, world, v.previous_part_id()?)) {
         first = Some(p);
     }
     f.first = first.map_or(0, |v| v.handle());
@@ -584,7 +591,7 @@ fn build_unit_fields(u: &crate::world::UnitView, basic: bool) -> (EeUnitsBuildUn
         f.carry_amount = sf.mCarryAmount as i32;
     }
     f.tile_node = u.has_tile_node();
-    f.tile = u.tile().is_some();
+    f.tile = u.tile_in(world).is_some();
     f.valid = u.valid();
     if let Some(c) = class {
         f.wall = c.wall();
@@ -602,7 +609,7 @@ fn build_unit_fields(u: &crate::world::UnitView, basic: bool) -> (EeUnitsBuildUn
         let c = u.complex_fields();
         f.foundation = c.mIsFoundation;
         f.animation = c.mAnimation as i32;
-        f.next = u.next_part_handle();
+        f.next = world.units().handle_of_opt(u.next_part_id());
         f.builders = c.mNumBuilders as i32;
         f.command = u.command_type() as i32;
         // `GetLineOfSight()`: the stats' line of sight and the unit's own
@@ -615,8 +622,8 @@ fn build_unit_fields(u: &crate::world::UnitView, basic: bool) -> (EeUnitsBuildUn
     }
     f.resource_type = u.resource_type() as i32;
     f.resource_amount = u.resource_amount() as i32;
-    f.moving = u.complex_unit().and_then(|c| c.stats()).is_some_and(|s| s.upgrade().fields.mMaxVelocity > 0.0);
-    (f, player.is_some())
+    f.moving = complex.and_then(|c| c.stats()).is_some_and(|s| s.upgrade().fields.mMaxVelocity > 0.0);
+    f
 }
 
 /// `EEComplexUnit::GetLineOfSight()`: the stats' line of sight and the unit's own.
@@ -771,7 +778,7 @@ impl GoalHost for OpHost<'_> {
         result
     }
     fn append(&mut self, text: &str) {
-        let mut io = EeUnitsGoalIo { text: text.as_ptr(), len: text.len(), ..Default::default() };
+        let mut io = EeUnitsGoalIo { text: text.to_owned(), ..Default::default() };
         self.call(EE_UNITS_GOAL_HOST_APPEND, 0, 0, &mut io);
     }
     fn append_class_name(&mut self, unit: u64) {
@@ -1270,10 +1277,16 @@ impl LoadHost for OpHost<'_> {
     }
     fn unit_goal(&mut self, unit: u64, goal_state: bool) -> (u64, i64) {
         // GetGoal() (mGoalState) or GetLoadGoal() (mActiveGoal), its kind (-1: none)
-        read_unit(unit, |u| {
-            let (goal, kind) =
-                if goal_state { (u.goal_handle(), u.goal()) } else { (u.active_goal_handle(), u.active_goal()) };
-            (goal, kind.map_or(-1, |(k, _)| i64::from(k)))
+        with_read(|token| {
+            crate::units::rec::with_unit_view(token, unit, |world, u| {
+                let (goal, kind) = if goal_state {
+                    (u.goal_handle(), u.goal_in(world))
+                } else {
+                    (u.active_goal_handle(), u.active_goal_in(world))
+                };
+                (goal, kind.map_or(-1, |(k, _)| i64::from(k)))
+            })
+            .expect("a unit handle")
         })
     }
     fn queued_goal_kind(&mut self, unit: u64, index: i64) -> i64 {
@@ -1333,18 +1346,13 @@ impl BuildHost for OpHost<'_> {
         if unit == 0 {
             return EeUnitsBuildUnit::default();
         }
-        let (mut fields, human) = read_unit(unit, |u| build_unit_fields(u, false));
-        // `IsHuman()` (a virtual) is the host's
-        if human {
-            fields.human = player_human(unit);
-        }
-        fields
+        build_unit_fields(unit, false)
     }
     fn build_unit_basic(&mut self, unit: u64) -> EeUnitsBuildUnit {
         if unit == 0 {
             return EeUnitsBuildUnit::default();
         }
-        read_unit(unit, |u| build_unit_fields(u, true)).0
+        build_unit_fields(unit, true)
     }
     fn tech_node(&mut self, player: u64, technology: i32) -> u64 {
         // GetTechTree()->Get(technology) (the tree's view)

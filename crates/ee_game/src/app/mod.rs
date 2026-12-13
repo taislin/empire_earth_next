@@ -4,7 +4,7 @@
 //! - [`game_options`]: `EEGameOptions` and `EEGameOptionsPlayer` as records the C++ classes derive from, their
 //!   defaults, validating copy, lobby defaults and saved game.
 //! - [`settings`]: `EEGameSettings`' plain members as a record the C++ class derives from, their defaults, and
-//!   config.yaml's rows read and written (the preferences' `Load` and `Save`; [`settings_ffi`]: its C ABI).
+//!   config.yaml's rows read and written (the preferences' `Load` and `Save`; [`settings_ffi`]: the settings store).
 //! - [`camera`]: `EECameraControl` whole: its plain members as a record the C++ class derives from, every body over
 //!   a host ([`camera_ffi`]: its C ABI).
 //! - [`ambient`]: the ambient sounds whole (`EEAmbientSoundManager`, `EEAmbientSound`, the world analyzer's counts):

@@ -211,18 +211,6 @@ pub const EE_SCENARIO_WX_CONTAINER_TILE_Y: u32 = 522;
 pub const EE_SCENARIO_WX_TRIGGER_START: u32 = 523;
 pub const EE_SCENARIO_WX_TRIGGER_ON: u32 = 524;
 pub const EE_SCENARIO_WX_TRIGGER_FIRED: u32 = 525;
-/// The calamity's tile walk: `(inRun->mMapTile = gWorld.mMap->GetTile(a, b)) != NULL`, `(inRun->mNode =
-/// mMapTile->mUnits) != NULL`, `(inRun->mNode = mNode->mNext) != NULL`, `mNode->mUnit == NULL`, the unit in
-/// `inRun->mSeen`, `inRun->mCalamity->CanCastAt(NULL, inRun->mPoint, its tile, true, it) != 0`, `CreateUnitCalamity(a,
-/// -1, its id, 0)`, `inRun->mSeen.push_back(it)`.
-pub const EE_SCENARIO_WX_MAP_TILE: u32 = 526;
-pub const EE_SCENARIO_WX_NODE_FIRST: u32 = 527;
-pub const EE_SCENARIO_WX_NODE_NEXT: u32 = 528;
-pub const EE_SCENARIO_WX_NODE_NO_UNIT: u32 = 529;
-pub const EE_SCENARIO_WX_NODE_SEEN: u32 = 530;
-pub const EE_SCENARIO_WX_NODE_REFUSED: u32 = 531;
-pub const EE_SCENARIO_WX_NODE_CREATE: u32 = 532;
-pub const EE_SCENARIO_WX_NODE_MARK: u32 = 533;
 /// `inRun->mGraphic = EEGraphicEffect::Get(a)` (its record, `EeDataGraphicEffectFields*`, or null), its
 /// `Load(false)`, its record's `mKind` (a the record: world_views.rs answers it).
 pub const EE_SCENARIO_WX_GFX_GET: u32 = 534;
@@ -276,7 +264,7 @@ pub const EE_SCENARIO_WX_LAST_MAP_POSITION: u32 = 573;
 /// The effect's object's `mInAreaCheck`, `mArea`, `mNearCheck` (`_SET_*`: `= a`); the effect's `mTaskArea`, the task
 /// area's `IsOffMap()`; the object's `FindPlacement(SMEUnit(a)'s class's type, inRun->mPlace, true)`; `mT.SetX(f(a))`,
 /// `SetY`, `mMatrix[2][3] = f(a)`, `mT.GetX()`, `GetY()`; the complex unit's `mU0DC` x and y; `inRun->mPlace`'s x and
-/// y; `(inRun->mMapTile = GetTile((long)mPlace.x, (long)mPlace.y)) != NULL`, its `GetHeight()`; the unit class's air
+/// y; `GetTile((long)mPlace.x, (long)mPlace.y) != NULL`, its `GetHeight()`; the unit class's air
 /// domain, the complex unit's location's z, the class's `GetCruiseAltitude()`; the ground transformation
 /// `inRun->mGround`'s `MakeIdentity()` and `SetPosition(GE3DPoint(mT))`; the class's `mPitchesWithTerrain` /
 /// `mRollsWithTerrain`, `inRun->mPitch = gWorld.mMap->GetTerrainPitch(inRun->mGround)` / `mRoll = GetTerrainRoll`;
@@ -299,8 +287,6 @@ pub const EE_SCENARIO_WX_U0DC_X: u32 = 586;
 pub const EE_SCENARIO_WX_U0DC_Y: u32 = 587;
 pub const EE_SCENARIO_WX_PLACE_X: u32 = 588;
 pub const EE_SCENARIO_WX_PLACE_Y: u32 = 589;
-pub const EE_SCENARIO_WX_PLACE_TILE: u32 = 590;
-pub const EE_SCENARIO_WX_PLACE_TILE_HEIGHT: u32 = 591;
 pub const EE_SCENARIO_WX_UNIT_AIR: u32 = 592;
 pub const EE_SCENARIO_WX_UNIT_Z: u32 = 593;
 pub const EE_SCENARIO_WX_CRUISE: u32 = 594;
@@ -828,23 +814,6 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
             w(set, &[a[0], a[2]]);
             0
         }
-        EE_SCENARIO_WORLD_CAL_TILE_UNITS => {
-            if w(EE_SCENARIO_WX_MAP_TILE, &[a[1], a[2]]) == 0 {
-                return Some(0);
-            }
-            let mut node = w(EE_SCENARIO_WX_NODE_FIRST, &[]) != 0;
-            while node {
-                if w(EE_SCENARIO_WX_NODE_NO_UNIT, &[]) == 0
-                    && w(EE_SCENARIO_WX_NODE_SEEN, &[]) == 0
-                    && w(EE_SCENARIO_WX_NODE_REFUSED, &[]) == 0
-                {
-                    w(EE_SCENARIO_WX_NODE_CREATE, &[a[0]]);
-                    w(EE_SCENARIO_WX_NODE_MARK, &[]);
-                }
-                node = w(EE_SCENARIO_WX_NODE_NEXT, &[]) != 0;
-            }
-            0
-        }
         EE_SCENARIO_WORLD_GFX_BEGIN => {
             let graphic = w(EE_SCENARIO_WX_GFX_GET, &[a[0]]);
             if graphic == 0 {
@@ -974,11 +943,12 @@ fn place_in_area(w: &mut dyn FnMut(u32, &[i64]) -> i64, id: i64) {
             w(EE_SCENARIO_WX_T_SET_X, &[bits(x + 0.5)]);
             let y = float(w(EE_SCENARIO_WX_PLACE_Y, &[]));
             w(EE_SCENARIO_WX_T_SET_Y, &[bits(y + 0.5)]);
-            if w(EE_SCENARIO_WX_PLACE_TILE, &[]) != 0 {
+            let tile = [i64::from(x as i32), i64::from(y as i32)];
+            if w(EE_SCENARIO_WX_TILE_EXISTS, &tile) != 0 {
                 if w(EE_SCENARIO_WX_UNIT_AIR, &[id]) == 0 {
-                    let height = w(EE_SCENARIO_WX_PLACE_TILE_HEIGHT, &[]);
+                    let height = w(EE_SCENARIO_WX_TILE_HEIGHT, &tile);
                     w(EE_SCENARIO_WX_T_SET_Z, &[height]);
-                } else if float(w(EE_SCENARIO_WX_UNIT_Z, &[id])) < float(w(EE_SCENARIO_WX_PLACE_TILE_HEIGHT, &[])) {
+                } else if float(w(EE_SCENARIO_WX_UNIT_Z, &[id])) < float(w(EE_SCENARIO_WX_TILE_HEIGHT, &tile)) {
                     let cruise = w(EE_SCENARIO_WX_CRUISE, &[id]);
                     w(EE_SCENARIO_WX_T_SET_Z, &[cruise]);
                 }

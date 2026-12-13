@@ -94,6 +94,10 @@ impl QueryHost for World {
 }
 
 impl WorldHost for World {
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<u64> {
+        self.tiles.get(&(x, y)).cloned().unwrap_or_default()
+    }
+
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         self.log.push((code, object, other, args[0]));
         match code {
@@ -116,19 +120,7 @@ impl WorldHost for World {
                 let hp = self.reads.entry((EE_COMBAT_Q_HIT_POINTS, object)).or_default();
                 *hp = (*hp as i32 - args[0] as i32).max(0) as u32;
             }
-            EE_COMBAT_W_TILE_UNITS => {
-                // a node: the tile's index + 1 in the high half, the unit's position in the low
-                let key = (args[0] as i32, args[1] as i32);
-                return self.tiles.get(&key).map_or(0, |_| node(key, 0));
-            }
-            EE_COMBAT_W_NODE_NEXT => {
-                let (key, index) = unnode(object);
-                return if index + 1 < self.tiles[&key].len() { node(key, index + 1) } else { 0 };
-            }
-            EE_COMBAT_W_NODE_UNIT => {
-                let (key, index) = unnode(object);
-                return self.tiles[&key][index];
-            }
+            EE_COMBAT_W_UNIT_COMPLEX => return object,
             _ => {}
         }
         0
@@ -155,14 +147,6 @@ impl WorldHost for World {
         self.log.push((EE_COMBAT_W_AREA_CAPTURE, unit, target, 0));
         self.victims = victims.to_vec();
     }
-}
-
-fn node(key: (i32, i32), index: usize) -> u64 {
-    ((key.0 as u64 & 0xff) << 40) | ((key.1 as u64 & 0xff) << 32) | (index as u64 + 1)
-}
-
-fn unnode(node: u64) -> ((i32, i32), usize) {
-    ((((node >> 40) & 0xff) as i8 as i32, ((node >> 32) & 0xff) as i8 as i32), (node & 0xffff_ffff) as usize - 1)
 }
 
 fn direct(attack: f32) -> EeCombatDamageCall {

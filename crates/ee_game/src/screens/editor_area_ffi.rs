@@ -1,6 +1,6 @@
 //! Scenario editor area lifecycle and host callbacks. Iced owns the controls.
 
-use core::ffi::c_void;
+use super::editor_form::SharedEditorModel;
 
 use crate::screens::editor_area::AreaScreen;
 use crate::screens::editor_players::SeplHost;
@@ -14,46 +14,17 @@ impl SeplHost for Host {
     }
 }
 
-/// The area sub-screen (opaque to C++).
-pub struct EeScreensSeArea(AreaScreen);
-
-/// Reserve the former label, combo and button indices so later editor controls retain their original indices.
-/// # Safety
-/// `index` points at the form's next control index.
-pub unsafe fn ee_screens_sear_new(form: *mut c_void, index: *mut u32) -> *mut EeScreensSeArea {
-    unsafe { *index += 3 };
-    let model = crate::screens::editor_form_ffi::building_model(form as usize);
-    let s = AreaScreen::new(model);
-    Box::into_raw(Box::new(EeScreensSeArea(s)))
-}
-
-/// Release the area screen.
-///
-/// # Safety
-/// `screen` comes from `ee_screens_sear_new` (or is NULL) and is not used again.
-pub unsafe fn ee_screens_sear_free(screen: *mut EeScreensSeArea) {
-    if screen.is_null() {
-        return;
+pub(super) struct AreaPage(AreaScreen);
+impl AreaPage {
+    pub(super) fn new(index: &mut u32, model: SharedEditorModel) -> Self {
+        // Reserve the label, combo and button indices.
+        *index += 3;
+        Self(AreaScreen::new(model))
     }
-    drop(unsafe { Box::from_raw(screen) });
-}
-
-/// The slot `what` (`EE_SCREENS_SEAR_SORT` ...) with the sub-screen's selection `sel` and the argument `a`.
-///
-/// # Safety
-/// `screen` comes from `ee_screens_sear_new` (or is NULL).
-pub unsafe fn ee_screens_sear_call(screen: *const EeScreensSeArea, what: u32, sel: i32, a: i32) {
-    if !screen.is_null() {
-        unsafe { &(*screen).0 }.call(&mut Host, what, sel, a);
+    pub(super) fn call(&self, what: u32, sel: i32, a: i32) {
+        self.0.call(&mut Host, what, sel, a);
     }
-}
-
-/// `MouseMove` at (`x`, `y`).
-///
-/// # Safety
-/// `screen` comes from `ee_screens_sear_new` (or is NULL).
-pub unsafe fn ee_screens_sear_mouse_move(screen: *const EeScreensSeArea, x: f32, y: f32) {
-    if !screen.is_null() {
-        unsafe { &(*screen).0 }.mouse_move(&mut Host, x, y);
+    pub(super) fn mouse_move(&self, x: f32, y: f32) {
+        self.0.mouse_move(&mut Host, x, y);
     }
 }

@@ -10,66 +10,37 @@ use std::sync::{Arc, Mutex};
 use ee_base::math::types::GeTransformation;
 
 use crate::screens::editor_events::{SeeHost, SeeKind};
-use crate::screens::editor_place::{SepHost, EE_SCREENS_SEP_PARTS};
+use crate::screens::editor_place::SepHost;
 use crate::screens::editor_seax;
 use crate::screens::editor_seax_ffi::Seax;
-use crate::screens::editor_whole::{
-    SewAction, SewActionRef, SewElevation, SewGate, SewHost, SewWall, EE_SCREENS_SEW_OP_RANDOM_MAP,
-    EE_SCREENS_SEW_OP_TEXT_FREE, EE_SCREENS_SEW_OP_TEXT_RUN,
-};
+use crate::screens::editor_whole::{SewAction, SewActionRef, SewElevation, SewGate, SewHost, SewWall};
 
 struct Host;
 
 impl SepHost for Host {
+    fn parts(&mut self, id: i32, out: &mut [i32]) -> usize {
+        editor_seax::parts(&mut Seax, id, out)
+    }
     fn sep(&mut self, op: u32, p: usize, t: &mut GeTransformation, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
-        if op == EE_SCREENS_SEP_PARTS {
-            // p: room for i1 ids (and one for a simple unit)
-            let out = unsafe { core::slice::from_raw_parts_mut(p as *mut i32, i[1].max(1) as usize) };
-            return editor_seax::parts(&mut Seax, i[0], i[1], out);
-        }
         if let Some(r) = editor_seax::sep(&mut Seax, op, t, i, f) {
             return r;
         }
-        // a transformation is sixteen floats, row by row (GETransformation's mMatrix)
-        let t = t.m.as_mut_ptr().cast::<f32>();
-        let (op, null) = (editor_seax::EE_SCREENS_SEAX_SEP + op, core::ptr::null_mut());
-        unsafe {
-            crate::screens::editor_seax_ffi::host(op, p as *mut c_void, null, t, i.as_mut_ptr(), f.as_mut_ptr()) as i32
-        }
+        crate::screens::editor_seax_ffi::host(editor_seax::EE_SCREENS_SEAX_SEP + op, p, 0, Some(t), i, f) as i32
     }
 }
 
 impl SewHost for Host {
+    fn localize(&mut self, job: &super::editor_selt::Localization) {
+        super::editor_selt_ffi::run_localization(job);
+    }
+    fn random_map(&mut self, players: &[i32], local: i32, style: i32, epoch: i32, size: i32) -> [f32; 3] {
+        editor_seax::random_map(&mut Seax, players, local, style, epoch, size)
+    }
     fn op(&mut self, op: u32, p: usize, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
-        if op == EE_SCREENS_SEW_OP_RANDOM_MAP {
-            // p: the i0 players' indices
-            let players = unsafe { core::slice::from_raw_parts(p as *const i32, i[0].max(0) as usize) };
-            let at = editor_seax::random_map(&mut Seax, players, i[1], i[2], i[3], i[4]);
-            f[..3].copy_from_slice(&at);
-            return 0;
-        }
-        if op == EE_SCREENS_SEW_OP_TEXT_RUN {
-            crate::screens::editor_selt_ffi::ee_screens_seia_run(p as *mut c_void, i[0] != 0);
-            return 0;
-        }
-        if op == EE_SCREENS_SEW_OP_TEXT_FREE {
-            crate::screens::editor_selt_ffi::seia_info_free(p as *mut c_void);
-            return 0;
-        }
         if let Some(r) = editor_seax::sew(&mut Seax, op, p, i, f) {
             return r;
         }
-        let (op, null) = (editor_seax::EE_SCREENS_SEAX_SEW + op, core::ptr::null_mut());
-        unsafe {
-            crate::screens::editor_seax_ffi::host(
-                op,
-                p as *mut c_void,
-                null,
-                core::ptr::null_mut(),
-                i.as_mut_ptr(),
-                f.as_mut_ptr(),
-            ) as i32
-        }
+        crate::screens::editor_seax_ffi::host(editor_seax::EE_SCREENS_SEAX_SEW + op, p, 0, None, i, f) as i32
     }
     fn delete(&mut self, what: crate::screens::editor_actions::SeuDelete) {
         crate::screens::editor_actions::delete_units(&mut crate::screens::editor_actions_ffi::Selection, what);
@@ -82,15 +53,15 @@ impl SewHost for Host {
 /// The action of `kind` (`EE_SCREENS_SEW_*`) for the `EESEARust` `owner`, with its object and arguments; `None` for
 /// an unknown kind.
 pub fn ee_screens_sew_new(
-    owner: *mut c_void,
+    owner: usize,
     kind: u32,
-    object: *mut c_void,
+    object: usize,
     a: i32,
     b: i32,
     c: i32,
     d: i32,
 ) -> Option<SewActionRef> {
-    SewAction::new(&mut Host, owner as usize, kind, object as usize, a, b, c, d).map(SewActionRef::from_action)
+    SewAction::new(&mut Host, owner, kind, object, a, b, c, d).map(SewActionRef::from_action)
 }
 
 /// After the `EESEARust` holds it: the kinds made posted post.
@@ -158,22 +129,15 @@ pub fn ee_screens_sew_moving(action: &SewActionRef) -> u8 {
 }
 
 /// A unit queued for the placement without a ghost (the original's `mUnits.push_back`: no transport, not posted);
-/// `t` the unit's transformation (sixteen floats).
-///
-/// # Safety
-/// `t` points at sixteen floats.
-pub unsafe fn ee_screens_sew_place_push(
+/// `t` is the unit's row-major transformation.
+pub fn ee_screens_sew_place_push(
     action: &SewActionRef,
     player: i32,
     unit_type: i32,
-    t: *const f32,
+    t: &[[f32; 4]; 4],
     animation: i32,
 ) {
-    let mut transformation = GeTransformation::IDENTITY;
-    let floats = unsafe { core::slice::from_raw_parts(t, 16) };
-    for (k, v) in floats.iter().enumerate() {
-        transformation.m[k / 4][k % 4] = *v;
-    }
+    let transformation = GeTransformation { m: *t };
     let entry =
         crate::screens::editor_place::SepPlaced { container: -1, t: transformation, player, unit_type, animation };
     action.with(|a| a.place_push(entry));
@@ -214,15 +178,9 @@ impl SeeHost for Host {
 
 pub use crate::screens::editor_events::SeeEventRef;
 
-/// Extracts the [`SeeEventRef`] stored on a `UIEvent*` (NULL-safe).
-pub fn see_from_ui_event(ui_event: *mut c_void) -> Option<SeeEventRef> {
-    if ui_event.is_null() {
-        return None;
-    }
-    crate::gamecpp::records::ui_event(ui_event as usize)
-        .handler::<crate::screens::cpp_events::ScenarioEvent>()?
-        .0
-        .clone()
+/// Resolve a scenario event without borrowing the queue's storage.
+pub fn see_from_ui_event(handle: usize) -> Option<SeeEventRef> {
+    crate::screens::game_event::lookup(handle)?.handler::<crate::screens::cpp_events::ScenarioEvent>()?.0.clone()
 }
 
 /// The event of `kind` (`EE_SCREENS_SEE_*`; `object` the quick save/load action); `None` for an unknown kind.
@@ -231,31 +189,28 @@ pub fn ee_screens_see_new(kind: u32, object: *mut c_void) -> Option<SeeEventRef>
 }
 
 /// `ProcessEvent`: the event’s control `entity`.
-pub fn ee_screens_see_process(event: &SeeEventRef, entity: *mut c_void) -> i32 {
+pub fn ee_screens_see_process(event: &SeeEventRef, entity: usize) -> i32 {
     let Some(e) = event.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return 0;
     };
     if e == SeeKind::SaveTriggersOnly {
         return crate::screens::editor_form_ffi::save_triggers();
     }
-    e.process(&mut Host, entity as usize)
+    e.process(&mut Host, entity)
 }
 
 /// The viewport change's rectangle (four floats: left, top, right, bottom) and whether the UI is hidden.
-///
-/// # Safety
-/// `rectangle` points at four floats.
-pub unsafe fn ee_screens_see_viewport(event: &SeeEventRef, rectangle: *const f32, hidden: u8) {
-    let r = unsafe { core::slice::from_raw_parts(rectangle, 4) };
-    let rect = [r[0], r[1], r[2], r[3]];
+pub fn ee_screens_see_viewport(event: &SeeEventRef, rect: [f32; 4], hidden: bool) {
     if let Some(e) = event.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        e.set_viewport(rect, hidden != 0);
+        e.set_viewport(rect, hidden);
     }
 }
 
 /// The `EESEERust`'s destructor.
 pub fn ee_screens_see_free(event: &SeeEventRef) {
-    if let Some(e) = event.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    // Freeing the action can reenter the editor. Unlock before the callback.
+    let removed = event.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(e) = removed {
         e.free(&mut Host);
     }
 }

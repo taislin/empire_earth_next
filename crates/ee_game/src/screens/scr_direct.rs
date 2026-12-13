@@ -3,8 +3,6 @@
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' `u32` stay)
 #![allow(clippy::unnecessary_cast)]
 
-use core::ffi::c_void;
-
 use crate::screens::game_cpp::{EeScreensShimOut, EeScreensShimText};
 use crate::screens::ui_objects;
 
@@ -85,12 +83,6 @@ pub(crate) fn main_form_background_visible(id: u32, visible: bool) {
     crate::iced_ui::hud_model::record_background(id, visible);
 }
 
-/// Dispatch to a live game's event with no originating form.
-pub(crate) fn event_process(event: usize, entity: usize) {
-    // SAFETY: the caller holds the event and its optional originating entity.
-    unsafe { crate::screens::game_event::process(event as *mut c_void, core::ptr::null_mut(), entity as *mut c_void) };
-}
-
 /// A save header's `LoadFromFile(file)` (gamecpp persist_parts.rs; `file` an `FSFileSpec*` or `FSFile*`: the same
 /// address) as an `int32_t`.
 pub(crate) fn header_load(header: usize, file: usize) -> i32 {
@@ -101,21 +93,21 @@ pub(crate) fn header_load(header: usize, file: usize) -> i32 {
 // ---- the screens' message boxes and questions (LLE/UI round 12: were EEScreens.cpp's shims): ee/EEUIManager.h's
 // DisplayMessage and DisplayQuestion, centred, their callbacks Rust's
 
-use crate::gamecpp::server_direct::{error_display, Callback};
+use super::dialog::request::{Answer, Question, Request, ScreenAnswer};
 use crate::screens::dialog::{EE_SCREENS_DIALOG_MESSAGE, EE_SCREENS_DIALOG_QUESTION};
-use crate::screens::question_answers_ffi::{
-    answer, EE_SCREENS_QA_BOOT, EE_SCREENS_QA_CE_NO, EE_SCREENS_QA_CE_YES, EE_SCREENS_QA_GO_YES, EE_SCREENS_QA_SAVE_YES,
-};
-use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
+use crate::screens::scratch::WideSlot as S;
 
-/// `manager->DisplayQuestion(text, true, data, yes, no)`.
-fn question(t: &[u8], data: *mut c_void, yes: Option<Callback>, no: Option<Callback>) {
-    error_display(EE_SCREENS_DIALOG_QUESTION, t, data, yes, no, false);
+fn question(t: &[u8], answers: [Option<Question>; 2]) {
+    super::dialog_inputs_ffi::show(
+        EE_SCREENS_DIALOG_QUESTION,
+        Request::new(t.to_vec(), answers.map(|q| q.map(Answer::Question))),
+        false,
+    );
 }
 
 /// `gUIManager->DisplayMessage(text, true, NULL, callback, flag)`.
-fn message(t: &[u8], callback: Option<Callback>, flag: bool) {
-    error_display(EE_SCREENS_DIALOG_MESSAGE, t, core::ptr::null_mut(), callback, None, flag);
+fn message(t: &[u8], action: Option<ScreenAnswer>, flag: bool) {
+    super::dialog_inputs_ffi::show(EE_SCREENS_DIALOG_MESSAGE, Request::screen(t, action), flag);
 }
 
 /// The text of the `UWideString` scratch slot `slot`.
@@ -125,67 +117,30 @@ fn scratch_text(slot: S) -> Vec<u8> {
     v
 }
 
-/// The plain pointer of the scratch slot `slot`.
-fn scratch_ptr(slot: S) -> *mut c_void {
-    // SAFETY: a plain slot, sized and aligned for a pointer (zeros until written)
-    unsafe {
-        *(ee_screens_scratch(slot, core::mem::size_of::<usize>(), core::mem::align_of::<usize>(), None)
-            as *const *mut c_void)
-    }
-}
-
-/// The custom campaign form's no-campaigns message, closed.
-unsafe extern "C" fn no_custom_campaigns(form: *mut c_void) {
-    // SAFETY: the event's form (the message's data)
-    unsafe {
-        crate::screens::menus_ffi::ee_screens_event(
-            crate::screens::custom_campaign::EE_SCREENS_CC_NONE_FOUND,
-            form,
-            core::ptr::null_mut(),
-        )
+/// Campaign messages have no associated form. Settings operates on the current options.
+pub(crate) fn screen_answer(action: ScreenAnswer) {
+    let event = match action {
+        ScreenAnswer::NoCustomCampaigns => super::custom_campaign::EE_SCREENS_CC_NONE_FOUND,
+        ScreenAnswer::CloseCampaign => super::scenario_screens::EE_SCREENS_CS_CLOSE_CALLBACK,
+        ScreenAnswer::RestoreDefaults => super::settings_form::EE_SCREENS_GS_RESTORE_YES,
     };
-}
-
-/// The campaign's open-error message, closed.
-unsafe extern "C" fn close_campaign(form: *mut c_void) {
-    // SAFETY: as above
-    unsafe {
-        crate::screens::menus_ffi::ee_screens_event(
-            crate::screens::scenario_screens::EE_SCREENS_CS_CLOSE_CALLBACK,
-            form,
-            core::ptr::null_mut(),
-        )
-    };
-}
-
-/// The settings form's Restore Default question, answered yes.
-unsafe extern "C" fn restore_default_yes(form: *mut c_void) {
-    // SAFETY: as above
-    unsafe {
-        crate::screens::menus_ffi::ee_screens_event(
-            crate::screens::settings_form::EE_SCREENS_GS_RESTORE_YES,
-            form,
-            core::ptr::null_mut(),
-        )
-    };
-}
-
-/// The overwrite question, answered no: the pending save dropped (`((EEAction*)object)->Dereference()`).
-unsafe extern "C" fn drop_save(object: *mut c_void) {
-    // SAFETY: the pending save action (the question's data)
-    unsafe { crate::screens::question_answers_ffi::save_release(object) };
+    super::menus_ffi::ee_screens_event(event, 0, 0);
 }
 
 pub(crate) fn tp_message_none_found(t: EeScreensShimText) {
-    message(text(t), Some(no_custom_campaigns), true)
+    message(text(t), Some(ScreenAnswer::NoCustomCampaigns), true)
 }
 
 pub(crate) fn tp_message_close_campaign(t: EeScreensShimText) {
-    message(text(t), Some(close_campaign), true)
+    message(text(t), Some(ScreenAnswer::CloseCampaign), true)
 }
 
-pub(crate) fn tp_question(form: usize, t: EeScreensShimText) {
-    question(text(t), core::ptr::with_exposed_provenance_mut(form), Some(restore_default_yes), None)
+pub(crate) fn tp_question(t: EeScreensShimText) {
+    super::dialog_inputs_ffi::show(
+        EE_SCREENS_DIALOG_QUESTION,
+        Request::screen(text(t), Some(ScreenAnswer::RestoreDefaults)),
+        false,
+    );
 }
 
 pub(crate) fn tp_message(t: EeScreensShimText, close: bool) {
@@ -206,29 +161,21 @@ pub(crate) fn cem_differs_show() {
     message(&scratch_text(S::kScratchCEMMessage), None, true)
 }
 
-/// The save's overwrite question: its yes the answer `post`, its no the save dropped.
+/// Only Yes transfers the pending save to the close queue.
 pub(crate) fn tp_save_question(post: u32, t: EeScreensShimText) {
-    let save = scratch_ptr(S::kScratchSaveObject);
-    question(text(t), save, answer(EE_SCREENS_QA_SAVE_YES, post), Some(drop_save))
+    use super::dialog::request::{Answer, PendingSave};
+    let Some(save) = super::question_answers_ffi::SAVE.take() else { return };
+    debug_assert_eq!(post != 0, matches!(save, PendingSave::Action(_)));
+    super::dialog_inputs_ffi::show(
+        EE_SCREENS_DIALOG_QUESTION,
+        Request::new(text(t).to_vec(), [Some(Answer::Save(save)), None]),
+        false,
+    );
 }
 
-/// The lobby's boot question on the slot copy.
-pub(crate) fn tp_le_boot_question(t: EeScreensShimText) {
-    let copy = scratch_ptr(S::kScratchLobbyBoot);
-    question(text(t), copy, answer(EE_SCREENS_QA_BOOT, 0), answer(EE_SCREENS_QA_BOOT, 1))
-}
-
-/// The in-game options' questions (`manager->DisplayQuestion(text, true, NULL, <yes>, 0)`).
 pub(crate) fn tp_go_question(yes: u32, t: EeScreensShimText) {
-    question(text(t), core::ptr::null_mut(), answer(EE_SCREENS_QA_GO_YES, yes), None)
+    question(text(t), [super::question_answers_ffi::options(yes), None])
 }
-
-/// The campaign editor's questions on its form.
-pub(crate) fn tp_ce_question(form: usize, index: u32, t: EeScreensShimText) {
-    question(
-        text(t),
-        core::ptr::with_exposed_provenance_mut(form),
-        answer(EE_SCREENS_QA_CE_YES, index),
-        answer(EE_SCREENS_QA_CE_NO, index),
-    )
+pub(crate) fn tp_ce_question(_form: usize, index: u32, t: EeScreensShimText) {
+    question(text(t), super::question_answers_ffi::campaign(index))
 }

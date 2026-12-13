@@ -266,39 +266,58 @@ pub struct EeGeTexture {
 #[cfg(not(test))]
 unsafe fn surface_op(op: EeGeTexOp, obj: usize, a: isize, b: isize) -> Option<isize> {
     use crate::dx7::api::SurfaceDescription;
-    use crate::dx7::scrobj::{ee_dx7sc_create_surface, EeDx7Screen};
-    use crate::dx7::surfobj::*;
+    use crate::dx7::gx::{RawGx, RawHost};
+    use crate::dx7::surfobj::EeDx7Surface;
     use crate::ge::cppobj::{self, CppScreen};
     let s = || cppobj::counted::<EeDx7Surface>(obj);
-    let desc = || *ee_dx7sf_description(s());
+    let desc = || (*s()).desc;
     Some(match op {
-        EeGeTexOp::SurfParentScreen => ee_dx7sf_parent(s()) as isize,
+        EeGeTexOp::SurfParentScreen => (*s()).parent as isize,
         EeGeTexOp::SurfAllocatedSize => crate::dx7::surfobj::EeDx7Surface::allocated_size(s()) as isize,
-        EeGeTexOp::SurfLock => ee_dx7sf_lock(s()) as isize,
-        EeGeTexOp::SurfUnlock => ee_dx7sf_unlock(s()) as isize,
-        EeGeTexOp::SurfMemory => ee_dx7sf_memory(s()) as isize,
-        EeGeTexOp::SurfBytesPerRow => ee_dx7sf_bytes_per_row(s()) as isize,
+        EeGeTexOp::SurfLock => (*s()).lock(&mut RawGx, &mut RawHost) as isize,
+        EeGeTexOp::SurfUnlock => (*s()).unlock(&mut RawGx, &mut RawHost) as isize,
+        EeGeTexOp::SurfMemory => (*s()).memory as isize,
+        EeGeTexOp::SurfBytesPerRow => (*s()).bytes_per_row as isize,
         EeGeTexOp::SurfDescription => {
             *(a as *mut SurfaceDescription) = desc();
             0
         }
-        EeGeTexOp::SurfAttached => ee_dx7sf_attached(s(), 0) as isize,
-        EeGeTexOp::SurfAttachedCount => ee_dx7sf_attached_count(s()) as isize,
+        EeGeTexOp::SurfAttached => (*s()).first_attached() as isize,
+        EeGeTexOp::SurfAttachedCount => (*s()).attached.len() as isize,
         EeGeTexOp::SurfWidth => cppobj::surface_logical_size(obj, false) as isize,
         EeGeTexOp::SurfHeight => cppobj::surface_logical_size(obj, true) as isize,
         // `b` an `EeGeTexCopy` (two `GERectangle`s); CopyTo's `inTransparent` is always false here
         EeGeTexOp::SurfCopyWithFilter | EeGeTexOp::SurfCopyTo => {
-            let r = b as *const GeRectangle;
-            let (from, to) = (r as *const f32, r.add(1) as *const f32);
+            let copy = &*(b as *const EeGeTexCopy);
             if op == EeGeTexOp::SurfCopyTo {
-                ee_dx7sf_copy_to(s(), a as *mut c_void, from, to, false) as isize
+                EeDx7Surface::copy_to(
+                    s(),
+                    &mut RawGx,
+                    &mut RawHost,
+                    a as *mut c_void,
+                    copy.source,
+                    copy.destination,
+                    false,
+                ) as isize
             } else {
-                ee_dx7sf_copy_with_filter(s(), a as *mut c_void, from, to) as isize
+                EeDx7Surface::copy_with_filter(
+                    s(),
+                    &mut RawGx,
+                    &mut RawHost,
+                    a as *mut c_void,
+                    copy.source,
+                    copy.destination,
+                ) as isize
             }
         }
         EeGeTexOp::ScreenCreateSurface => {
-            let screen = (*(obj as *const CppScreen)).dx7 as *mut EeDx7Screen;
-            ee_dx7sc_create_surface(screen, a as *mut SurfaceDescription, b as *mut *mut c_void) as isize
+            let screen = (*(obj as *const CppScreen)).dx7.as_deref().expect("screen initialized");
+            screen.create_surface(
+                &mut RawGx,
+                &mut RawHost,
+                &mut *(a as *mut SurfaceDescription),
+                &mut *(b as *mut *mut c_void),
+            ) as isize
         }
         EeGeTexOp::SurfPixelFormat => desc().mPixelFormat as isize,
         EeGeTexOp::SurfPixelDepth => desc().mPixelDepth as isize,

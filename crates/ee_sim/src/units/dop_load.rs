@@ -402,7 +402,7 @@ pub(crate) mod game {
     /// The live state `s` (from `EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER`) put back on `unit` if it is still the
     /// world's unit of `id`.
     pub(crate) fn apply(unit: u64, id: u32, s: &EeUnitsLiveState) {
-        live_apply(&mut Game, unit, i64::from(id), s);
+        live_apply(&mut Game::default(), unit, i64::from(id), s);
     }
 }
 

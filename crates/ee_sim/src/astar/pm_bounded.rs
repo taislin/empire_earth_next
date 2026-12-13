@@ -441,14 +441,10 @@ pub fn find_path(
     modifier: u64,
     out_visited: Option<&mut Vec<crate::astar::continent_grid::EePoint>>,
 ) {
-    let clamp = |host: &mut dyn PathHost, t: (i32, i32)| {
-        tile2(&ask(host, crate::astar::pm::EE_PATH_CLAMP, &[0, map], &[t.0 as i64, t.1 as i64, 1]).1)
-    };
     let (raw_from, _) = (from, to);
     let mut b = bounds;
     let mut revs = revs;
-    let from = clamp(host, from);
-    let to = clamp(host, to);
+    let [from, to] = host.endpoints(map, [from, to]).tiles;
     op(host, EE_PATH_BM_PREPARE, &[0, map], &[]);
     if modifier != 0 {
         op(host, EE_PATH_BM_SET_MODIFIER, &[0, modifier], &[]);
@@ -525,12 +521,8 @@ pub fn find_bounded_path(
     to: (i32, i32),
     margin: i32,
 ) -> (bool, Vec<EePathPoint>) {
-    let clamp = |host: &mut dyn PathHost, t: (i32, i32)| {
-        tile2(&ask(host, crate::astar::pm::EE_PATH_CLAMP, &[0, map], &[t.0 as i64, t.1 as i64, 1]).1)
-    };
     let raw_from = from;
-    let from = clamp(host, from);
-    let to = clamp(host, to);
+    let [from, to] = host.endpoints(map, [from, to]).tiles;
     op(host, EE_PATH_BM_PREPARE, &[0, map], &[]);
     let machine = op(host, EE_PATH_BM_PREPARE, &[0, map], &[]) as u64;
     let last = (op(host, EE_PATH_MAP_SIZE, &[0, map], &[]) as i32).wrapping_sub(1);
@@ -570,6 +562,18 @@ mod tests {
     }
 
     impl PathHost for Fake {
+        fn endpoints(&self, map: u64, tiles: [(i32, i32); 2]) -> crate::astar::pm::Endpoints {
+            crate::astar::pm::Endpoints { map, tiles }
+        }
+        fn clock(&self) -> crate::astar::pm::PathClock {
+            unreachable!()
+        }
+        fn world_unit(&self, _id: u32) -> u64 {
+            unreachable!()
+        }
+        fn unit_stranded(&mut self, _unit: u64) {
+            unreachable!()
+        }
         fn call(&mut self, code: i32, io: &mut EePathIo) -> i64 {
             if matches!(code, EE_PATH_UNIT_PATH_DONE | EE_PATH_UNIT_TAKE_PATH | EE_PATH_UNIT_SNAP) {
                 self.unit_ops += 1;

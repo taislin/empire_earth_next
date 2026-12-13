@@ -16,8 +16,6 @@ pub const EE_CP_CENTER_EFFECT_RADIUS: i32 = 117;
 pub const EE_CP_CENTER_EFFECT_DIRTY: i32 = 118;
 pub const EE_CP_CENTER_EFFECT_RECOUNT: i32 = 119;
 pub const EE_CP_CENTER_EFFECT_LEVEL: i32 = 120;
-/// the player's `mUnitClassUpgrades[v0]`
-pub const EE_CP_CENTER_UPGRADE: i32 = 122;
 /// unit `a`'s area effects: their count (`mAreaEffects.mItems.size()`), the one at `v0`
 pub const EE_CP_CENTER_EFFECT_COUNT: i32 = 123;
 pub const EE_CP_CENTER_EFFECT_AT: i32 = 124;
@@ -43,6 +41,91 @@ pub fn sort_order(keys: &[i64]) -> Vec<u32> {
     pairs.into_iter().map(|p| p.1).collect()
 }
 
+fn tile_answer(world: &crate::World, x: i64, y: i64, free: bool) -> i64 {
+    let Some(tile) = world.map().and_then(|map| map.tile(x, y)) else { return -1 };
+    if free {
+        i64::from(tile.units().is_empty())
+    } else {
+        i64::from(tile.terrain_type())
+    }
+}
+
+/// Read the unit, class and complex-unit links from one arena. The drop-site
+/// rule dispatches by category, independently of the class's placement flag.
+fn unit_info_in(w: &crate::World, handle: u64) -> super::place_host::EeCpUnitInfo {
+    use crate::units::{cls_dispatch, uc_is};
+    let Some(u) = crate::world::UnitView::from_world_handle(w, handle) else { return Default::default() };
+    let (x, y) = u.tile_xy();
+    let mut i = super::place_host::EeCpUnitInfo {
+        tile: [x as i32, y as i32],
+        id: u.id(),
+        hit_points: u.hit_points() as i32,
+        resource_amount: u.resource_amount() as i32,
+        resource_type: u.resource_type() as i32,
+        valid: u8::from(u.valid()),
+        has_tile: u8::from(u.tile_in(w).is_some()),
+        has_tile_node: u8::from(u.has_tile_node()),
+        player: u.player_in(w).map_or(0, |p| p.handle()),
+        ..Default::default()
+    };
+    if let Some(c) = u.class_in(w) {
+        let fields = &c.unit_class().fields;
+        i.has_class = 1;
+        i.unit_type = fields.mUnitType as i32;
+        i.tile_size = fields.mTileSize;
+        i.category = fields.mCategory as i32;
+        i.family = fields.mFamily as i32;
+        i.technology = fields.mTechnology;
+        i.land_building = u8::from(fields.mIsLandBuildingClass);
+        i.wall = u8::from(fields.mIsWall);
+        i.drop_site = u8::from(uc_is::is(uc_is::EE_UNITS_UC_IS_DROP_SITE, fields, || {
+            matches!(
+                cls_dispatch::EE_UNIT_CLASS_BODIES[cls_dispatch::EE_UNITS_BODY_IS_LAND_BUILDING]
+                    .get(fields.mCategory as usize)
+                    .copied(),
+                Some(1 | 3)
+            )
+        }));
+    }
+    if let Some(c) = u.complex_unit_in(w) {
+        i.complex = c.handle();
+        let (x, y) = c.tile_xy();
+        i.complex_tile = [x as i32, y as i32];
+        i.complex_hit_points = c.hit_points() as i32;
+        i.complex_built = u8::from(c.is_built());
+        i.facing = c.facing() as u32;
+        i.previous_part = w.units().handle_of_opt(c.previous_part_id());
+        i.next_part = w.units().handle_of_opt(c.next_part_id());
+    }
+    i
+}
+
+/// The region walk, footprint reads, house predicate and final ID-based
+/// duplicate removal must all observe the same map and unit arena.
+fn houses_in_rect(
+    world: &crate::World,
+    rect: crate::units::uu_reads::TileRect,
+    player: u64,
+    include_built: bool,
+    units: &mut Vec<u64>,
+) {
+    let Some(regions) = world.map().and_then(|m| m.unit_regions_ref()) else { return };
+    let footprint = |handle| {
+        let Some(u) = world.units().get_by_handle(handle) else { return Default::default() };
+        let size = u.unit.mUnitClass.and_then(|class| world.class(class)).map_or(0, |c| c.fields.mTileSize);
+        ([u.rts.mTileX, u.rts.mTileY], u.rts.mUnitID, size)
+    };
+    let keep = |handle| {
+        crate::world::UnitView::from_world_handle(world, handle).is_some_and(|u| {
+            u.player_in(world).map_or(0, |p| p.handle()) == player
+                && u.class_in(world).is_some_and(|c| c.unit_type() == 0x25)
+                && (include_built || !u.is_built())
+                && u.hit_points() > 0
+        })
+    };
+    crate::units::uu_reads::units_in_rectangle(regions, rect, footprint, keep, units);
+}
+
 #[cfg(not(test))]
 pub(crate) use game::*;
 
@@ -52,7 +135,7 @@ mod game {
     use super::super::place_game::{self as pg, EeCpPlaceCtx, EeCpPlaceIo};
     use super::*;
     use crate::astar::cm_io;
-    use crate::world::{PlayerView, TileView, UnitView, WorldRead, WorldView};
+    use crate::world::PlayerView;
 
     fn push(io: &mut EeCpPlaceIo, a: i64, b: i64) {
         io.list.push([a, b]);
@@ -60,12 +143,6 @@ mod game {
 
     fn input_pairs(io: &EeCpPlaceIo) -> Vec<(i64, i64)> {
         io.input.iter().map(|p| (p[0], p[1])).collect()
-    }
-
-    fn map_tile(x: i64, y: i64) -> Option<u64> {
-        crate::cp::cp_world_read(|t| {
-            WorldView::global(t).and_then(|w| w.map()).and_then(|m| m.tile(x, y)).map(|t| t.handle())
-        })
     }
 
     /// The area effect `e`'s record (at its head's offset).
@@ -78,134 +155,93 @@ mod game {
         let player = ctx.player;
         let (v0, v1) = (io.v[0], io.v[1]);
         Some(match op {
-            // the player's mTechnologies->mCurrentEpoch
-            pg::EE_CP_PLACE_EPOCH => {
-                let t = WorldRead::begin();
-                PlayerView::of(&t, player).and_then(|p| p.tech_tree()).map_or(0, |tr| tr.current_epoch())
-            }
-            // f0 = the player's mUnitClassUpgrades[v0]->mRange (player_upgrades.rs)
-            pg::EE_CP_PLACE_RANGE => {
-                let t = WorldRead::begin();
-                let upgrade = crate::units::player_upgrades::at(player, v0 as i32 as usize);
-                io.f[0] = crate::world::StatsView::of(&t, upgrade).map_or(0.0, |s| s.range());
-                0
-            }
-            pg::EE_CP_PLACE_TECH_KIND => {
-                let t = WorldRead::begin();
-                let kind = PlayerView::of(&t, player)
-                    .and_then(|p| p.tech_tree())
-                    .and_then(|tr| tr.node(v0))
-                    .map(|n| n.data().map_or(0, |d| d.mKind as i64));
-                match kind {
-                    Some(k) => {
-                        io.v[0] = k;
+            pg::EE_CP_PLACE_EPOCH
+            | pg::EE_CP_PLACE_RANGE
+            | pg::EE_CP_CENTER_EFFECT_TEMPLATES
+            | pg::EE_CP_PLACE_TECH_KIND
+            | pg::EE_CP_PLACE_OWN_UNITS
+            | pg::EE_CP_PLACE_NATURE_UNITS
+            | pg::EE_CP_PLACE_TOWNS => crate::cp::cp_world(|w| {
+                let nature = op == pg::EE_CP_PLACE_NATURE_UNITS;
+                let owner = if nature {
+                    crate::ids::PlayerId::from_index(0).and_then(|id| w.player(id))
+                } else {
+                    w.player_by_handle(player)
+                };
+                let tree = owner.and_then(|p| p.objects.mTechnologies);
+                match op {
+                    pg::EE_CP_PLACE_EPOCH => {
+                        tree.and_then(|id| w.tech().tree(id)).map_or(0, |t| t.mCurrentEpoch as i64)
+                    }
+                    pg::EE_CP_PLACE_TECH_KIND => {
+                        let Some(id) = tree.and_then(|t| w.tech().tree_get(t, v0 as i32)) else { return 0 };
+                        io.v[0] = w.tech().node_data(id).map_or(0, |d| d.fields.mKind as i64);
                         1
                     }
-                    None => 0,
-                }
-            }
-            pg::EE_CP_PLACE_OWN_UNITS => {
-                let t = WorldRead::begin();
-                let units: Vec<u64> =
-                    PlayerView::of(&t, player).map_or(Vec::new(), |p| p.units().map(|u| u.handle()).collect());
-                for u in units {
-                    push(io, u as i64, 0);
-                }
-                0
-            }
-            pg::EE_CP_PLACE_NATURE_UNITS => {
-                let t = WorldRead::begin();
-                let Some(p) = WorldView::global(&t).and_then(|w| w.player(0)) else { return Some(0) };
-                let units: Vec<u64> = p.units().map(|u| u.handle()).collect();
-                for u in units {
-                    push(io, u as i64, 0);
-                }
-                1
-            }
-            pg::EE_CP_PLACE_TOWNS => {
-                let towns: Vec<u64> = {
-                    let t = WorldRead::begin();
-                    PlayerView::of(&t, player)
-                        .map_or(Vec::new(), |p| (0..p.towns_len()).map(|i| p.town_handle(i)).collect())
-                };
-                for town in towns {
-                    if town == 0 {
-                        push(io, -1, 0);
-                        continue;
+                    pg::EE_CP_PLACE_RANGE | pg::EE_CP_CENTER_EFFECT_TEMPLATES => {
+                        let upgrade = owner
+                            .and_then(|pl| pl.objects.upgrades.get(v0 as i32 as usize))
+                            .and_then(|&h| w.upgrade(h));
+                        if op == pg::EE_CP_PLACE_RANGE {
+                            io.f[0] = upgrade.map_or(0.0, |u| u.fields.mRange);
+                        } else {
+                            let templates = upgrade.map_or([0; 4], |u| u.fields.mAreaEffectTemplates);
+                            for (k, &id) in templates.iter().enumerate() {
+                                io.v[k] = i64::from(id as u32);
+                            }
+                        }
+                        0
                     }
-                    let center = crate::astar::objects::with_area(town, |ar, _| ar.hull_center).unwrap_or_default();
-                    let continent = crate::astar::objects::with_town_fields(town, |f| f.mContinent).unwrap_or(0);
-                    push(io, i64::from(continent), ((center.x as u32 as u64) << 32 | center.y as u32 as u64) as i64);
+                    pg::EE_CP_PLACE_OWN_UNITS | pg::EE_CP_PLACE_NATURE_UNITS => {
+                        let Some(pl) = owner else { return 0 };
+                        for u in PlayerView::from_player(pl).units_in(w) {
+                            push(io, u.handle() as i64, 0);
+                        }
+                        i64::from(nature)
+                    }
+                    pg::EE_CP_PLACE_TOWNS => {
+                        let Some(pl) = owner else { return 0 };
+                        let p = PlayerView::from_player(pl);
+                        for k in 0..p.towns_len() {
+                            let town = p.town_handle(k);
+                            if town == 0 {
+                                push(io, -1, 0);
+                                continue;
+                            }
+                            let Some(row) = w.towns().get(town) else {
+                                push(io, 0, 0);
+                                continue;
+                            };
+                            let center = row.area.area.hull_center;
+                            push(
+                                io,
+                                i64::from(row.town.mContinent),
+                                ((center.x as u32 as u64) << 32 | center.y as u32 as u64) as i64,
+                            );
+                        }
+                        0
+                    }
+                    _ => unreachable!(),
                 }
-                0
-            }
-            pg::EE_CP_PLACE_UNIT_INFO => {
-                let (unit_id, class_h) = crate::cp::cp_world(|w| {
-                    let Some(id) = crate::cp::unit_id_in(w, a) else { return (None, 0u64) };
-                    let c = w
-                        .units()
-                        .get(id)
-                        .and_then(|u| u.unit.mUnitClass)
-                        .and_then(|cid| w.class(cid))
-                        .map_or(0, crate::world::UnitClass::as_handle);
-                    (Some(id), c)
-                });
-                let drop_site = class_h != 0
-                    && cpp(
-                        ctx,
-                        super::super::player_game::EE_CP_PLAYER_CLASS_IS_DROP_SITE,
-                        class_h,
-                        0,
-                        &mut pg::place_io(),
-                    ) != 0;
-                let Some(id) = unit_id else { return Some(0) };
-                let t = WorldRead::begin();
-                let Some(u) = UnitView::of_id(&t, id) else { return Some(0) };
-                let i = &mut io.unit;
-                let (x, y) = u.tile_xy();
-                i.tile = [x as i32, y as i32];
-                i.id = u.id();
-                let class = u.class();
-                i.has_class = u8::from(class.is_some());
-                if let Some(c) = class {
-                    i.unit_type = c.unit_type() as i32;
-                    i.tile_size = c.tile_size() as i32;
-                    i.category = c.category() as i32;
-                    i.family = c.family() as i32;
-                    i.technology = c.technology() as i32;
-                    i.land_building = u8::from(c.land_building());
-                    i.wall = u8::from(c.wall());
-                    i.drop_site = u8::from(drop_site);
+            }),
+            pg::EE_CP_PLACE_UNIT_INFO
+            | pg::EE_CP_PLACE_UNITS_IN_RECT
+            | pg::EE_CP_PLACE_TILE_TERRAIN
+            | pg::EE_CP_PLACE_MAP_TILE_TERRAIN
+            | pg::EE_CP_PLACE_TILE_FREE => crate::cp::cp_world(|w| match op {
+                pg::EE_CP_PLACE_UNIT_INFO => {
+                    io.unit = unit_info_in(w, a);
+                    0
                 }
-                i.hit_points = u.hit_points() as i32;
-                i.resource_amount = u.resource_amount() as i32;
-                i.resource_type = u.resource_type() as i32;
-                i.valid = u8::from(u.valid());
-                i.has_tile = u8::from(u.tile().is_some());
-                i.has_tile_node = u8::from(u.has_tile_node());
-                i.player = u.player().map_or(0, |p| p.handle());
-                i.complex = u.complex_unit_handle();
-                if let Some(c) = u.complex_unit() {
-                    let (cx, cy) = c.tile_xy();
-                    i.complex_tile = [cx as i32, cy as i32];
-                    i.complex_hit_points = c.hit_points() as i32;
-                    i.complex_built = u8::from(c.is_built());
-                    i.facing = c.facing() as u32;
-                    i.previous_part = c.previous_part_handle();
-                    i.next_part = c.next_part_handle();
+                pg::EE_CP_PLACE_UNITS_IN_RECT => {
+                    let rect = (v0 as i32, v1 as i32, io.v[2] as i32, io.v[3] as i32);
+                    let mut units = io.input.iter().map(|p| p[0] as u64).collect();
+                    houses_in_rect(w, rect, player, io.v[4] == 1, &mut units);
+                    io.list.extend(units.into_iter().map(|u| [u as i64, 0]));
+                    0
                 }
-                0
-            }
-            pg::EE_CP_PLACE_TILE_TERRAIN | pg::EE_CP_PLACE_MAP_TILE_TERRAIN => {
-                let Some(tile) = map_tile(v0, v1) else { return Some(-1) };
-                let t = WorldRead::begin();
-                TileView::of(&t, tile).map_or(-1, |t| t.terrain_type())
-            }
-            pg::EE_CP_PLACE_TILE_FREE => {
-                let Some(tile) = map_tile(v0, v1) else { return Some(-1) };
-                let t = WorldRead::begin();
-                i64::from(TileView::of(&t, tile).is_some_and(|t| t.units().next().is_none()))
-            }
+                _ => tile_answer(w, v0, v1, op == pg::EE_CP_PLACE_TILE_FREE),
+            }),
             pg::EE_CP_PLACE_SHORE_NEXT_TO => {
                 let mut tiles = input_pairs(io);
                 let id = v0 as u16;
@@ -262,7 +298,6 @@ mod game {
                 }
                 0
             }
-            pg::EE_CP_PLACE_UNITS_IN_RECT => units_in_rect(player, io),
             // the first of unit `a`'s area effects that is a morale from buildings one (EECPResourceCenter.cpp's
             // EECPRCMoraleEffect), 0 for none
             EE_CP_CENTER_MORALE_EFFECT => {
@@ -316,49 +351,8 @@ mod game {
                 io.f[0] = q.f[0];
                 1
             }
-            pg::EE_CP_CENTER_EFFECT_TEMPLATES => {
-                let mut q = pg::place_io();
-                q.v[0] = v0;
-                let upgrade = cpp(ctx, EE_CP_CENTER_UPGRADE, 0, 0, &mut q) as u64;
-                let t = WorldRead::begin();
-                let templates: [i32; 4] = crate::world::StatsView::of(&t, upgrade)
-                    .map_or([0; 4], |s| s.upgrade().fields.mAreaEffectTemplates);
-                for (k, &id) in templates.iter().enumerate() {
-                    io.v[k] = i64::from(id as u32);
-                }
-                0
-            }
             _ => return None,
         })
-    }
-
-    /// `EE_CP_PLACE_UNITS_IN_RECT` (the centres' house filters: `v4` 1 any living house of the player, else an unbuilt
-    /// one): `EEGetUnitsInRectangle(rect, units, filter, true)` on the input units.
-    fn units_in_rect(player: u64, io: &mut EeCpPlaceIo) -> i64 {
-        let (left, top, right, bottom) = (io.v[0] as i32, io.v[1] as i32, io.v[2] as i32, io.v[3] as i32);
-        let live = io.v[4] == 1;
-        let mut units: Vec<u64> = input_pairs(io).into_iter().map(|p| p.0 as u64).collect();
-        let keep = |u: u64| {
-            let Some(id) = crate::cp::unit_id_of(u) else { return false };
-            crate::cp::cp_world_read(|t| {
-                UnitView::of_id(t, id).is_some_and(|v| {
-                    let (x, y) = v.tile_xy();
-                    v.player().map_or(0, |p| p.handle()) == player
-                        && v.class().is_some_and(|c| c.unit_type() == 0x25)
-                        && (live || !v.is_built())
-                        && v.hit_points() > 0
-                        && x >= i64::from(left)
-                        && x <= i64::from(right)
-                        && y >= i64::from(top)
-                        && y <= i64::from(bottom)
-                })
-            })
-        };
-        crate::units::uu_ffi::collect_units((left, top, right, bottom), keep, &mut units);
-        for u in units {
-            push(io, u as i64, 0);
-        }
-        0
     }
 
     /// `EEComplexUnit::DistanceSquaredToUnit(other)` of the complex unit `unit`.
@@ -391,6 +385,88 @@ mod game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn house_search_keeps_input_and_deduplicates_large_buildings_by_id() {
+        use crate::ids::{ClassId, PlayerId};
+        use crate::world::{Map, Player, Unit, UnitClass};
+
+        let mut w = crate::World::new();
+        let owner = PlayerId::new(1).unwrap();
+        w.set_player(owner, Box::new(Player::new()));
+        let player = w.player_handle(owner);
+        let class_id = ClassId::new(1);
+        let mut class = UnitClass::new();
+        class.fields.mUnitType = 0x25;
+        class.fields.mTileSize = 2;
+        w.unit_classes_mut().insert(class_id, class);
+        let mut map = Box::new(Map::new(1.0));
+        map.init_unit_regions(2, 4);
+        let mut house = |id, x, built, health| {
+            let mut u = Box::new(Unit::new(true));
+            u.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+            u.rts.mPlayer = Some(owner);
+            u.rts.mUnitID = id;
+            u.rts.mTileX = x;
+            u.rts.mTileY = 2;
+            u.unit.mUnitClass = Some(class_id);
+            u.unit.mHitPoints = health;
+            u.complex.mIsBuilt = built;
+            let h = w.units_mut().insert(u, false).1;
+            map.unit_regions_mut().unwrap().footprint(x, 2, 2, h, true);
+            h
+        };
+        let unfinished = house(2, 3, false, 1);
+        let built = house(1, 4, true, 2);
+        house(3, 3, false, 0);
+        house(4, 5, false, 2);
+        w.install_map(map);
+        let rect = (3, 2, 4, 2);
+        let mut found = Vec::new();
+        houses_in_rect(&w, rect, player, false, &mut found);
+        assert_eq!(found, [unfinished]);
+        houses_in_rect(&w, rect, 0, true, &mut found);
+        assert_eq!(found, [unfinished]);
+        houses_in_rect(&w, rect, player, true, &mut found);
+        assert_eq!(found, [built, unfinished]);
+    }
+
+    #[test]
+    fn placement_resolves_class_and_complex_links_in_the_supplied_arena() {
+        let mut w = crate::World::new();
+        let cid = crate::ids::ClassId::new(1);
+        let mut class = crate::world::UnitClass::new();
+        class.fields.mUnitType = crate::unit_ids::EEUnitTypeID::kUnitTypeMechZeusPrototype as u32;
+        class.fields.mTechnology = 703;
+        w.unit_classes_mut().insert(cid, class);
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        unit.unit.mUnitClass = Some(cid);
+        unit.rts.mTileX = 9;
+        unit.unit.mHitPoints = 100;
+        let (id, h) = w.units_mut().insert(unit, false);
+        w.units_mut().get_mut(id).unwrap().unit.mComplexUnit = Some(id);
+        let info = unit_info_in(&w, h);
+        assert_eq!((info.tile[0], info.technology, info.drop_site), (9, 703, 1));
+        assert_eq!((info.complex, info.complex_hit_points), (h, 100));
+        assert_eq!(unit_info_in(&w, 0), Default::default());
+    }
+
+    #[test]
+    fn placement_reads_only_the_supplied_map() {
+        let mut w = crate::World::new();
+        assert_eq!(tile_answer(&w, 0, 0, true), -1);
+        let mut map = Box::new(crate::world::Map::new(1.0));
+        map.rts.mSize = 1;
+        map.reserve_tiles(1);
+        map.reset_grid(1);
+        map.set_grid_slot(0, 0, Some(0));
+        map.tile_mut(0, 0).unwrap().set_terrain_type(7);
+        w.install_map(map);
+        assert_eq!(tile_answer(&w, 0, 0, false), 7);
+        assert_eq!(tile_answer(&w, 0, 0, true), 1);
+        assert_eq!(tile_answer(&w, -1, 0, false), -1);
+    }
 
     #[test]
     fn the_distance_is_squared_in_the_ground_plane() {

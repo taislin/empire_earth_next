@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::*;
-use crate::gfx::effect_obj::tests::{addr, setup, take, unused};
+use crate::gfx::effect_obj::tests::{setup, take, unused};
 
 static CURRENT: AtomicPtr<EeGfxEffectManager> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -18,7 +18,7 @@ fn detail(_: i64) -> u32 {
 fn current_manager() -> *mut EeGfxEffectManager {
     CURRENT.load(Ordering::Relaxed)
 }
-fn no_capture(_: EeGfxCaptureOp, _: u32, _: *const u8, _: u32) -> u32 {
+fn no_capture(_: EeGfxCaptureOp<'_>) -> u32 {
     0
 }
 fn player_zero(_: *mut c_void) -> u32 {
@@ -67,18 +67,18 @@ fn world_once() {
 
 #[test]
 fn entry_points_register_effects_that_the_queue_or_their_step_ends() {
-    let (_l, mut g, _o) = setup();
+    let (_l, g, _o) = setup();
     world_once();
     let m = ee_gfx_manager_new();
     CURRENT.store(m, Ordering::Relaxed);
     // a kind the unit entry does not make: refused, nothing made
-    g.fields.mKind = 0x50;
-    let args = EeGfxEffectArgs { graphic_effect: addr(&*g), ..EeGfxEffectArgs::default() };
+    crate::gfx::effect_reads::GraphicEffect(g.0).set_kind(0x50);
+    let args = EeGfxEffectArgs { graphic_effect: g.0 as u64, ..EeGfxEffectArgs::default() };
     let mut handle = 0u32;
     assert_eq!(create(m, &args, &mut handle), 10);
     assert_eq!((handle, ee_gfx_manager_count(m, false)), (0, 0));
     // the explosion (4) on no unit: made, set up and registered under handles 1 and 2, newest first
-    g.fields.mKind = 4;
+    crate::gfx::effect_reads::GraphicEffect(g.0).set_kind(4);
     assert_eq!(create(m, &args, &mut handle), 0);
     assert_eq!(handle, 1);
     assert_eq!(create(m, &args, &mut handle), 0);

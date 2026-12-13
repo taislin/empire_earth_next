@@ -1,6 +1,6 @@
 //! The database's tables of game objects (were the `static std::vector<T*>` members of EETerrainTable.cpp's classes:
 //! `EETerrainTable::sTable`, `sCliffTable`, `EEAnimal::sTable`, `EETerrainColorTable::sTable`, and
-//! `EEButtonObject::sTable`; and EEDataPreLoading.cpp's `gMediaTable` and `gSoundObjects`).
+//! `EEButtonObject::sTable`; and EEDataPreLoading.cpp's `gMediaTable`).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -90,35 +90,47 @@ impl Default for EeDbPtrTable {
 static TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
 static CLIFF_TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
 static ANIMALS: EeDbPtrTable = EeDbPtrTable::new();
-static ANIMAL_UNIT_TYPES: RwLock<Vec<i32>> = RwLock::new(Vec::new());
+static ANIMAL_UNIT_TYPES: RwLock<Vec<(i32, i32)>> = RwLock::new(Vec::new());
 static TERRAIN_COLORS: EeDbPtrTable = EeDbPtrTable::new();
 static BUTTONS: EeDbPtrTable = EeDbPtrTable::new();
 static MEDIA: EeDbPtrTable = EeDbPtrTable::new();
-static SOUNDS: EeDbPtrTable = EeDbPtrTable::new();
 
-/// Records the `mUnitType` of animal slot `i` (used by `ee_data_animal_find`).
-pub fn set_animal_unit_type(i: usize, unit_type: i32) {
+/// Records the `mUnitType` and `mAnimalID` of animal slot `i` (used by `ee_data_animal_find`).
+pub fn set_animal_unit_type(i: usize, fields: &crate::tables::EeDataAnimalFields) {
     let mut v = ANIMAL_UNIT_TYPES.write().unwrap();
     if v.len() <= i {
-        v.resize(i + 1, -1);
+        v.resize(i + 1, (-1, 0));
     }
-    v[i] = unit_type;
+    v[i] = (fields.mUnitType, fields.mAnimalID);
 }
 
 /// Resizes the animal unit-type mirror alongside `animals().resize(n)`.
 pub fn resize_animal_unit_types(n: usize) {
-    ANIMAL_UNIT_TYPES.write().unwrap().resize(n, -1);
+    ANIMAL_UNIT_TYPES.write().unwrap().resize(n, (-1, 0));
 }
 
 /// `EEAnimal::Find`: the last animal type of a unit type, or null.
 pub fn find_animal(unit_type: i32) -> *mut c_void {
+    animal_entry(unit_type).map_or(std::ptr::null_mut(), |(addr, _)| addr as *mut c_void)
+}
+
+/// Resolve the same last matching animal without exposing its allocation.
+pub fn find_animal_id(unit_type: i32) -> Option<i32> {
+    animal_entry(unit_type).map(|(_, id)| id)
+}
+
+fn animal_entry(unit_type: i32) -> Option<(usize, i32)> {
     let ptrs = &ANIMALS.0.read().unwrap().items;
     let types = ANIMAL_UNIT_TYPES.read().unwrap();
-    let n = ptrs.len().min(types.len());
-    (0..n)
+    last_animal(unit_type, ptrs, &types)
+}
+
+fn last_animal(unit_type: i32, ptrs: &[usize], types: &[(i32, i32)]) -> Option<(usize, i32)> {
+    ptrs.iter()
+        .copied()
+        .zip(types.iter().copied())
         .rev()
-        .find(|&i| ptrs[i] != 0 && types[i] == unit_type)
-        .map_or(std::ptr::null_mut(), |i| ptrs[i] as *mut c_void)
+        .find_map(|(addr, (ty, id))| (addr != 0 && ty == unit_type).then_some((addr, id)))
 }
 
 /// `EETerrainTable::sTable` (db\dbterrain.dat's terrains by index).
@@ -151,14 +163,18 @@ pub fn media() -> &'static EeDbPtrTable {
     &MEDIA
 }
 
-/// `gSoundObjects` (db\dbsounds.dat's sounds by index: `EESoundObject::Get`).
-pub fn sounds() -> &'static EeDbPtrTable {
-    &SOUNDS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_loaded_matching_animal_retains_its_record_id() {
+        let slots = [1, 2, 0, 4];
+        let metadata = [(7, 10), (7, 0), (7, 30), (8, 40)];
+        assert_eq!(last_animal(7, &slots, &metadata), Some((2, 0)));
+        assert_eq!(last_animal(7, &slots, &metadata[..1]), Some((1, 10)));
+        assert_eq!(last_animal(9, &slots, &metadata), None);
+    }
 
     #[test]
     fn a_table_grows_sets_and_shrinks() {

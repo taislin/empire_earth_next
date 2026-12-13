@@ -2,9 +2,6 @@
 //! fake game in the unit tests, and the game's own answers ([`CppGame`]: sim_host.rs and the other modules; the C++
 //! table EESim.cpp filled, its world lock, after-load dump, extensions, cancel and wonder count, is Rust's).
 
-#[cfg(not(test))]
-use std::ffi::c_void;
-
 /// The physics' clock and state (`gPhysics`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeSimDriverPhysics {
@@ -41,7 +38,6 @@ pub struct EeSimDriverSwitches {
 pub const EE_SIM_DRIVER_SWEEP_FIVE_MINUTES: i32 = 1;
 pub const EE_SIM_DRIVER_SWEEP_MESSAGES: i32 = 2;
 pub const EE_SIM_DRIVER_SWEEP_CALAMITIES: i32 = 3;
-pub const EE_SIM_DRIVER_SWEEP_UNITS: i32 = 4;
 pub const EE_SIM_DRIVER_SWEEP_MINUTE: i32 = 5;
 pub const EE_SIM_DRIVER_SWEEP_CHEATS: i32 = 6;
 pub const EE_SIM_DRIVER_SWEEP_STORMS: i32 = 7;
@@ -97,13 +93,13 @@ pub trait Game: Send + Sync {
     fn volcano_boulders(&self) -> Vec<u32>;
     fn capture_active(&self) -> bool;
     fn sweep(&self, kind: i32, arg: i32);
+    fn unit_sweep(&self, sweep: &mut ee_sim::units::unit_sweep::UnitSweep);
     fn rules_add(&self, text: &str) -> Result<(), String>;
     fn rules_problems(&self) -> Vec<String>;
     fn engine_choice(&self, name: &str) -> i32;
     fn engine_ids(&self) -> Vec<String>;
     fn set_env(&self, name: &str, value: &str);
-    fn dup_stderr(&self) -> i32;
-    fn set_stderr(&self, file: Option<&str>, fd: i32);
+    fn dup_stderr(&self) -> Option<super::stdio::SavedStderr>;
     fn write(&self, stream: i32, bytes: &[u8], flush: bool);
     fn rng_trace(&self, ms: i32, path: &str);
     fn tick_hook(&self);
@@ -211,6 +207,9 @@ impl Game for CppGame {
     fn capture_active(&self) -> bool {
         ee_sim::app::capture::ee_app_capture_active()
     }
+    fn unit_sweep(&self, sweep: &mut ee_sim::units::unit_sweep::UnitSweep) {
+        sweep.run();
+    }
     fn sweep(&self, kind: i32, arg: i32) {
         super::sim_host::sweep(kind, arg)
     }
@@ -229,11 +228,15 @@ impl Game for CppGame {
     fn set_env(&self, name: &str, value: &str) {
         super::stdio::set_env(name, value)
     }
-    fn dup_stderr(&self) -> i32 {
-        super::stdio::dup_stderr()
-    }
-    fn set_stderr(&self, file: Option<&str>, fd: i32) {
-        super::stdio::set_stderr(file, fd)
+    fn dup_stderr(&self) -> Option<super::stdio::SavedStderr> {
+        #[cfg(not(test))]
+        {
+            super::stdio::SavedStderr::capture()
+        }
+        #[cfg(test)]
+        {
+            None
+        }
     }
     fn write(&self, stream: i32, bytes: &[u8], flush: bool) {
         super::stdio::write(stream, bytes, flush)
@@ -242,11 +245,8 @@ impl Game for CppGame {
         super::stdio::rng_trace(ms, path)
     }
     fn tick_hook(&self) {
-        // --dump-tick: the physics' after-tick hook (gPhysicsAfterTickHook, gamecpp globals.rs) to the driver's
         #[cfg(not(test))]
-        let hook: fn() = super::ffi::ee_sim_driver_tick_dump;
-        #[cfg(not(test))]
-        crate::gamecpp::globals::set!(gPhysicsAfterTickHook, hook as *mut c_void);
+        let _ = crate::rts::physics::rust::AFTER_TICK.set(super::ffi::ee_sim_driver_tick_dump);
     }
     fn quit(&self, code: i32) -> ! {
         super::stdio::quit(code)

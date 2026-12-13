@@ -5,27 +5,16 @@
 
 use crate::screens::editor_players::civs::Catalog;
 use crate::screens::editor_players::*;
-use crate::screens::editor_sepl::Sepx;
 use crate::screens::hud_direct::resource_string;
 
-// ---- the statements (p0 the op's control; a text in: p1 its bytes, i2 their count; a text out: p1 a buffer of i3
-// bytes, the answer its whole length)
-/// `gCivilizationManager.GetNumCivilizations()`, civilization i0's `mNameID`, its `mFileName` (out).
+/// Number of premade civilizations.
 pub const EE_SCREENS_SEPX_CIV_COUNT: u32 = 200;
-pub const EE_SCREENS_SEPX_CIV_NAME_ID: u32 = 201;
-pub const EE_SCREENS_SEPX_CIV_FILE: u32 = 202;
 /// The custom civilization files (`gCivilizationDataPath->ListFiles("*" + gSECivilizationExtension)` into the host's
 /// set): cleared, listed, counted, file i0's name without its extension (`GetIndexedSubstring(0, length - 5)`, out).
 pub const EE_SCREENS_SEPX_FILES_CLEAR: u32 = 203;
 pub const EE_SCREENS_SEPX_FILES_LIST: u32 = 204;
 pub const EE_SCREENS_SEPX_FILES_COUNT: u32 = 205;
-pub const EE_SCREENS_SEPX_FILE_STEM: u32 = 206;
-/// Player i0's `mCivilizationFile` (out); its `mCivilization.mPurchasedUpgrades.clear()`, `mAvailablePoints =
-/// mMaxPoints`; `mCivilizationFile = the text`; `EEApplyCivilizationFile(mCivilizationFile, it)`.
-pub const EE_SCREENS_SEPX_PLAYER_CIV: u32 = 207;
-pub const EE_SCREENS_SEPX_PLAYER_CIV_CLEAR: u32 = 208;
-pub const EE_SCREENS_SEPX_PLAYER_CIV_POINTS: u32 = 209;
-pub const EE_SCREENS_SEPX_PLAYER_SET_CIV: u32 = 210;
+/// Apply the player's saved civilization file to their technology tree.
 pub const EE_SCREENS_SEPX_PLAYER_APPLY_CIV: u32 = 211;
 /// The strings (ee/EEStringIDs.h; EESERBUnitTypes.cpp asserts them).
 pub const EE_SCREENS_SEPX_IDS_NONE: i64 = 13001;
@@ -35,28 +24,12 @@ pub const EE_SCREENS_SEPX_IDS_PLAYERS_CURRENTLY_ENEMIES: i32 = 8601;
 pub const EE_SCREENS_SEPX_IDS_SET: i64 = 30481;
 pub const EE_SCREENS_SEPX_IDS_UNIT_FAMILY_FIRST: i64 = 31951;
 
-fn st(x: &mut Sepx, op: u32, p0: usize, a: [i32; 4]) -> i32 {
-    let mut a = a;
-    x(op, [p0, 0, 0], &mut a, &mut [0.0; 4])
-}
-
-/// A statement taking a text (p1 its bytes, i2 their count).
-fn st_text(x: &mut Sepx, op: u32, p0: usize, a0: i32, text: &[u8]) -> i32 {
-    x(op, [p0, text.as_ptr() as usize, 0], &mut [a0, 0, text.len() as i32, 0], &mut [0.0; 4])
-}
-
-/// A statement answering a text into a buffer (p1, i3 its size; the answer the whole length).
-fn read_text(x: &mut Sepx, op: u32, p0: usize, a0: i32) -> Vec<u8> {
-    let mut buffer = vec![0u8; 256];
-    loop {
-        let n = x(op, [p0, buffer.as_mut_ptr() as usize, 0], &mut [a0, 0, 0, buffer.len() as i32], &mut [0.0; 4]).max(0)
-            as usize;
-        if n <= buffer.len() {
-            buffer.truncate(n);
-            return buffer;
-        }
-        buffer = vec![0u8; n];
-    }
+/// Filename bytes can be non-UTF-8. Keep them separate from the localized display names.
+pub(crate) trait CivHost {
+    fn step(&mut self, op: u32, player: i32) -> i32;
+    fn stem(&self, index: usize) -> Vec<u8>;
+    fn file(&self, player: i32) -> Vec<u8>;
+    fn set_file(&mut self, player: i32, file: &[u8]);
 }
 
 /// `gResource->GetString(id, out)`: the string, or `out` left as it was when there is none.
@@ -67,19 +40,23 @@ fn get_string(id: i64, out: &mut Vec<u8>) {
 }
 
 /// Resolve each civilization's label and stable file name once per tab load.
-pub(crate) fn civ_catalog(x: &mut Sepx) -> Catalog {
+pub(crate) fn civ_catalog(
+    x: &mut impl CivHost,
+    premade: impl Fn(u32) -> Option<ee_sim::tech::civ::EeTechCivEntry>,
+) -> Catalog {
     let mut text = Vec::new();
     get_string(EE_SCREENS_SEPX_IDS_NONE, &mut text);
     let mut entries = vec![(String::from_utf8_lossy(&text).into_owned(), Vec::new())];
-    for i in 0..st(x, EE_SCREENS_SEPX_CIV_COUNT, 0, [0; 4]) {
-        get_string(st(x, EE_SCREENS_SEPX_CIV_NAME_ID, 0, [i, 0, 0, 0]) as i64, &mut text);
-        let file = read_text(x, EE_SCREENS_SEPX_CIV_FILE, 0, i);
+    for i in 0..x.step(EE_SCREENS_SEPX_CIV_COUNT, 0) {
+        let civ = premade(i as u32).expect("a premade civilization");
+        get_string(i64::from(civ.mNameID), &mut text);
+        let file = civ.mFileName.into_iter().take_while(|&c| c != 0).map(|c| c as u8).collect();
         entries.push((String::from_utf8_lossy(&text).into_owned(), file));
     }
-    st(x, EE_SCREENS_SEPX_FILES_CLEAR, 0, [0; 4]);
-    st(x, EE_SCREENS_SEPX_FILES_LIST, 0, [0; 4]);
-    for k in 0..st(x, EE_SCREENS_SEPX_FILES_COUNT, 0, [0; 4]) {
-        let name = read_text(x, EE_SCREENS_SEPX_FILE_STEM, 0, k);
+    x.step(EE_SCREENS_SEPX_FILES_CLEAR, 0);
+    x.step(EE_SCREENS_SEPX_FILES_LIST, 0);
+    for k in 0..x.step(EE_SCREENS_SEPX_FILES_COUNT, 0) {
+        let name = x.stem(k as usize);
         entries.push((String::from_utf8_lossy(&name).into_owned(), name));
     }
     text.clear();
@@ -87,25 +64,17 @@ pub(crate) fn civ_catalog(x: &mut Sepx) -> Catalog {
     Catalog { entries: entries.into(), unknown: String::from_utf8_lossy(&text).as_ref().into() }
 }
 
-pub(crate) fn civ_file(x: &mut Sepx, player: i32) -> Vec<u8> {
-    read_text(x, EE_SCREENS_SEPX_PLAYER_CIV, 0, player)
-}
-
 /// Apply only explicit changes. An unresolved scenario file has no replacement.
-pub(crate) fn civ_apply(x: &mut Sepx, player: i32, selected: Option<&[u8]>) -> bool {
+pub(crate) fn civ_apply(x: &mut impl CivHost, player: i32, selected: Option<&[u8]>) -> bool {
     let Some(file) = selected else {
         return false;
     };
-    if file == civ_file(x, player) {
+    if file == x.file(player) {
         return false;
     }
-    if file.is_empty() {
-        st(x, EE_SCREENS_SEPX_PLAYER_CIV_CLEAR, 0, [player, 0, 0, 0]);
-        st(x, EE_SCREENS_SEPX_PLAYER_CIV_POINTS, 0, [player, 0, 0, 0]);
-    }
-    st_text(x, EE_SCREENS_SEPX_PLAYER_SET_CIV, 0, player, file);
+    x.set_file(player, file);
     if !file.is_empty() {
-        st(x, EE_SCREENS_SEPX_PLAYER_APPLY_CIV, 0, [player, 0, 0, 0]);
+        x.step(EE_SCREENS_SEPX_PLAYER_APPLY_CIV, player);
     }
     true
 }
@@ -115,9 +84,10 @@ pub(crate) fn civ_apply(x: &mut Sepx, player: i32, selected: Option<&[u8]>) -> b
 /// and citizen percentage (f0); None for the C++'s.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn record(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    use crate::gamecpp::records::{cp_fields, pl_saved, world_computer, world_options};
+    use crate::gamecpp::{global_objects::with_world_options, records};
     use crate::screens::editor_players::*;
     use crate::screens::editor_sepl::*;
+    use ee_sim::world::player_fields::{with_computer_fields_mut, with_player_fields, with_player_fields_mut};
     const OPT_LIMIT: u32 = EE_SCREENS_SEPX_WORLD_GET + EE_SCREENS_SEPL_WORLD_OPT_UNIT_LIMIT as u32;
     const OPT_WONDERS: u32 = EE_SCREENS_SEPX_WORLD_GET + EE_SCREENS_SEPL_WORLD_OPT_WONDERS as u32;
     const OPT_VICTORY: u32 = EE_SCREENS_SEPX_WORLD_GET + EE_SCREENS_SEPL_WORLD_OPT_VICTORY as u32;
@@ -135,82 +105,70 @@ pub(crate) fn record(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     const AI_GET_LAST: u32 = EE_SCREENS_SEPX_AI_GET + 7;
     const AI_SET_FIRST: u32 = EE_SCREENS_SEPX_AI_SET + 1;
     const AI_SET_LAST: u32 = EE_SCREENS_SEPX_AI_SET + 7;
-    // SAFETY: (every read and store) the world's live options, player i0 and its computer player, as the C++
-    // statements read them
-    unsafe {
-        let o = || &mut *world_options();
-        // player i0's resource caps (its saved record)
-        let caps = || &mut (*pl_saved(crate::gamecpp::records::g_player(i[0] as usize))).mResourceCaps;
-        let flag = |k: u32| -> &mut bool {
-            let c = &mut *cp_fields(world_computer(i[0] as usize));
-            match k {
-                0 => &mut c.mActive,
-                1 => &mut c.mIsCheating,
-                2 => &mut c.mCanAttack,
-                3 => &mut c.mCanDefend,
-                4 => &mut c.mCanBuild,
-                5 => &mut c.mCanExplore,
-                6 => &mut c.mIgnoreOthers,
-                _ => &mut c.mCanGather,
+    let player = || records::g_rts().mPlayers.get(i[0] as usize).map_or(0, |&p| p as u64);
+    Some(match op {
+        WORLD_FIRST..=WORLD_LAST => world_value((op - EE_SCREENS_SEPX_WORLD_GET) as i32, None),
+        WORLD_SET_FIRST..=WORLD_SET_LAST => world_value((op - EE_SCREENS_SEPX_WORLD_SET) as i32, Some(i[0])),
+        OPT_LIMIT..=OPT_CHEATS | SET_LIMIT..=SET_CHEATS => with_world_options(|options| {
+            let o = options.fields_mut();
+            match op {
+                SET_LIMIT => o.mUnitLimit = i[0] as u32,
+                SET_WONDERS => o.mWondersForVictory = i[0] as u32,
+                SET_VICTORY => o.mVictory = i[0] != 0,
+                SET_TEAMS => o.mLockTeams = i[0] != 0,
+                SET_CHEATS => o.mCheatCodes = i[0] != 0,
+                _ => {}
             }
-        };
-        Some(match op {
-            WORLD_FIRST..=WORLD_LAST => world_value((op - EE_SCREENS_SEPX_WORLD_GET) as i32, None),
-            WORLD_SET_FIRST..=WORLD_SET_LAST => world_value((op - EE_SCREENS_SEPX_WORLD_SET) as i32, Some(i[0])),
-            OPT_LIMIT => o().mUnitLimit as i32,
-            OPT_WONDERS => o().mWondersForVictory as i32,
-            OPT_VICTORY => o().mVictory as i32,
-            OPT_TEAMS => o().mLockTeams as i32,
-            OPT_CHEATS => o().mCheatCodes as i32,
-            // the options set (the C++'s assignments' values)
-            SET_LIMIT => {
-                o().mUnitLimit = i[0] as u32;
-                o().mUnitLimit as i32
+            match op {
+                OPT_LIMIT | SET_LIMIT => o.mUnitLimit as i32,
+                OPT_WONDERS | SET_WONDERS => o.mWondersForVictory as i32,
+                OPT_VICTORY | SET_VICTORY => o.mVictory as i32,
+                OPT_TEAMS | SET_TEAMS => o.mLockTeams as i32,
+                _ => o.mCheatCodes as i32,
             }
-            SET_WONDERS => {
-                o().mWondersForVictory = i[0] as u32;
-                o().mWondersForVictory as i32
-            }
-            SET_VICTORY => {
-                o().mVictory = i[0] != 0;
-                o().mVictory as i32
-            }
-            SET_TEAMS => {
-                o().mLockTeams = i[0] != 0;
-                o().mLockTeams as i32
-            }
-            SET_CHEATS => {
-                o().mCheatCodes = i[0] != 0;
-                o().mCheatCodes as i32
-            }
-            EE_SCREENS_SEPX_CAP => caps()[i[2] as usize] as i32,
-            // the unit class table: class i0's presence and AI kind
-            EE_SCREENS_SEPX_TT_CLASS_EXISTS => (crate::gamecpp::records::uc_at(i[0] as usize) != 0) as i32,
-            EE_SCREENS_SEPX_TT_AI_KIND => {
-                (*crate::gamecpp::records::uc_fields(crate::gamecpp::records::uc_at(i[0] as usize))).mAIKind as i32
-            }
-            EE_SCREENS_SEPX_SET_CAP => {
-                caps()[i[2] as usize] = i[3] as i32;
-                caps()[i[2] as usize] as i32
-            }
-            EE_SCREENS_SEPX_LOS => {
-                let t = ee_sim::world::view::WorldRead::begin();
-                let pl = ee_sim::world::view::WorldView::global(&t).and_then(|w| w.player(i[0] as usize));
-                (*pl_saved(pl.map_or(0, |pl| pl.handle() as usize))).mSharedLOS as i32
-            }
-            EE_SCREENS_SEPX_CITIZENS => {
-                f[0] = (*cp_fields(world_computer(i[0] as usize))).mCitizenPercentage;
-                0
-            }
-            EE_SCREENS_SEPX_AI_GET..=AI_GET_LAST => *flag(op - EE_SCREENS_SEPX_AI_GET) as i32,
-            AI_SET_FIRST..=AI_SET_LAST => {
-                let v = flag(op - EE_SCREENS_SEPX_AI_SET);
-                *v = i[3] != 0;
-                *v as i32
-            }
-            _ => return None,
+        }),
+        EE_SCREENS_SEPX_TT_CLASS_EXISTS => (records::uc_at(i[0] as usize) != 0) as i32,
+        EE_SCREENS_SEPX_TT_AI_KIND => {
+            records::with_class_at(i[0] as usize, |c| c.unit_class().fields.mAIKind as i32).unwrap_or(0)
+        }
+        EE_SCREENS_SEPX_CAP => {
+            with_player_fields(player(), |_, saved| saved.mResourceCaps.get(i[2] as usize).copied().unwrap_or(0))
+                .unwrap_or(0)
+        }
+        EE_SCREENS_SEPX_SET_CAP => with_player_fields_mut(player(), |saved, _| {
+            let Some(cap) = saved.mResourceCaps.get_mut(i[2] as usize) else { return 0 };
+            *cap = i[3];
+            *cap
         })
-    }
+        .unwrap_or(0),
+        EE_SCREENS_SEPX_LOS => with_player_fields(player(), |_, saved| saved.mSharedLOS as i32).unwrap_or(0),
+        EE_SCREENS_SEPX_CITIZENS => {
+            f[0] = with_computer_fields_mut(player(), |c| c.mCitizenPercentage).unwrap_or_default();
+            0
+        }
+        EE_SCREENS_SEPX_AI_GET..=AI_GET_LAST | AI_SET_FIRST..=AI_SET_LAST => {
+            let write = op >= AI_SET_FIRST;
+            let k = op - if write { EE_SCREENS_SEPX_AI_SET } else { EE_SCREENS_SEPX_AI_GET };
+            with_computer_fields_mut(player(), |c| {
+                let flag = match k {
+                    0 => &mut c.mActive,
+                    1 => &mut c.mIsCheating,
+                    2 => &mut c.mCanAttack,
+                    3 => &mut c.mCanDefend,
+                    4 => &mut c.mCanBuild,
+                    5 => &mut c.mCanExplore,
+                    6 => &mut c.mIgnoreOthers,
+                    _ => &mut c.mCanGather,
+                };
+                if write {
+                    *flag = i[3] != 0;
+                }
+                *flag as i32
+            })
+            .unwrap_or(0)
+        }
+        _ => return None,
+    })
 }
 
 /// The world's value `w` (`EE_SCREENS_SEPL_WORLD_POPULATION` ..= `_CARBON`), first set to `v` if given (not the
@@ -247,7 +205,7 @@ pub(crate) fn counted(op: u32, p: [usize; 3]) -> Option<i32> {
         crate::screens::editor_sepl::EE_SCREENS_SEPX_ACTION_RELEASE => p[0],
         _ => return None,
     };
-    crate::screens::obj_direct::ref_release(object);
+    crate::gamecpp::game_actions_cpp_host::release(object);
     Some(0)
 }
 
@@ -287,27 +245,24 @@ pub(crate) fn visible_techs(filter: TechFilter, player: u32) -> [Vec<i32>; 2] {
 pub(crate) fn lists(op: u32, _p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     use crate::screens::editor_sepl::*;
     use crate::tech_tree::objects::{get, global_tree, nd};
-    // player i0's game options slot (`gWorld.mGameOptions.mPlayers[i0 - 1]`)
-    let slot = || {
-        // SAFETY: a read of the world's member address (the world lives while it is registered)
-        let t = crate::gamecpp::records::world_read();
-        let options = ee_sim::world::view::WorldView::global(&t).map_or(0, |w| w.game_options_handle()) as usize;
-        let slot = crate::gamecpp::hp(crate::gamecpp::O::OptPlayer, options, &[i[0] as i64 - 1]);
-        // SAFETY: the world's live slot
-        unsafe { &mut *crate::gamecpp::records::opt_player_fields(slot) }
-    };
     match op {
-        EE_SCREENS_SEPX_OPTIONS_COLOR => return Some(slot().mColor as i32),
-        EE_SCREENS_SEPX_SET_OPTIONS_COLOR => {
-            let s = slot();
-            s.mColor = i[3] as u32;
-            return Some(s.mColor as i32);
-        }
-        EE_SCREENS_SEPX_OPTIONS_CPU => return Some(slot().mB36 as i32),
-        EE_SCREENS_SEPX_SET_OPTIONS_CPU => {
-            let s = slot();
-            s.mB36 = i[3] != 0;
-            return Some(s.mB36 as i32);
+        EE_SCREENS_SEPX_OPTIONS_COLOR
+        | EE_SCREENS_SEPX_SET_OPTIONS_COLOR
+        | EE_SCREENS_SEPX_OPTIONS_CPU
+        | EE_SCREENS_SEPX_SET_OPTIONS_CPU => {
+            return Some(crate::gamecpp::global_objects::with_world_options(|options| {
+                let Some(s) = options.player_mut(i[0]) else { return 0 };
+                if op == EE_SCREENS_SEPX_SET_OPTIONS_COLOR {
+                    s.mColor = i[3] as u32;
+                }
+                if op == EE_SCREENS_SEPX_SET_OPTIONS_CPU {
+                    s.mB36 = i[3] != 0;
+                }
+                match op {
+                    EE_SCREENS_SEPX_OPTIONS_COLOR | EE_SCREENS_SEPX_SET_OPTIONS_COLOR => s.mColor as i32,
+                    _ => s.mB36 as i32,
+                }
+            }));
         }
         EE_SCREENS_SEPX_SET_LOS => {
             let player = crate::gamecpp::records::g_player(i[0] as usize) as u64;

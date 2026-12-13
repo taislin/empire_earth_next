@@ -10,18 +10,12 @@ use crate::combat::goal_dispatch::{
     OP_REPAIR, OP_REPLACE, OP_SAVE, OP_START, OP_START_ACTION, OP_STEP, OP_SUITS, OP_WORK,
 };
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-// goal handles unique across the crate's tests (they run at once over the same record table)
-static NEXT_GOAL: AtomicU64 = AtomicU64::new(0x7_0000);
-
-fn new_goal() -> u64 {
-    NEXT_GOAL.fetch_add(0x10, Ordering::Relaxed)
-}
 
 /// A mock world: units by handle (location, id, references, complex unit, hit points), the file, every operation.
 #[derive(Default)]
 struct World {
+    next_goal: u64,
+    records: Option<Box<crate::World>>,
     units: BTreeMap<u64, Unit>,
     found: BTreeMap<i64, u64>,
     file: Vec<(i32, i64)>,
@@ -43,12 +37,21 @@ struct Unit {
 }
 
 impl World {
+    fn new_goal(&mut self) -> u64 {
+        let handle = 0x7_0000 + self.next_goal;
+        self.next_goal += 0x10;
+        handle
+    }
+
     fn unit(&mut self, h: u64) -> &mut Unit {
         self.units.entry(h).or_default()
     }
 }
 
 impl GoalHost for World {
+    fn records_world(&self) -> Option<&crate::World> {
+        self.records.as_deref()
+    }
     fn op(&mut self, code: i32, unit: u64, args: &mut EeCombatGoalArgs) -> i64 {
         self.op_ab(code, unit, 0, args)
     }
@@ -132,12 +135,12 @@ fn world() -> World {
 #[test]
 fn the_goal_is_made_at_its_targets_position_and_holds_it() {
     let mut w = world();
-    let goal = new_goal();
+    let goal = w.new_goal();
     create(&mut w, goal, 0x100);
     assert_eq!(heal_of(goal), EeCombatHealGoal { location: bits([3.5, -1.25, 2.0]), target: 0x100, elapsed: 0 });
     assert_eq!(w.unit(0x100).refs, 1);
     // the load's goal: nothing
-    let empty = new_goal();
+    let empty = w.new_goal();
     create_empty(empty);
     assert_eq!(heal_of(empty), EeCombatHealGoal::default());
     // a new target: the reference moved, the clock restarted, the location kept
@@ -160,7 +163,7 @@ fn the_goal_is_made_at_its_targets_position_and_holds_it() {
 #[test]
 fn the_checksum_and_the_location() {
     let mut w = world();
-    let goal = new_goal();
+    let goal = w.new_goal();
     create(&mut w, goal, 0x100);
     put(goal, EeCombatHealGoal { elapsed: 0x7fff_ffff, ..heal_of(goal) });
     // the id plus the elapsed time, wrapping as the original's long sum
@@ -172,7 +175,7 @@ fn the_checksum_and_the_location() {
     let told = w.log.last().unwrap();
     assert_eq!((told.0, told.1, told.2[0]), (EE_COMBAT_G_TELL_GROUP, 0x300, i64::from(9.0f32.to_bits())));
     // without a target: 0, and the point as it was
-    let empty = new_goal();
+    let empty = w.new_goal();
     create_empty(empty);
     assert_eq!(checksum(&mut w, empty), 0);
     assert_eq!(location(&mut w, empty, [1, 2, 3]), [1, 2, 3]);
@@ -183,7 +186,7 @@ fn the_checksum_and_the_location() {
 #[test]
 fn save_and_load_write_no_base_goal_and_load_the_saved_id() {
     let mut w = world();
-    let goal = new_goal();
+    let goal = w.new_goal();
     create(&mut w, goal, 0x100);
     put(goal, EeCombatHealGoal { elapsed: 640, ..heal_of(goal) });
     assert_eq!(save(&mut w, goal), 0);
@@ -191,13 +194,13 @@ fn save_and_load_write_no_base_goal_and_load_the_saved_id() {
         w.file,
         vec![(EE_COMBAT_G_WRITE_BOOL, 1), (EE_COMBAT_G_WRITE_U32, 0x0200_0041), (EE_COMBAT_G_WRITE_U32, 640)]
     );
-    let loaded = new_goal();
+    let loaded = w.new_goal();
     create_empty(loaded);
     assert_eq!(load(&mut w, loaded), 0);
     // the id in the target's place, the location not saved (0, 0, 0 as the load's goal had)
     assert_eq!(heal_of(loaded), EeCombatHealGoal { location: [0; 3], target: 0x0200_0041, elapsed: 640 });
     // a goal without a target writes the flag only
-    let empty = new_goal();
+    let empty = w.new_goal();
     create_empty(empty);
     let mut v = World::default();
     assert_eq!(save(&mut v, empty), 0);
@@ -207,14 +210,14 @@ fn save_and_load_write_no_base_goal_and_load_the_saved_id() {
     // a failed read of the elapsed time keeps the id read before it
     w.read_at = 0;
     w.fail_read_at = Some(2);
-    let failed = new_goal();
+    let failed = w.new_goal();
     create_empty(failed);
     assert_eq!(load(&mut w, failed), 7);
     assert_eq!((heal_of(failed).target, heal_of(failed).elapsed), (0x0200_0041, 0));
     // a failed id read keeps no target
     w.read_at = 0;
     w.fail_read_at = Some(1);
-    let failed2 = new_goal();
+    let failed2 = w.new_goal();
     create_empty(failed2);
     assert_eq!(load(&mut w, failed2), 7);
     assert_eq!(heal_of(failed2).target, 0);
@@ -229,7 +232,7 @@ fn repair_finds_the_complex_unit_or_answers_three() {
     w.found.insert(0x41, 0x500);
     w.unit(0x500).complex = 0x100;
     w.found.insert(0x43, 0x600);
-    let goal = new_goal();
+    let goal = w.new_goal();
     put(goal, EeCombatHealGoal { target: 0x41, elapsed: 5, ..Default::default() });
     assert_eq!(repair(&mut w, goal), 0);
     assert_eq!((heal_of(goal).target, w.unit(0x100).refs), (0x100, 1));
@@ -250,21 +253,27 @@ fn repair_finds_the_complex_unit_or_answers_three() {
 
 #[test]
 fn the_work_heals_each_full_second_over_the_stores_reads() {
-    use crate::combat::store::tests::{put_stats, put_unit};
     use crate::combat::store::{EeCombatStoredStats, EeCombatStoredUnit};
+    let mut records = Box::<crate::World>::default();
     let (healer, target) = (0x7_1100u64, 0x7_1200u64);
-    put_unit(EeCombatStoredUnit { object: healer, player: 0x9, command: 16001, stats: 0x7_1300, ..Default::default() });
-    put_unit(EeCombatStoredUnit {
+    records.combat_records.put_unit(EeCombatStoredUnit {
+        object: healer,
+        player: 0x9,
+        command: 16001,
+        stats: 0x7_1300,
+        ..Default::default()
+    });
+    records.combat_records.put_unit(EeCombatStoredUnit {
         object: target,
         player: 0x9,
         hit_points: 150,
         stats: 0x7_1400,
         ..Default::default()
     });
-    put_stats(0x7_1300, EeCombatStoredStats { healing_points: 30, ..Default::default() });
-    put_stats(0x7_1400, EeCombatStoredStats { max_hit_points: 170, ..Default::default() });
-    let mut w = World { env: (0, 400), ..Default::default() };
-    let goal = new_goal();
+    records.combat_records.put_stats(0x7_1300, EeCombatStoredStats { healing_points: 30, ..Default::default() });
+    records.combat_records.put_stats(0x7_1400, EeCombatStoredStats { max_hit_points: 170, ..Default::default() });
+    let mut w = World { env: (0, 400), records: Some(records), ..Default::default() };
+    let goal = w.new_goal();
     put(goal, EeCombatHealGoal { target, elapsed: 700, ..Default::default() });
     work(&mut w, goal, healer);
     // 700 + 400 past a second: 100 left, the target healed to its maximum
@@ -297,7 +306,7 @@ fn run(op: i32, goal: u64, a: u64, b: u64, w: &mut World, point: &mut [f32; 3]) 
 #[test]
 fn the_heal_goal_through_the_dispatch() {
     let mut w = world();
-    let goal = new_goal();
+    let goal = w.new_goal();
     let mut p = [0.0f32; 3];
     run(EE_COMBAT_GOAL_NEW_HEAL, goal, 0x100, 0, &mut w, &mut p);
     assert_eq!(heal_of(goal).target, 0x100);
@@ -367,7 +376,7 @@ fn the_heal_goal_through_the_dispatch() {
 #[test]
 fn a_debug_text_without_a_target_and_the_load_kind() {
     let mut w = World::default();
-    let goal = new_goal();
+    let goal = w.new_goal();
     let mut ints = [2i64, 0, 0, 0, 0, 0, 0, 0];
     let mut p = [0.0f32; 3];
     body(EE_COMBAT_GOAL_NEW_HEAL, GOAL_HEAL_UNIT, goal, 0x100, 0, &mut ints, &mut p, &mut w, &mut |_| {});

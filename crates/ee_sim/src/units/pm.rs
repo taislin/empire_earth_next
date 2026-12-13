@@ -173,6 +173,74 @@ pub struct EeUnitsPmTile {
     pub height: f32,
 }
 
+/// Steady turns use individual statistics, even in a group moving together.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SteadyTurnInputs {
+    pub accel: f32,
+    pub max: f32,
+    pub rate: f32,
+    pub order: u32,
+    pub command: u32,
+    pub location: GeTransformation,
+}
+
+/// Values used to decide how two contacting units push one another.
+/// Sample each contact independently, after gate and citizen callbacks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CollisionMotion {
+    pub location: GeTransformation,
+    pub radius: f32,
+    pub velocity: f32,
+    pub state: u16,
+    pub immune_until: u32,
+    pub max_velocity: f32,
+    pub melee: bool,
+    pub goal_kind: u8,
+}
+
+impl CollisionMotion {
+    pub(super) fn from_unit(w: &crate::World, u: &crate::world::Unit, cls: Option<&crate::world::UnitClass>) -> Self {
+        let cx = &u.complex;
+        let [max_velocity] =
+            crate::units::pm_flight::rates_in(w, u, [crate::units::pm_flight::EE_UNITS_PM_RATE_MAX_VELOCITY]);
+        Self {
+            location: u.physical_model.location,
+            radius: cx.mCollisionRadius,
+            velocity: cx.mVelocity,
+            state: cx.mCollisionState,
+            immune_until: cx.mPushImmuneUntil,
+            max_velocity,
+            melee: cls.is_some_and(|c| c.fields.mIsMelee),
+            goal_kind: cx.mGoalState.map_or(0, |id| crate::units::goal_obj::goal_kind_at_in(w, id.to_raw() as usize)),
+        }
+    }
+}
+
+/// Dispatch-only facts, sampled before a step begins. A moving step or
+/// any bob callback invalidates the initial collision state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepInputs {
+    pub action: u32,
+    pub stationary: bool,
+    pub alive: bool,
+    pub after_step_pending: bool,
+}
+
+impl StepInputs {
+    pub(super) fn from_unit(u: &crate::world::Unit) -> Self {
+        let cx = &u.complex;
+        let action = cx.mCurrentPhysicsAction;
+        Self {
+            action,
+            stationary: action == 3 && cx.mVelocity == 0. && cx.mAngularVelocity.yaw == 0.,
+            alive: u.unit.mHitPoints > 0,
+            after_step_pending: cx.mRoll != 0.
+                || cx.mCollisionResolutionCount != 0.
+                || (cx.mIsCollidable != 0 && !u.contacts().is_empty()),
+        }
+    }
+}
+
 /// The C++ the models call. Units are `EEComplexUnit*` (`obj`), plain units `EEUnit*`, tiles `RTSTile*`, nodes the
 /// lists' node pointers (walked live, as the C++ walked them).
 pub trait PmHost {
@@ -185,6 +253,21 @@ pub trait PmHost {
     fn view(&mut self, obj: u64) -> EeUnitsPmUnit;
     fn with_cx(&mut self, obj: u64, f: &mut dyn FnMut(&EeUnitsComplexUnitFields));
     fn with_cx_mut(&mut self, obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields));
+    fn step_inputs(&mut self, obj: u64) -> StepInputs {
+        let mut action = 0;
+        let mut speed = 0.;
+        self.with_cx(obj, &mut |cx| {
+            action = cx.mCurrentPhysicsAction;
+            speed = cx.mVelocity;
+        });
+        StepInputs {
+            action,
+            stationary: action == 3 && speed == 0. && self.angular_velocity(obj).yaw == 0.,
+            alive: action <= 5 || self.hit_points(obj) > 0,
+            // Hosts without a combined read check contacts in after_step.
+            after_step_pending: true,
+        }
+    }
     /// `(mUnitID, mTileX, mTileY)` from `RTSUnit`.
     fn rts_summary(&mut self, obj: u64) -> (u32, i32, i32);
     /// `mHitPoints` from `EEUnit`.
@@ -219,6 +302,66 @@ pub trait PmHost {
     fn angular_acceleration(&mut self, obj: u64) -> f32;
     fn max_angular_velocity(&mut self, obj: u64) -> f32;
     fn inverse_angular_acceleration(&mut self, obj: u64) -> f32;
+    /// Rates used together for one turn or pitch decision.
+    fn turn_rates(&mut self, obj: u64) -> [f32; 3] {
+        [self.angular_acceleration(obj), self.max_angular_velocity(obj), self.inverse_angular_acceleration(obj)]
+    }
+    fn steady_turn_inputs(&mut self, obj: u64) -> SteadyTurnInputs {
+        let stats = self.stats(obj);
+        let rate = self.angular_velocity(obj).yaw;
+        let mut order = 0;
+        self.with_cx(obj, &mut |cx| order = cx.mCurrentPhysicsOrder);
+        SteadyTurnInputs {
+            accel: stats.angular_acceleration,
+            max: stats.max_angular_velocity,
+            rate,
+            order,
+            command: self.command_type(obj),
+            location: self.location(obj),
+        }
+    }
+    /// The instantaneous inputs for one turn. The tick and target come from the caller.
+    fn turn_input(&mut self, obj: u64, facing: bool) -> EeUnitsTurnIn {
+        let [accel, max, inverse_accel] = self.turn_rates(obj);
+        let rate = self.angular_velocity(obj).yaw;
+        let class = self.class(obj);
+        EeUnitsTurnIn {
+            accel,
+            max,
+            inverse_accel,
+            rate,
+            use_facing: u8::from(facing),
+            broadside: u8::from(facing && class.fires_broadside != 0),
+            facing_offset: if facing { class.facing_offset } else { 0. },
+            ..Default::default()
+        }
+    }
+    /// Motion and waypoint inputs, before a terrain query can re-enter the host.
+    fn speed_input(&mut self, obj: u64, helicopter: bool) -> EeUnitsSpeedIn {
+        let class = self.class(obj);
+        let mut speed = 0.;
+        self.with_cx(obj, &mut |cx| speed = cx.mVelocity);
+        let mut i = EeUnitsSpeedIn {
+            speed,
+            max_speed: self.max_velocity(obj),
+            accel: self.acceleration(obj),
+            inverse_accel: self.inverse_acceleration(obj),
+            yaw_rate: self.angular_velocity(obj).yaw,
+            slope_penalty: if helicopter { 0. } else { class.slope_penalty },
+            waypoints: self.waypoint_count(obj),
+            ..Default::default()
+        };
+        if i.waypoints >= 2 {
+            self.path_length(obj, &mut i.path_length);
+        }
+        i
+    }
+    /// The beginning and destination of a single movement leg.
+    fn waypoint_leg(&mut self, obj: u64) -> Option<(GeTransformation, Ge3DPoint)> {
+        let t = self.location(obj);
+        let mut target = Ge3DPoint::default();
+        (self.next_waypoint(obj, &mut target) == 0).then_some((t, target))
+    }
     /// `mWaypoints.size()`
     fn waypoint_count(&mut self, obj: u64) -> i32;
     /// `GetNextWaypointPoint(out)` (0: written)
@@ -276,10 +419,44 @@ pub trait PmHost {
     fn friendly(&mut self, obj: u64, other: u64) -> bool;
     /// the trample's damage: `EECombatComputeDamage(kDamageTrample, ...)` and `TakeHit`
     fn trample(&mut self, obj: u64, other: u64);
-    /// `mContacts`: its head node, a node's next and unit, its count
-    fn contact_first(&mut self, obj: u64) -> u64;
-    fn contact_next(&mut self, node: u64) -> u64;
-    fn contact_unit(&mut self, node: u64) -> u64;
+    fn collision_motion(&mut self, obj: u64) -> CollisionMotion {
+        let mut input = CollisionMotion::default();
+        self.with_cx(obj, &mut |cx| {
+            input.radius = cx.mCollisionRadius;
+            input.velocity = cx.mVelocity;
+            input.state = cx.mCollisionState;
+            input.immune_until = cx.mPushImmuneUntil;
+        });
+        input.location = self.location(obj);
+        input.max_velocity = self.max_velocity(obj);
+        input.melee = self.class(obj).is_melee != 0;
+        input.goal_kind = self.goal_kind(obj);
+        input
+    }
+    fn collision_at_rest(&mut self, obj: u64) -> bool {
+        let class = self.class(obj);
+        let mut stopped = false;
+        self.with_cx(obj, &mut |cx| stopped = linear_rest(cx, class.max_velocity));
+        stopped
+            && self.angular_velocity(obj).yaw == 0.
+            && !(class.is_melee != 0 && self.goal_kind(obj) == GOAL_ATTACK_UNIT)
+    }
+    fn idle_shuffle(&mut self, obj: u64) -> bool {
+        let mut shuffle = false;
+        if self.command_type(obj) == ACTION_IDLE {
+            self.with_cx(obj, &mut |cx| shuffle = cx.mAnimation == 0xd);
+        }
+        shuffle
+    }
+    /// Contact handles in prepend order, detached from the world before collision callbacks.
+    fn contact_snapshot(&mut self, obj: u64) -> Vec<u64>;
+    /// Snapshot the roll and the collision predicates before any collision callback.
+    fn after_step_inputs(&mut self, obj: u64) -> (f32, bool, bool) {
+        let mut state = (0., false, false);
+        self.with_cx(obj, &mut |cx| state = (cx.mRoll, cx.mIsCollidable != 0, cx.mCollisionResolutionCount != 0.));
+        state.2 |= state.1 && self.contact_count(obj) > 0;
+        state
+    }
     fn contact_count(&mut self, obj: u64) -> i32;
     /// 0: not a gate, 1: a gate the unit collides with, 2: a closed gate (`EEUCGate` and command not 0x3a99)
     fn contact_gate(&mut self, obj: u64) -> i32;
@@ -287,9 +464,7 @@ pub trait PmHost {
     fn tile(&mut self, x: i32, y: i32) -> u64;
     fn tile_info(&mut self, tile: u64) -> EeUnitsPmTile;
     /// a tile's `mUnits`: its head node, a node's next and `EEUnit*`
-    fn tile_unit_first(&mut self, tile: u64) -> u64;
-    fn tile_unit_next(&mut self, node: u64) -> u64;
-    fn tile_unit(&mut self, node: u64) -> u64;
+    fn tile_units(&mut self, tile: u64) -> Vec<u64>;
     fn is_edge_tile(&mut self, x: i32, y: i32) -> bool;
     /// the class's `CanMoveOnTerrain(unit, terrain)`
     fn can_move_on_terrain(&mut self, obj: u64, terrain: i32) -> bool;
@@ -377,11 +552,49 @@ pub(crate) fn unit_id(c: &mut Ctx, u: EeUnitsPmUnit) -> u32 {
     c.h.rts_summary(u.obj).0
 }
 
+/// The rest threshold uses the base class speed, independent of group travel speed.
+pub(super) fn linear_rest(cx: &EeUnitsComplexUnitFields, class_speed: f32) -> bool {
+    cx.mVelocity == 0.
+        && (class_speed <= 0. || (um_abs(cx.mPushVelocityX) < TURN_EPSILON && um_abs(cx.mPushVelocityY) < TURN_EPSILON))
+}
+
+/// Apply both axes in the same mutable borrow. The source values are read
+/// at write time, including any changes from an earlier callback.
+pub(crate) fn add_push(c: &mut Ctx, u: EeUnitsPmUnit, dx: f32, dy: f32) {
+    write_cx(c, u, |cx| {
+        cx.mPushVelocityX += dx;
+        cx.mPushVelocityY += dy;
+    });
+}
+
+pub(crate) fn clear_push(c: &mut Ctx, u: EeUnitsPmUnit) {
+    write_cx(c, u, |cx| {
+        // An unchanged negative zero keeps its original sign bit.
+        if cx.mPushVelocityX != 0. {
+            cx.mPushVelocityX = 0.;
+        }
+        if cx.mPushVelocityY != 0. {
+            cx.mPushVelocityY = 0.;
+        }
+    });
+}
+
+fn nudge_stationary(c: &mut Ctx, u: EeUnitsPmUnit) {
+    write_cx(c, u, |cx| {
+        if um_abs(cx.mPushVelocityX) < TURN_EPSILON && um_abs(cx.mPushVelocityY) < TURN_EPSILON {
+            cx.mPushVelocityX = TURN_EPSILON;
+            cx.mPushVelocityY = TURN_EPSILON;
+        }
+    });
+}
+
 /// `SetVelocity` (written only when it differs: the same value either way)
 pub(crate) fn set_velocity(c: &mut Ctx, u: EeUnitsPmUnit, v: f32) {
-    if v != rd!(c, u, mVelocity) {
-        wr!(c, u, mVelocity, v);
-    }
+    write_cx(c, u, |cx| {
+        if v != cx.mVelocity {
+            cx.mVelocity = v;
+        }
+    });
 }
 
 // ---- the constants, as the C++ spells them
@@ -529,18 +742,32 @@ impl Ctx<'_> {
 /// `EEPhysicsModel::Step`: the step of the unit's physics action, then the after-step work (not after action 2,
 /// nor for a dead unit in another action).
 pub fn step(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    match rd!(c, u, mCurrentPhysicsAction) {
+    let input = c.h.step_inputs(u.obj);
+    step_action(c, k, u, input);
+}
+
+fn step_action(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, input: StepInputs) {
+    match input.action {
         0 => step0(c, k, u),
         1 => step1(c, k, u),
         2 => {
             step2(c, k, u);
             return;
         }
-        3 => step3(c, k, u),
-        4 => step4(c, k, u),
+        // Step3 re-bobs a stopped ship. Other stopped kinds have no
+        // callback here, so the initial collision predicate is still valid.
+        3 if input.stationary && k != Kind::Helicopter => {
+            if matches!(k, Kind::Naval | Kind::Spaceship) {
+                remove_bob(c, k, u);
+                apply_bob(c, k, u);
+            } else if !input.after_step_pending {
+                return;
+            }
+        }
+        3 | 4 => step4(c, k, u),
         5 => step5(c, k, u),
         _ => {
-            if hit_points(c, u) <= 0 {
+            if !input.alive || !input.after_step_pending {
                 return;
             }
         }
@@ -589,17 +816,6 @@ pub(crate) fn step2(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
         Kind::Helicopter => crate::units::pm_air::heli_step2(c, k, u),
         Kind::Projectile => c.h.projectile_step2(u.obj),
         Kind::Missile | Kind::Spaceship => {}
-    }
-}
-
-/// `EEPhysicsModel::Step3` (no override): re-bobs a unit that stands still (not under the helicopter model), else
-/// brakes it as `Step4`.
-pub(crate) fn step3(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    if rd!(c, u, mVelocity) == 0.0 && c.h.angular_velocity(u.obj).yaw == 0.0 && k != Kind::Helicopter {
-        remove_bob(c, k, u);
-        apply_bob(c, k, u);
-    } else {
-        step4(c, k, u);
     }
 }
 
@@ -670,9 +886,15 @@ pub(crate) fn after_step(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 }
 
 pub(crate) fn push_moving(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
+    let other = c.h.collision_motion(o.obj);
+    push_moving_with(c, k, u, o, other)
+}
+
+fn push_moving_with(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, o: EeUnitsPmUnit, other: CollisionMotion) -> bool {
+    let own = c.h.collision_motion(u.obj);
     match k {
-        Kind::Naval | Kind::Spaceship => crate::units::pm_ground::push_moving_naval(c, u, o),
-        _ => push_moving_base(c, u, o),
+        Kind::Naval | Kind::Spaceship => crate::units::pm_ground::push_moving_naval(c, u, o, own, other),
+        _ => push_moving_base(c, u, o, own, other),
     }
 }
 
@@ -726,10 +948,17 @@ pub(crate) fn accelerate(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, distance: f32, 
     if k == Kind::SeaAnimal {
         return crate::units::pm_ground::sea_animal_accelerate(c, k, u, distance, turn);
     }
-    let speed = rd!(c, u, mVelocity);
-    let max_speed = c.h.max_velocity(u.obj);
-    let accel = c.h.acceleration(u.obj);
-    let mode = speed_mode(c, k, u, distance, turn);
+    let (speed, max_speed, accel, mode) = if matches!(k, Kind::Airplane | Kind::AirAnimal) {
+        let speed = rd!(c, u, mVelocity);
+        let max_speed = c.h.max_velocity(u.obj);
+        let accel = c.h.acceleration(u.obj);
+        (speed, max_speed, accel, speed_mode(c, k, u, distance, turn))
+    } else {
+        let helicopter = k == Kind::Helicopter;
+        let input = c.h.speed_input(u.obj, helicopter);
+        let mode = speed_mode_for(c, u, helicopter, distance, turn, input);
+        (input.speed, input.max_speed, input.accel, mode)
+    };
     accelerate_with(c, u, speed, max_speed, accel, distance, mode)
 }
 
@@ -763,18 +992,6 @@ pub fn compute_roll(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, v: f32) -> f32 {
 
 // ---- the base model's arithmetic leaves (with their USST notes)
 
-fn turn_in(c: &mut Ctx, u: EeUnitsPmUnit) -> EeUnitsTurnIn {
-    EeUnitsTurnIn {
-        tick_seconds: c.t.tick_seconds,
-        ticks_per_second: c.t.ticks_per_second,
-        accel: c.h.angular_acceleration(u.obj),
-        max: c.h.max_angular_velocity(u.obj),
-        inverse_accel: c.h.inverse_angular_acceleration(u.obj),
-        rate: c.h.angular_velocity(u.obj).yaw,
-        ..Default::default()
-    }
-}
-
 /// `TurnTowardAngle`: (the angle left, the new rate, the new heading).
 pub(crate) fn turn_toward_angle(
     c: &mut Ctx,
@@ -783,13 +1000,11 @@ pub(crate) fn turn_toward_angle(
     target: f32,
     flag: bool,
 ) -> (f32, f32, f32) {
-    let mut i = turn_in(c, u);
-    let class = c.h.class(u.obj);
+    let mut i = c.h.turn_input(u.obj, flag);
+    i.tick_seconds = c.t.tick_seconds;
+    i.ticks_per_second = c.t.ticks_per_second;
     i.current = current;
     i.target = target;
-    i.use_facing = u8::from(flag);
-    i.broadside = u8::from(flag && class.fires_broadside != 0);
-    i.facing_offset = if flag { class.facing_offset } else { 0.0 };
     let t = physics::turn_toward_angle(&i);
     if c.h.noting() {
         let words = [
@@ -830,29 +1045,17 @@ pub(crate) fn turn_toward_base(
 /// `SteadyTurn`: (0, the new rate, the new heading).
 pub(crate) fn steady_turn(c: &mut Ctx, u: EeUnitsPmUnit) -> (f32, f32, f32) {
     let step = c.t.tick_seconds;
-    let stats = c.h.stats(u.obj);
-    let rate = c.h.angular_velocity(u.obj).yaw;
-    let state = rd!(c, u, mCurrentPhysicsOrder);
-    let command = c.h.command_type(u.obj);
-    let location = c.h.location(u.obj);
+    let SteadyTurnInputs { accel, max, rate, order, command, location } = c.h.steady_turn_inputs(u.obj);
     let current = heading(&location);
-    let t = physics::steady_turn(
-        rate,
-        current,
-        step,
-        stats.angular_acceleration,
-        stats.max_angular_velocity,
-        state as i32,
-        command,
-    );
+    let t = physics::steady_turn(rate, current, step, accel, max, order as i32, command);
     if c.h.noting() {
         let words = [
             bits(step),
-            bits(stats.angular_acceleration),
-            bits(stats.max_angular_velocity),
+            bits(accel),
+            bits(max),
             bits(rate),
             bits(current),
-            state as u32,
+            order,
             command,
             bits(t.rate),
             bits(t.heading),
@@ -864,12 +1067,14 @@ pub(crate) fn steady_turn(c: &mut Ctx, u: EeUnitsPmUnit) -> (f32, f32, f32) {
 
 /// `SpinDown`: (the new rate, the new heading).
 pub(crate) fn spin_down(c: &mut Ctx, u: EeUnitsPmUnit) -> (f32, f32) {
-    let step = c.t.tick_seconds;
-    let rate = c.h.angular_velocity(u.obj).yaw;
     let location = c.h.location(u.obj);
-    let current = heading(&location);
-    let accel = c.h.angular_acceleration(u.obj);
-    let max = c.h.max_angular_velocity(u.obj);
+    spin_down_at(c, u, &location)
+}
+
+pub(crate) fn spin_down_at(c: &mut Ctx, u: EeUnitsPmUnit, location: &GeTransformation) -> (f32, f32) {
+    let step = c.t.tick_seconds;
+    let current = heading(location);
+    let EeUnitsTurnIn { rate, accel, max, .. } = c.h.turn_input(u.obj, false);
     let t = physics::spin_down(rate, current, step, accel, max);
     if c.h.noting() {
         let words = [bits(step), bits(accel), bits(max), bits(rate), bits(current), bits(t.rate), bits(t.heading)];
@@ -879,11 +1084,11 @@ pub(crate) fn spin_down(c: &mut Ctx, u: EeUnitsPmUnit) -> (f32, f32) {
 }
 
 fn pitch_in(c: &mut Ctx, u: EeUnitsPmUnit, naval: bool) -> EeUnitsPitchIn {
-    let (accel, max, inverse) = if naval {
+    let [accel, max, inverse] = if naval {
         let class = c.h.class(u.obj);
-        (class.angular_acceleration, class.max_angular_velocity, 0.0)
+        [class.angular_acceleration, class.max_angular_velocity, 0.]
     } else {
-        (c.h.angular_acceleration(u.obj), c.h.max_angular_velocity(u.obj), c.h.inverse_angular_acceleration(u.obj))
+        c.h.turn_rates(u.obj)
     };
     EeUnitsPitchIn {
         tick_seconds: c.t.tick_seconds,
@@ -994,24 +1199,20 @@ pub(crate) fn accelerate_with(
 
 /// `EEPMSpeedMode` (`helicopter`: `EEPMHelicopter::SpeedMode`).
 pub(crate) fn speed_mode_with(c: &mut Ctx, u: EeUnitsPmUnit, helicopter: bool, distance: f32, turn: f32) -> i32 {
-    let class = c.h.class(u.obj);
-    let mut i = EeUnitsSpeedIn {
-        tick_seconds: c.t.tick_seconds,
-        ticks_per_second: c.t.ticks_per_second,
-        speed: rd!(c, u, mVelocity),
-        max_speed: c.h.max_velocity(u.obj),
-        accel: c.h.acceleration(u.obj),
-        inverse_accel: c.h.inverse_acceleration(u.obj),
-        yaw_rate: c.h.angular_velocity(u.obj).yaw,
-        slope_penalty: if helicopter { 0.0 } else { class.slope_penalty },
-        waypoints: c.h.waypoint_count(u.obj),
-        path_length: 0.0,
-        terrain_pitch: 0.0,
-    };
-    // the reads the mode makes only when it needs them
-    if i.waypoints >= 2 {
-        c.h.path_length(u.obj, &mut i.path_length);
-    }
+    let input = c.h.speed_input(u.obj, helicopter);
+    speed_mode_for(c, u, helicopter, distance, turn, input)
+}
+
+fn speed_mode_for(
+    c: &mut Ctx,
+    u: EeUnitsPmUnit,
+    helicopter: bool,
+    distance: f32,
+    turn: f32,
+    mut i: EeUnitsSpeedIn,
+) -> i32 {
+    i.tick_seconds = c.t.tick_seconds;
+    i.ticks_per_second = c.t.ticks_per_second;
     if !helicopter && i.slope_penalty < 1.0 {
         let location = c.h.location(u.obj);
         i.terrain_pitch = c.h.terrain_pitch(&location);
@@ -1027,7 +1228,7 @@ pub(crate) fn speed_mode_with(c: &mut Ctx, u: EeUnitsPmUnit, helicopter: bool, d
             bits(i.accel),
             bits(i.inverse_accel),
             bits(i.yaw_rate),
-            if helicopter { 0 } else { bits(class.slope_penalty) },
+            bits(i.slope_penalty),
             i.waypoints as u32,
             bits(if i.waypoints >= 2 { i.path_length } else { distance }),
             bits(i.terrain_pitch),
@@ -1043,9 +1244,10 @@ pub(crate) fn speed_mode_with(c: &mut Ctx, u: EeUnitsPmUnit, helicopter: bool, d
 /// `EEPMPush`: the collision push's arithmetic (motion.rs over the store) with its USST note.
 pub(crate) fn push_step(c: &mut Ctx, u: EeUnitsPmUnit, speed: f32) -> crate::units::motion::EeUnitsPush {
     let location = c.h.location(u.obj);
+    let (push_x, push_y) = read_cx(c, u, |cx| (cx.mPushVelocityX, cx.mPushVelocityY));
     let input = crate::units::motion::EeUnitsPushIn {
-        push_x: rd!(c, u, mPushVelocityX),
-        push_y: rd!(c, u, mPushVelocityY),
+        push_x,
+        push_y,
         loc_x: location.x(),
         loc_y: location.y(),
         period: c.t.collision_period,
@@ -1053,9 +1255,8 @@ pub(crate) fn push_step(c: &mut Ctx, u: EeUnitsPmUnit, speed: f32) -> crate::uni
         tick_seconds: c.t.tick_seconds,
     };
     let id = unit_id(c, u);
-    let p = crate::units::store::with_store(|s| {
-        crate::units::step::with_reads(|reads| crate::units::motion::step_push(s, reads, id, u.obj, &input))
-    });
+    let p =
+        crate::units::step::with_step_store(|s, reads| crate::units::motion::step_push(s, reads, id, u.obj, &input));
     if c.h.noting() {
         let mut words = [
             bits(input.push_x),
@@ -1097,7 +1298,7 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
         let ty = floor(p.y);
         let tx = floor(p.x);
         let mut free = c.h.can_stand_on(u.obj, tx, ty);
-        let (ux, uy) = (tile_x(c, u), tile_y(c, u));
+        let (_, ux, uy) = c.h.rts_summary(u.obj);
         if free
             && (ux as i64 - tx as i64).abs() == 1
             && (uy as i64 - ty as i64).abs() == 1
@@ -1107,17 +1308,18 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
             free = false;
         }
         if free {
-            let mut time = rd!(c, u, mCollisionResolutionCount);
-            if (tx != tile_x(c, u) || ty != tile_y(c, u)) && time == 0.0 && rd!(c, u, mF24C) != 0.0 {
-                time = c.t.tick_time + rd!(c, u, mF24C);
+            let (mut time, delay) = read_cx(c, u, |cx| (cx.mCollisionResolutionCount, cx.mF24C));
+            let (_, tile_x, tile_y) = c.h.rts_summary(u.obj);
+            if (tx != tile_x || ty != tile_y) && time == 0.0 && delay != 0.0 {
+                time = c.t.tick_time + delay;
             }
             c.h.set_location_xy(u.obj, p.x, p.y);
             wr!(c, u, mCollisionResolutionCount, time);
-            let action = rd!(c, u, mCurrentPhysicsAction);
-            if action == 5 && rd!(c, u, mCollisionRadius) >= MINIMUM_SPEED {
+            let (mut action, radius) = read_cx(c, u, |cx| (cx.mCurrentPhysicsAction, cx.mCollisionRadius));
+            if action == 5 && radius >= MINIMUM_SPEED {
                 c.set_angular(u, 0.0, 0.0, 0.0);
+                action = rd!(c, u, mCurrentPhysicsAction);
             }
-            let action = rd!(c, u, mCurrentPhysicsAction);
             if action != 5 && action != 0 {
                 if p.past_move != 0 {
                     let animation = rd!(c, u, mAnimation);
@@ -1149,48 +1351,37 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
     } else {
         stopped = true;
     }
-    if stopped && c.h.command_type(u.obj) == ACTION_IDLE && rd!(c, u, mAnimation) == 0xd {
+    if stopped && c.h.idle_shuffle(u.obj) {
         c.h.set_animation(u.obj, 7, -1, true);
     }
-    if rd!(c, u, mPushVelocityX) != 0.0 {
-        wr!(c, u, mPushVelocityX, 0.0);
-    }
-    if rd!(c, u, mPushVelocityY) != 0.0 {
-        wr!(c, u, mPushVelocityY, 0.0);
-    }
+    clear_push(c, u);
 }
 
 /// `EEPhysicsModel::AfterStep`: the roll levelled (motion.rs over the store), then the collisions resolved
 /// (`Collide`, `Move`) unless the unit rests with no push; a resting or non-collidable unit's collision time cleared.
 pub(crate) fn after_step_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let before = rd!(c, u, mRoll);
+    let (before, mut collidable, mut needs_resolution) = c.h.after_step_inputs(u.obj);
     if before != 0.0 {
         let id = unit_id(c, u);
         let step = c.t.tick_seconds;
-        let roll = crate::units::store::with_store(|s| {
-            crate::units::step::with_reads(|reads| crate::units::motion::step_roll(s, reads, id, u.obj, before, step))
+        let roll = crate::units::step::with_step_store(|s, reads| {
+            crate::units::motion::step_roll(s, reads, id, u.obj, before, step)
         });
         wr!(c, u, mRoll, roll);
         if c.h.noting() {
             let after = rd!(c, u, mRoll);
             c.note(NOTE_ROLL, u, &[bits(before), bits(step), bits(after)]);
         }
+        // A roll write or diagnostic callback may have changed contacts.
+        (_, collidable, needs_resolution) = c.h.after_step_inputs(u.obj);
     }
-    let collidable = rd!(c, u, mIsCollidable) != 0;
-    if (!collidable || !(c.h.contact_count(u.obj) > 0)) && rd!(c, u, mCollisionResolutionCount) == 0.0 {
+    if !needs_resolution {
         return;
     }
     if collidable {
-        let class = c.h.class(u.obj);
-        if rd!(c, u, mVelocity) == 0.0
-            && c.h.angular_velocity(u.obj).yaw == 0.0
-            && (class.max_velocity <= 0.0
-                || (um_abs(rd!(c, u, mPushVelocityX)) < TURN_EPSILON
-                    && um_abs(rd!(c, u, mPushVelocityY)) < TURN_EPSILON))
-            && !(class.is_melee != 0 && c.h.goal_kind(u.obj) == GOAL_ATTACK_UNIT)
-        {
+        if c.h.collision_at_rest(u.obj) {
             wr!(c, u, mCollisionResolutionCount, 0.0);
-            if c.h.command_type(u.obj) == ACTION_IDLE && rd!(c, u, mAnimation) == 0xd {
+            if c.h.idle_shuffle(u.obj) {
                 c.h.set_animation(u.obj, 7, -1, true);
             }
         } else {
@@ -1206,9 +1397,7 @@ pub(crate) fn after_step_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 /// else `Push`) until one is handled; closed gates and citizens working elsewhere skipped.
 pub(crate) fn collide_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
     let speed = rd!(c, u, mCollisionRadius);
-    let mut node = c.h.contact_first(u.obj);
-    while node != 0 {
-        let other = c.h.contact_unit(node);
+    for other in c.h.contact_snapshot(u.obj) {
         let o = c.h.view(other);
         // each contact is judged on its own
         let mut collides = true;
@@ -1230,23 +1419,20 @@ pub(crate) fn collide_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
             }
         }
         match c.h.contact_gate(other) {
-            2 => {
-                node = c.h.contact_next(node);
-                continue;
-            }
+            2 => continue,
             1 => collides = true,
             _ => {}
         }
         if collides {
-            if speed >= MINIMUM_SPEED && rd!(c, o, mCollisionRadius) >= MINIMUM_SPEED && c.h.max_velocity(other) > 0.0 {
-                if push_moving(c, k, u, o) {
+            let motion = c.h.collision_motion(other);
+            if speed >= MINIMUM_SPEED && motion.radius >= MINIMUM_SPEED && motion.max_velocity > 0. {
+                if push_moving_with(c, k, u, o, motion) {
                     return;
                 }
-            } else if push(c, u, o) {
+            } else if push_with(c, u, o, motion) {
                 return;
             }
         }
-        node = c.h.contact_next(node);
     }
 }
 
@@ -1264,10 +1450,16 @@ pub(crate) fn intersect_2d(a: &Ge3DLine, b: &Ge3DLine, t: &mut f32, ot: &mut f32
 
 /// `EEPhysicsModel::PushMoving`: a moving unit running into another: the smaller one pushed aside, or this one
 /// stopped, slowed or backed off (a stuck one sent idle); true when it gave up its goals.
-pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
+fn push_moving_base(
+    c: &mut Ctx,
+    u: EeUnitsPmUnit,
+    o: EeUnitsPmUnit,
+    own: CollisionMotion,
+    other: CollisionMotion,
+) -> bool {
     let mut result = false;
-    let speed = rd!(c, u, mCollisionRadius);
-    let other_speed = rd!(c, o, mCollisionRadius);
+    let speed = own.radius;
+    let other_speed = other.radius;
     let mut slow = 0.75f32;
     let mut t = 0.0f32;
     let mut ot = 0.0f32;
@@ -1275,9 +1467,9 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
     let mut other_sign = 1.0f32;
     let mut other_left = 0.0f32;
     let mut left = 0.0f32;
-    let location = c.h.location(u.obj);
+    let location = own.location;
     let mut direction = forward(&location);
-    let other_location = c.h.location(o.obj);
+    let other_location = other.location;
     let mut other_direction = forward(&other_location);
     direction.normalize();
     other_direction.normalize();
@@ -1304,7 +1496,7 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
     let (mut cross_t, mut cross_ot) = (0.0f32, 0.0f32);
     let near = if intersect_2d(&line, &cross_line, &mut cross_t, &mut cross_ot)
         && um_abs(cross_ot) * other_speed <= 0.5
-        && ((cross_t > 0.0 && cross_t <= (other_speed + speed) * 0.5) || rd!(c, u, mVelocity) == 0.0)
+        && ((cross_t > 0.0 && cross_t <= (other_speed + speed) * 0.5) || own.velocity == 0.0)
         && angle <= FIVE_DEGREES
     {
         t = if cross_t > 0.0 { 0.5 } else { -0.5 };
@@ -1329,8 +1521,8 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
         }
     }
     if near || (crossing && t < 0.75 && ot < 0.75) {
-        if other_speed <= speed && !near && c.h.max_velocity(o.obj) > 0.0 {
-            if rd!(c, u, mVelocity) > 0.0 && rd!(c, o, mVelocity) > 0.0 && other_speed == speed {
+        if other_speed <= speed && !near && other.max_velocity > 0.0 {
+            if own.velocity > 0.0 && other.velocity > 0.0 && other_speed == speed {
                 if c.h.waypoint_count(o.obj) > 0 {
                     c.h.path_length(o.obj, &mut other_left);
                 }
@@ -1338,36 +1530,35 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
                     c.h.path_length(u.obj, &mut left);
                 }
                 if left > other_left || (other_left == left && unit_id(c, o) < unit_id(c, u)) {
-                    let v = rd!(c, u, mVelocity) * 0.25;
+                    let v = own.velocity * 0.25;
                     set_velocity(c, u, v);
                     wr!(c, u, mCollisionResolutionCount, 0.0);
                 }
             }
             let dx = other_line.direction.x;
-            let dx = c.h.max_velocity(o.obj) * (1.25 - t) * dx * other_sign;
+            let dx = other.max_velocity * (1.25 - t) * dx * other_sign;
             let dir_y = other_line.direction.y;
-            let dy = c.h.max_velocity(o.obj) * (1.25 - t) * dir_y * other_sign;
-            wr!(c, o, mPushVelocityX, rd!(c, o, mPushVelocityX) + dx);
-            wr!(c, o, mPushVelocityY, rd!(c, o, mPushVelocityY) + dy);
+            let dy = other.max_velocity * (1.25 - t) * dir_y * other_sign;
+            add_push(c, o, dx, dy);
         } else {
-            if rd!(c, u, mVelocity) > 0.0 && near {
-                if rd!(c, u, mCollisionState) == 2 {
+            if own.velocity > 0.0 && near {
+                if own.state == 2 {
                     give_up(c, u);
                     result = true;
-                } else if rd!(c, u, mCollisionState) == 0 && rd!(c, o, mVelocity) == 0.0 {
+                } else if own.state == 0 && other.velocity == 0.0 {
                     c.h.set_blocking_unit(u.obj, o.obj);
                 } else {
-                    let v = rd!(c, u, mVelocity);
+                    let v = own.velocity;
                     slow = (if v < t { t } else { v }) - 0.5;
                 }
             }
             let speed_next = slow + 0.5;
+            let max = c.h.max_velocity(u.obj);
             let dx = line.direction.x;
-            let dx = c.h.max_velocity(u.obj) * (speed_next - t) * dx * sign;
+            let dx = max * (speed_next - t) * dx * sign;
             let dir_y = line.direction.y;
-            let dy = c.h.max_velocity(u.obj) * (speed_next - t) * dir_y * sign;
-            wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) + dx);
-            wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) + dy);
+            let dy = max * (speed_next - t) * dir_y * sign;
+            add_push(c, u, dx, dy);
             if slow > 0.0 {
                 let v = rd!(c, u, mVelocity) * 0.5;
                 set_velocity(c, u, v);
@@ -1375,10 +1566,7 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
                 set_velocity(c, u, 0.0);
                 wr!(c, u, mCollisionResolutionCount, rd!(c, u, mCollisionResolutionCount) + c.t.tick_time);
             }
-            if um_abs(rd!(c, o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(c, o, mPushVelocityY)) < TURN_EPSILON {
-                wr!(c, o, mPushVelocityX, TURN_EPSILON);
-                wr!(c, o, mPushVelocityY, TURN_EPSILON);
-            }
+            nudge_stationary(c, o);
         }
     }
     result
@@ -1409,10 +1597,16 @@ pub(crate) fn give_up(c: &mut Ctx, u: EeUnitsPmUnit) {
 /// `EEPhysicsModel::Push`: the other unit pushed off an overlapping one; the unit stopped at its last waypoint under
 /// the other; a large enemy tramples a small one (world flag 2). Always false.
 pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
-    let radius = rd!(c, u, mCollisionRadius);
-    let other_radius = rd!(c, o, mCollisionRadius);
-    let location = c.h.location(u.obj);
-    let other_location = c.h.location(o.obj);
+    let other = c.h.collision_motion(o.obj);
+    push_with(c, u, o, other)
+}
+
+fn push_with(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit, other: CollisionMotion) -> bool {
+    let own = c.h.collision_motion(u.obj);
+    let radius = own.radius;
+    let other_radius = other.radius;
+    let location = own.location;
+    let other_location = other.location;
     let dx = location.x() - other_location.x();
     let dy = location.y() - other_location.y();
     let reach = (other_radius + radius) * 0.5;
@@ -1433,7 +1627,6 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
     let move_y = if dy < 0.0 { (1.0 - share) * push } else { -((1.0 - share) * push) };
     if c.h.waypoint_count(u.obj) == 1 {
         let next = c.h.path_start(u.obj);
-        let other_location = c.h.location(o.obj);
         let other_2d = Ge2DPoint { x: other_location.x(), y: other_location.y() };
         let next_2d = Ge2DPoint { x: next.x, y: next.y };
         let half = other_radius * 0.5;
@@ -1444,9 +1637,9 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
             }
         }
     }
-    if !(other_radius > radius) && c.h.max_velocity(o.obj) > 0.0 {
+    if !(other_radius > radius) && other.max_velocity > 0.0 {
         if other_radius == radius
-            && c.h.class(u.obj).is_melee != 0
+            && own.melee
             && c.h.friendly(u.obj, o.obj)
             && rd!(c, u, mVelocity) > 0.0
             && rd!(c, o, mReloadTimer) != 0
@@ -1470,12 +1663,14 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
                 let dot = to_other.x * ahead.x + to_other.z * ahead.z + to_other.y * ahead.y;
                 if dot > 0.0 {
                     let turn = rotation(um_arctan2(location.m[1][0], location.m[0][0]), 0.0, 0.0);
-                    let velocity = turn.apply_vector(GeVector { x: 0.0, y: rd!(c, u, mVelocity), z: 0.0 });
-                    wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - velocity.x);
-                    wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - velocity.y);
+                    let velocity = turn.apply_vector(GeVector { x: 0.0, y: speed, z: 0.0 });
                     let scale = dot / (to_other.x * to_other.x + to_other.z * to_other.z + to_other.y * to_other.y);
-                    wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - to_other.x * scale);
-                    wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - to_other.y * scale);
+                    write_cx(c, u, |cx| {
+                        cx.mPushVelocityX -= velocity.x;
+                        cx.mPushVelocityY -= velocity.y;
+                        cx.mPushVelocityX -= to_other.x * scale;
+                        cx.mPushVelocityY -= to_other.y * scale;
+                    });
                 }
             }
         }
@@ -1485,15 +1680,15 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
             other_move_x = move_x * 0.25;
             other_move_y = move_y * 0.25;
         }
-        wr!(c, o, mPushVelocityX, rd!(c, o, mPushVelocityX) + other_move_x);
-        wr!(c, o, mPushVelocityY, rd!(c, o, mPushVelocityY) + other_move_y);
-    } else if um_abs(rd!(c, o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(c, o, mPushVelocityY)) < TURN_EPSILON {
-        wr!(c, o, mPushVelocityX, TURN_EPSILON);
-        wr!(c, o, mPushVelocityY, TURN_EPSILON);
+        add_push(c, o, other_move_x, other_move_y);
+    } else {
+        nudge_stationary(c, o);
     }
     if rd!(c, o, mVelocity) == 0.0 && (other_radius > radius || c.h.max_velocity(o.obj) == 0.0) {
-        wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - (move_x + move_x));
-        wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - (move_y + move_y));
+        write_cx(c, u, |cx| {
+            cx.mPushVelocityX -= move_x + move_x;
+            cx.mPushVelocityY -= move_y + move_y;
+        });
     }
     if (c.t.detection_flags & 2) == 0
         || !(rd!(c, u, mVelocity) > 0.0)
@@ -1588,9 +1783,9 @@ pub fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
         let unit = h.view(obj);
         let t = h.tick();
         let mut ctx = Ctx { h, t };
-        let action = rd!(&mut ctx, unit, mCurrentPhysicsAction);
-        step(&mut ctx, k, unit);
-        action
+        let input = ctx.h.step_inputs(obj);
+        step_action(&mut ctx, k, unit, input);
+        input.action
     });
     if crate::app::capture_record::active() {
         crate::units::pm_host::note_step(kind, obj, action as u32);

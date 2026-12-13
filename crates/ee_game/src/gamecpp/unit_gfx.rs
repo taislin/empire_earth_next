@@ -3,49 +3,57 @@
 //! `ee_sim`'s unit hosts answer `EEGraphicObject` member reads and `GEModel` queries through these exports
 //! instead of calling back into C++.
 
-use std::ffi::c_void;
-
+use crate::preload_media;
 use ee_base::math::types::GeTransformation;
-use ee_render::gfx::effect_reads::{self, layout as gfx, Gobj};
+use ee_render::gfx::effect_reads;
 use ee_sim::geom::model_handle::ModelHandle;
 
 use super::records::at_head_mut;
 use super::P;
 
-#[repr(C)]
-struct StdVec<T> {
-    first: *mut T,
-    last: *mut T,
-    _end: *mut T,
-}
-
 /// `EEGraphicObject::mModels[anim]`.
 pub fn ee_units_gobj_model(gobj: u64, anim: usize) -> Option<ModelHandle> {
-    Gobj(gobj as usize).model(anim)
+    preload_media::with_graphic(gobj as usize, |r| r.mModels.get(anim).copied().flatten())?
 }
 
 /// `EEGraphicObject::mModel`.
 pub fn ee_units_gobj_main_model(gobj: u64) -> Option<ModelHandle> {
-    Gobj(gobj as usize).shared_model()
+    preload_media::with_graphic(gobj as usize, |r| r.mModel)?
 }
 
 /// `EEGraphicObject::mSounds1[anim]` (`!second`) / `mSounds2[anim]` (`second`).
 pub fn ee_units_gobj_sound(gobj: u64, second: bool, anim: usize) -> u64 {
-    let off = if !second { gfx().gobj_sounds1 } else { gfx().gobj_sounds2 };
-    let base = gobj as usize + off as usize + anim * core::mem::size_of::<usize>();
-    *at_head_mut::<usize>(base as P, 0) as u64
+    preload_media::graphic_sound(gobj as usize, second, anim) as u64
 }
 
-/// `EEGraphicObject::mTagPoints[anim]`.
+/// The weapon mounts for this animation.
 pub fn ee_units_gobj_tag_points(gobj: u64, anim: usize) -> u64 {
-    let base = gobj as usize + gfx().gobj_tag_points as usize + anim * core::mem::size_of::<usize>();
-    *at_head_mut::<usize>(base as P, 0) as u64
+    preload_media::with_graphic(gobj as usize, |r| {
+        let list = r.mTags.as_ref()?.weapon(anim)?;
+        Some(std::ptr::from_ref(list).expose_provenance() as u64)
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
-/// `EEGraphicObject::GetTagPoints(part, kind)`: `ee_gfx_tags_find(mTags, mModels[part], kind)`.
+/// `EEGraphicObject::GetTagPoints(part, kind)`.
 pub fn ee_units_gobj_find_tags(gobj: u64, part: u8, tag_type: i32) -> u64 {
-    let tags = *at_head_mut::<*const ee_render::gfx::tags::EeGfxGraphicTags>(gobj as P, gfx().gobj_tags as usize);
-    super::tags_find(tags, ee_units_gobj_model(gobj, part as usize), tag_type)
+    preload_media::with_graphic(gobj as usize, |r| {
+        let model = r.mModels.get(part as usize).copied().flatten()?;
+        let list = r.mTags.as_ref()?.find(model, tag_type)?;
+        Some(std::ptr::from_ref(list).expose_provenance() as u64)
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Copy the model and tag index before any model cache lookup. The list owns its points.
+pub fn tag_at(handle: u64, index: usize) -> Option<(ModelHandle, u32)> {
+    if handle == 0 {
+        return None;
+    }
+    let list = at_head_mut::<ee_render::gfx::tags::EeGfxTagList>(handle as P, 0);
+    list.points().get(index).map(|point| (point.model, point.index))
 }
 
 /// Reads an opaque `EeGfxTagList*` (op 0: len, op 1: point ptr at `index`).
@@ -84,27 +92,21 @@ pub fn tag_chain(point: u64, frame: u32) -> Vec<[[f32; 4]; 4]> {
 
 /// `EEGraphicObject::mTopPoint` (`top`) / `mDefaultPoint` (`!top`).
 pub fn ee_units_gobj_point(gobj: u64, top: bool) -> [f32; 3] {
-    let off = if top { gfx().gobj_top_point } else { gfx().gobj_default_point };
-    *at_head_mut::<[f32; 3]>(gobj as P, off as usize)
+    preload_media::with_graphic(gobj as usize, |r| {
+        let point = if top { r.mTopPoint } else { r.mDefaultPoint };
+        [point.x, point.y, point.z]
+    })
+    .unwrap_or_default()
 }
 
-/// `EEGraphicObject::mTurretParts.size()` (`which == 0`) / `mOrbitals.size()` (`which == 1`).
+/// Turret part count for zero, orbital count otherwise.
 pub fn ee_units_gobj_vec_len(gobj: u64, which: i32) -> usize {
-    let off = if which == 0 { gfx().gobj_turret_parts } else { gfx().gobj_orbitals };
-    let v = at_head_mut::<StdVec<*mut c_void>>(gobj as P, off as usize);
-    if v.first.is_null() {
-        0
-    } else {
-        (v.last as usize - v.first as usize) / core::mem::size_of::<*mut c_void>()
-    }
+    preload_media::graphic_part_count(gobj as usize, which == 0)
 }
 
 /// `EEGraphicObject::mTurretParts[idx]` position and/or transformation.
 pub fn ee_units_gobj_turret_part(gobj: u64, idx: usize, pos: Option<&mut [f32; 3]>, xform: Option<&mut [[f32; 4]; 4]>) {
-    use crate::preload_media::EeTurretPart;
-    let v = at_head_mut::<StdVec<*mut EeTurretPart>>(gobj as P, gfx().gobj_turret_parts as usize);
-    let elem = *at_head_mut::<P>(v.first as P, idx * core::mem::size_of::<*mut EeTurretPart>());
-    let part = at_head_mut::<EeTurretPart>(elem, 0);
+    let Some(part) = preload_media::graphic_turret(gobj as usize, idx) else { return };
     if let Some(pos) = pos {
         *pos = [part.mPosition.x, part.mPosition.y, part.mPosition.z];
     }

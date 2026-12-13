@@ -452,12 +452,11 @@ pub fn run<H: CkHost + ?Sized>(h: &mut H, what: i32, a: u64, _b: u64, c: i64, d:
 #[cfg(not(test))]
 pub mod game {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    /// the kept effect handle's `mValue` (the C++ `sCkHandle`: `EEAddCloakEffect`'s new effect, the destroyed one)
-    static CK_HANDLE: AtomicU32 = AtomicU32::new(0);
-
-    struct Game;
+    #[derive(Default)]
+    struct Game {
+        /// Output of CREATE_CLOAK, consumed by KEEP_CLOAK in this same operation.
+        handle: u32,
+    }
 
     impl CkHost for Game {
         fn ck(&mut self, op: i32, a: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
@@ -466,27 +465,21 @@ pub mod game {
             {
                 match op {
                     EE_UNITS_CK_CREATE_CLOAK => {
-                        // the handle the effect manager writes is the kept one (in f[0]'s bytes)
-                        let mut handle = CK_HANDLE.load(Ordering::Relaxed);
-                        let v = crate::units::host_fwd::create_unit_effect(
+                        return crate::units::host_fwd::create_unit_effect(
                             a,
                             crate::units::host_fwd::graphic_effect(
                                 crate::game_ids::EEGraphicEffectID::kGraphicEffectMarketTicketTape as u32,
                             ),
-                            Some(&mut handle),
+                            Some(&mut self.handle),
                             false,
                         );
-                        CK_HANDLE.store(handle, Ordering::Relaxed);
-                        return v;
                     }
                     // the store of the kept handle
                     EE_UNITS_CK_KEEP_CLOAK => {
-                        let handle = CK_HANDLE.load(Ordering::Relaxed);
-                        crate::units::rec::with_unit_mut(a, |u| u.complex.mCloaked = handle);
+                        crate::units::rec::with_unit_mut(a, |u| u.complex.mCloaked = self.handle);
                         return 0;
                     }
                     EE_UNITS_CK_DESTROY_EFFECT => {
-                        CK_HANDLE.store(c as u32, Ordering::Relaxed);
                         return crate::units::host_fwd::sight(op, a, 0, c, d, &mut [0.0; 3]).unwrap_or(0);
                     }
                     // `EECanPlace(player a, kUnitTypeSpaceDock, &the point f, c, d, 0, 0)` (uu_adapt.rs)
@@ -522,12 +515,12 @@ pub mod game {
 
     /// `Fn23CEE2(unit, is_translucent, opacity)`: whether the unit is drawn translucent, writing its opacity.
     pub fn translucent_of(unit: u64, is_translucent: bool, opacity: &mut f32) -> bool {
-        translucent(&mut Game, unit, is_translucent, opacity)
+        translucent(&mut Game::default(), unit, is_translucent, opacity)
     }
 
     /// The cloaking utility `what` (`EE_UNITS_CK_DO_*`).
     pub fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
-        run(&mut Game, what, a, b, c, d)
+        run(&mut Game::default(), what, a, b, c, d)
     }
 }
 

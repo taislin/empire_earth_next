@@ -33,7 +33,11 @@ impl GoalSplitHost for Mock {
             EE_UNITS_GOAL_HOST_X_WORK_TIME_FACTOR | EE_UNITS_GOAL_HOST_X_SOUND_PARAMETERS => {
                 io.f[0] = self.float_answer;
             }
-            EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES | EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
+            EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
+                assert_eq!(io.list, [31, 11, 31]);
+                io.i[2] += 10;
+            }
+            EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES => {
                 io.i[2] = (io.i[2] as i32 + 10) as i64;
             }
             EE_UNITS_GOAL_HOST_X_AREA_RANDOM_POINT => {
@@ -211,10 +215,15 @@ fn the_unload_tiles_go_through_the_buffer() {
     let mut io = io_ints(&[1, 2, 3, 4, 5, 6, 7, 8]);
     split(&mut h, EE_UNITS_GOAL_HOST_FIND_UNLOAD_TILES, 2, 0, &mut io);
     assert_eq!(io.i, [1, 2, 13, 4, 5, 6, 7, 8]);
-    assert!(io.text.is_null());
+    assert!(io.text.is_empty());
     let mut h = Mock::default();
     split(&mut h, EE_UNITS_GOAL_HOST_FIND_UNLOAD_TILES, 2, 0, &mut io);
     assert_eq!(h.ops(), [EE_UNITS_GOAL_HOST_X_IS_TRANSPORT, EE_UNITS_GOAL_HOST_X_AIRPLANE_UNLOAD_TILES]);
+    let mut io = EeUnitsGoalIo { list: vec![31, 11, 31], ..Default::default() };
+    let mut h = Mock::default();
+    split(&mut h, EE_UNITS_GOAL_HOST_RENDEZVOUS, 2, 0, &mut io);
+    assert_eq!(io.i[2], 10);
+    assert_eq!(h.ops(), [EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS]);
     // the transport base's rendezvous: the unit's own tile twice
     let mut h = Mock::default().with_read(2, UnitRead::TileX, 11).with_read(2, UnitRead::TileY, 12);
     let mut io = io_ints(&[0, 0, 0, 0, 1]);

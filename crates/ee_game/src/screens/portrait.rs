@@ -95,6 +95,8 @@ const DRAW_BACKGROUND: i64 = 3;
 
 /// The portrait's calls.
 pub trait PortraitHost {
+    #[cfg(test)]
+    fn level_text(&mut self, _text: &str) {}
     /// `EE_SCREENS_PT_OP_*` with its arguments and floats; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64;
 }
@@ -217,7 +219,7 @@ pub fn update<H: PortraitHost + ?Sized>(h: &mut H) {
     #[cfg(test)]
     if s.level != old.level {
         let text = if s.level > 0 { (s.level as i32).to_string() } else { String::new() };
-        h.op(EE_SCREENS_PT_OP_TEXT, text.as_ptr() as i64, text.len() as i64, &mut []);
+        h.level_text(&text);
     }
     if old.second != s.second || old.first != s.first {
         h.op(EE_SCREENS_PT_OP_UPDATE_HELP, 0, 0, &mut []);

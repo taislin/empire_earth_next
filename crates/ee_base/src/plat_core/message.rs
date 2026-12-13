@@ -319,6 +319,8 @@ pub fn PlatSystemSingleInstance(name: &std::ffi::CStr) -> c_int {
     imp::single_instance(Some(name))
 }
 
+pub use imp::show as show_message;
+
 pub unsafe fn PlatMessageShow(title: *const c_char, text: *const c_char, flags: u32) {
     let title = (!title.is_null()).then(|| std::ffi::CStr::from_ptr(title));
     let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text));

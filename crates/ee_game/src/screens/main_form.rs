@@ -69,6 +69,7 @@ pub const EE_SCREENS_MF_OP_CLEAR_GHOSTS: u32 = 23;
 /// The wall mode's `mStart` into io.f[0..2].
 pub const EE_SCREENS_MF_OP_WALL_START: u32 = 24;
 /// `EEPreviewWall` of the a tiles at b (x, y pairs of i32) for the wall mode's technology and player.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_PREVIEW_WALL: u32 = 25;
 /// `EEPreviewPlacement(gMouse->mPosition)`.
 pub const EE_SCREENS_MF_OP_PREVIEW_PLACEMENT: u32 = 26;
@@ -85,8 +86,10 @@ pub const EE_SCREENS_MF_OP_POPULATION: u32 = 31;
 /// The current player's `GetPopulationLimit(false)`.
 pub const EE_SCREENS_MF_OP_POPULATION_LIMIT: u32 = 32;
 /// The held text = the a bytes at b (UTF-8).
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_TEXT_SET: u32 = 33;
 /// The held text's length in bytes; with b not 0, its bytes copied to b (a bytes at most).
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_TEXT_GET: u32 = 34;
 /// The label a's text differs from the held text.
 pub const EE_SCREENS_MF_OP_LABEL_DIFFERS: u32 = 35;

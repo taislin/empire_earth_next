@@ -205,29 +205,8 @@ pub fn ee_gamecpp_pwh_load(helper: *mut c_void, major: u32, minor: u32, file: *m
 }
 
 #[cfg(not(test))]
-enum PwCmd {
-    ChatLogIo(Pf, bool),
-}
-
-#[cfg(not(test))]
-fn exec_pw(cmd: PwCmd) {
-    // SAFETY: live chat log file handle
-    unsafe {
-        match cmd {
-            PwCmd::ChatLogIo(file, save) => {
-                if save {
-                    crate::screens::chat_log_ffi::ee_screens_chat_log_save(file.0 as *mut c_void);
-                } else {
-                    crate::screens::chat_log_ffi::ee_screens_chat_log_load(file.0 as *mut c_void);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(test))]
 fn chat_log_io(file: Pf, save: bool) {
-    exec_pw(PwCmd::ChatLogIo(file, save));
+    crate::screens::chat_log_ffi::chat_log_io(file, save);
 }
 
 #[cfg(test)]
@@ -237,15 +216,21 @@ fn chat_log_io(_file: Pf, _save: bool) {}
 fn main_form_io(file: Pf, major: u32, minor: u32, save: bool) -> i32 {
     #[cfg(not(test))]
     {
-        let f = crate::gamecpp::records::main_form().expect("the main game form");
+        let (mut info, mut button) =
+            crate::gamecpp::records::with_main_form(|f| (f.mInfoBlinking, f.mIsButtonBlinking))
+                .expect("the main game form");
         if save {
-            crate::screens::hud_more_ffi::ee_screens_mff_save(f.mInfoBlinking, f.mIsButtonBlinking, file.0) as i32
+            crate::screens::hud_more_ffi::ee_screens_mff_save(info, button, file.0) as i32
         } else {
-            let (info, button) = (
-                std::ptr::from_mut(&mut f.mInfoBlinking) as usize,
-                std::ptr::from_mut(&mut f.mIsButtonBlinking) as usize,
+            let result = crate::screens::hud_more_ffi::ee_screens_mff_load(
+                &mut info,
+                &mut button,
+                major as u32,
+                minor as u32,
+                file.0,
             );
-            crate::screens::hud_more_ffi::ee_screens_mff_load(info, button, major as u32, minor as u32, file.0) as i32
+            crate::gamecpp::records::with_main_form(|f| (f.mInfoBlinking, f.mIsButtonBlinking) = (info, button));
+            result as i32
         }
     }
     #[cfg(test)]
@@ -589,7 +574,7 @@ pub fn ee_gamecpp_pworld_host(ctx: ee_sim::units::world_save::WorldSaveCtx, op: 
                 let tbl = (map != 0).then(|| crate::rts::map::map_mut(map)).and_then(|m| m.unit_regions_mut());
                 return regions_restore(tbl, io.a as u32, &ids) as i64;
             }
-            let tbl = (map != 0).then(|| super::map_more::map_ref(map)).and_then(|m| m.unit_regions_ref());
+            let tbl = (map != 0).then(|| crate::rts::map::map(map)).and_then(|m| m.unit_regions_ref());
             let order = regions_order(tbl);
             io.list = order.iter().map(|&v| v as u64).collect();
             order.len() as i64

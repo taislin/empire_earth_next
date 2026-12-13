@@ -3,7 +3,7 @@
 use crate::screens::game_cpp::Ffi;
 use crate::screens::hud_more as b;
 
-pub fn ee_screens_mff_load(info: usize, button: usize, major: u32, minor: u32, file: usize) -> i64 {
+pub fn ee_screens_mff_load(info: &mut bool, button: &mut bool, major: u32, minor: u32, file: usize) -> i64 {
     b::main_load(&mut Ffi, info, button, major, minor, file)
 }
 

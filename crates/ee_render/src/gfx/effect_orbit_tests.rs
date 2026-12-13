@@ -418,8 +418,6 @@ fn the_scanner_reads_as_percent_f() {
 
 #[test]
 fn the_update_wraps_the_angle() {
-    let mut angle = 3.0f32;
-    // SAFETY: a local angle
-    ee_gfx_orbital_update(&mut angle, 1.0, 0.5);
+    let angle = advance_orbital(3.0, 1.0, 0.5);
     assert!((angle - (3.5 - 6.2831855)).abs() < 1e-6);
 }

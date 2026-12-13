@@ -60,7 +60,7 @@ pub fn args_of(request: &EffectRequest) -> EeGfxEffectArgs {
 /// ee_sim's effects on the game's current manager.
 pub struct RenderEffects;
 
-/// What ee_game registers (`ee_sim::world::effects::register`).
+/// What ee_game registers (`ee_sim::world::game_hooks::GameHooks`).
 pub static RENDER_EFFECTS: RenderEffects = RenderEffects;
 
 impl RenderEffects {

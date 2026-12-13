@@ -3,16 +3,12 @@
 //! one-statement case of EEMessage.cpp's `EECore11OpC4` (the `C11Nm` ops, `p` the host's call); the bodies' compound
 //! answers are gamecpp message.rs's (called here directly).
 
-use std::ffi::c_void;
-
 use ee_sim::netmsg::bodies::*;
 use ee_sim::netmsg::decisions::ee_netmsg_capture_decision;
 
 use super::message::*;
 use super::{pobj, P};
 use crate::app::game_options::EeAppOptionsFields;
-use ee_sim::world::unit_class_fields::EeUnitsUnitClassLinks;
-use ee_sim::world::view::{UnitView, WorldView};
 
 /// A unit's fact (`EE_NETMSG_UNIT_*`) its class or the engine answers (`set` the unit set's index); None for another.
 fn unit_call_fact(which: i64, u: P, set: i64) -> Option<i64> {
@@ -24,14 +20,6 @@ fn unit_call_fact(which: i64, u: P, set: i64) -> Option<i64> {
         EE_NETMSG_UNIT_IN_SET => {
             ee_sim::app::unit_sets::ee_unit_sets_contains(set as usize, ucf(class).mUnitType as u32) as i64
         }
-        _ => return None,
-    })
-}
-
-/// A player's fact (`EE_NETMSG_PLAYER_*`) the C++ answered.
-fn player_call_fact(which: i64, pl: P, i: &[i64]) -> Option<i64> {
-    Some(match which {
-        EE_NETMSG_PLAYER_TRADE_PRICE => super::msg_direct::trade_price(pl, i[1] as i32, i[2] as u8),
         _ => return None,
     })
 }
@@ -76,89 +64,6 @@ fn humans(comms: super::net::Net) -> i64 {
     comms.get(ee_net::net::ffi_comms::EeNetCommsField::NumHumanPlayers) as u8 as i64
 }
 
-/// A class's related classes (`EeUnitsUnitClassLinks`).
-fn class_links<'a>(uc: P) -> &'a EeUnitsUnitClassLinks {
-    super::records::uc_links(uc)
-}
-
-/// A unit's facts its records hold (the unit, its complex unit's and its class's plain members); None for the
-/// others.
-fn unit_record_fact(which: i64, u: P) -> Option<i64> {
-    let class = || ucf(crate::gamecpp::records::unit_class(u));
-    Some(match which {
-        EE_NETMSG_UNIT_HIT_POINTS => uf(u).mHitPoints as i64,
-        EE_NETMSG_UNIT_TYPE => class().mUnitType as i64,
-        EE_NETMSG_UNIT_CATEGORY => class().mCategory as i64,
-        EE_NETMSG_UNIT_MAX_HIT_POINTS => {
-            // the unit's upgrade's record (mStats)
-            let stats = super::records::stats(ee_sim::ids::StatsHandle::opt_raw(uf(u).mStats));
-            stats.mMaxHitPoints as i64
-        }
-        EE_NETMSG_UNIT_CAN_DISBAND => class().mCanDisband as i64,
-        EE_NETMSG_UNIT_IS_PACKED => cf(u).mIsPacked as i64,
-        EE_NETMSG_UNIT_FLIGHT_TIME => cf(u).mFlightTime as i64,
-        EE_NETMSG_UNIT_CAN_CHANGE_BEHAVIOR => class().mCanChangeBehavior as i64,
-        EE_NETMSG_UNIT_COMPLEX => crate::gamecpp::records::complex_of(u) as i64,
-        EE_NETMSG_UNIT_PAID_FOR => cf(u).mIsPaidFor as i64,
-        EE_NETMSG_UNIT_BUILT => cf(u).mIsBuilt as i64,
-        EE_NETMSG_UNIT_DOMAINS => class().mDomains as i64,
-        EE_NETMSG_UNIT_CAN_DELETE => (cu(ee_sim::units::cu_world::EE_UNITS_CU_DO_CAN_DELETE, u, 0) != 0) as i64,
-        EE_NETMSG_UNIT_PACKED_CLASS => {
-            crate::gamecpp::records::class_handle(class_links(crate::gamecpp::records::unit_class(u)).mPackedClass)
-                as i64
-        }
-        EE_NETMSG_UNIT_DEATH_SPAWN => {
-            class_links(crate::gamecpp::records::unit_class(u)).mDeathSpawnClass.is_some() as i64
-        }
-        EE_NETMSG_UNIT_TILE_X => rts(u).mTileX as i64,
-        EE_NETMSG_UNIT_TILE_Y => rts(u).mTileY as i64,
-        EE_NETMSG_UNIT_TILE_NODE | EE_NETMSG_UNIT_OWNER | EE_NETMSG_UNIT_NEXT => {
-            // the RTSUnit's pointer members (the world layout's: the view's reads)
-            // SAFETY: the host's call holds the world; `u` a live unit
-            let token = crate::gamecpp::records::world_read();
-            // SAFETY: as above
-            let v = { UnitView::of(&token, u as u64) }?;
-            match which {
-                EE_NETMSG_UNIT_TILE_NODE => v.has_tile_node() as i64,
-                EE_NETMSG_UNIT_OWNER => v.player().map_or(0, |pl| pl.handle() as i64),
-                _ => v.next().map_or(0, |n| n.handle() as i64),
-            }
-        }
-        _ => return None,
-    })
-}
-
-/// A player's facts its records hold (`index` an array member's index); None for the others.
-fn player_record_fact(which: i64, pl: P, index: i64) -> Option<i64> {
-    let i = index as usize;
-    Some(match which {
-        EE_NETMSG_PLAYER_OBSERVER => prts(pl).mObserverMode as i64,
-        EE_NETMSG_PLAYER_CIV_CHOSEN => psaved(pl).mCivilizationChosen as i64,
-        EE_NETMSG_PLAYER_SLOT => prts(pl).mSlot as i64,
-        EE_NETMSG_PLAYER_CHAT_TYPE => psaved(pl).mChatType as i64,
-        EE_NETMSG_PLAYER_ENEMY => psaved(pl).mEnemies[i] as i64,
-        EE_NETMSG_PLAYER_FIRST_UNIT => pobj(pl).mFirstUnit.raw() as i64,
-        EE_NETMSG_PLAYER_SENDS_CHAT => psaved(pl).mSendChatMessage[i] as i64,
-        EE_NETMSG_PLAYER_ID => prts(pl).mPlayerID as i64,
-        EE_NETMSG_PLAYER_RESOURCE => psaved(pl).mResourceCaps[i] as i64,
-        _ => return None,
-    })
-}
-
-/// The world's facts its members hold (the world view's reads); None for the others.
-fn world_record_fact(which: i64, message: P) -> Option<i64> {
-    // SAFETY: the host's call holds the world
-    let token = crate::gamecpp::records::world_read();
-    let w = WorldView::global(&token)?;
-    Some(match which {
-        EE_NETMSG_WORLD_NUM_PLAYERS => w.num_players() as u32 as i64,
-        EE_NETMSG_WORLD_CURRENT_INDEX => w.current_player_index(),
-        // the message's string's length (`mString.GetLength()`)
-        EE_NETMSG_WORLD_STRING_LENGTH => super::wstr::len(super::mrecord::string(message)),
-        _ => return None,
-    })
-}
-
 /// Option `which` of the lobby's game options set from the message's value (`EE_NETMSG_OP_OPTION`; 2 the map type,
 /// the message's string).
 fn option(o: &mut EeAppOptionsFields, which: i64, v: i64) -> bool {
@@ -189,54 +94,42 @@ fn option(o: &mut EeAppOptionsFields, which: i64, v: i64) -> bool {
 ///
 /// # Safety
 /// `c`'s object pointers are the world's live objects.
-pub fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
-    let (m, a, b) = (c.message as *mut c_void, c.a as *mut c_void, c.b as *mut c_void);
+pub fn netmsg_host(op: u32, c: &mut EeNetMsgCall, ids: &[i32]) -> i64 {
+    let (m, a, b) = (c.message as P, c.a as P, c.b as P);
     let i = c.i;
     match op {
-        EE_NETMSG_OP_SENDER => player_by_slot(i64::from(crate::lle::nemsg::originating_slot(m as P))) as i64,
+        EE_NETMSG_OP_SENDER => player_by_slot(i64::from(crate::lle::nemsg::originating_slot(m))) as i64,
         EE_NETMSG_OP_PLAYER => crate::gamecpp::records::g_player(i[0] as usize) as i64,
         EE_NETMSG_OP_CURRENT => crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]),
         // `static_cast<EEGroup*>(mActiveGroup)`: the group base at offset 0 (EEWorldLayout.cpp checks it)
-        EE_NETMSG_OP_GROUP => pobj(a as P).mActiveGroup.raw() as i64,
-        EE_NETMSG_OP_SAVED_GROUP => super::msg_direct::saved_group(a as P, i[0]) as i64,
-        EE_NETMSG_OP_GROUP_COUNT => group_len(a as P) as i64,
-        EE_NETMSG_OP_GROUP_UNIT => group_unit(a as P, i[0] as i32) as i64,
-        EE_NETMSG_OP_GROUP_FIRST => group_unit(a as P, 0) as i64,
-        EE_NETMSG_OP_GROUP_CONTAINS => group_contains(a as P, b as P) as i64,
+        EE_NETMSG_OP_GROUP => pobj(a).mActiveGroup.raw() as i64,
+        EE_NETMSG_OP_SAVED_GROUP => super::msg_direct::saved_group(a, i[0]) as i64,
+        EE_NETMSG_OP_GROUP_COUNT => group_len(a) as i64,
+        EE_NETMSG_OP_GROUP_UNIT => group_unit(a, i[0] as i32) as i64,
+        EE_NETMSG_OP_GROUP_FIRST => group_unit(a, 0) as i64,
+        EE_NETMSG_OP_GROUP_CONTAINS => group_contains(a, b) as i64,
         EE_NETMSG_OP_UNIT => crate::gamecpp::gameops_direct::world_unit(0, &[i[0]], &[]),
-        EE_NETMSG_OP_CLASS_FACT => {
-            let class = ucf(a as P);
-            if i[0] == EE_NETMSG_CLASS_TYPE {
-                class.mUnitType as i64
-            } else {
-                class.mTileSize as i64
-            }
-        }
         EE_NETMSG_OP_GROUP_ADD => {
-            group_do(a as P, 0, b as P);
+            group_do(a, 0, b);
             0
         }
         EE_NETMSG_OP_GROUP_CLEAR => {
-            group_do(a as P, 2, 0);
+            group_do(a, 2, 0);
             0
         }
         EE_NETMSG_OP_KILL => {
-            crate::gamecpp::gameops_direct::un_kill(b as P, &[i[0], 0, 0], &[]);
+            crate::gamecpp::gameops_direct::un_kill(b, &[i[0], 0, 0], &[]);
             0
         }
-        EE_NETMSG_OP_UNIT_FACT => {
-            unit_record_fact(i[0], b as P).or_else(|| unit_call_fact(i[0], b as P, i[1])).unwrap_or(0)
+        EE_NETMSG_OP_UNIT_FACT if i[0] == EE_NETMSG_UNIT_CAN_DELETE => {
+            (cu(ee_sim::units::cu_world::EE_UNITS_CU_DO_CAN_DELETE, b, 0) != 0) as i64
         }
-        EE_NETMSG_OP_PLAYER_FACT => {
-            player_record_fact(i[0], a as P, i[1]).or_else(|| player_call_fact(i[0], a as P, &i)).unwrap_or(0)
-        }
-        EE_NETMSG_OP_WORLD_FACT => {
-            if i[0] == EE_NETMSG_WORLD_COLLISION_SPHERE_MODE {
-                super::globals::get!(gCollisionSphereMode) as i64
-            } else {
-                world_record_fact(i[0], m as P).or_else(|| net_fact(i[0])).unwrap_or(0)
-            }
-        }
+        EE_NETMSG_OP_UNIT_FACT => unit_call_fact(i[0], b, i[1]).unwrap_or(0),
+        EE_NETMSG_OP_WORLD_FACT => match i[0] {
+            EE_NETMSG_WORLD_COLLISION_SPHERE_MODE => super::globals::get!(gCollisionSphereMode) as i64,
+            EE_NETMSG_WORLD_STRING_LENGTH => ee_base::plat_core::utf8::char_len(&super::mrecord::string(m)) as i64,
+            _ => net_fact(i[0]).unwrap_or(0),
+        },
         EE_NETMSG_OP_DECISION => {
             let count = (i[1] as usize).min(c.i.len().saturating_sub(2));
             ee_netmsg_capture_decision(i[0] as u32, &c.i[2..2 + count]);
@@ -251,54 +144,53 @@ pub fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
             0
         }
         EE_NETMSG_OP_BODY => {
-            msg_body(i[0], m as P);
+            msg_body(i[0], m);
             0
         }
         EE_NETMSG_OP_SELECT_LIST => {
-            let ids = super::slice_from_raw(b as *const i32, i[1].max(0) as usize);
-            msg_select_list(a as P, i[0], ids);
+            msg_select_list(a, i[0], ids);
             0
         }
         EE_NETMSG_OP_SELECT => {
-            msg_select(a as P, i[0], i[1]);
+            msg_select(a, i[0], i[1]);
             0
         }
         EE_NETMSG_OP_RESOURCE => {
-            msg_resource(a as P, i[0], i[1], i[2], i[3]);
+            msg_resource(a, i[0], i[1], i[2], i[3]);
             0
         }
         EE_NETMSG_OP_DISBAND => {
-            msg_disband(a as P, b as P, c.f[0]);
+            msg_disband(a, b, c.f[0]);
             0
         }
         EE_NETMSG_OP_DELETE_REFUND => {
-            msg_delete_refund(b as P);
+            msg_delete_refund(b);
             0
         }
         EE_NETMSG_OP_UNIT_ACT => {
-            msg_unit_act(&c.i, a as P, b as P);
+            msg_unit_act(&c.i, a, b);
             0
         }
         EE_NETMSG_OP_PLAYER_ACT => {
-            msg_player_act(&c.i, a as P);
+            msg_player_act(&c.i, a);
             0
         }
         EE_NETMSG_OP_WORLD_ACT => {
-            msg_world_act(m as P, &c.i, &c.f, a as P, b as P);
+            msg_world_act(m, &c.i, &c.f, a, b);
             0
         }
         EE_NETMSG_OP_OPTION => {
             if i[0] == 2 {
                 // gWorld.mLobbyOptions.mMapType = the message's string
                 let map_type = super::records::lobby_options_ptr() + super::global_objects::OPT_MAP_TYPE;
-                super::wstr::assign_from(map_type, super::mrecord::string(m as P));
+                super::wstr::assign(map_type, &super::mrecord::string(m));
             } else {
                 option(super::records::lobby_options(), i[0], i[1]);
             }
             0
         }
-        EE_NETMSG_OP_SELECTION => msg_selection(&c.i, a as P),
-        EE_NETMSG_OP_CAN_PLACE => msg_can_place(a as P, i[0], i[1], i[2], i[3], i[4]) as i64,
+        EE_NETMSG_OP_SELECTION => msg_selection(&c.i, a),
+        EE_NETMSG_OP_CAN_PLACE => msg_can_place(a, i[0], i[1], i[2], i[3], i[4]) as i64,
         _ => 0,
     }
 }

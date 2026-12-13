@@ -44,7 +44,7 @@ impl Groups {
 pub(crate) mod live {
     use super::*;
     use crate::screens::hotkeyobj::{hotkey as lookup, EeUiHotKey};
-    use crate::screens::{editor_form::EditorForm, obj_direct, ui14a_direct::Shortcuts};
+    use crate::screens::{editor_form::EditorForm, game_event, ui14a_direct::Shortcuts};
     use ee_base::input::hotkey::{HotKeyEvent, HotKeyGroups};
 
     /// Take only a short borrow for each lookup. Firing an event can change
@@ -112,7 +112,7 @@ pub(crate) mod live {
         ) {
             Owner::Hud(self).register(group, scan, modifiers, events, always);
             for event in events.into_iter().filter(|event| *event != 0) {
-                obj_direct::ref_release(event);
+                game_event::release(event);
             }
         }
     }

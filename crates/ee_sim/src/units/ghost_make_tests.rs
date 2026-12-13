@@ -77,13 +77,39 @@ fn a_gate_has_three_turned_parts() {
 #[test]
 fn wall_ghosts_stand_on_the_ground_of_their_tiles() {
     let mut h = Mock::default();
-    h.answers.insert((EE_UNITS_GHOST_TILES_SIZE, 70, 0), 2);
-    h.answers.insert((EE_UNITS_GHOST_TILES_AT, 70, 0), 3);
-    h.answers.insert((EE_UNITS_GHOST_TILES_AT, 70, 1), 4);
-    h.answers.insert((EE_UNITS_GHOST_MESH_Z, 0, bits(3.5)), bits(-1.0));
-    build_wall_ghosts(&mut h, 70, 71, 12, 9, 0.0);
+    let tiles = [[3, 4], [-1, 7]];
+    build_wall_ghosts(&mut h, &tiles, &[2, 6], 12, 9, 0.0);
+    let writes = |op| h.log.iter().filter(|e| e.0 == op).map(|e| (e.1, e.3)).collect::<Vec<_>>();
+    assert_eq!(writes(EE_UNITS_GHOST_SET_TILE_X), [(101, 3), (102, -1)]);
+    assert_eq!(writes(EE_UNITS_GHOST_SET_TILE_Y), [(101, 4), (102, 7)]);
+    assert_eq!(writes(EE_UNITS_GHOST_ORIENT_WALL), [(101, 2), (102, 6)]);
     // no tile is on the map in the mock: neither can be placed; the heights stay 0
     assert_eq!(h.count(EE_UNITS_GHOST_SET_CAN_PLACE), 2);
     assert!(h.log.iter().any(|e| e.0 == EE_UNITS_GHOST_SET_Z && e.3 == bits(0.0)));
     assert!(h.log.iter().any(|e| e.0 == EE_UNITS_GHOST_SET_CHANGED && e.3 == 1));
+}
+
+#[test]
+fn nested_preview_keeps_each_wall_plan_intact() {
+    #[derive(Default)]
+    struct Reentrant {
+        outer: Mock,
+        inner: Mock,
+    }
+    impl GhostHost for Reentrant {
+        fn ghost(&mut self, op: i32, ghost: u64, a: u64, b: i64, c: i64) -> i64 {
+            if op == EE_UNITS_GHOST_NEW && self.inner.log.is_empty() {
+                build_wall_ghosts(&mut self.inner, &[[77, 88]], &[5], 12, 9, 0.0);
+            }
+            self.outer.ghost(op, ghost, a, b, c)
+        }
+    }
+
+    let mut h = Reentrant::default();
+    build_wall_ghosts(&mut h, &[[1, 2], [3, 4]], &[0, 6], 12, 9, 0.0);
+    let values = |host: &Mock, op| host.log.iter().filter(|e| e.0 == op).map(|e| e.3).collect::<Vec<_>>();
+    assert_eq!(values(&h.inner, EE_UNITS_GHOST_SET_TILE_X), [77]);
+    assert_eq!(values(&h.inner, EE_UNITS_GHOST_ORIENT_WALL), [5]);
+    assert_eq!(values(&h.outer, EE_UNITS_GHOST_SET_TILE_X), [1, 3]);
+    assert_eq!(values(&h.outer, EE_UNITS_GHOST_ORIENT_WALL), [0, 6]);
 }

@@ -218,15 +218,8 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_game_state_multiplayer(op == EE_SCREENS_GAME_MULTI);
             0
         }
-        EE_SCREENS_GAME_DELETE_WON => {
-            // gWonNet cleared before its object is deleted
-            let won = c.won_net();
-            if won != 0 {
-                c.sc_won_net_clear();
-                c.sc_won_net_delete(won);
-            }
-            0
-        }
+        // The EE1 service has no object to clear in AoC.
+        EE_SCREENS_GAME_DELETE_WON => 0,
         EE_SCREENS_GAME_LE_PLAYER_INFO => {
             c.sc_send_player_information(a, b, cc as i32);
             0
@@ -462,19 +455,16 @@ mod tests {
     }
 
     #[test]
-    fn the_won_object_is_cleared_before_its_delete_and_the_sends_keep_their_signs() {
+    fn the_retired_service_is_inert_and_sends_keep_their_signs() {
         let mut f = Fake::default();
-        run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0);
-        assert_eq!(f.calls(), "won_net()");
-        let mut f = Fake::default();
-        f.answer("won_net", &[0x55]);
-        run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0);
+        assert_eq!(run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0), Some(0));
+        assert!(f.calls().is_empty());
         run(&mut f, EE_SCREENS_GAME_LE_PLAYER_INFO, 1, 2, u32::MAX);
         run(&mut f, EE_SCREENS_GAME_LE_START_LOADING, 0x101, 7, 0);
         run(&mut f, EE_SCREENS_GAME_MULTI, 0, 0, 0);
         assert_eq!(
             f.calls(),
-            "won_net()\nsc_won_net_clear()\nsc_won_net_delete(85)\nsc_send_player_information(1, 2, -1)\n\
+            "sc_send_player_information(1, 2, -1)\n\
              sc_send_start_loading(1, 7)\nsc_game_state_multiplayer(true)"
         );
     }

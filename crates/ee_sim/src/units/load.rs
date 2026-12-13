@@ -108,11 +108,24 @@ impl Load {
     }
 }
 
-fn get(goal: u64) -> Option<Load> {
-    with_goals(|g| match g.kind_state(goal) {
-        Some(GoalKind::Load(l)) => Some(l.clone()),
-        _ => None,
+/// Read a load goal without cloning its unit list or calling a host.
+fn read_load<T: Default>(goal: u64, f: impl FnOnce(&Load) -> T) -> T {
+    with_goals(|goals| match goals.kind_state(goal) {
+        Some(GoalKind::Load(load)) => f(load),
+        _ => T::default(),
     })
+}
+
+pub(crate) fn load_unit_tile(goal: u64) -> [i32; 2] {
+    read_load(goal, |load| load.unit_tile.into())
+}
+
+pub(crate) fn is_valid(goal: u64) -> bool {
+    read_load(goal, |load| load.valid)
+}
+
+fn get(goal: u64) -> Option<Load> {
+    read_load(goal, |load| Some(load.clone()))
 }
 
 fn get_or(goal: u64, kind: u8) -> Load {
@@ -1329,6 +1342,8 @@ mod tests {
         assert_eq!(body(EE_UNITS_GOAL_MAX_PATH_ATTEMPTS, GOAL_LOAD_TRANSPORT, g, 0, 0, &mut io, &mut w), 6);
         assert_eq!(body(EE_UNITS_GOAL_LOAD_FIELDS, GOAL_LOAD_GARRISON, g, 0, 0, &mut io, &mut w), C as i64);
         assert_eq!(io.i[..6], [12, 10, 12, 10, 1, 3]);
+        assert_eq!(load_unit_tile(g), [12, 10]);
+        assert!(is_valid(g));
         // the copy: everything referenced again, the destination the container tile
         let copy = clone(g, true, &mut w);
         let c = get(copy).unwrap();

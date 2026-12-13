@@ -10,8 +10,9 @@ use super::P;
 
 use ee_sim::scenario::effect::{
     EE_SCENARIO_WORLD_CAL_CAN_CAST, EE_SCENARIO_WORLD_CAL_GLOBAL, EE_SCENARIO_WORLD_CAL_LOCATION,
-    EE_SCENARIO_WORLD_CAL_UNIT, EE_SCENARIO_WORLD_CAMERA_MOVE, EE_SCENARIO_WORLD_CAMERA_START,
-    EE_SCENARIO_WORLD_SET_GAME_SPEED, EE_SCENARIO_WORLD_SET_STANCE, EE_SCENARIO_WORLD_SET_TIME_OF_DAY,
+    EE_SCENARIO_WORLD_CAL_TRY_UNIT, EE_SCENARIO_WORLD_CAL_UNIT, EE_SCENARIO_WORLD_CAMERA_MOVE,
+    EE_SCENARIO_WORLD_CAMERA_START, EE_SCENARIO_WORLD_SET_GAME_SPEED, EE_SCENARIO_WORLD_SET_STANCE,
+    EE_SCENARIO_WORLD_SET_TIME_OF_DAY,
 };
 use ee_sim::scenario::effect_text::{
     EE_SCENARIO_WY_CAL_CLASS, EE_SCENARIO_WY_CAL_TYPE, EE_SCENARIO_WY_FORM_BLINK, EE_SCENARIO_WY_KEY_ADD,
@@ -26,9 +27,9 @@ use ee_sim::scenario::world_compose::{
     EE_SCENARIO_WC_FLUSH, EE_SCENARIO_WC_PLACE_ON_GROUND, EE_SCENARIO_WC_T_ORIENT,
     EE_SCENARIO_WX_CAL_IS_VALID_LOCATION, EE_SCENARIO_WX_CAL_IS_VALID_TARGET, EE_SCENARIO_WX_CIV_ADD,
     EE_SCENARIO_WX_CIV_BLINK, EE_SCENARIO_WX_ENV_SET, EE_SCENARIO_WX_FACE_ORIENT, EE_SCENARIO_WX_FADE_IN,
-    EE_SCENARIO_WX_FADE_OUT, EE_SCENARIO_WX_MAIN_FORM, EE_SCENARIO_WX_MINIMAP_REDRAW, EE_SCENARIO_WX_NODE_CREATE,
-    EE_SCENARIO_WX_NODE_REFUSED, EE_SCENARIO_WX_POST_424, EE_SCENARIO_WX_REFRESH_GROUP, EE_SCENARIO_WX_REMOVE_PLAYER,
-    EE_SCENARIO_WX_TERRAIN_PITCH, EE_SCENARIO_WX_TERRAIN_ROLL, EE_SCENARIO_WX_TRUMPETS, EE_SCENARIO_WX_TRUMPETS_PLAY,
+    EE_SCENARIO_WX_FADE_OUT, EE_SCENARIO_WX_MAIN_FORM, EE_SCENARIO_WX_MINIMAP_REDRAW, EE_SCENARIO_WX_POST_424,
+    EE_SCENARIO_WX_REFRESH_GROUP, EE_SCENARIO_WX_REMOVE_PLAYER, EE_SCENARIO_WX_TERRAIN_PITCH,
+    EE_SCENARIO_WX_TERRAIN_ROLL, EE_SCENARIO_WX_TRUMPETS, EE_SCENARIO_WX_TRUMPETS_PLAY,
 };
 use ee_sim::scenario::world_route::{ee_scenario_bits_f32 as fb, ee_scenario_f32_bits as bits};
 
@@ -76,22 +77,22 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 let (x, y) = (a[1] as i32 as u32, a[2] as i32 as u32);
                 return Some(cal::calamity_class_valid_location(class, complex(a[0]) as P, x, y) as i64);
             }
-            EE_SCENARIO_WX_NODE_REFUSED | EE_SCENARIO_WX_NODE_CREATE => {
-                let s = run();
-                let u = ee_sim::world::map::tile_cursor::unit(s.mNode as usize as u64) as usize;
-                let r = ee_sim::units::rec::rts(u as u64);
-                if op == EE_SCENARIO_WX_NODE_CREATE {
-                    cal::ee_gamecpp_calamity_create(manager, 2, a[0] as u32, -1i32 as u32, (*r).mUnitID, 0, 0, 0);
-                } else {
-                    let (x, y) = ((*r).mTileX as u32, (*r).mTileY as u32);
-                    let refused = cal::ee_gamecpp_calamity_class_can_cast(
-                        [s.mCalamity as u64, 0, u as u64],
-                        &*point(s),
-                        [x, y],
-                        true,
-                    );
-                    return Some((refused != 0) as i64);
+            EE_SCENARIO_WORLD_CAL_TRY_UNIT => {
+                let handle = a[1] as usize;
+                let Some((tile, id)) = super::records::try_with_unit(handle, |unit| {
+                    ([unit.rts.mTileX as u32, unit.rts.mTileY as u32], unit.rts.mUnitID)
+                }) else {
+                    return Some(0);
+                };
+                let state = run();
+                let class = state.mCalamity as u64;
+                let p = state.mPoint;
+                if cal::ee_gamecpp_calamity_class_can_cast([class, 0, handle as u64], &[p.x, p.y, p.z], tile, true) != 0
+                {
+                    return Some(0);
                 }
+                cal::ee_gamecpp_calamity_create(manager, 2, a[0] as u32, u32::MAX, id, 0, 0, 0);
+                return Some(1);
             }
             EE_SCENARIO_WORLD_CAL_CAN_CAST => {
                 let s = run();
@@ -136,13 +137,12 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 match op {
                     // `gWorld.mCameraControl.GetEndOffset()`
                     EE_SCENARIO_WY_KEY_OFFSET => key.mOffset = (*super::camera_io::fields()).mEndOffset,
-                    EE_SCENARIO_WY_KEY_FOCUS => super::camera_host::ee_gamecpp_camera_unit_point(
-                        core::ptr::with_exposed_provenance_mut::<c_void>(a[1] as usize),
-                        core::ptr::from_mut(&mut key.mFocus).cast(),
-                    ),
+                    EE_SCENARIO_WY_KEY_FOCUS => {
+                        key.mFocus = super::camera_host::unit_point(super::records::UnitKey::Handle(a[1] as usize));
+                    }
                     EE_SCENARIO_WY_KEY_TURN => {
                         let id = if a[1] != 0 {
-                            crate::rts::units::ee_rts_unit_handle_id(ee_sim::units::rec::rts(a[1] as u64))
+                            crate::rts::units::unit_handle_id(crate::gamecpp::records::rts(a[1] as usize))
                         } else {
                             crate::app::camera::EE_APP_CAMERA_NO_UNIT
                         };
@@ -172,7 +172,7 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
             EE_SCENARIO_WC_PLACE_ON_GROUND => super::map::ee_gamecpp_map_place_on_ground(
                 core::ptr::with_exposed_provenance_mut::<c_void>(a[0] as usize),
             ),
-            EE_SCENARIO_WX_MINIMAP_REDRAW => super::minimap::ee_gamecpp_minimap_redraw(super::globals::get!(gMiniMap)),
+            EE_SCENARIO_WX_MINIMAP_REDRAW => super::minimap::ee_gamecpp_minimap_redraw(),
             EE_SCENARIO_WX_CIV_BLINK => {
                 crate::screens::civ_whole_ffi::ee_screens_cb_set_blinking(true);
             }
@@ -211,16 +211,12 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
             }
             EE_SCENARIO_WX_MAIN_FORM => return Some((!crate::screens::ui_objects::main_game_form().is_null()) as i64),
             EE_SCENARIO_WX_REFRESH_GROUP => {
-                if let Some(r) = crate::screens::main_form_fields::record(crate::screens::ui_objects::main_game_form())
-                {
-                    (*r).mRefreshGroup = true;
-                }
+                crate::gamecpp::records::with_main_form(|r| r.mRefreshGroup = true);
                 return Some(1);
             }
             EE_SCENARIO_WX_CIV_ADD => {
                 let pl = g_player(a[0] as u32 as usize);
-                let civ = ee_sim::units::player_objects::civilization_of(pl as u64);
-                crate::civilization::ee_gamecpp_civ_add_points(civ.cast(), a[1] as i32);
+                crate::civilization::ee_gamecpp_civ_add_points(pl as u64, a[1] as i32);
             }
             EE_SCENARIO_WX_TRUMPETS => {
                 let s = crate::preload_media::sound_get(ee_sim::game_ids::EESoundID::kSoundTrumpets as u32);
@@ -234,9 +230,7 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
             EE_SCENARIO_WX_FADE_OUT => super::scenario_host::graphics_post(0x507, 3000),
             EE_SCENARIO_WX_POST_424 => {
                 #[cfg(not(test))]
-                crate::screens::ui_objects_ffi::ee_screens_ui_post_icon_bar_once(
-                    super::globals::get!(gUserInterface).cast(),
-                );
+                crate::screens::ui_objects::post_icon_bar_once();
             }
             EE_SCENARIO_WY_SOUND_REGISTER => {
                 let sm = super::globals::get!(gSoundManager) as usize;

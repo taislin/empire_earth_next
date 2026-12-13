@@ -9,17 +9,7 @@
 //! `EE_NETMSG_SESS_R_IN`: a join request's player). Messages are the host's pointers (`u64`). The golden: `tests/net/
 //! ee_session_test.cpp` (the original units over a stand-in world, 6,000 random calls; the same driver over these).
 
-use std::ffi::c_void;
-
-/// One host call: the forwarder's frame (the communications object, the registers) and the values.
-#[derive(Clone, Copy, Debug)]
-pub struct EeNetSessCall {
-    pub frame: *mut c_void,
-    pub v: [i64; 8],
-}
-
-/// The host callback (was EEServer.cpp's `EESessionHost`).
-pub type EeNetSessHostFn = fn(op: u32, call: &mut EeNetSessCall) -> i64;
+use crate::netmsg::records::EE_NETMSG_RECORD_BYTES;
 
 // ---- the host's operations (v0: the kind, then the values) ----
 /// a lock entered (v1 1) or left (v1 0): `EE_NETMSG_SESS_LOCK_*`
@@ -217,9 +207,8 @@ pub const EE_NETMSG_SESS_MSG_ORIGIN: i64 = 1;
 pub const EE_NETMSG_SESS_MSG_FOR_SLOT: i64 = 2;
 /// an engine message's member v2 (`NEMRecord::Value`)
 pub const EE_NETMSG_SESS_MSG_NE_VALUE: i64 = 3;
-/// a game message's record copied to v2 (64 bytes)
-pub const EE_NETMSG_SESS_MSG_RECORD: i64 = 4;
 pub const EE_NETMSG_SESS_MSG_INPUT_COUNT: i64 = 5;
+
 /// the communications tick's input v2
 pub const EE_NETMSG_SESS_MSG_INPUT: i64 = 6;
 pub const EE_NETMSG_SESS_MSG_REFERENCE: i64 = 7;
@@ -430,21 +419,11 @@ const MSG_PLAYER_INFORMATION: u8 = 0xaa;
 /// The selection messages: they take a new selection id and run at once (`PrepareLocalInput`, `HandleUserInput`).
 const SELECTION_TYPES: [u8; 11] = [0x48, 0x49, 0x4a, 0x4b, 0x4e, 0x4f, 0x50, 0x76, 0x82, 0x84, 0x96];
 
-/// The host as the bodies see it (the game's: `GameHost`; the tests': a script).
+/// The host as the bodies see it (the game's session frame; the tests': a script).
 pub trait SessHost {
+    /// Snapshot the fixed payload before any further dispatch into the game.
+    fn record_bytes(&self, message: u64) -> [u8; EE_NETMSG_RECORD_BYTES];
     fn op(&mut self, op: u32, v: [i64; 8]) -> i64;
-}
-
-struct GameHost {
-    host: EeNetSessHostFn,
-    frame: *mut c_void,
-}
-
-impl SessHost for GameHost {
-    fn op(&mut self, op: u32, v: [i64; 8]) -> i64 {
-        let mut call = EeNetSessCall { frame: self.frame, v };
-        (self.host)(op, &mut call)
-    }
 }
 
 fn args(values: &[i64]) -> [i64; 8] {
@@ -510,9 +489,8 @@ impl<H: SessHost + ?Sized> S<'_, H> {
         self.msg2(EE_NETMSG_SESS_MSG_NE_VALUE, m, index)
     }
     fn record(&mut self, m: u64) -> Record {
-        let mut bytes = [0u8; crate::netmsg::records::EE_NETMSG_RECORD_BYTES];
         let message_type = self.msg(EE_NETMSG_SESS_MSG_TYPE, m) as u8;
-        self.msg2(EE_NETMSG_SESS_MSG_RECORD, m, bytes.as_mut_ptr() as i64);
+        let bytes = self.h.record_bytes(m);
         Record { message_type, bytes }
     }
     fn ui(&mut self, values: &[i64]) {
@@ -1379,7 +1357,8 @@ pub fn lag_bit(player_id: i64) -> u16 {
 
 /// `EEServer::ReportLaggers`: in multiplayer on the main game form the lagging players as a bit mask (when it changed
 /// or forced), else in the lobby their count.
-fn report_laggers<H: SessHost + ?Sized>(s: &mut S<H>, slots: &[u8], flag: bool) {
+pub fn report_laggers<H: SessHost + ?Sized>(h: &mut H, slots: &[u8], flag: bool) {
+    let mut s = S { h, server: true };
     let mut mask: u16 = 0;
     if s.fact(EE_NETMSG_SESS_FACT_MP_SESSION) != 0 {
         if s.call(EE_NETMSG_SESS_OP_FACT, &[EE_NETMSG_SESS_FACT_FORM_IS_CURRENT, FORM_MAIN_GAME, 0]) != 0 {
@@ -1615,8 +1594,6 @@ pub const EE_NETMSG_SESS_DO_LOBBY_INPUT: u32 = 7;
 pub const EE_NETMSG_SESS_DO_START_VOTE: u32 = 8;
 pub const EE_NETMSG_SESS_DO_CAST_VOTE: u32 = 9;
 pub const EE_NETMSG_SESS_DO_RECONNECT_TIMED_OUT: u32 = 10;
-/// a: the slots, b: their count, c: the flag
-pub const EE_NETMSG_SESS_DO_LAGGERS: u32 = 11;
 pub const EE_NETMSG_SESS_DO_SLOT_INFO: u32 = 12;
 pub const EE_NETMSG_SESS_DO_CONNECTION_STATE: u32 = 13;
 pub const EE_NETMSG_SESS_DO_CLIENT_MESSAGE: u32 = 14;
@@ -1643,11 +1620,6 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
         EE_NETMSG_SESS_DO_START_VOTE => return start_vote(&mut s, a) as i64,
         EE_NETMSG_SESS_DO_CAST_VOTE => cast_vote(&mut s, a, b != 0, c),
         EE_NETMSG_SESS_DO_RECONNECT_TIMED_OUT => reconnect_wait_timed_out(&mut s),
-        EE_NETMSG_SESS_DO_LAGGERS => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let slots = unsafe { crate::world::unit_arrays::slice_at::<u8>(a as usize, b as usize) }.to_vec();
-            report_laggers(&mut s, &slots, c != 0)
-        }
         EE_NETMSG_SESS_DO_SLOT_INFO => send_slot_info(&mut s),
         EE_NETMSG_SESS_DO_CONNECTION_STATE => connection_state(&mut s, a),
         EE_NETMSG_SESS_DO_CLIENT_MESSAGE => client_message(&mut s, a as u64),
@@ -1656,26 +1628,6 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
         _ => {}
     }
     0
-}
-
-/// The C ABI: a server's (`server`) or client's member `what` over the C++ host, with the forwarder's frame.
-///
-/// # Safety
-/// `host` is the C++ host and `frame` its frame; a message argument is a live message; the laggers' slots are
-/// `b` bytes at `a`.
-#[allow(clippy::too_many_arguments)]
-pub fn ee_netmsg_session(
-    host: EeNetSessHostFn,
-    frame: *mut c_void,
-    server: bool,
-    what: u32,
-    a: i64,
-    b: i64,
-    c: i64,
-    d: i64,
-) -> i64 {
-    let mut h = GameHost { host, frame };
-    run(&mut h, server, what, a, b, c, d)
 }
 
 #[cfg(test)]
@@ -1689,6 +1641,9 @@ mod tests {
     }
 
     impl<F: FnMut(u32, &[i64; 8]) -> i64> SessHost for Script<F> {
+        fn record_bytes(&self, _: u64) -> [u8; EE_NETMSG_RECORD_BYTES] {
+            [0; EE_NETMSG_RECORD_BYTES]
+        }
         fn op(&mut self, op: u32, v: [i64; 8]) -> i64 {
             self.calls.push((op, v));
             (self.answer)(op, &v)
@@ -1701,6 +1656,26 @@ mod tests {
 
     fn sends(calls: &[(u32, [i64; 8])]) -> Vec<[i64; 8]> {
         calls.iter().filter(|c| c.0 == EE_NETMSG_SESS_OP_SEND).map(|c| c.1).collect()
+    }
+
+    #[test]
+    fn lag_reports_send_the_slot_count_in_the_lobby_and_player_bits_in_game() {
+        let mut lobby = script(|_, _| 0);
+        report_laggers(&mut lobby, &[4, 7], false);
+        report_laggers(&mut lobby, &[], true);
+        let sent = sends(&lobby.calls);
+        assert_eq!(&sent[0][..5], &[EE_NETMSG_SESS_SEND_NEW_RECORD, MSG_LAG_STATUS as i64, 2, 2, 0]);
+        assert_eq!(&sent[1][..5], &[EE_NETMSG_SESS_SEND_NEW_RECORD, MSG_LAG_STATUS as i64, 2, 0, 1]);
+
+        let mut game = script(|op, v| match (op, v[0]) {
+            (EE_NETMSG_SESS_OP_FACT, EE_NETMSG_SESS_FACT_MP_SESSION | EE_NETMSG_SESS_FACT_FORM_IS_CURRENT) => 1,
+            (EE_NETMSG_SESS_OP_WORLD, EE_NETMSG_SESS_WORLD_PLAYER_BY_SLOT) => v[1] + 10,
+            (EE_NETMSG_SESS_OP_WORLD, EE_NETMSG_SESS_WORLD_ID) => v[1] - 10,
+            _ => 0,
+        });
+        report_laggers(&mut game, &[4, 7, 4], false);
+        let sent = sends(&game.calls);
+        assert_eq!(&sent[0][..5], &[EE_NETMSG_SESS_SEND_NEW_RECORD, MSG_LAG_STATUS as i64, 2, 0x48, 0]);
     }
 
     #[test]

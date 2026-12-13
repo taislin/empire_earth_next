@@ -12,10 +12,8 @@
 use core::ffi::{c_char, c_void};
 
 use crate::ge::rastobj::{
-    ee_ge_rast_add_screen, ee_ge_rast_color, ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set,
-    ee_ge_rast_set_active, ee_ge_rast_set_ambient_color, ee_ge_rast_set_ambient_intensity, ee_ge_rast_set_blending,
-    ee_ge_rast_set_fog_color, ee_ge_rast_set_fog_range, ee_ge_rast_set_viewport, EeGeRastColor, EeGeRastScreen,
-    EeGeRastState, EeGeRastVal, EeGeRasterizer,
+    ee_ge_rast_get, ee_ge_rast_set, ee_ge_rast_set_active, EeGeRastColor, EeGeRastScreen, EeGeRastState, EeGeRastVal,
+    EeGeRasterizer,
 };
 use crate::ge::viewport::GeViewport;
 
@@ -128,7 +126,7 @@ unsafe fn rs<'a>(p: *mut EeDx7Rasterizer) -> &'a mut EeDx7Rasterizer {
 /// # Safety
 /// `p` is live.
 unsafe fn ge<'a>(p: *mut EeDx7Rasterizer, screen: u32) -> &'a mut EeGeRastScreen {
-    &mut *ee_ge_rast_screen(rs(p).base, screen)
+    (*rs(p).base).screen_mut(screen)
 }
 
 /// The DX7 record of screen `screen`.
@@ -148,31 +146,28 @@ unsafe fn dx<'a>(p: *mut EeDx7Rasterizer, screen: u32) -> &'a mut ScreenState {
 /// The operation's objects and arguments are as [`EeDx7RastOp`] describes.
 #[cfg(not(test))]
 unsafe fn object_op(op: EeDx7RastOp, obj: H, a: isize, b: isize) -> Option<isize> {
-    use crate::dx7::scrobj::{
-        ee_dx7sc_create_surface, ee_dx7sc_current_mode, ee_dx7sc_direct_draw, ee_dx7sc_flag, ee_dx7sc_mode,
-        ee_dx7sc_mode_count, EeDx7Screen,
-    };
-    use crate::dx7::surfobj::{ee_dx7sf_attach, ee_dx7sf_attached, ee_dx7sf_flip, ee_dx7sf_gx, EeDx7Surface};
+    use crate::dx7::surfobj::EeDx7Surface;
     use crate::ge::cppobj::{self, CppScreen};
     let cpp_screen = || &mut *obj.cast::<CppScreen>();
-    let screen = || cpp_screen().dx7.cast::<EeDx7Screen>();
+    let screen = || (*obj.cast::<CppScreen>()).dx7.as_deref().expect("screen initialized");
     let surface = || cppobj::counted::<EeDx7Surface>(obj as usize);
     Some(match op {
         EeDx7RastOp::SurfaceWidth => cppobj::surface_logical_size(obj as usize, false) as isize,
         EeDx7RastOp::SurfaceHeight => cppobj::surface_logical_size(obj as usize, true) as isize,
-        EeDx7RastOp::ScreenDirectDraw => ee_dx7sc_direct_draw(screen()) as isize,
-        EeDx7RastOp::ScreenIsFullScreen => ee_dx7sc_flag(screen(), 1) as isize,
+        EeDx7RastOp::ScreenDirectDraw => screen().dd as isize,
+        EeDx7RastOp::ScreenIsFullScreen => screen().full_screen as isize,
         EeDx7RastOp::ScreenCurrentMode => {
-            *(a as *mut VideoMode) = *ee_dx7sc_current_mode(screen());
+            *(a as *mut VideoMode) = screen().current_video_mode();
             0
         }
-        EeDx7RastOp::ScreenModeCount => ee_dx7sc_mode_count(screen()) as isize,
+        EeDx7RastOp::ScreenModeCount => screen().mode_count() as isize,
         EeDx7RastOp::ScreenMode => {
-            *(b as *mut VideoMode) = *ee_dx7sc_mode(screen(), a as u32);
+            *(b as *mut VideoMode) = screen().video_mode(a as u32);
             0
         }
         EeDx7RastOp::ScreenCreateSurface => {
-            ee_dx7sc_create_surface(screen(), a as *mut _, b as *mut *mut c_void) as isize
+            screen().create_surface(&mut RawGx, &mut RawHost, &mut *(a as *mut SurfaceDescription), &mut *(b as *mut H))
+                as isize
         }
         EeDx7RastOp::ScreenSetTextureManager => {
             cpp_screen().texture_manager = a as *mut c_void;
@@ -182,16 +177,18 @@ unsafe fn object_op(op: EeDx7RastOp, obj: H, a: isize, b: isize) -> Option<isize
             crate::ge::texobj::ee_ge_texman_set_screen(cppobj::plain(obj as usize), a as *mut c_void);
             0
         }
-        EeDx7RastOp::SurfaceAttached => ee_dx7sf_attached(surface(), 0) as isize,
-        EeDx7RastOp::SurfaceAttach => ee_dx7sf_attach(surface(), a as *mut c_void) as isize,
-        EeDx7RastOp::SurfaceGx | EeDx7RastOp::SurfaceGxChecked => ee_dx7sf_gx(surface()) as isize,
-        EeDx7RastOp::SurfaceFlip => ee_dx7sf_flip(surface(), a != 0) as isize,
+        EeDx7RastOp::SurfaceAttached => (*surface()).first_attached() as isize,
+        EeDx7RastOp::SurfaceAttach => {
+            EeDx7Surface::attach(surface(), &mut RawGx, &mut RawHost, a as *mut c_void) as isize
+        }
+        EeDx7RastOp::SurfaceGx | EeDx7RastOp::SurfaceGxChecked => (*surface()).gx as isize,
+        EeDx7RastOp::SurfaceFlip => (*surface()).flip(&mut RawGx, &mut RawHost, a != 0) as isize,
         // (GXSurface*)*obj->GetStageTexture(0)->GetFrameSurface()
         EeDx7RastOp::TextureStageSurface => {
             use crate::ge::texobj_tex::{ee_ge_tex_get, ee_ge_tex_stage, EeGeTexVal, EeGeTexture};
             let stage = &*ee_ge_tex_stage(cppobj::counted::<EeGeTexture>(obj as usize));
             let frame = ee_ge_tex_get(cppobj::counted::<EeGeTexture>(stage.texture as usize), EeGeTexVal::FrameSurface);
-            ee_dx7sf_gx(cppobj::counted::<EeDx7Surface>(frame as usize)) as isize
+            (*cppobj::counted::<EeDx7Surface>(frame as usize)).gx as isize
         }
         EeDx7RastOp::WindowOrigin => {
             use crate::ge::smallobj::{ee_ge_win_origin, EeGeWin};
@@ -296,17 +293,17 @@ impl EeDx7Rasterizer {
 
     fn ge_screen(&self, screen: u32) -> &EeGeRastScreen {
         // SAFETY: `self.base` is live and `screen` is one of its screens
-        unsafe { &*ee_ge_rast_screen(self.base, screen) }
+        unsafe { (*self.base).screen(screen) }
     }
 
     fn ge_screen_mut(&mut self, screen: u32) -> &mut EeGeRastScreen {
         // SAFETY: `self.base` is live and `screen` is one of its screens
-        unsafe { &mut *ee_ge_rast_screen(self.base, screen) }
+        unsafe { (*self.base).screen_mut(screen) }
     }
 
     fn set_ge_state(&self, screen: u32, state: EeGeRastState, value: isize) {
         // SAFETY: `self.base` is live
-        unsafe { ee_ge_rast_screen_set(self.base, screen, state, value) };
+        unsafe { (*self.base).screen_mut(screen).set_state(state, value) };
     }
 
     pub(crate) fn device_of(&self, screen: u32) -> H {
@@ -350,7 +347,7 @@ impl EeDx7Rasterizer {
         let state = ScreenState { mScreen: screen, mViewportChanged: true, ..Default::default() };
         self.screens.push(Box::new(state));
         // SAFETY: `self.base` is live
-        unsafe { ee_ge_rast_add_screen(self.base, screen) };
+        unsafe { (*self.base).add_screen(screen) };
     }
 
     /// `ActivateScreen`/`ActivateRenderingSurface`'s context.
@@ -508,12 +505,9 @@ impl EeDx7Rasterizer {
         raster::begin_scene(&mut RawGx, &mut RawHost, rs(p).device_of(screen))
     }
 
-    /// `EndScene`.
-    ///
-    /// # Safety
-    /// As `begin_scene`.
-    pub unsafe fn end_scene(p: *mut Self, screen: u32) -> i32 {
-        raster::end_scene(&mut RawGx, &mut RawHost, rs(p).device_of(screen))
+    /// Finish the active scene on this screen's device.
+    pub fn end_scene(&self, screen: u32) -> i32 {
+        raster::end_scene(&mut RawGx, &mut RawHost, self.device_of(screen))
     }
 
     /// `Clear`.
@@ -577,8 +571,7 @@ impl EeDx7Rasterizer {
 
     /// `SetViewport`: the base's, then the device viewport and depth range.
     pub fn set_viewport(&mut self, viewport: &GeViewport, screen: u32) {
-        // SAFETY: `self.base` is live
-        unsafe { ee_ge_rast_set_viewport(self.base, screen, viewport) };
+        self.ge_screen_mut(screen).viewport = *viewport;
         let r = viewport.view_rectangle;
         raster::set_viewport(
             &mut RawGx,
@@ -619,13 +612,7 @@ impl EeDx7Rasterizer {
     /// computed ambient colour sent.
     pub fn set_ambient(&self, color: Option<&EeGeRastColor>, intensity: f32, screen: u32) {
         // SAFETY: `self.base` is live
-        let c = unsafe {
-            match color {
-                None => ee_ge_rast_set_ambient_intensity(self.base, intensity),
-                Some(c) => ee_ge_rast_set_ambient_color(self.base, c),
-            }
-            *ee_ge_rast_color(self.base, true)
-        };
+        let c = unsafe { (*self.base).set_ambient(color.copied(), intensity) };
         state::set_ambient(&mut RawDevice(self.device_of(screen)), [c.red, c.green, c.blue]);
     }
 
@@ -643,8 +630,7 @@ impl EeDx7Rasterizer {
         let state = &mut self.screens[screen as usize];
         let mut device = RawDevice(state.mDevice);
         if state::set_blending(state, &mut device, source, destination, cs, cd) {
-            // SAFETY: `self.base` is live
-            unsafe { ee_ge_rast_set_blending(self.base, screen, source, destination) };
+            self.ge_screen_mut(screen).set_blending(source, destination);
         }
     }
 
@@ -693,21 +679,19 @@ impl EeDx7Rasterizer {
     }
 
     /// `SetFogColor` (`color` is a `GEColor`).
-    pub fn set_fog_color(&self, color: &EeGeRastColor, screen: u32) {
+    pub fn set_fog_color(&mut self, color: &EeGeRastColor, screen: u32) {
         let f = self.ge_screen(screen).fog.color;
         let equal = f.red == color.red && f.green == color.green && f.blue == color.blue;
         if state::set_fog_color(&mut RawDevice(self.device_of(screen)), [color.red, color.green, color.blue], equal) {
-            // SAFETY: `self.base` is live
-            unsafe { ee_ge_rast_set_fog_color(self.base, screen, color) };
+            self.ge_screen_mut(screen).fog.color = *color;
         }
     }
 
     /// `SetFogRange`.
-    pub fn set_fog_range(&self, start: f32, end: f32, screen: u32) {
+    pub fn set_fog_range(&mut self, start: f32, end: f32, screen: u32) {
         let f = self.ge_screen(screen).fog;
         state::set_fog_range(&mut RawDevice(self.device_of(screen)), start, end, f.start, f.end);
-        // SAFETY: `self.base` is live
-        unsafe { ee_ge_rast_set_fog_range(self.base, screen, start, end) };
+        self.ge_screen_mut(screen).set_fog_range(start, end);
     }
 
     /// `SetLighting`.
@@ -1043,8 +1027,4 @@ pub unsafe fn ee_dx7r_card_flag(p: *mut EeDx7Rasterizer, screen: u32, dirty: boo
 
 pub unsafe fn ee_dx7r_set_blending(p: *mut EeDx7Rasterizer, source: u32, destination: u32, screen: u32) {
     (&mut *p).set_blending(source, destination, screen)
-}
-
-pub unsafe fn ee_dx7r_show_scene(p: *mut EeDx7Rasterizer, screen: u32) -> i32 {
-    EeDx7Rasterizer::show_scene(p, screen)
 }

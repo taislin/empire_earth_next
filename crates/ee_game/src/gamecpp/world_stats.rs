@@ -14,6 +14,20 @@ use super::preferences::get_text;
 use super::stats_history::{self, StatsRecord};
 use super::{global_objects as gobj, P};
 
+/// A HUD or trigger read before the player has a statistics record yields zero.
+pub(crate) fn player_last(player: P, series: usize) -> u32 {
+    if player == 0 {
+        return 0;
+    }
+    let record = super::records::ref_of(ee_sim::units::player_objects::statistics_of(player as u64));
+    let stats = record.mStats.as_ptr();
+    if stats.is_null() {
+        0
+    } else {
+        super::records::ref_of(stats).last(series)
+    }
+}
+
 /// The record's name suffix (the C++'s `sprintf(" #%ld")`; none for 0).
 pub fn world_stats_suffix(suffix: i32) -> String {
     if suffix != 0 {
@@ -48,9 +62,7 @@ fn record_flags(w: P) -> u32 {
         EE_UNITS_STATS_SHUTDOWN
     } else if crate::gamecpp::records::world(w).mLoadingSavedGame {
         EE_UNITS_STATS_LOADING
-    } else if (crate::gamecpp::records::ui_manager().mInScenarioEditor as i64) != 0
-        && !crate::gamecpp::records::world(w).mGameScreenActive
-    {
+    } else if crate::screens::ui_objects::in_scenario_editor() && !crate::gamecpp::records::world(w).mGameScreenActive {
         EE_UNITS_STATS_EDITOR
     } else {
         0
@@ -127,6 +139,7 @@ pub fn ee_gamecpp_world_record_statistics(world: P) {
     });
     let default_name = super::OwnedPtr::new(super::str_new(), super::str_free);
     super::wstr::resource(default_name.0, ee_base::string_ids::IDS_COMPUTER as i64);
+    let default_text = super::wstr::c_string(default_name.0);
     let count = super::records::world_rts(w).mNumPlayers as usize;
     let mut players: Vec<EeAppStatsPlayer> = (0..count)
         .map(|_| EeAppStatsPlayer {
@@ -142,12 +155,9 @@ pub fn ee_gamecpp_world_record_statistics(world: P) {
     for (i, player) in players.iter_mut().enumerate() {
         let pl = super::records::g_player(i);
         let pl_name = super::records::ref_of(ee_sim::units::player_objects::names_of(pl as u64)).mName.clone();
-        let cmp_name_obj = super::wstr::obj(default_name.0);
-        let cmp_text = cmp_name_obj.string();
-        let same_name = if pl_name.is_null() || cmp_text.is_null() {
-            pl_name.is_null() && cmp_text.is_null()
-        } else {
-            pl_name.bytes() == cmp_name_obj.bytes()
+        let same_name = match default_text.as_ref() {
+            Some(text) => !pl_name.is_null() && pl_name.bytes() == text.as_bytes(),
+            None => pl_name.is_null(),
         };
         // the player's statistics record's series (`mStats`), read as its field (the record is not laid out in C)
         let stats_ptr = super::records::ref_of(ee_sim::units::player_objects::statistics_of(pl as u64)).mStats.as_ptr();
@@ -200,6 +210,11 @@ pub fn ee_gamecpp_world_record_statistics(world: P) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_players_have_no_statistics() {
+        assert_eq!(super::player_last(0, 5), 0);
+    }
 
     #[test]
     fn the_suffix_is_a_number_after_a_hash_or_nothing() {

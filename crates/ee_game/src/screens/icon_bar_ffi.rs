@@ -9,6 +9,10 @@ pub(crate) enum Bar {
 }
 
 impl IconBarHost for Bar {
+    fn select_these(&mut self, ids: &[i32]) {
+        super::ui14a_direct::ib_send(super::ui15a_direct::ib_select_these(ids));
+    }
+
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
         if let Self::Refresh(width) = self {
             if op == EE_SCREENS_IB_OP_RECT {

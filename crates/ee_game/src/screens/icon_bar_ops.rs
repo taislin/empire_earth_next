@@ -29,12 +29,6 @@ pub(crate) fn op(c: &mut impl Cpp, op: u32, a: i64, b: i64) -> Option<i64> {
         }
         EE_SCREENS_IB_OP_QUEUED_GOAL => c.ib_queued_goal(handle, b as u32 as u64) as i64,
         EE_SCREENS_IB_OP_NO_GOALS => (c.ib_goals_empty(handle) || c.ib_goal_front_none(handle)) as i64,
-        // a: the ids (int32s), b: their count
-        EE_SCREENS_IB_OP_SELECT_THESE => {
-            let message = c.ib_select_these(handle, b as u64);
-            c.ib_send(message);
-            0
-        }
         EE_SCREENS_IB_OP_SOUND => {
             c.mf_play_sound(if a == 0 { EE_SCREENS_MF_SOUND_BUTTON1 } else { EE_SCREENS_MF_SOUND_BUTTON2 });
             0

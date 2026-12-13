@@ -20,6 +20,30 @@ use crate::screens::save_load::*;
 use crate::screens::scenario_screens::*;
 use crate::screens::settings_form::*;
 
+pub(crate) fn boot_refuse<C: Cpp + ?Sized>(c: &mut C, player: &LobbyPlayer) {
+    let a = player.r.kind;
+    // the boot answered yes: WON's counts, the slot's client refused (the copy, reset)
+    let server = c.server_dynamic();
+    c.won_info_reset();
+    if c.won_net() != 0 {
+        c.won_info_load();
+    }
+    if a != 0 {
+        let humans = c.won_info_humans();
+        c.won_info_set_humans(humans.wrapping_sub(1));
+    }
+    if a == 4 {
+        let players = c.won_info_players();
+        c.won_info_set_players(players.wrapping_sub(1));
+    }
+    if server != 0 {
+        c.server_refuse_boot(server, player);
+    }
+    if c.won_net() != 0 {
+        c.won_info_store();
+    }
+}
+
 /// The host can reenter while the recursive lock is held. Each acquisition owns its own release.
 pub(super) struct LobbyOptionsGuard<'a, H: ?Sized> {
     pub(super) host: &'a mut H,
@@ -120,10 +144,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         // the lobby's (lobby_calls.rs)
         EE_SCREENS_GAME_LE_APPLY_SAVED => {
             crate::screens::lobby_calls::apply_saved(c);
-            0
-        }
-        EE_SCREENS_GAME_LE_BOOT_FREE => {
-            crate::screens::lobby_calls::boot_free(c);
             0
         }
         EE_SCREENS_GAME_VIEW => {
@@ -312,29 +332,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             let found = c.find_generator(options, OutUL::of(&mut line)) == 0;
             (line as u32 & 0x7fff_ffff) | if found { 0 } else { 0x8000_0000 }
         }
-        EE_SCREENS_GAME_LE_BOOT_REFUSE => {
-            // the boot answered yes: WON's counts, the slot's client refused (the copy, reset)
-            let server = c.server_dynamic();
-            c.won_info_reset();
-            if c.won_net() != 0 {
-                c.won_info_load();
-            }
-            if a != 0 {
-                let humans = c.won_info_humans();
-                c.won_info_set_humans(humans.wrapping_sub(1));
-            }
-            if a == 4 {
-                let players = c.won_info_players();
-                c.won_info_set_players(players.wrapping_sub(1));
-            }
-            if server != 0 && c.lobby_boot() != 0 {
-                c.server_refuse_boot(server);
-            }
-            if c.won_net() != 0 {
-                c.won_info_store();
-            }
-            0
-        }
         EE_SCREENS_GAME_LE_XFER => {
             // a joined human's transfer of the loaded file: the old one aborted, the new one's id
             if !c.lobby_has_file() {
@@ -354,12 +351,10 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_GAME_GO_USER_PAUSE => {
-            // (1: our reference dropped, as the main game form's pause did; the options menu's original kept it)
+            // Both the options menu and the HUD transfer a separate reference to the queue.
             let action = c.user_pause_new();
             c.post_action(action);
-            if a != 0 {
-                c.action_dereference(action);
-            }
+            c.action_dereference(action);
             0
         }
         EE_SCREENS_GAME_GO_TO_SCENARIO_LOAD => {

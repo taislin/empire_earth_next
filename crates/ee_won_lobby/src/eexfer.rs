@@ -28,10 +28,8 @@ const SAVED_GAMES: &[u8] = b"data\\Saved Games\\";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonEeXferOp {
     // ---- the transfer
-    /// `EELobbyGetSavedGameInfo(a, *(uint32_t*)b, *(uint32_t*)c)` (`a` a NUL-terminated path).
-    SavedGameInfo = 1,
     /// `(unsigned long)PlatTimeMilliseconds64()`.
-    Time,
+    Time = 2,
     /// `GetMyLobbyGame()`.
     MyGame,
     /// `((EELobbyGame*)a)->UpdateTransferProgress(b, c)`.
@@ -278,11 +276,6 @@ fn game_xfer_op(
             ee_won_net::cppnet::queue_op(a as *mut c_void, b as *mut c_void, -1);
             Some(0)
         }
-        Op::SavedGameInfo => {
-            // SAFETY: the glue's call with the op's arguments
-            unsafe { crate::eeglue::ee_won_eeglue_call(crate::eeglue::EeWonEeGlueCall::SavedGameInfo, a, b, c) };
-            Some(0)
-        }
         Op::Time => Some(ee_base::plat_core::time::PlatTimeMilliseconds64() as u32 as isize),
         Op::GameProgress => {
             if let Some(ee) = crate::modelobj::shell_ee_ref(a) {
@@ -353,13 +346,19 @@ pub struct EeWonEeXfer {
     obj: usize,
     host: EeWonEeXferHostFn,
     state: Mutex<XferState>,
+    save_info: fn(&std::ffi::CStr) -> (u32, u32),
 }
 
 type Op = EeWonEeXferOp;
 
 impl EeWonEeXfer {
     pub fn new(obj: *mut c_void, host: EeWonEeXferHostFn) -> Self {
-        EeWonEeXfer { obj: obj as usize, host, state: Mutex::new(XferState::default()) }
+        EeWonEeXfer {
+            obj: obj as usize,
+            host,
+            state: Mutex::new(XferState::default()),
+            save_info: crate::eeglue::saved_game_info,
+        }
     }
 
     /// `mHost = address` (the lobby game's address).
@@ -403,14 +402,8 @@ impl EeWonEeXfer {
             s.local_size = 0;
         }
         let p = c_path(path);
-        let mut size = 0u32;
-        let mut checksum = 0u32;
-        self.op(
-            Op::SavedGameInfo,
-            p.as_ptr() as isize,
-            &mut size as *mut u32 as isize,
-            &mut checksum as *mut u32 as isize,
-        );
+        let path = std::ffi::CStr::from_bytes_until_nul(&p).expect("c_path appends a terminator");
+        let (size, checksum) = (self.save_info)(path);
         let mut s = self.state.lock().unwrap();
         s.local_size = size;
         s.local_checksum = checksum;
@@ -765,7 +758,11 @@ pub(crate) fn with_xfer<R>(p: *const EeWonEeXfer, f: impl FnOnce(&EeWonEeXfer) -
 
 /// A new transfer for the shell `obj`.
 pub(crate) fn ee_won_eexfer_new(obj: *mut c_void, host: EeWonEeXferHostFn) -> *mut EeWonEeXfer {
-    let x = Arc::new(EeWonEeXfer::new(obj, host));
+    register_xfer(EeWonEeXfer::new(obj, host))
+}
+
+fn register_xfer(transfer: EeWonEeXfer) -> *mut EeWonEeXfer {
+    let x = Arc::new(transfer);
     let mut g = xfers();
     let idx = if let Some(pos) = g.iter().position(|s| s.is_none()) {
         g[pos] = Some(Arc::clone(&x));

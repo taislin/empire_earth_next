@@ -2,16 +2,14 @@
 //! over the real players (was EEMessageCapture.cpp's `DecisionTables` and `EEMessageCaptureDecisionSweep`). A record:
 //! the decision's kind, the values' count, the values (i64 each: the inputs, then the answer).
 //!
-//! The tables are recorded once a process; the players' part at every sweep: each resource's market price both ways
+//! The tables are recorded once per recording; the players' part at every sweep: each resource's market price both ways
 //! (`EEGetTradePrice` over the world table's rates the C++ hands in), the exchange's steps and the take's test from
 //! what the player has, and every unit's disband refund (through the world views).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use crate::app::capture;
 use crate::netmsg::execute::ffi::*;
-use crate::world::{WorldRead, WorldView};
+use crate::world::{StatsView, WorldView};
 
 /// The decisions' kinds (ee/EEMessageCapture.h's `kDecision*`)
 const SELECTION_MARKS_LOCAL: u32 = 1;
@@ -197,47 +195,48 @@ impl Decisions<'_> {
     }
 }
 
-fn record(kind: u32, values: &[i64]) {
-    capture::commit(NMDC, &payload(kind, values));
-}
-
 /// One decision's record (the Rust bodies' `EE_NETMSG_OP_DECISION`).
 pub fn ee_netmsg_capture_decision(kind: u32, values: &[i64]) {
-    if !capture::ee_app_capture_active() {
-        return;
+    if let Some(owner) = capture::active_recording() {
+        owner.commit(NMDC, &payload(kind, values));
     }
-    record(kind, values);
 }
 
-/// The decisions' sweep (EE-SIM's capture, under the world): the tables once a process, then every player's.
-/// `rates` holds the world table's trade rates by resource (7 of them; `EEGetTradePrice`'s, 1 for gold).
-pub fn ee_netmsg_capture_decision_sweep(rates: &[f32; 7]) {
-    static TABLES_DONE: AtomicBool = AtomicBool::new(false);
-    if !capture::ee_app_capture_active() {
+/// Capture all player facts from the same world snapshot.
+fn capture_players_in(w: &crate::World, rates: &[f32; 7]) {
+    let owner = &w.recording;
+    if !owner.active() {
         return;
     }
-    let rates = *rates;
-    let mut out = record;
+    let mut out = |kind, values: &[i64]| owner.commit(NMDC, &payload(kind, values));
     let mut d = Decisions { out: &mut out };
-    if !TABLES_DONE.swap(true, Ordering::SeqCst) {
+    if owner.claim_decision_tables() {
         d.tables();
     }
-    let token = WorldRead::begin();
-    let Some(world) = WorldView::global(&token) else { return };
+    let Some(world) = WorldView::from_world(w) else { return };
     for p in 1..world.num_players() as usize {
-        let Some(player) = world.player(p) else { continue };
+        let Some(player) = world.player_in(w, p) else { continue };
         let saved = &player.player().saved;
         let trade: [i64; 5] = saved.mResourceTrade.map(|v| v as i64);
         let caps: [i64; 7] = saved.mResourceCaps.map(|v| v as i64);
         let mut units = Vec::new();
-        for u in player.units() {
-            let Some(c) = u.complex_unit() else { continue };
-            let (Some(stats), Some(class)) = (c.stats(), c.class()) else { continue };
+        for u in player.units_in(w) {
+            let Some(c) = u.complex_unit_in(w) else { continue };
+            let stats_h = crate::ids::StatsHandle::opt_raw(c.unit_fields().mStats) as u64;
+            let (Some(stats), Some(class)) = (StatsView::from_world_handle(w, stats_h), c.class_in(w)) else {
+                continue;
+            };
             let can = class.unit_class().fields.mCanDisband;
             units.push((c.hit_points(), stats.max_hit_points(), can as u8));
         }
-        d.player(p as u32, &trade, &caps, &rates, &units);
+        d.player(p as u32, &trade, &caps, rates, &units);
     }
+}
+
+/// The decisions' sweep (EE-SIM's capture, under the world): the tables once per recording, then every player's.
+/// `rates` holds the world table's trade rates by resource (7 of them; `EEGetTradePrice`'s, 1 for gold).
+pub fn ee_netmsg_capture_decision_sweep(rates: &[f32; 7]) {
+    crate::world::game_hooks::with_world(|w| capture_players_in(w, rates));
 }
 
 #[cfg(test)]

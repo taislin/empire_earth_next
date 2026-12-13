@@ -45,6 +45,7 @@ pub(crate) fn view(s: &Storage, node: i32) -> EeAStarNodeView {
 }
 
 /// A goal's view (`EEAIAStarView`), as Rust function pointers over [`EeAStarWorldView`].
+#[derive(Debug)]
 pub struct EeAStarViewCallbacks {
     pub view: EeAStarWorldView,
     pub has_tile: fn(v: &EeAStarWorldView, x: i32, y: i32) -> bool,
@@ -106,6 +107,12 @@ pub struct EeAStarViewCallbacks {
 }
 
 pub(crate) struct CView<'a>(pub(crate) &'a EeAStarViewCallbacks);
+
+impl CView<'_> {
+    pub(crate) fn notes(&self) -> &crate::astar::search_note::Notes {
+        &self.0.view.notes
+    }
+}
 
 impl View for CView<'_> {
     fn has_tile(&mut self, x: i32, y: i32) -> bool {

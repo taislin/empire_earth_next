@@ -13,12 +13,7 @@ use crate::screens::editor_players::SeplHost;
 /// Highlight the terrain tile at the mouse point.
 pub const EE_SCREENS_SEEL_HIGHLIGHT_POINT: i32 = 1;
 
-/// Enumerate the terrain colour types or the localized, sorted terrains.
-pub const EE_SCREENS_SETN_OP_TABLES: u32 = 1000;
-/// Terrain ID and colour type.
-pub const EE_SCREENS_SETN_OP_TERRAIN: u32 = 1001;
-pub const EE_SCREENS_SETN_OP_COLOR_TYPE: u32 = 1002;
-pub const EE_SCREENS_SETN_OP_TYPE_TABLE: u32 = 1003;
+use super::editor_setnx::{Tables, Terrain};
 
 pub const EE_SCREENS_SETN_OP_POST: u32 = 1021;
 
@@ -107,14 +102,6 @@ fn op<H: SeplHost + ?Sized>(h: &mut H, op: u32, p: [usize; 3], i: [i32; 4]) -> i
     call(h, op, p, i, [0.0; 4]).0
 }
 
-/// One terrain as the tab reads it.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Terrain {
-    table: usize,
-    id: i32,
-    colour_type: i32,
-}
-
 /// The paint area's action (`CreatePaintAction`): none, a terrain (its id, the colour type's id), the bulldozer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaintAction {
@@ -138,42 +125,16 @@ pub struct TerrainTab {
     model: SharedEditorModel,
 }
 
-fn tables<H: SeplHost + ?Sized>(h: &mut H, kind: i32) -> Vec<usize> {
-    let n = op(h, EE_SCREENS_SETN_OP_TABLES, [0; 3], [kind, 0, 0, 0]).max(0) as usize;
-    let mut v = vec![0usize; n];
-    op(h, EE_SCREENS_SETN_OP_TABLES, [v.as_mut_ptr() as usize, 0, 0], [kind, n as i32, 0, 0]);
-    v
-}
-
 impl TerrainTab {
-    pub(crate) fn from_tables<H: SeplHost + ?Sized>(h: &mut H, form: usize, model: SharedEditorModel) -> Self {
-        let mut t = TerrainTab { form, model, ..Default::default() };
-        for c in tables(h, 0) {
-            let id = op(h, EE_SCREENS_SETN_OP_COLOR_TYPE, [c, 0, 0], [0; 4]);
-            t.colours.push((c, id));
-        }
-        for table in tables(h, 1) {
-            let (_, i, _) = call(h, EE_SCREENS_SETN_OP_TERRAIN, [table, 0, 0], [0; 4], [0.0; 4]);
-            t.terrains.push(Terrain { table, id: i[0], colour_type: i[1] });
-        }
-
-        // each terrain's colour set: the colour list's line of its colour type (0 without one)
-        let mut sets = vec![0i32; t.terrains.len()];
-        for (k, terrain) in t.terrains.iter().enumerate() {
-            let mut ty = 0usize;
-            op(
-                h,
-                EE_SCREENS_SETN_OP_TYPE_TABLE,
-                [&mut ty as *mut usize as usize, 0, 0],
-                [terrain.colour_type, 0, 0, 0],
-            );
-            if ty == 0 {
-                continue;
-            }
-            if let Some(j) = t.colours.iter().position(|c| c.0 == ty) {
-                sets[k] = j as i32;
-            }
-        }
+    pub(crate) fn from_tables(tables: Tables, form: usize, model: SharedEditorModel) -> Self {
+        let sets = tables.colour_rows();
+        let mut t = TerrainTab {
+            form,
+            model,
+            terrains: tables.terrains,
+            colours: tables.colours.into_iter().map(|c| (c.table, c.id)).collect(),
+            ..Default::default()
+        };
         t.model.lock().terrain = TerrainSelection {
             mode: TerrainPaintMode::Terrain,
             kind: (!t.terrains.is_empty()).then_some(0),

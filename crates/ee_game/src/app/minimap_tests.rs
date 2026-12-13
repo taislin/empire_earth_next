@@ -56,14 +56,11 @@ fn identity() -> GeTransformation {
 
 struct Fixture {
     map: EeAppMiniMap,
-    pixels: Vec<u16>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let mut f = Fixture { map: EeAppMiniMap::default(), pixels: vec![0x1234; 64 * 64] };
-        f.map.pixels = f.pixels.as_mut_ptr();
-        f.map.pitch = 64;
+        let mut f = Fixture { map: EeAppMiniMap::default() };
         f.map.map_to_cell = identity();
         f.map.map_to_pixel = identity();
         f.map.pixel_to_map = identity();
@@ -72,12 +69,72 @@ impl Fixture {
         f
     }
     fn pixel(&self, x: usize, y: usize) -> u16 {
-        self.pixels[64 * y + x]
+        self.map.cell_pixels[64 * x + y]
     }
 }
 
 fn building(player: u16, color: u16, flag: i32) -> EeAppMiniMapItem {
     EeAppMiniMapItem { player, color, flag, tile_size: 1, shown: true, ..Default::default() }
+}
+
+#[test]
+fn invalid_cell_coordinates_cannot_wrap_into_another_row() {
+    let mut f = Fixture::new();
+    let mut h = Mock::default();
+    for (x, y) in [(0, 64), (1, -1), (64, 0), (-1, 0)] {
+        f.map.redraw_cell(&mut h, x, y);
+    }
+    assert!(f.map.cell_pixels.iter().all(|&pixel| pixel == 0xf000));
+}
+
+#[test]
+fn a_full_redraw_clears_stale_pixels_outside_the_new_map() {
+    let mut f = Fixture::new();
+    let mut h = Mock::default();
+    f.map.count_cell(&mut h, 2, 3, true);
+    assert_eq!(f.pixel(2, 4), 0x777);
+    f.map.redraw(&mut h);
+    assert_eq!(f.pixel(2, 4), 0xf000);
+}
+
+#[test]
+fn hud_expands_column_order_cells_into_row_order_image_pixels() {
+    let mut map = EeAppMiniMap::default();
+    map.cell_pixels[3 * 64 + 5] = 0xff00;
+    map.cell_pixels[5 * 64 + 3] = 0xf0f0;
+    let pixels = map.composite_rgba();
+    assert_eq!(pixels.len(), 128 * 128 * 4);
+    let pixel = |x: usize, y: usize| {
+        let offset = 4 * (y * 128 + x);
+        &pixels[offset..offset + 4]
+    };
+    assert_eq!(pixel(6, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(7, 11), [255, 0, 0, 255]);
+    assert_eq!(pixel(10, 6), [0, 255, 0, 255]);
+    assert_eq!(pixel(8, 10), [0, 0, 0, 255]);
+}
+
+#[test]
+fn terrain_updates_are_bounded_and_preserve_untouched_pixels() {
+    let f = Fixture::new();
+    let mut h = Mock::default();
+    let light = GeVector { x: 0.0, y: 0.0, z: 1.0 };
+    for rect in [[-1, 2, 0, 2], [0, 129, 1, 2], [0, 2, -1, 1], [0, 2, 0, 129]] {
+        f.map.redraw_pixels(&mut h, light, rect, |_, _| panic!("invalid rectangle captured"));
+    }
+    let mut color = 0;
+    f.map.redraw_pixels(&mut h, light, [5, 6, 4, 5], |bits, pitch| {
+        assert_eq!(pitch, 128);
+        color = bits[pitch * 4 + 5];
+        assert_ne!(color, 0);
+        assert_eq!(bits[pitch * 5 + 4], 0);
+    });
+    let mut empty_captured = false;
+    f.map.redraw_pixels(&mut h, light, [128, 128, 0, 128], |bits, pitch| {
+        empty_captured = true;
+        assert_eq!(bits[pitch * 4 + 5], color);
+    });
+    assert!(empty_captured);
 }
 
 #[test]
@@ -227,9 +284,9 @@ fn pixel_colours_average_the_lit_vertices_or_take_the_nearest() {
     // pixel (5, 5): the vertex (5, 5) only (a span of one); lit: terrain * vertex colour * 1 + ambient, clamped
     let c = f.map.pixel_color(&mut h, light, 5, 5);
     assert_eq!(c, [0.5 * 1.0 + 0.102745101, 0.132549018 + 0.5 * 1.0, (0.188235298f32 + 0.25 * 2.0).min(1.0)]);
-    let mut bits = vec![0u16; 8 * 8];
-    f.map.redraw_pixels(&mut h, light, &mut bits, 8, 5, 6, 5, 6);
-    assert_eq!(bits[8 * 5 + 5], ee_data::pixel::pack_float(7, c[0], c[1], c[2], 1.0) as u16);
+    f.map.redraw_pixels(&mut h, light, [5, 6, 5, 6], |bits, pitch| {
+        assert_eq!(bits[pitch * 5 + 5], ee_data::pixel::pack_float(7, c[0], c[1], c[2], 1.0) as u16);
+    });
     // the nearest vertex unlit, or off the mesh: black
     assert_eq!(f.map.pixel_color(&mut h, light, 2, 2), [0.0, 0.0, 0.0]);
     assert_eq!(f.map.pixel_color(&mut h, light, 20, 20), [0.0, 0.0, 0.0]);

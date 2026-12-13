@@ -196,7 +196,7 @@ pub(crate) fn mouse_mode(which: i64, b: i64, io: &EeScreensMainFormIo) -> Option
 #[cfg(not(test))]
 pub(crate) fn send(m: &Msg) -> i64 {
     let message = crate::gamecpp::mrecord::action_record(m.kind as u32, &m.values);
-    crate::screens::es_direct::send_local(message as *mut _)
+    crate::screens::es_direct::send_local(message)
 }
 
 #[cfg(test)]

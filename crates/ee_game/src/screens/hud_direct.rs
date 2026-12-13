@@ -5,10 +5,9 @@
 #![allow(clippy::unnecessary_cast)]
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_void;
 
 use super::world_form;
-use ee_base::ustring::ee_uwstring_assign_text;
 
 use crate::screens::main_form::*;
 
@@ -17,28 +16,6 @@ use crate::screens::main_form::*;
 /// A C++ `UWideString` in place: its Rust-owned record's pointer (lle/UWideString.h; User Interface.cpp asserts
 /// `sizeof(UWideString) == sizeof(void*)`).
 pub(crate) type CppWide = ee_base::ustring::EeUWideStringObj;
-
-/// The bytes of the string at `w` (its characters' bytes, no NUL; none for NULL).
-///
-/// # Safety
-/// `w` is NULL or a live `UWideString`.
-pub(crate) unsafe fn wide_bytes(w: *const CppWide) -> Vec<u8> {
-    if w.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: the contract: the buffer holds a NUL-terminated string
-    unsafe { (&*w).bytes().to_vec() }
-}
-
-/// `*w = text` (`UWideString::operator=(const char*)`, the text cut at its first NUL).
-///
-/// # Safety
-/// `w` is a live `UWideString`.
-pub(crate) unsafe fn wide_assign(w: *mut CppWide, text: &[u8]) {
-    let t = ee_base::plat_ui::font::c_terminated(text);
-    // SAFETY: the contract; the text is NUL-terminated
-    unsafe { ee_uwstring_assign_text((*w).rec, t.as_ptr().cast::<c_char>()) }
-}
 
 /// `UResourceFile::GetString(id, out)`'s text: the language string `(uint16_t)id`, cut to 4,499 bytes; `None`
 /// when the table has none (the C++'s error path, which records a native error and leaves `out` alone).
@@ -72,59 +49,36 @@ pub(crate) fn atoi(text: &[u8]) -> i32 {
 
 // ---------------------------------------------------------------------------------------- the main game form
 
-/// The main game form's transient call record. The form is first, followed by the picked
-/// unit and the arguments for dialog, placement and command operations.
-#[repr(C)]
+/// One form action. Unit and scenario IDs survive callbacks without retaining
+/// pointers into either arena.
 #[allow(non_snake_case)]
 #[derive(Default)]
 pub struct EeScreensFormCallObjects {
     pub mForm: *mut c_void,
-    pub mPicked: *mut c_void,
-    pub mMessage: *const c_void,
+    pub mPicked: Option<ee_sim::ids::UnitId>,
+    pub mMessage: Option<ee_sim::ids::ScenarioMessageId>,
     pub mNode: Option<ee_sim::ids::TechNodeId>,
-    pub mUnit: *mut c_void,
-    pub mCaster: *mut c_void,
+    pub mUnit: Option<ee_sim::ids::UnitId>,
+    pub mCaster: Option<ee_sim::ids::UnitId>,
     pub mCalamity: *mut c_void,
     pub mOldMedia: *mut c_void,
     pub mMedia: *mut c_void,
-    pub mFirst: *mut c_void,
+    pub mFirst: Option<ee_sim::ids::UnitId>,
     pub mTile: *mut c_void,
-    pub mWall: *mut c_void,
-    pub mGate: *mut c_void,
+    pub mWall: Option<super::mouse_modes::Placement<super::mouse_modes::EeScreensBuildWallFields>>,
+    pub mGate: Option<super::mouse_modes::Placement<super::mouse_modes::EeScreensBuildGateFields>>,
 }
 
-/// The whole call record (`EEUIFMGFormCall`): the objects and the held text.
-#[repr(C)]
+/// The caller owns the action and its text through all synchronous HUD dispatches.
+#[derive(Default)]
 pub(crate) struct FormCallHead {
     pub(crate) o: EeScreensFormCallObjects,
-    pub(crate) text: CppWide,
+    pub(crate) text: CallText,
 }
 
-/// The call's picked unit and first selected unit (`mPicked`, `mFirst`).
-///
-/// # Safety
-/// `call` is the host's live call record.
-pub(crate) unsafe fn picked_and_first(call: *const FormCallHead) -> (u64, u64) {
-    // SAFETY: the contract
-    unsafe { ((*call).o.mPicked as u64, (*call).o.mFirst as u64) }
-}
-
-/// The main game form's host ops on the toolkit, its call's strings and the language strings (`call` the host's
-/// call record), each its C++ case's call.
-///
-/// # Safety
-/// `call` is the host's live call record.
-pub(crate) unsafe fn main_form(
-    call: *mut FormCallHead,
-    op: u32,
-    a: i64,
-    b: i64,
-    io: &mut EeScreensMainFormIo,
-) -> Option<i64> {
-    // SAFETY: the contract (the record's members are reached through the pointer, never held across a call)
-    let form = unsafe { (*call).o.mForm };
-    let text = || unsafe { wide_bytes(&(*call).text) };
-    let set_text = |t: &[u8]| unsafe { wide_assign(&mut (*call).text, t) };
+/// Form actions on the call's text, HUD model and language strings.
+pub(crate) fn main_form(call: &mut FormCallHead, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> Option<i64> {
+    let form = call.o.mForm;
     Some(match op {
         // ---- the viewport's view rectangle (ee_gfx input_views.rs: gViewport; zeros before the graphics made it)
         #[cfg(test)]
@@ -136,23 +90,8 @@ pub(crate) unsafe fn main_form(
         // ---- the chat log's entries (EEUIECLEFormManager::GetEntryCount: chat_log_ffi.rs; absent from a test build)
         #[cfg(not(test))]
         EE_SCREENS_MF_OP_LOG_ENTRIES => crate::screens::chat_log_ffi::ee_screens_chat_log_count() as i64,
-        EE_SCREENS_MF_OP_TEXT_SET => {
-            // SAFETY: the Rust caller's `a` bytes at `b`
-            let bytes = unsafe { core::slice::from_raw_parts(b as *const u8, a.max(0) as usize) };
-            set_text(bytes);
-            0
-        }
-        EE_SCREENS_MF_OP_TEXT_GET => {
-            let t = text();
-            if b != 0 {
-                let n = t.len().min(a.max(0) as usize);
-                // SAFETY: the Rust caller's buffer of `a` bytes at `b`
-                unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), b as *mut u8, n) };
-            }
-            t.len() as i64
-        }
         EE_SCREENS_MF_OP_TEXT_STRING => {
-            set_text(resource_string(a)?);
+            call.text.assign_bytes(resource_string(a)?);
             0
         }
         #[cfg(not(test))]
@@ -166,13 +105,13 @@ pub(crate) unsafe fn main_form(
             crate::iced_ui::hud_model::record_label(a as u32, (b as i32).to_string().as_bytes());
             0
         }
-        EE_SCREENS_MF_OP_LABEL_DIFFERS => crate::iced_ui::hud_model::label_changed(a as u32, &text()) as i64,
+        EE_SCREENS_MF_OP_LABEL_DIFFERS => crate::iced_ui::hud_model::label_changed(a as u32, call.text.bytes()) as i64,
         EE_SCREENS_MF_OP_LABEL_SET_TEXT => {
-            crate::iced_ui::hud_model::record_label(a as u32, &text());
+            crate::iced_ui::hud_model::record_label(a as u32, call.text.bytes());
             0
         }
         EE_SCREENS_MF_OP_STATUS_TEXT => {
-            crate::iced_ui::hud_model::record_label(EE_SCREENS_MF_CTL_TITLE as u32, &text());
+            crate::iced_ui::hud_model::record_label(EE_SCREENS_MF_CTL_TITLE as u32, call.text.bytes());
             0
         }
         // ---- the dialog message's scrolling text and portrait
@@ -288,27 +227,43 @@ pub(crate) fn main_group(op: u32, a: i64, b: i64) -> Option<i64> {
 
 // --------------------------------------------------------------------------------------------- the status box
 
-/// The head of the status box's call record (`EEUIFMGStatusBoxCall`, EEUIFMGStatusBox.cpp, which asserts it): the
-/// record's pointers (the box first: its record), the held text.
-#[repr(C)]
-pub(crate) struct BoxCallHead {
-    pub(crate) o: crate::screens::hud_fields::EeScreensStatusBoxCallObjects,
-    pub(crate) text: CppWide,
+/// The action owns the string buffer. Native operations borrow it for the length of one call.
+#[derive(Default)]
+pub(crate) struct CallText(ee_base::ustring::EeUWideString);
+
+impl CallText {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+    pub(crate) fn assign_bytes(&mut self, source: &[u8]) {
+        self.0.assign_bytes(source);
+    }
+
+    pub(crate) fn with_wide<T>(&mut self, f: impl FnOnce(&mut CppWide) -> T) -> T {
+        f(&mut CppWide { rec: &mut self.0 })
+    }
 }
 
-/// The status box's host ops (`ee_screenscpp_status_box`, `EE_SCREENS_BOX_OP_*`) on its record, its controls'
-/// toolkit objects, the held text and the world's views.
-///
-/// # Safety
-/// `call` is the host's live call record.
-pub(crate) unsafe fn status_box(call: *mut BoxCallHead, op: u32, a: i64, b: i64, c: i64) -> Option<i64> {
+impl Drop for CallText {
+    fn drop(&mut self) {
+        self.0.free_buffer();
+    }
+}
+
+/// A status update owns its text. The group retains the box between updates.
+#[derive(Default)]
+pub(crate) struct BoxCallHead {
+    pub(crate) o: crate::screens::hud_fields::EeScreensStatusBoxCallObjects,
+    pub(crate) text: CallText,
+}
+
+/// Lock the shared status fields for one GET or SET only. All other operations
+/// may call back into the UI without holding the lock.
+pub(crate) fn status_box(call: &mut BoxCallHead, op: u32, a: i64, b: i64, c: i64) -> Option<i64> {
     use crate::screens::status_box::*;
-    // SAFETY: the contract
-    let rec = unsafe { (*call).o.mBox as *mut crate::screens::main_form_fields::EeScreensStatusBoxFields };
-    let set_text = |t: &[u8]| unsafe { wide_assign(&mut (*call).text, t) };
     if op == EE_SCREENS_BOX_OP_FORMAT {
         let (b, c) = (b as i32, c as i32);
-        set_text(
+        call.text.assign_bytes(
             match a {
                 EE_SCREENS_BOX_FMT_PAIR => format!("{b}/{c}"),
                 EE_SCREENS_BOX_FMT_BONUS => format!("+ {b}"),
@@ -322,31 +277,28 @@ pub(crate) unsafe fn status_box(call: *mut BoxCallHead, op: u32, a: i64, b: i64,
     }
     if op == EE_SCREENS_BOX_OP_IN_CINEMATIC {
         // SAFETY: the UI thread holds the world's lock over the box's update
-        let t = crate::gamecpp::records::world_read();
-        return Some(ee_sim::world::WorldView::global(&t).is_some_and(|w| w.in_cinematic()) as i64);
+        return Some(crate::gamecpp::records::PlayerRoster::capture().cinematic as i64);
     }
-    if rec.is_null() {
+    if !matches!(op, EE_SCREENS_BOX_OP_GET | EE_SCREENS_BOX_OP_SET) {
         return None;
     }
-    // SAFETY: the live box's record, read afresh for each op (no reference across a call out)
+    let mut rec = call.o.mBox.lock().expect("status fields");
     Some(match op {
-        EE_SCREENS_BOX_OP_GET => unsafe {
-            match a {
-                EE_SCREENS_BOX_FIELD_COUNT => (*rec).mAttributeCount as i64,
-                EE_SCREENS_BOX_FIELD_ARMOR_COUNT => (*rec).mArmorAttributeCount as i64,
-                EE_SCREENS_BOX_FIELD_RESOURCE_SHOWN => (*rec).mIsResourceShown as i64,
-                _ => *(*rec).mAttributes.get((a - EE_SCREENS_BOX_FIELD_ATTRIBUTES) as usize)? as i64,
-            }
+        EE_SCREENS_BOX_OP_GET => match a {
+            EE_SCREENS_BOX_FIELD_COUNT => rec.mAttributeCount as i64,
+            EE_SCREENS_BOX_FIELD_ARMOR_COUNT => rec.mArmorAttributeCount as i64,
+            EE_SCREENS_BOX_FIELD_RESOURCE_SHOWN => rec.mIsResourceShown as i64,
+            _ => *rec.mAttributes.get((a - EE_SCREENS_BOX_FIELD_ATTRIBUTES) as usize)? as i64,
         },
-        EE_SCREENS_BOX_OP_SET => unsafe {
+        EE_SCREENS_BOX_OP_SET => {
             match a {
-                EE_SCREENS_BOX_FIELD_COUNT => (*rec).mAttributeCount = b as i32,
-                EE_SCREENS_BOX_FIELD_ARMOR_COUNT => (*rec).mArmorAttributeCount = b as i32,
-                EE_SCREENS_BOX_FIELD_RESOURCE_SHOWN => (*rec).mIsResourceShown = b != 0,
-                _ => *(*rec).mAttributes.get_mut((a - EE_SCREENS_BOX_FIELD_ATTRIBUTES) as usize)? = b as i32,
+                EE_SCREENS_BOX_FIELD_COUNT => rec.mAttributeCount = b as i32,
+                EE_SCREENS_BOX_FIELD_ARMOR_COUNT => rec.mArmorAttributeCount = b as i32,
+                EE_SCREENS_BOX_FIELD_RESOURCE_SHOWN => rec.mIsResourceShown = b != 0,
+                _ => *rec.mAttributes.get_mut((a - EE_SCREENS_BOX_FIELD_ATTRIBUTES) as usize)? = b as i32,
             }
             0
-        },
+        }
         _ => return None,
     })
 }
@@ -359,9 +311,7 @@ pub(crate) unsafe fn status_box(call: *mut BoxCallHead, op: u32, a: i64, b: i64,
 pub(crate) fn main_game(form: *mut c_void, op: u32, a: u32) -> Option<u32> {
     use crate::screens::main_game::*;
     let field = |f: &mut dyn FnMut(&mut crate::screens::main_form_fields::EeScreensMainFormFields) -> u32| {
-        let rec = crate::screens::main_form_fields::record(form)?;
-        // SAFETY: the live form's record; no call out while the reference lives
-        Some(f(unsafe { &mut *rec }))
+        super::main_form_fields::with_fields(form as usize, f)
     };
     match op {
         EE_SCREENS_GAME_MG_UI_STATE => field(&mut |r| r.mUIState as u32),
@@ -376,8 +326,7 @@ pub(crate) fn main_game(form: *mut c_void, op: u32, a: u32) -> Option<u32> {
         EE_SCREENS_GAME_MG_DIALOG_SHOWN => {
             let shown = crate::iced_ui::hud_model::dialog::shown();
             // SAFETY: the UI thread holds the world over its events
-            let t = crate::gamecpp::records::world_read();
-            Some((shown || ee_sim::world::WorldView::global(&t).is_some_and(|w| w.in_cinematic())) as u32)
+            Some((shown || crate::gamecpp::records::PlayerRoster::capture().cinematic) as u32)
         }
         _ => None,
     }
@@ -386,6 +335,7 @@ pub(crate) fn main_game(form: *mut c_void, op: u32, a: u32) -> Option<u32> {
 // ------------------------------------------------------------------------------------------------ the cursor
 
 /// Local player, selection and target for one cursor update.
+#[derive(Clone, Copy)]
 pub struct EeScreensCursorRead {
     pub(crate) player: *mut c_void,
     pub(crate) group: *mut c_void,
@@ -405,22 +355,12 @@ impl EeScreensCursorRead {
 /// selected unit's, the target's (the picked `mTarget`), the selection's unit `a` and its cargo `b`; positions and
 /// ranges into `f`. The tests that are a unit's or class's method (gathering, healing, converting, attacking a
 /// class, the protection, the aim) stay the C++'s.
-///
-/// # Safety
-/// `read` is the host's live read state; its units are live (the UI thread holds the world).
-pub(crate) unsafe fn cursor(
-    read: *const EeScreensCursorRead,
-    op: u32,
-    a: u32,
-    b: u32,
-    f: &mut [f32; 3],
-) -> Option<i32> {
+pub(crate) fn cursor(read: &EeScreensCursorRead, op: u32, a: u32, b: u32, f: &mut [f32; 3]) -> Option<i32> {
     use crate::screens::cursor::*;
     use ee_sim::world::{GroupView, PlayerView, UnitView};
     // SAFETY: the UI thread holds the world's read or write lock over the cursor's update
     let t = crate::gamecpp::records::world_read();
-    // SAFETY: the contract
-    let (player, group, first, target) = unsafe { ((*read).player, (*read).group, (*read).first, (*read).target) };
+    let EeScreensCursorRead { player, group, first, target } = *read;
     let unit = |h: *mut c_void| crate::gamecpp::records::arena_unit_view(&t, h as u64);
     let selected = || {
         let g = GroupView::of(&t, group as u64)?;

@@ -104,3 +104,44 @@ fn multibyte_text_round_trips_at_every_split_position() {
         }
     }
 }
+
+#[test]
+fn payloads_preserve_native_words_and_clear_unused_space() {
+    let key = PlatEventData::from(PlatKeyData { scan_code: 0x1122, virtual_key: 0x1234, modifiers: 3, repeat: -1 });
+    assert_eq!(key.0[..4], [0x1122, 0x1234, 3, u32::MAX]);
+    assert_eq!(key.key().repeat, -1);
+    assert!(key.0[4..].iter().all(|&word| word == 0));
+    let mouse = PlatEventData::from(PlatMouseData {
+        x: -1,
+        y: 3,
+        delta_x: -10,
+        delta_y: 20,
+        button: 2,
+        clicks: 4,
+        wheel: -0.0,
+        modifiers: 16,
+    });
+    assert_eq!(mouse.0[..8], [u32::MAX, 3, (-10i32) as u32, 20, 2, 4, 0x8000_0000, 16]);
+    let position = mouse.mouse();
+    assert_eq!((position.x, position.y, position.delta_x, position.delta_y), (-1, 3, -10, 20));
+    assert_eq!(
+        (position.button, position.clicks, position.wheel.to_bits(), position.modifiers),
+        (2, 4, 0x8000_0000, 16)
+    );
+    assert!(mouse.text().text[32..].iter().all(|&byte| byte == 0));
+    let size = PlatEventData::from(PlatSizeData { width: 800, height: 600 });
+    assert_eq!((size.key().scan_code, size.key().virtual_key), (800, 600));
+    assert!(size.0[2..].iter().all(|&word| word == 0));
+}
+
+#[test]
+fn preedit_bytes_keep_their_offsets_and_the_event_log_prefix() {
+    let text = std::array::from_fn(|i| i as u8);
+    let payload = PlatEventData::from(PlatTextData { text, cursor: -1, length: 16 });
+    assert_eq!(payload.key().scan_code, u32::from_ne_bytes([0, 1, 2, 3]));
+    assert_eq!(payload.key().virtual_key, u32::from_ne_bytes([4, 5, 6, 7]));
+    assert_eq!(payload.0[16..], [u32::MAX, 16]);
+    let result = payload.text();
+    assert_eq!(result.text, text);
+    assert_eq!((result.cursor, result.length), (-1, 16));
+}

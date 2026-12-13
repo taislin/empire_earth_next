@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 /// A recording host: each statement asked (op, a, b, c, d, e), its answer from `answers` keyed by (op, a) (0 else).
 #[derive(Default)]
 struct Mock {
+    applied: Vec<(u64, [[f32; 4]; 4], bool)>,
+    closest: Vec<[f32; 3]>,
     log: Vec<(i32, u64, u64, i64, i64, i64)>,
     answers: BTreeMap<(i32, u64), i64>,
     /// answers that change with each ask of (op, a): popped front first
@@ -42,6 +44,17 @@ impl Mock {
 }
 
 impl UbHost for Mock {
+    fn location_matrix(&mut self, unit: u64) -> [[f32; 4]; 4] {
+        self.applied.iter().rev().find(|entry| entry.0 == unit).map_or([[0.0; 4]; 4], |entry| entry.1)
+    }
+
+    fn closest_tile(&mut self, point: [f32; 3]) -> [i32; 2] {
+        self.closest.push(point);
+        [0, 3]
+    }
+    fn set_transform(&mut self, unit: u64, matrix: &[[f32; 4]; 4], update_tiles: bool) {
+        self.applied.push((unit, *matrix, update_tiles));
+    }
     fn ub(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, e: i64, f: &mut [f32; 4]) -> i64 {
         self.log.push((op, a, b, c, d, e));
         if let Some(v) = self.floats.get(&op) {
@@ -159,6 +172,16 @@ fn a_replaced_unit_keeps_its_hit_point_share_and_groups() {
 }
 
 #[test]
+fn a_detached_gate_child_does_not_replace_its_siblings() {
+    let mut h = Mock::default()
+        .answer(EE_UNITS_UB_CREATE_UNIT, CLASS, NEW_UNIT as i64)
+        .answer(EE_UNITS_UB_COMPLEX_OF, NEW_UNIT, NEW_UNIT as i64)
+        .answer(EE_UNITS_UB_COMPLEX_OF, UNIT, UNIT as i64);
+    assert_eq!(replace(&mut h, Replacement { unit: UNIT, player: 1, class: CLASS }, false), NEW_UNIT);
+    assert!(h.find(EE_UNITS_UB_GATE_REPLACED).is_empty());
+}
+
+#[test]
 fn an_airport_site_sets_every_part_to_one_hit_point() {
     let mut h = Mock::default()
         .answer_c(EE_UNITS_UB_CLASS_OF_TYPE, UNIT_TYPE_AIRPORT, CLASS as i64)
@@ -205,20 +228,18 @@ fn a_unit_without_attack_searches_nothing() {
 #[test]
 fn update_unit_tile_snaps_an_off_map_unit_and_follows_its_waypoint_height() {
     let mut h = Mock::default()
-        .floats(EE_UNITS_UB_TRANSFORMATION_POSITION, [-1.5, 2.5, 0.0, 0.0])
-        .answer(EE_UNITS_UB_READ_LONG, 100, 0)
-        .answer(EE_UNITS_UB_READ_LONG, 101, 3)
         .answer(EE_UNITS_UB_UNIT_CLASS, UNIT, CLASS as i64)
         .answer(EE_UNITS_UB_WAYPOINT_COUNT, UNIT, 1)
         .answer(EE_UNITS_UB_DOMAINS, CLASS, MOVEMENT_AIR)
         .answer(EE_UNITS_UB_HEIGHT_AT, UNIT, bits(4.0));
-    update_unit_tile(&mut h, 50, UNIT, 100, 101);
-    // UMFloor(-1.5) = -2, UMFloor(2.5) = 2
-    assert_eq!(
-        h.find(EE_UNITS_UB_SET_LONG),
-        vec![(EE_UNITS_UB_SET_LONG, 100, 0, -2, 0, 0), (EE_UNITS_UB_SET_LONG, 101, 0, 2, 0, 0)]
-    );
-    assert_eq!(h.count(EE_UNITS_UB_SET_TRANSFORMATION), 0);
+    let mut matrix = ee_base::math::types::GeTransformation::IDENTITY.m;
+    matrix[0][3] = -1.5;
+    matrix[1][3] = 2.5;
+    matrix[2][3] = 7.0;
+    assert_eq!(update_unit_tile(&mut h, &matrix, UNIT), [0, 3]);
+    assert_eq!(h.find(EE_UNITS_UB_TILE_EXISTS), [(EE_UNITS_UB_TILE_EXISTS, 0, 0, -2, 2, 0)]);
+    assert_eq!(h.closest, [[-1.5, 2.5, 7.0]]);
+    assert_eq!(h.applied, [(UNIT, matrix, false)]);
     assert_eq!(h.find(EE_UNITS_UB_MOVE_TO)[0].3, 0);
     assert_eq!(h.find(EE_UNITS_UB_MOVE_TO)[0].4, 3);
     assert_eq!(h.find(EE_UNITS_UB_SET_HEIGHT)[0].3, bits(4.0));
@@ -226,14 +247,13 @@ fn update_unit_tile_snaps_an_off_map_unit_and_follows_its_waypoint_height() {
 
 #[test]
 fn update_unit_tile_moves_a_unit_on_the_map() {
-    let mut h = Mock::default().floats(EE_UNITS_UB_TRANSFORMATION_POSITION, [1.5, 2.5, 0.0, 0.0]).answer(
-        EE_UNITS_UB_TILE_EXISTS,
-        0,
-        1,
-    );
-    update_unit_tile(&mut h, 50, UNIT, 100, 101);
-    assert_eq!(h.find(EE_UNITS_UB_SET_TRANSFORMATION), vec![(EE_UNITS_UB_SET_TRANSFORMATION, UNIT, 50, 0, 0, 0)]);
-    assert_eq!(h.count(EE_UNITS_UB_CLOSEST_TILE), 0);
+    let mut h = Mock::default().answer(EE_UNITS_UB_TILE_EXISTS, 0, 1);
+    let mut matrix = ee_base::math::types::GeTransformation::IDENTITY.m;
+    matrix[0][3] = 1.5;
+    matrix[1][3] = 2.5;
+    assert_eq!(update_unit_tile(&mut h, &matrix, UNIT), [1, 2]);
+    assert_eq!(h.applied, [(UNIT, matrix, true)]);
+    assert!(h.closest.is_empty());
 }
 
 #[test]
@@ -383,4 +403,34 @@ fn the_constants_are_the_headers() {
         };
         assert_eq!(parsed, value, "{name}");
     }
+}
+
+#[test]
+fn priest_destination_preserves_the_callers_point_until_a_technology_is_available() {
+    let mut h = Mock::default()
+        .floats(EE_UNITS_UB_GOAL_LOCATION, [2.0, 4.0, 7.0, 0.0])
+        .floats(EE_UNITS_UB_DIRECTION_SCALE, [1.0, -2.0, 0.25, 0.0]);
+    let mut out = [4.0, 5.0, 6.0];
+    helicopter_priest_destination(&mut h, UNIT, &mut out);
+    assert_eq!(out, [4.0, 5.0, 6.0]);
+    assert_eq!(h.count(EE_UNITS_UB_DIRECTION_SCALE), 0);
+    h = h.answer(EE_UNITS_UB_UNIT_TECHNOLOGY, UNIT, 17);
+    helicopter_priest_destination(&mut h, UNIT, &mut out);
+    assert_eq!(out, [3.0, 2.0, 7.25]);
+}
+
+#[test]
+fn complex_link_follows_changes_to_the_list_between_callbacks() {
+    use crate::world::unit::{Unit, Units};
+    let mut units = Units::new();
+    let (first, start) = units.insert(Box::new(Unit::new(false)), false);
+    let (next, linked) = units.insert(Box::new(Unit::new(false)), false);
+    let (target, complex) = units.insert(Box::new(Unit::new(true)), true);
+    units.get_mut(first).unwrap().rts.mNext = Some(next);
+    units.get_mut(next).unwrap().unit.mComplexUnit = Some(target);
+    assert_eq!(next_complex_link_in(&units, start), Some((linked, complex)));
+    units.remove(target);
+    assert_eq!(next_complex_link_in(&units, start), Some((linked, 0)));
+    units.get_mut(first).unwrap().rts.mNext = None;
+    assert_eq!(next_complex_link_in(&units, start), None);
 }

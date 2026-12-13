@@ -47,8 +47,6 @@ pub const EE_UNITS_UPDATE_SPACE_BUILDING: i32 = 19;
 pub const EE_UNITS_UPDATE_AMBIENT: i32 = 20;
 
 // ---- the host's reads (`EeUnitsUpdateHost::read`)
-/// `mPhysicalModel.GetFrame()`
-pub const EE_UNITS_UPD_R_FRAME: i32 = 1;
 /// `EEHerd::IsAnimalOnMap(inUnit)`
 pub const EE_UNITS_UPD_R_ANIMAL_ON_MAP: i32 = 2;
 /// the class's `mPhysicsModel != NULL`
@@ -212,6 +210,10 @@ pub struct EeUnitsUpdateHost<'a> {
 
 /// The calls as a trait (the FFI table; the tests' mock).
 pub trait UpdateHost {
+    fn combat_timers(&mut self) {
+        self.act(EE_UNITS_UPD_RELOAD_TIMER, 0, 0);
+        self.act(EE_UNITS_UPD_TARGET_SEARCH_TIMER, 0, 0);
+    }
     fn read(&mut self, code: i32) -> i64;
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64;
 }
@@ -253,7 +255,6 @@ impl UpdateReads<'_> {
     fn field(&mut self, code: i32) -> i64 {
         match (self.record)() {
             Some(r) => match code {
-                EE_UNITS_UPD_R_HERD => i64::from(r.herd),
                 EE_UNITS_UPD_R_OWNER => i64::from(r.owner),
                 EE_UNITS_UPD_R_TILE_X => r.tile_x,
                 EE_UNITS_UPD_R_COMMAND => r.command,
@@ -290,6 +291,35 @@ impl UpdateReads<'_> {
     fn command(&mut self) -> i64 {
         self.field(EE_UNITS_UPD_R_COMMAND)
     }
+    // Only combine adjacent reads from a live record. A host fallback can reenter
+    // the simulation, so look up the record again after each such read.
+    fn herd_or_nature(&mut self) -> bool {
+        match (self.record)() {
+            Some(r) => r.herd != 0 || r.owner == 0,
+            None => self.read(EE_UNITS_UPD_R_HERD) != 0 || self.field(EE_UNITS_UPD_R_OWNER) == 0,
+        }
+    }
+
+    fn active_flight_time(&mut self) -> Option<i32> {
+        match (self.record)() {
+            Some(r) => (r.command != ACTION_IDLE).then_some(r.flight_time as i32),
+            None => (self.read(EE_UNITS_UPD_R_COMMAND) != ACTION_IDLE)
+                .then(|| self.field(EE_UNITS_UPD_R_FLIGHT_TIME) as i32),
+        }
+    }
+
+    fn building_type_and_standing(&mut self) -> (i64, bool) {
+        match (self.record)() {
+            Some(r) => (r.unit_type, (r.family == FAMILY_WALLS || r.unit_type == UNIT_TYPE_HOUSE) && r.hit_points > 0),
+            None => {
+                let kind = self.read(EE_UNITS_UPD_R_UNIT_TYPE);
+                let standing = (self.field(EE_UNITS_UPD_R_FAMILY) == FAMILY_WALLS || kind == UNIT_TYPE_HOUSE)
+                    && self.field(EE_UNITS_UPD_R_HIT_POINTS) > 0;
+                (kind, standing)
+            }
+        }
+    }
+
     /// the class has a physics model and the unit is on the map
     fn can_step(&mut self) -> bool {
         self.on(EE_UNITS_UPD_R_PHYSICS_MODEL) && self.field(EE_UNITS_UPD_R_TILE_X) != OFF_MAP
@@ -305,8 +335,7 @@ impl UpdateReads<'_> {
     }
     /// the reload, target search and camouflage timers
     fn timers(&mut self) {
-        self.act(EE_UNITS_UPD_RELOAD_TIMER);
-        self.act(EE_UNITS_UPD_TARGET_SEARCH_TIMER);
+        self.host.combat_timers();
         self.act(EE_UNITS_UPD_CAMOUFLAGE_TIMER);
     }
     /// the animation (its result) and the sound
@@ -394,9 +423,8 @@ fn flight_state(u: &mut UpdateReads<'_>, time: i32, left: i32, face_check: bool)
 /// `EEUCLand::Update`: a herd member, nature's unit (player 0) or a map animal updates as an animal; else the
 /// physics step and turrets, the wheels, effects, the timers, the animation, sound, power, the fanaticism colour, the
 /// attack frame or the rotting, a medic's heal search and work, the regeneration, and the class's last call.
-fn land(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
-    if u.field(EE_UNITS_UPD_R_HERD) != 0 || u.field(EE_UNITS_UPD_R_OWNER) == 0 || u.on(EE_UNITS_UPD_R_ANIMAL_ON_MAP) {
+fn land(u: &mut UpdateReads<'_>, frame: i64) {
+    if u.herd_or_nature() || u.on(EE_UNITS_UPD_R_ANIMAL_ON_MAP) {
         u.act(EE_UNITS_UPD_ANIMAL);
         return;
     }
@@ -416,8 +444,7 @@ fn land(u: &mut UpdateReads<'_>) {
 
 /// `EEUCNaval::Update`: a fish updates as a resource; else the step and turrets, the orbitals, effects, the timers,
 /// the animation, sound, the attack frame or the rotting, and the class's last call.
-fn naval(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn naval(u: &mut UpdateReads<'_>, frame: i64) {
     if u.field(EE_UNITS_UPD_R_UNIT_TYPE) == UNIT_TYPE_RES_FISH {
         u.act(EE_UNITS_UPD_RESOURCE_UNIT);
         return;
@@ -434,8 +461,7 @@ fn naval(u: &mut UpdateReads<'_>) {
 
 /// `EEUCLandCitizen::Update` (0x616c48): the step, effects, the timers, the animation, sound, the attack frame or the
 /// rotting, the production and the citizen's update.
-fn land_citizen(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn land_citizen(u: &mut UpdateReads<'_>, frame: i64) {
     u.act(EE_UNITS_UPD_LAST_HIT_POINTS);
     u.step(false);
     u.act(EE_UNITS_UPD_EFFECTS);
@@ -461,8 +487,7 @@ fn naval_citizen(u: &mut UpdateReads<'_>) {
 /// `EEUCBasicPriest::Update` (0x60df05): the step with the turrets and orbitals, effects, the timers, the animation,
 /// sound, a medic's heal, the regeneration, power; then the attack frame, the conversion (which ends the update), the
 /// resources' rotting (likewise) or the unit's; else the conversion's start time, effect and effects cleared.
-fn basic_priest(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn basic_priest(u: &mut UpdateReads<'_>, frame: i64) {
     u.act(EE_UNITS_UPD_LAST_HIT_POINTS);
     if u.can_step() {
         u.act(EE_UNITS_UPD_PHYSICS_STEP);
@@ -499,8 +524,7 @@ fn basic_priest(u: &mut UpdateReads<'_>) {
 
 /// `EEUCSpaceship::Update` (0x61a5dd): the step and turrets, the orbitals, the timers, the animation, sound, power,
 /// the attack frame or the rotting, the regeneration and the class's last call.
-fn spaceship(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn spaceship(u: &mut UpdateReads<'_>, frame: i64) {
     u.act(EE_UNITS_UPD_LAST_HIT_POINTS);
     u.step(true);
     u.act(EE_UNITS_UPD_ORBITALS);
@@ -514,8 +538,7 @@ fn spaceship(u: &mut UpdateReads<'_>) {
 
 /// `EEUCSubmergedNaval::Update` (0x61b085): the step, effects, the timers, the animation, sound, the attack frame or
 /// the rotting and the class's last call.
-fn submerged_naval(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn submerged_naval(u: &mut UpdateReads<'_>, frame: i64) {
     u.act(EE_UNITS_UPD_LAST_HIT_POINTS);
     u.step(false);
     u.act(EE_UNITS_UPD_EFFECTS);
@@ -527,8 +550,7 @@ fn submerged_naval(u: &mut UpdateReads<'_>) {
 
 /// `EEUCHelicopter::Update` (0x612deb): the step, the orbitals, the timers, the animation, sound, the attack frame or
 /// the rotting, the regeneration and the class's last call.
-fn helicopter(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
+fn helicopter(u: &mut UpdateReads<'_>, frame: i64) {
     u.act(EE_UNITS_UPD_LAST_HIT_POINTS);
     u.step(false);
     u.act(EE_UNITS_UPD_ORBITALS);
@@ -554,10 +576,8 @@ fn transport(u: &mut UpdateReads<'_>) {
 /// `EEUCLandable::Update` (0x616a11): the flight time down by the tick (not in a cinematic or for nature's units) and
 /// the flight state, unless idle; the goal queues; the step, the orbitals, effects, the timers, the animation, sound;
 /// the attack frame, the rotting or the fade out below the ground in space; the class's last call.
-fn landable(u: &mut UpdateReads<'_>) {
-    let frame = u.read(EE_UNITS_UPD_R_FRAME);
-    if u.command() != ACTION_IDLE {
-        let time = u.field(EE_UNITS_UPD_R_FLIGHT_TIME) as i32;
+fn landable(u: &mut UpdateReads<'_>, frame: i64) {
+    if let Some(time) = u.active_flight_time() {
         let left = flight_left(time, u.read(EE_UNITS_UPD_R_TICK_MS) as i32);
         if !u.on(EE_UNITS_UPD_R_CINEMATIC) && u.field(EE_UNITS_UPD_R_OWNER) != 0 {
             u.act_with(EE_UNITS_UPD_SET_FLIGHT_TIME, i64::from(left));
@@ -592,8 +612,7 @@ fn landable(u: &mut UpdateReads<'_>) {
 /// `EEUCAirAnimal::Update` (0x60aff5): the flight time down by the tick (not in a cinematic) and the flight state,
 /// unless idle; the step, the animation, sound; the resources' or the unit's rotting.
 fn air_animal(u: &mut UpdateReads<'_>) {
-    if u.command() != ACTION_IDLE {
-        let time = u.field(EE_UNITS_UPD_R_FLIGHT_TIME) as i32;
+    if let Some(time) = u.active_flight_time() {
         let left = flight_left(time, u.read(EE_UNITS_UPD_R_TICK_MS) as i32);
         if !u.on(EE_UNITS_UPD_R_CINEMATIC) {
             u.act_with(EE_UNITS_UPD_SET_FLIGHT_TIME, i64::from(left));
@@ -618,10 +637,8 @@ fn air_animal(u: &mut UpdateReads<'_>) {
 /// then the building's update; an armed one the armed update. A built robotic farm then harvests one food when its
 /// graze time has come, and the next in its gather time scaled by the work time factor.
 fn building(u: &mut UpdateReads<'_>) {
-    let unit_type = u.field(EE_UNITS_UPD_R_UNIT_TYPE);
-    if (u.field(EE_UNITS_UPD_R_FAMILY) == FAMILY_WALLS || unit_type == UNIT_TYPE_HOUSE)
-        && u.field(EE_UNITS_UPD_R_HIT_POINTS) > 0
-    {
+    let (unit_type, standing) = u.building_type_and_standing();
+    if standing {
         if u.on(EE_UNITS_UPD_R_CALAMITY_CAMOUFLAGE) {
             u.act(EE_UNITS_UPD_CAMOUFLAGE_TIMER);
         }
@@ -735,18 +752,23 @@ fn ambient(u: &mut UpdateReads<'_>) {
 
 /// A class's `Update` (`kind`: `EE_UNITS_UPDATE_*`) over `record` (the unit's record now, or none). False for a kind
 /// it does not know (nothing called).
-pub fn update(kind: i32, host: &mut impl UpdateHost, record: &mut dyn FnMut() -> Option<EeUnitRecord>) -> bool {
+pub fn update(
+    kind: i32,
+    frame: u32,
+    host: &mut impl UpdateHost,
+    record: &mut dyn FnMut() -> Option<EeUnitRecord>,
+) -> bool {
     let mut reads = UpdateReads { host, record };
     let u = &mut reads;
     match kind {
-        EE_UNITS_UPDATE_LAND => land(u),
-        EE_UNITS_UPDATE_NAVAL => naval(u),
-        EE_UNITS_UPDATE_LAND_CITIZEN => land_citizen(u),
+        EE_UNITS_UPDATE_LAND => land(u, i64::from(frame)),
+        EE_UNITS_UPDATE_NAVAL => naval(u, i64::from(frame)),
+        EE_UNITS_UPDATE_LAND_CITIZEN => land_citizen(u, i64::from(frame)),
         EE_UNITS_UPDATE_NAVAL_CITIZEN => naval_citizen(u),
-        EE_UNITS_UPDATE_BASIC_PRIEST => basic_priest(u),
-        EE_UNITS_UPDATE_SPACESHIP => spaceship(u),
-        EE_UNITS_UPDATE_SUBMERGED_NAVAL => submerged_naval(u),
-        EE_UNITS_UPDATE_HELICOPTER => helicopter(u),
+        EE_UNITS_UPDATE_BASIC_PRIEST => basic_priest(u, i64::from(frame)),
+        EE_UNITS_UPDATE_SPACESHIP => spaceship(u, i64::from(frame)),
+        EE_UNITS_UPDATE_SUBMERGED_NAVAL => submerged_naval(u, i64::from(frame)),
+        EE_UNITS_UPDATE_HELICOPTER => helicopter(u, i64::from(frame)),
         EE_UNITS_UPDATE_TRANSPORT => transport(u),
         EE_UNITS_UPDATE_LAND_TRANSPORT => {
             transport(u);
@@ -763,7 +785,7 @@ pub fn update(kind: i32, host: &mut impl UpdateHost, record: &mut dyn FnMut() ->
             }
             transport(u);
         }
-        EE_UNITS_UPDATE_LANDABLE => landable(u),
+        EE_UNITS_UPDATE_LANDABLE => landable(u, i64::from(frame)),
         EE_UNITS_UPDATE_AIR_ANIMAL => air_animal(u),
         EE_UNITS_UPDATE_BUILDING => building(u),
         EE_UNITS_UPDATE_GATE => gate(u),
@@ -777,10 +799,11 @@ pub fn update(kind: i32, host: &mut impl UpdateHost, record: &mut dyn FnMut() ->
 }
 
 /// A class's `Update` of the unit `id` (`object`: its address, the record's check) over the store and `host`.
-pub fn ee_units_update(kind: i32, id: u32, object: u64, host: &EeUnitsUpdateHost<'_>) -> bool {
+pub fn ee_units_update(kind: i32, target: crate::units::upd_entry::UpdateTarget, host: &EeUnitsUpdateHost<'_>) -> bool {
+    let crate::units::upd_entry::UpdateTarget { unit: object, id, frame } = target;
     let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());
-    update(kind, &mut h, &mut record)
+    update(kind, frame, &mut h, &mut record)
 }
 
 #[cfg(test)]
@@ -824,15 +847,22 @@ mod tests {
     }
 
     fn run(kind: i32, m: &mut Mock) {
-        assert!(update(kind, m, &mut || None));
+        assert!(update(kind, 9, m, &mut || None));
     }
 
     fn soldier() -> Mock {
         let mut m = Mock::default();
         m.reads.insert(EE_UNITS_UPD_R_OWNER, 2);
         m.reads.insert(EE_UNITS_UPD_R_PHYSICS_MODEL, 1);
-        m.reads.insert(EE_UNITS_UPD_R_FRAME, 9);
         m
+    }
+
+    #[test]
+    fn attacks_use_the_unsigned_frame_from_before_animation() {
+        let mut m = soldier();
+        m.after_animate = Some(ACTION_ATTACK_LOCATION);
+        assert!(update(EE_UNITS_UPDATE_LAND, u32::MAX, &mut m, &mut || None));
+        assert!(m.log.contains(&(EE_UNITS_UPD_FIRE_ON_ATTACK_FRAME, 77, i64::from(u32::MAX))));
     }
 
     #[test]
@@ -903,7 +933,7 @@ mod tests {
         m.reads.insert(EE_UNITS_UPD_R_UNIT_TYPE, UNIT_TYPE_RES_FISH);
         run(EE_UNITS_UPDATE_NAVAL, &mut m);
         assert_eq!(ops(&m), vec![EE_UNITS_UPD_RESOURCE_UNIT]);
-        assert!(!update(99, &mut soldier(), &mut || None));
+        assert!(!update(99, 9, &mut soldier(), &mut || None));
     }
 
     #[test]
@@ -911,12 +941,12 @@ mod tests {
         let mut m = soldier();
         // the record says: in a herd
         let rec = EeUnitRecord { herd: 1, owner: 2, ..Default::default() };
-        assert!(update(EE_UNITS_UPDATE_LAND, &mut m, &mut || Some(rec)));
+        assert!(update(EE_UNITS_UPDATE_LAND, 9, &mut m, &mut || Some(rec)));
         assert_eq!(ops(&m), vec![EE_UNITS_UPD_ANIMAL]);
         // a wall's family and hit points from the record
         let mut m = soldier();
         let rec = EeUnitRecord { family: FAMILY_WALLS, hit_points: 5, ..Default::default() };
-        assert!(update(EE_UNITS_UPDATE_BUILDING, &mut m, &mut || Some(rec)));
+        assert!(update(EE_UNITS_UPDATE_BUILDING, 9, &mut m, &mut || Some(rec)));
         assert!(m.log.is_empty());
     }
 
@@ -1082,6 +1112,36 @@ mod tests {
         m.reads.insert(EE_UNITS_UPD_R_OWNER, 2);
         m.reads.insert(EE_UNITS_UPD_R_HIT_POINTS, 100);
         m
+    }
+
+    #[test]
+    fn adjacent_fields_share_one_refresh_until_a_host_operation() {
+        let mut host = Mock::default();
+        let mut reads = 0;
+        let mut record = || {
+            reads += 1;
+            Some(EeUnitRecord {
+                owner: 0,
+                command: ACTION_ATTACK_LOCATION,
+                flight_time: 42,
+                family: FAMILY_WALLS,
+                hit_points: 5,
+                ..Default::default()
+            })
+        };
+        let mut u = UpdateReads { host: &mut host, record: &mut record };
+        assert!(u.herd_or_nature());
+        assert_eq!(u.active_flight_time(), Some(42));
+        assert!(u.building_type_and_standing().1);
+        assert_eq!(reads, 3);
+
+        // On a missing first record the host supplies the command. The second
+        // field must use a newly available record, not the host's old time.
+        let mut answers = [None, Some(EeUnitRecord { flight_time: 17, ..Default::default() })].into_iter();
+        host.reads.insert(EE_UNITS_UPD_R_COMMAND, ACTION_ATTACK_LOCATION);
+        let mut record = || answers.next().unwrap();
+        let mut u = UpdateReads { host: &mut host, record: &mut record };
+        assert_eq!(u.active_flight_time(), Some(17));
     }
 
     #[test]

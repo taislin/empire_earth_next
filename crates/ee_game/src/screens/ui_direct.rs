@@ -27,15 +27,11 @@ pub(crate) fn main_form(op: u32, a: i64, b: i64) -> Option<i64> {
         }
         EE_SCREENS_MF_OP_UNIT_SELECTED => UNIT_SELECTED.load(Ordering::Relaxed) as i64,
         EE_SCREENS_MF_OP_REFRESH_MAIN_FORM => {
-            if let Some(r) = crate::screens::main_form_fields::record(main()) {
-                // SAFETY: the main game form's live record
-                unsafe { (*r).mRefreshGroup = true };
-            }
+            super::main_form_fields::with_fields(main() as usize, |r| r.mRefreshGroup = true);
             0
         }
-        // SAFETY: as above (the C++ read the form unchecked: a form is there whenever the HUD runs)
         EE_SCREENS_MF_OP_MAIN_UI_STATE => {
-            crate::screens::main_form_fields::record(main()).map_or(0, |r| unsafe { (*r).mUIState } as i64)
+            super::main_form_fields::with_fields(main() as usize, |r| i64::from(r.mUIState)).unwrap_or(0)
         }
         EE_SCREENS_MF_OP_MAIN_ENTITY_GROUP => {
             crate::iced_ui::hud_model::record_group(a as u32, b != 0);
@@ -114,10 +110,7 @@ pub(crate) fn screens(op: u32, a: u32, b: u32) -> Option<u32> {
     let main = ui_objects::main_game_form;
     match op {
         EE_SCREENS_GAME_MG_REFRESH_GROUP => {
-            if let Some(r) = crate::screens::main_form_fields::record(main()) {
-                // SAFETY: the main game form's live record
-                unsafe { (*r).mRefreshGroup = true };
-            }
+            super::main_form_fields::with_fields(main() as usize, |r| r.mRefreshGroup = true);
         }
         EE_SCREENS_GAME_MG_CLOSE_BEHAVIORS => {
             // the behaviours' panel (entity group 9, background 0x97) closed

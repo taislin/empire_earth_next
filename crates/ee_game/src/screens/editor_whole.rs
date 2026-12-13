@@ -144,9 +144,6 @@ pub const EE_SCREENS_SEW_OP_DEFAULT_TERRAIN: u32 = 39;
 pub const EE_SCREENS_SEW_OP_MAX_PLAYERS: u32 = 40;
 /// The player i0: -> whether there is one; i1 observing, i2 human, i3 its tech tree's start epoch.
 pub const EE_SCREENS_SEW_OP_PLAYER: u32 = 41;
-/// `EERandomMap::CreateRandomMap` for the players p (i32 ids, i0 of them), the local index i1, the generator of
-/// style i2, the start epoch i3, the size i4 -> the camera's location f0..f2.
-pub const EE_SCREENS_SEW_OP_RANDOM_MAP: u32 = 42;
 /// The player i0's pending units given their media and added to the world (buildings' buttons loaded).
 pub const EE_SCREENS_SEW_OP_ADD_PENDING: u32 = 43;
 /// The player i0 loads the media of the technology i1's unit class (`SetUnitClassMedia(.., 0x7f)`).
@@ -167,10 +164,7 @@ pub const EE_SCREENS_SEW_OP_SELECT_UNIT_TYPE: u32 = 50;
 pub const EE_SCREENS_SEW_OP_UNIT_PLAYER: u32 = 51;
 /// `gMaxPlayers = i0` (`EESEAChangeWorldPlayerCount::Virtual4`).
 pub const EE_SCREENS_SEW_OP_SET_MAX_PLAYERS: u32 = 4000;
-/// A text action's run (p its info, i0 1 for the import) and its info freed (`editor_selt.rs`; the adapter answers
-/// them).
-pub const EE_SCREENS_SEW_OP_TEXT_RUN: u32 = 5000;
-pub const EE_SCREENS_SEW_OP_TEXT_FREE: u32 = 5001;
+use super::editor_selt::Localization;
 
 /// The elevation file picked on the map tab, read whole.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +181,9 @@ pub struct SewElevation {
 
 /// The world, the screens and the files (the placements' world calls: [`SepHost`]).
 pub trait SewHost: SepHost {
+    fn localize(&mut self, job: &Localization);
+    /// Build the map for the active slots and return the camera location.
+    fn random_map(&mut self, players: &[i32], local: i32, style: i32, epoch: i32, size: i32) -> [f32; 3];
     /// One op of the `EE_SCREENS_SEW_OP_*` list.
     fn op(&mut self, op: u32, p: usize, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32;
     /// The map tab's elevation file when one is picked and reads whole (`CreateMap`'s files).
@@ -276,11 +273,7 @@ pub enum SewKind {
     PlayerCount {
         count: u32,
     },
-    /// the trigger text export or import (`editor_selt.rs`): `info` its `EeScreensSeltInfo`, owned
-    Text {
-        info: usize,
-        import: bool,
-    },
+    Text(Localization),
 }
 
 /// An `EESEARust`'s action (opaque to C++; the action's record holds it: `game_actions.rs`).
@@ -373,8 +366,6 @@ impl SewAction {
             EE_SCREENS_SEW_MOVE_UNIT => SewKind::MoveUnit(SepMove::default()),
             EE_SCREENS_SEW_DELETE_UNIT => SewKind::DeleteUnit { id: a as u32, player: b, group: c != 0 },
             EE_SCREENS_SEW_PLAYER_COUNT => SewKind::PlayerCount { count: a as u32 },
-            crate::screens::editor_selt::EE_SCREENS_SEW_TEXT_EXPORT => SewKind::Text { info: object, import: false },
-            crate::screens::editor_selt::EE_SCREENS_SEW_TEXT_IMPORT => SewKind::Text { info: object, import: true },
             _ => return None,
         };
         Some(SewAction { owner, kind })
@@ -406,13 +397,10 @@ impl SewAction {
         }
     }
 
-    /// The action freed: the quick save's object released, a text action's info freed.
+    /// Quick save retains an additional reference until the action is freed.
     pub fn free<H: SewHost + ?Sized>(&self, h: &mut H) {
         if let SewKind::QuickSave { quick_save } = self.kind {
             h.op(EE_SCREENS_SEW_OP_DEREFERENCE, quick_save, &mut [0; 8], &mut [0.0; 4]);
-        }
-        if let SewKind::Text { info, .. } = self.kind {
-            h.op(EE_SCREENS_SEW_OP_TEXT_FREE, info, &mut [0; 8], &mut [0.0; 4]);
         }
     }
 
@@ -539,9 +527,7 @@ impl SewAction {
             SewKind::PlayerCount { count } => {
                 op(h, EE_SCREENS_SEW_OP_SET_MAX_PLAYERS, &[*count as i32]);
             }
-            SewKind::Text { info, import } => {
-                h.op(EE_SCREENS_SEW_OP_TEXT_RUN, *info, &mut [i32::from(*import), 0, 0, 0, 0, 0, 0, 0], &mut [0.0; 4]);
-            }
+            SewKind::Text(job) => h.localize(job),
         }
     }
 
@@ -793,10 +779,8 @@ fn random_map<H: SewHost + ?Sized>(h: &mut H, size: u32, style: u32) {
             epoch = i[3];
         }
     }
-    let mut i = [active.len() as i32, local_index, style as i32, epoch, size as i32, 0, 0, 0];
-    let mut f = [0.0f32; 4];
-    h.op(EE_SCREENS_SEW_OP_RANDOM_MAP, active.as_ptr() as usize, &mut i, &mut f);
-    op_f(h, EE_SCREENS_SEW_OP_CAMERA, &[], &[f[0], f[1], f[2]]);
+    let camera = h.random_map(&active, local_index, style as i32, epoch, size as i32);
+    op_f(h, EE_SCREENS_SEW_OP_CAMERA, &[], &camera);
     for k in 0..slots {
         op(h, EE_SCREENS_SEW_OP_ADD_PENDING, &[k]);
     }
@@ -829,6 +813,9 @@ mod tests {
     }
 
     impl SepHost for Rec {
+        fn parts(&mut self, _: i32, _: &mut [i32]) -> usize {
+            panic!("unexpected unit pickup")
+        }
         fn sep(&mut self, op: u32, _: usize, _: &mut GeTransformation, _: &mut [i32; 8], _: &mut [f32; 4]) -> i32 {
             self.log.push(format!("sep {op}"));
             0
@@ -836,6 +823,13 @@ mod tests {
     }
 
     impl SewHost for Rec {
+        fn localize(&mut self, job: &Localization) {
+            self.log.push(format!("{job:?}"));
+        }
+        fn random_map(&mut self, players: &[i32], local: i32, style: i32, epoch: i32, size: i32) -> [f32; 3] {
+            self.log.push(format!("random {players:?} local {local} style {style} epoch {epoch} size {size}"));
+            [5.0, 6.0, 0.0]
+        }
         fn op(&mut self, op: u32, p: usize, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
             match op {
                 EE_SCREENS_SEW_OP_MAP_SIZE => return self.size as i32,
@@ -865,13 +859,6 @@ mod tests {
                 EE_SCREENS_SEW_OP_MAP_DIMENSIONS => {
                     i[0] = 100;
                     i[1] = 90;
-                    return 0;
-                }
-                EE_SCREENS_SEW_OP_RANDOM_MAP => {
-                    let ids = unsafe { core::slice::from_raw_parts(p as *const i32, i[0] as usize) };
-                    self.log.push(format!("random {ids:?} local {} style {} epoch {} size {}", i[1], i[2], i[3], i[4]));
-                    f[0] = 5.0;
-                    f[1] = 6.0;
                     return 0;
                 }
                 _ => {}
@@ -907,11 +894,20 @@ mod tests {
         // the unit 7 exists (player 3): posted, run with that player; the unit 8 does not: not posted
         struct Units(Rec);
         impl SepHost for Units {
+            fn parts(&mut self, id: i32, out: &mut [i32]) -> usize {
+                self.0.parts(id, out)
+            }
             fn sep(&mut self, op: u32, p: usize, t: &mut GeTransformation, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
                 self.0.sep(op, p, t, i, f)
             }
         }
         impl SewHost for Units {
+            fn localize(&mut self, job: &Localization) {
+                self.0.localize(job);
+            }
+            fn random_map(&mut self, players: &[i32], local: i32, style: i32, epoch: i32, size: i32) -> [f32; 3] {
+                self.0.random_map(players, local, style, epoch, size)
+            }
             fn op(&mut self, op: u32, p: usize, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
                 if op == EE_SCREENS_SEW_OP_UNIT_PLAYER {
                     self.0.log.push(format!("unit {}", i[0]));
@@ -1002,18 +998,18 @@ mod tests {
     }
 
     #[test]
-    fn text_actions_run_and_free_their_info() {
-        use crate::screens::editor_selt::{EE_SCREENS_SEW_TEXT_EXPORT, EE_SCREENS_SEW_TEXT_IMPORT};
-        for (kind, import) in [(EE_SCREENS_SEW_TEXT_EXPORT, 0), (EE_SCREENS_SEW_TEXT_IMPORT, 1)] {
+    fn text_actions_own_the_filename_and_run_only_when_dispatched() {
+        for job in
+            [Localization::Export(b"a.lcl".to_vec()), Localization::Import { file: b"b.lcl".to_vec(), validate: true }]
+        {
             let mut h = Rec::new();
-            let mut a = make(&mut h, kind, 0x66, 1, 0, 0, 0);
-            assert_eq!(a.kind, SewKind::Text { info: 0x66, import: import != 0 });
-            a.run(&mut h);
-            a.free(&mut h);
-            // not posted when made; the run on the info, then the info freed
-            assert_eq!(h.log.len(), 2);
-            assert_eq!(h.log[0], format!("5000 p102 [{import}, 0, 0, 0, 0] [0.0, 0.0, 0.0]"));
-            assert!(h.log[1].starts_with("5001 p102"));
+            let expected = format!("{job:?}");
+            let mut action = SewAction { owner: 0x100, kind: SewKind::Text(job) };
+            action.begin(&mut h);
+            assert!(h.log.is_empty());
+            action.run(&mut h);
+            action.free(&mut h);
+            assert_eq!(h.log, [expected]);
         }
     }
 

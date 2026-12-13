@@ -152,6 +152,16 @@ fn set_note(note: &str) {
 
 // ---- reads (the world's lock held by the caller)
 
+// Keep GetUnit's player-list lookup separate from the arena read. Fixture
+// IDs are not necessarily registered in the active-unit list.
+fn order_key(id: i64) -> crate::gamecpp::records::UnitKey {
+    crate::gamecpp::records::UnitKey::Handle(crate::gamecpp::map::world_unit(id))
+}
+
+fn is_own_complex(world: &ee_sim::World, unit: &ee_sim::world::unit::Unit) -> bool {
+    unit.unit.mComplexUnit.and_then(|id| world.units().get(id)).is_some_and(|cx| std::ptr::eq(cx, unit))
+}
+
 fn unit_by_id(t: &WorldRead, id: i64) -> Option<UnitView<'_>> {
     let h = (crate::gamecpp::map::world_unit(id) as i64) as u64;
     // SAFETY: the world's lookup names a live unit (the caller holds the world's lock)
@@ -207,7 +217,7 @@ fn in_some_slot(u: &UnitView) -> bool {
     })
 }
 
-fn id_of(_t: &WorldRead, handle: u64) -> i64 {
+fn id_of(handle: u64) -> i64 {
     ee_sim::units::unit_geom::with_unit(handle, |u| i64::from(u.id())).unwrap_or(-1)
 }
 
@@ -261,12 +271,12 @@ fn build_queue(u: &UnitView) -> Vec<u64> {
     Call::new(Op::BuildQueue).h(u.handle()).run().sink.ids.iter().map(|&h| h as u64).collect()
 }
 
-fn queue_text(t: &WorldRead, u: &UnitView) -> String {
+fn queue_text(u: &UnitView) -> String {
     let queue = build_queue(u);
     if queue.is_empty() {
         return "queue:-".into();
     }
-    let ids: Vec<String> = queue.iter().take(4).map(|&h| id_of(t, h).to_string()).collect();
+    let ids: Vec<String> = queue.iter().take(4).map(|&h| id_of(h).to_string()).collect();
     format!("queue:{}", ids.join(","))
 }
 
@@ -335,7 +345,7 @@ fn judge_repair(t: &WorldRead, s: &mut OrderState) {
             judge_unchanged(row, &u);
             continue;
         };
-        let found = queue_text(t, &u);
+        let found = queue_text(&u);
         if !is_living(&u) || !is_citizen(&u) || !u.commandable() {
             skip(row, "not-a-commandable-living-citizen", found);
             continue;
@@ -609,7 +619,7 @@ fn selected(ids: &[i64]) -> bool {
             for i in 0..g.len() {
                 let h = g.unit_handle(i);
                 if h != 0 {
-                    group.push(id_of(&t, h));
+                    group.push(id_of(h));
                 }
             }
         }
@@ -964,16 +974,20 @@ fn scout(kind: i32, plan: &mut OrderPlan) {
             }
             host::sleep_ms(100);
             idle = host::with_read_lock(|| {
-                // SAFETY: the world's read lock is held
-                let t = crate::gamecpp::records::world_read();
-                units.iter().all(|&id| own_complex(&t, id).is_none_or(|u| u.goal_handle() == 0))
+                units.iter().all(|&id| {
+                    crate::gamecpp::records::read_unit(order_key(id), |world, u| {
+                        Some(!is_own_complex(world, u) || u.complex.mGoalState.is_none())
+                    })
+                    .unwrap_or(true)
+                })
             })
             .unwrap_or(true);
         }
         let (wx, wy) = host::with_read_lock(|| {
-            // SAFETY: the world's read lock is held
-            let t = crate::gamecpp::records::world_read();
-            own_complex(&t, worker_id).map_or((-1, -1), |w| w.tile_xy())
+            crate::gamecpp::records::read_unit(order_key(worker_id), |world, u| {
+                is_own_complex(world, u).then_some((u.rts.mTileX as i64, u.rts.mTileY as i64))
+            })
+            .unwrap_or((-1, -1))
         })
         .unwrap_or((-1, -1));
         diag(&format!(
@@ -1049,8 +1063,7 @@ fn pointer_over_view() -> Option<i64> {
     host::with_ui_lock(crate::iced_ui::fixture_mouseover)
 }
 
-fn picked(t: &WorldRead, at: Point, prefer: i64) -> i64 {
-    let _ = t;
+fn picked(at: Point, prefer: i64) -> i64 {
     Call::new(Op::Pick).i(&[prefer]).f(&[at.0, at.1]).go()
 }
 
@@ -1077,10 +1090,8 @@ fn verify_click(kind: i32, plan: &mut OrderPlan) -> bool {
             let trip = ui_round_trip() && ui_round_trip();
             let over = pointer_over_view();
             let (good, pick) = host::with_read_lock(|| {
-                // SAFETY: the world's read lock is held
-                let t = crate::gamecpp::records::world_read();
-                let pick = picked(&t, at, i64::from(targeted));
-                let good = if targeted { pick == plan.target } else { pick == -1 && picked(&t, at, 1) == -1 };
+                let pick = picked(at, i64::from(targeted));
+                let good = if targeted { pick == plan.target } else { pick == -1 && picked(at, 1) == -1 };
                 (good, pick)
             })
             .unwrap_or((false, -1));
@@ -1114,9 +1125,7 @@ fn verify_click(kind: i32, plan: &mut OrderPlan) -> bool {
 
 fn target_tile(id: i64) -> Option<(i64, i64)> {
     host::with_read_lock(|| {
-        // SAFETY: the world's read lock is held
-        let t = crate::gamecpp::records::world_read();
-        unit_by_id(&t, id).map(|u| u.tile_xy())
+        crate::gamecpp::records::read_unit(order_key(id), |_, u| Some((u.rts.mTileX as i64, u.rts.mTileY as i64)))
     })
     .flatten()
 }
@@ -1165,13 +1174,20 @@ fn send_order(kind: i32, plan: &mut OrderPlan, button: Point) -> i32 {
 /// TEST ONLY: the building damaged to half its maximum (no game message does it).
 fn damage(id: i64) {
     host::with_write_lock(|| {
-        // SAFETY: the world's write lock is held
-        let t = crate::gamecpp::records::world_read();
-        if let Some(b) = own_complex(&t, id) {
-            let max = max_hit_points(&b);
-            if b.hit_points() > max / 2 {
-                crate::gamecpp::records::un(b.handle() as usize).mHitPoints = (max / 2) as i32;
+        let handle = crate::gamecpp::map::world_unit(id);
+        let half = crate::gamecpp::records::read_unit(crate::gamecpp::records::UnitKey::Handle(handle), |world, u| {
+            if !is_own_complex(world, u) {
+                return None;
             }
+            let stats = world.upgrade(ee_sim::ids::StatsHandle::opt_u64(u.unit.mStats));
+            Some(stats.map_or(0, |s| s.fields.mMaxHitPoints as i64) / 2)
+        });
+        if let Some(half) = half {
+            crate::gamecpp::records::with_unit_mut(handle, |u| {
+                if i64::from(u.unit.mHitPoints) > half {
+                    u.unit.mHitPoints = half as i32;
+                }
+            });
         }
     });
 }
@@ -1342,12 +1358,23 @@ pub fn pick_select(wanted: u64) -> &'static str {
     }
     std::thread::spawn(move || {
         let found = host::with_read_lock(|| {
-            // SAFETY: the world's read lock is held
-            let t = crate::gamecpp::records::world_read();
             let (points, _) = scan(0);
             points.into_iter().find_map(|(id, at)| {
-                let u = own_complex(&t, id)?;
-                (unit_type(&u) == wanted && u.is_built() && is_living(&u)).then(|| (id, click_order(&at)[0]))
+                let matches = crate::gamecpp::records::read_unit(order_key(id), |world, u| {
+                    let kind = u
+                        .unit
+                        .mUnitClass
+                        .and_then(|id| world.class(id))
+                        .map_or(u64::MAX, |c| c.fields.mUnitType as u64);
+                    Some(
+                        is_own_complex(world, u)
+                            && kind == wanted
+                            && u.complex.mIsBuilt
+                            && u.rts.mIsValid
+                            && u.unit.mHitPoints > 0,
+                    )
+                })?;
+                matches.then(|| (id, click_order(&at)[0]))
             })
         })
         .flatten();

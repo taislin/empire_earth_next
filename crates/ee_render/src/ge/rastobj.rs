@@ -179,7 +179,7 @@ pub enum EeGeRastVal {
     DrawingAccess,
 }
 
-/// A render state of one screen (`ee_ge_rast_screen_set`): the base's setters.
+/// A render state of one screen (`EeGeRastScreen::set_state`): the base's setters.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeGeRastState {
@@ -221,7 +221,8 @@ pub struct EeGeRasterizer {
     ambient_color: EeGeRastColor,
     computed_ambient_color: EeGeRastColor,
     /// `mScreenStates`: each record boxed, its address handed to the plug-in.
-    screens: Vec<*mut EeGeRastScreen>,
+    #[allow(clippy::vec_box)] // the plug-in retains screen addresses across vector growth
+    screens: Vec<Box<EeGeRastScreen>>,
     drawing_access: usize,
     ambient_intensity: f32,
     culling: u32,
@@ -438,9 +439,6 @@ impl EeGeRasterizer {
         let b = Box::from_raw(p);
         b.op(EeGeRastOp::LockDestroy, b.drawing_access, 0, 0);
         b.op(EeGeRastOp::NameDelete, b.name, 0, 0);
-        for &s in &b.screens {
-            drop(Box::from_raw(s));
-        }
     }
 
     /// `Activate()`: the plug-in's `ActivateRasterizer`, then activated (and the active rasterizer) on success.
@@ -461,8 +459,7 @@ impl EeGeRasterizer {
     /// `p` is live.
     pub unsafe fn deactivate(p: *mut Self) {
         let screens = std::mem::take(&mut rs(p).screens);
-        for s in screens {
-            let state = *Box::from_raw(s);
+        for state in screens {
             for (op, obj) in [
                 (EeGeRastOp::SurfaceDereference, state.primary_surface),
                 (EeGeRastOp::SurfaceDereference, state.secondary_surface),
@@ -478,15 +475,29 @@ impl EeGeRasterizer {
         rs(p).is_activated = false;
     }
 
-    /// The record of screen `screen`, or NULL past the screens.
-    fn screen(&self, screen: u32) -> *mut EeGeRastScreen {
-        self.screens.get(screen as usize).copied().unwrap_or(std::ptr::null_mut())
+    /// Borrow a screen for the current operation. The records remain at
+    /// stable addresses until deactivation, even when new screens are added.
+    pub fn screen(&self, screen: u32) -> &EeGeRastScreen {
+        &self.screens[screen as usize]
     }
 
-    /// `SetAmbientColor` / `SetAmbientIntensity`: the computed colour is the colour times the intensity.
-    fn compute_ambient(&mut self) {
+    pub fn screen_mut(&mut self, screen: u32) -> &mut EeGeRastScreen {
+        &mut self.screens[screen as usize]
+    }
+
+    pub(crate) fn add_screen(&mut self, screen: *mut c_void) {
+        self.screens.push(Box::new(EeGeRastScreen::new(screen)));
+    }
+
+    /// Change one ambient component and return the resulting device colour.
+    pub(crate) fn set_ambient(&mut self, color: Option<EeGeRastColor>, intensity: f32) -> EeGeRastColor {
+        match color {
+            Some(c) => self.ambient_color = c,
+            None => self.ambient_intensity = intensity,
+        }
         let (c, i) = (self.ambient_color, self.ambient_intensity);
         self.computed_ambient_color = EeGeRastColor { red: c.red * i, green: c.green * i, blue: c.blue * i };
+        self.computed_ambient_color
     }
 }
 
@@ -496,23 +507,6 @@ impl EeGeRasterizer {
 /// `host` answers every operation for `owner`; `name` is a C++ `UString`.
 pub unsafe fn ee_ge_rast_new(host: EeGeRastHostFn, owner: *mut c_void, name: *const c_void) -> *mut EeGeRasterizer {
     EeGeRasterizer::create(host, owner as usize, name as usize)
-}
-
-/// `AddValidScreen(inScreen)` (the base's): a record for another screen.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_add_screen(p: *mut EeGeRasterizer, screen: *mut c_void) {
-    let record = Box::into_raw(Box::new(EeGeRastScreen::new(screen)));
-    rs(p).screens.push(record);
-}
-
-/// `GetScreenState(inScreen)`: the screen's record (`GERScreenState`'s layout), NULL past the screens.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_screen(p: *mut EeGeRasterizer, screen: u32) -> *mut EeGeRastScreen {
-    (&*p).screen(screen)
 }
 
 /// A field read (the header's accessors).
@@ -547,112 +541,43 @@ pub unsafe fn ee_ge_rast_set(p: *mut EeGeRasterizer, field: EeGeRastVal, value: 
     }
 }
 
-/// `GetAmbientColor()` (`computed` false) or `GetComputedAmbientColor()`: the colour inside the object.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_color(p: *mut EeGeRasterizer, computed: bool) -> *const EeGeRastColor {
-    let r = rs(p);
-    if computed {
-        &r.computed_ambient_color
-    } else {
-        &r.ambient_color
+impl EeGeRastScreen {
+    /// Base render state, with floating point values stored as their bits.
+    pub fn set_state(&mut self, state: EeGeRastState, value: isize) {
+        let v = value as u32;
+        let f = f32::from_bits(value as u32);
+        match state {
+            EeGeRastState::AlphaTesting => self.alpha_testing = v,
+            EeGeRastState::AlphaTestingCompareState => self.alpha_testing_compare_state = v,
+            EeGeRastState::AlphaTestingRefValue => self.alpha_testing_ref_value = f,
+            EeGeRastState::AntiAliasing => self.anti_aliasing = v,
+            EeGeRastState::ColorKeying => self.color_keying = v,
+            EeGeRastState::Dithering => self.dithering = v,
+            EeGeRastState::DrawStyle => self.draw_style = v,
+            EeGeRastState::FogState => self.fog_state = v,
+            EeGeRastState::FogType => self.fog.kind = v,
+            EeGeRastState::FogDensity => self.fog.density = f,
+            EeGeRastState::Lighting => self.lighting = v,
+            EeGeRastState::ProjectionMode => self.projection_mode = v,
+            EeGeRastState::Shading => self.shading = v,
+            EeGeRastState::ShadingColorSource => self.shading_color_source = v,
+            EeGeRastState::Specular => self.specular = v,
+            EeGeRastState::WaitForVSync => self.wait_for_vsync = value != 0,
+            EeGeRastState::ZBuffer => self.z_buffer = v,
+            EeGeRastState::ZCompare => self.z_compare = v,
+        }
     }
-}
 
-/// `SetAmbientColor(inColor, ...)` (the screen is ignored).
-///
-/// # Safety
-/// `p` is live; `color` is valid.
-pub unsafe fn ee_ge_rast_set_ambient_color(p: *mut EeGeRasterizer, color: *const EeGeRastColor) {
-    let r = rs(p);
-    r.ambient_color = *color;
-    r.compute_ambient();
-}
-
-/// `GetAmbientIntensity()`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_ambient_intensity(p: *mut EeGeRasterizer) -> f32 {
-    rs(p).ambient_intensity
-}
-
-/// `SetAmbientIntensity(inIntensity, ...)` (the screen is ignored).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_set_ambient_intensity(p: *mut EeGeRasterizer, intensity: f32) {
-    let r = rs(p);
-    r.ambient_intensity = intensity;
-    r.compute_ambient();
-}
-
-/// One of the base's render state setters on screen `screen` (floats as their bits).
-///
-/// # Safety
-/// `p` is live; `screen` is one of its screens.
-pub unsafe fn ee_ge_rast_screen_set(p: *mut EeGeRasterizer, screen: u32, state: EeGeRastState, value: isize) {
-    let s = &mut *(&*p).screen(screen);
-    let v = value as u32;
-    let f = f32::from_bits(value as u32);
-    match state {
-        EeGeRastState::AlphaTesting => s.alpha_testing = v,
-        EeGeRastState::AlphaTestingCompareState => s.alpha_testing_compare_state = v,
-        EeGeRastState::AlphaTestingRefValue => s.alpha_testing_ref_value = f,
-        EeGeRastState::AntiAliasing => s.anti_aliasing = v,
-        EeGeRastState::ColorKeying => s.color_keying = v,
-        EeGeRastState::Dithering => s.dithering = v,
-        EeGeRastState::DrawStyle => s.draw_style = v,
-        EeGeRastState::FogState => s.fog_state = v,
-        EeGeRastState::FogType => s.fog.kind = v,
-        EeGeRastState::FogDensity => s.fog.density = f,
-        EeGeRastState::Lighting => s.lighting = v,
-        EeGeRastState::ProjectionMode => s.projection_mode = v,
-        EeGeRastState::Shading => s.shading = v,
-        EeGeRastState::ShadingColorSource => s.shading_color_source = v,
-        EeGeRastState::Specular => s.specular = v,
-        EeGeRastState::WaitForVSync => s.wait_for_vsync = value != 0,
-        EeGeRastState::ZBuffer => s.z_buffer = v,
-        EeGeRastState::ZCompare => s.z_compare = v,
+    pub fn set_blending(&mut self, source: u32, destination: u32) {
+        self.blend_source = source;
+        self.blend_destination = destination;
     }
-}
 
-/// `SetBlending(inSource, inDestination, inScreen)`.
-///
-/// # Safety
-/// `p` is live; `screen` is one of its screens.
-pub unsafe fn ee_ge_rast_set_blending(p: *mut EeGeRasterizer, screen: u32, source: u32, destination: u32) {
-    let s = &mut *(&*p).screen(screen);
-    s.blend_source = source;
-    s.blend_destination = destination;
-}
-
-/// `SetFogColor(inColor, inScreen)`.
-///
-/// # Safety
-/// `p` is live; `screen` is one of its screens; `color` is valid.
-pub unsafe fn ee_ge_rast_set_fog_color(p: *mut EeGeRasterizer, screen: u32, color: *const EeGeRastColor) {
-    (*(&*p).screen(screen)).fog.color = *color;
-}
-
-/// `SetFogRange(inStart, inEnd, inScreen)`: the range and its scale `1 / (end - start)`.
-///
-/// # Safety
-/// `p` is live; `screen` is one of its screens.
-pub unsafe fn ee_ge_rast_set_fog_range(p: *mut EeGeRasterizer, screen: u32, start: f32, end: f32) {
-    let fog = &mut (*(&*p).screen(screen)).fog;
-    fog.start = start;
-    fog.end = end;
-    fog.scale = 1.0 / (end - start);
-}
-
-/// `SetViewport(inViewport, inScreen)`: `GEViewport::operator=`, field by field.
-///
-/// # Safety
-/// `p` is live; `screen` is one of its screens; `viewport` is valid.
-pub unsafe fn ee_ge_rast_set_viewport(p: *mut EeGeRasterizer, screen: u32, viewport: *const GeViewport) {
-    (*(&*p).screen(screen)).viewport = *viewport;
+    pub fn set_fog_range(&mut self, start: f32, end: f32) {
+        self.fog.start = start;
+        self.fog.end = end;
+        self.fog.scale = 1.0 / (end - start);
+    }
 }
 
 /// `GERasterizer::GetActiveRasterizer()`.

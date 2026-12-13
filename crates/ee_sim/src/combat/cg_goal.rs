@@ -400,12 +400,16 @@ pub(crate) mod game {
             complex: u64,
         ) -> EeCombatConditionIn {
             let mut i = EeCombatConditionIn::default();
-            crate::combat::store::fill_condition(&mut i, kind, unit, event, target, complex);
+            crate::combat::world_views::read_world(|w| {
+                crate::combat::store::fill_condition(w, &mut i, kind, unit, event, target, complex);
+            });
             i
         }
         fn fill_step(&mut self, kind: i32, unit: u64, target: u64) -> EeCombatStepIn {
             let mut i = EeCombatStepIn::default();
-            crate::combat::store::fill_step(&mut i, kind, unit, target);
+            crate::combat::world_views::read_world(|w| {
+                crate::combat::store::fill_step(w, &mut i, kind, unit, target);
+            });
             i
         }
         fn base_condition(&mut self, class: u64, unit: u64, event: u32) -> i32 {

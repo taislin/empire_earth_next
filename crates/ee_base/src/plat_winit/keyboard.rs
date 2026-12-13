@@ -178,7 +178,7 @@ impl Keyboard {
         self.modifier_key(virtual_key, down, !repeat && !synthetic);
         let mut event = PlatInputEvent::zeroed();
         event.event_type = if down { PLAT_EVENT_KEY_DOWN } else { PLAT_EVENT_KEY_UP };
-        event.data.key = PlatKeyData { scan_code, virtual_key, modifiers: self.modifiers, repeat: repeat.into() };
+        event.data = PlatKeyData { scan_code, virtual_key, modifiers: self.modifiers, repeat: repeat.into() }.into();
         out.push(event);
 
         // Ctrl shortcuts often carry printable key text. Ctrl+Alt is also how
@@ -208,7 +208,7 @@ fn preedit_data(s: &str, selection: Option<(usize, usize)>) -> PlatTextData {
 fn preedit(text: &str, selection: Option<(usize, usize)>) -> PlatInputEvent {
     let mut event = PlatInputEvent::zeroed();
     event.event_type = PLAT_EVENT_TEXT_EDITING;
-    event.data.text = preedit_data(text, selection);
+    event.data = preedit_data(text, selection).into();
     event
 }
 
@@ -217,7 +217,9 @@ fn commit(out: &mut Vec<PlatInputEvent>, mut text: &str) {
     while !text.is_empty() {
         let mut event = PlatInputEvent::zeroed();
         event.event_type = PLAT_EVENT_TEXT;
-        (event.data.text, text) = PlatTextData::take_prefix(text);
+        let (prefix, rest) = PlatTextData::take_prefix(text);
+        event.data = prefix.into();
+        text = rest;
         out.push(event);
     }
 }

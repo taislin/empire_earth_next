@@ -2,9 +2,9 @@
 //! The scenario receives edits on store, including before stepping or changing an operator.
 //!
 //! A host call can come back into the screen (an operator combo's selection changes the operator): it is only used
-//! through `&self`; the rows' first indexes are `Cell`s.
+//! through `&self`; the rows' first indexes are atomic.
 
-use core::cell::Cell;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::screens::editor_object::*;
 use crate::screens::editor_players::*;
@@ -212,8 +212,8 @@ impl TriggerOptions {
 pub struct Trigger {
     model: crate::screens::editor_form::SharedEditorModel,
     /// the first condition and effect the rows show
-    pub first_condition: Cell<i32>,
-    pub first_effect: Cell<i32>,
+    pub first_condition: AtomicI32,
+    pub first_effect: AtomicI32,
 }
 
 fn trigger_get<H: SeplHost + ?Sized>(h: &mut H, t: u32, what: i32) -> i32 {
@@ -241,8 +241,8 @@ impl Trigger {
     /// `selection`; deleting, duplicating and adding show the rows from the start.
     pub fn list_op<H: SeplHost + ?Sized>(&self, h: &mut H, op: i32, selection: u32) {
         if op == EE_SCREENS_SEOB_SM_DELETE || op == EE_SCREENS_SEOB_SM_DUPLICATE || op == EE_SCREENS_SEOB_SM_NEW {
-            self.first_condition.set(0);
-            self.first_effect.set(0);
+            self.first_condition.store(0, Ordering::Relaxed);
+            self.first_effect.store(0, Ordering::Relaxed);
         }
         call(h, EE_SCREENS_SETR_OP_SM, [0; 3], [op, selection as i32, 0, 0]);
     }
@@ -267,9 +267,10 @@ impl Trigger {
         trigger_set(h, t, EE_SCREENS_SETR_V_LOOPING, options.looping as i32);
         trigger_set(h, t, EE_SCREENS_SETR_V_CINEMATIC, options.cinematic as i32);
         let rows = self.model.lock().trigger_rows.clone();
-        for (effect, visible, first) in
-            [(false, rows.conditions, self.first_condition.get()), (true, rows.effects, self.first_effect.get())]
-        {
+        for (effect, visible, first) in [
+            (false, rows.conditions, self.first_condition.load(Ordering::Relaxed)),
+            (true, rows.effects, self.first_effect.load(Ordering::Relaxed)),
+        ] {
             for (slot, row) in visible.iter().enumerate() {
                 let k = first + slot as i32;
                 if entry(h, t, effect, k, EE_SCREENS_SETR_W_VALUE).is_none() {
@@ -308,10 +309,10 @@ impl Trigger {
                 rows.conditions[row].operator
             }
         };
-        let k = first.get() + row as i32;
+        let k = first.load(Ordering::Relaxed) + row as i32;
         call(h, EE_SCREENS_SETR_OP_SET_OPERATOR, [0; 3], [selection as i32, effect as i32, k, operator]);
         if row == 1 {
-            first.set(first.get() + 1);
+            first.store(first.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
         self.load(h, selection);
     }
@@ -321,7 +322,10 @@ impl Trigger {
     pub fn step<H: SeplHost + ?Sized>(&self, h: &mut H, selection: u32, step: u32) {
         self.store(h, selection);
         let first = if step < 2 { &self.first_condition } else { &self.first_effect };
-        first.set(if step.is_multiple_of(2) { first.get() - 1 } else { first.get() + 1 });
+        first.store(
+            if step.is_multiple_of(2) { first.load(Ordering::Relaxed) - 1 } else { first.load(Ordering::Relaxed) + 1 },
+            Ordering::Relaxed,
+        );
         self.load(h, selection);
     }
 
@@ -355,13 +359,13 @@ impl Trigger {
         }
         let conditions = trigger_get(h, t, EE_SCREENS_SETR_V_CONDITIONS) as u32;
         let effects = trigger_get(h, t, EE_SCREENS_SETR_V_EFFECTS) as u32;
-        if self.first_condition.get() as u32 >= conditions.wrapping_sub(1) {
-            self.first_condition.set(0);
+        if self.first_condition.load(Ordering::Relaxed) as u32 >= conditions.wrapping_sub(1) {
+            self.first_condition.store(0, Ordering::Relaxed);
         }
-        if self.first_effect.get() as u32 >= effects.wrapping_sub(1) {
-            self.first_effect.set(0);
+        if self.first_effect.load(Ordering::Relaxed) as u32 >= effects.wrapping_sub(1) {
+            self.first_effect.store(0, Ordering::Relaxed);
         }
-        let (fc, fe) = (self.first_condition.get(), self.first_effect.get());
+        let (fc, fe) = (self.first_condition.load(Ordering::Relaxed), self.first_effect.load(Ordering::Relaxed));
         let mut rows = self.model.lock().trigger_rows.clone();
         for (effect, visible, first, count) in
             [(false, &mut rows.conditions, fc, conditions), (true, &mut rows.effects, fe, effects)]
@@ -405,12 +409,17 @@ impl Trigger {
             }
         };
         let first = if effect { &self.first_effect } else { &self.first_condition };
-        call(h, EE_SCREENS_SETR_OP_DELETE, [0; 3], [selection as i32, effect as i32, first.get() + row, 0]);
+        call(
+            h,
+            EE_SCREENS_SETR_OP_DELETE,
+            [0; 3],
+            [selection as i32, effect as i32, first.load(Ordering::Relaxed) + row, 0],
+        );
         let count =
             trigger_get(h, selection, if effect { EE_SCREENS_SETR_V_EFFECTS } else { EE_SCREENS_SETR_V_CONDITIONS });
-        let index = first.get() as u32;
+        let index = first.load(Ordering::Relaxed) as u32;
         if index.wrapping_add(1) == count as u32 && index > 0 {
-            first.set(index as i32 - 1);
+            first.store(index as i32 - 1, Ordering::Relaxed);
         }
         self.load(h, selection);
     }
@@ -606,13 +615,13 @@ mod tests {
         t.change_operator(&mut h, 0, EE_SCREENS_SETR_SECOND_CONDITION_OPERATOR);
         assert_eq!(h.entries[0].len(), 3);
         assert_eq!(h.entries[0][1][2], 2);
-        assert_eq!(t.first_condition.get(), 1);
+        assert_eq!(t.first_condition.load(Ordering::Relaxed), 1);
         assert_eq!(t.model.lock().trigger_statement.unwrap().conditions, ClauseWindow { first: 1, count: 3 });
         t.remove_entry(&mut h, 0, EE_SCREENS_SETR_REMOVE_SECOND_CONDITION);
         assert_eq!(h.entries[0].len(), 2);
-        assert_eq!(t.first_condition.get(), 0);
+        assert_eq!(t.first_condition.load(Ordering::Relaxed), 0);
         t.step(&mut h, 0, 3);
-        assert_eq!(t.first_effect.get(), 0); // a single effect: back at the start on the load
+        assert_eq!(t.first_effect.load(Ordering::Relaxed), 0); // a single effect: back at the start on the load
         t.list_op(&mut h, EE_SCREENS_SEOB_SM_NEW, 0);
         assert_eq!(h.log.last().unwrap().2[0], EE_SCREENS_SEOB_SM_NEW);
     }

@@ -35,10 +35,6 @@ pub(crate) fn op(c: &mut crate::screens::game_cpp::Fake, call: usize, op: u32, a
             c.upx_out_set(call, a, b);
             0
         }
-        EE_SCREENS_UP_OP_OUT_BYTES => {
-            c.upx_out_bytes(call, a, b);
-            0
-        }
         EE_SCREENS_UP_OP_BASE_HELP => {
             c.upx_base_help(call, a, b);
             0

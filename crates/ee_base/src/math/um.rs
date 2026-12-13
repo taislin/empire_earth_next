@@ -20,6 +20,20 @@ const ONE_SEVENTH: f32 = 0.14285715;
 const ARCCOS_TABLE_LIMIT: f32 = 0.9995;
 const QUARTER_PI: f32 = 0.78539819;
 
+/// Advance an orbital through one tick. Repeated turns preserve the original
+/// float rounding and leave either endpoint of the closed [-pi, pi] interval intact.
+#[inline]
+pub fn advance_orbital(angle: f32, speed: f32, tick_seconds: f32) -> f32 {
+    let mut angle = tick_seconds * speed + angle;
+    while angle < -PI {
+        angle += TWO_PI;
+    }
+    while angle > PI {
+        angle -= TWO_PI;
+    }
+    angle
+}
+
 /// `UMFloatToLong` (`UMRint`) as the Windows x86-64 build computes it: round half to even (`cvtss2si` inside 2^30,
 /// the UCRT's `lrintf` beyond). The UCRT's answers outside the `long` range, measured over the real CRT (PORT_LEARNINGS
 /// "R4.3, eighth part"): exactly 2^31 wraps to `i32::MIN`; anything further out, an infinity or NaN gives 0 (`as i32`

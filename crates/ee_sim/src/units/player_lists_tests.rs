@@ -146,3 +146,38 @@ fn an_off_map_record_saves_and_loads_its_words() {
     assert_eq!(off_map_load(&mut part, &mut bad), 3);
     assert_eq!((part.mUnit.raw() as u64, part.mLocation), (7, [0, 0]));
 }
+
+#[test]
+fn scenario_towns_require_a_live_player_list_entry_and_town() {
+    use crate::world::game_hooks::with_world_mut;
+    let vertex = crate::astar::hull::EeHullPoint::new(27, -4);
+    let (player, town) = with_world_mut(|world| {
+        let mut p = Box::new(crate::world::Player::new());
+        let town = world.towns_mut().alloc_town(p.as_handle()).1;
+        let record = world.towns_mut().get_mut(town).unwrap();
+        record.area.area.hull_center.x = 19;
+        record.area.area.hull.push(vertex);
+        record.town.mTownID = 16;
+        p.lists = Some(Box::default());
+        p.lists.as_mut().unwrap().lists[EE_UNITS_LISTS_TOWNS as usize].extend([0, town]);
+        (world.register_unplaced_player(p), town)
+    });
+    let center_x = |index| with_player_town(player, index, |area| area.hull_center.x);
+    assert_eq!(center_x(0), None);
+    assert_eq!(center_x(1), Some(19));
+    assert_eq!(center_x(2), None);
+    let snapshot = player_town_snapshots(player);
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].0.mTownID, 16);
+    with_world_mut(|world| {
+        world.towns_mut().remove_town(town).unwrap();
+    });
+    assert_eq!(center_x(1), None);
+    assert!(player_town_snapshots(player).is_empty());
+    assert_eq!(snapshot[0].1, [vertex]);
+    with_world_mut(|world| {
+        world.take_player_by_addr(player as usize).unwrap();
+    });
+    assert_eq!(center_x(1), None);
+    assert_eq!(active_group(player).raw(), 0);
+}

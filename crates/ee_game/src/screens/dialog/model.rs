@@ -81,7 +81,7 @@ impl Model {
     #[cfg(not(test))]
     pub(crate) fn wrap_message(&mut self) {
         use crate::iced_ui::toolkit_text::{closest_px, Face, ToolkitFont};
-        let height = crate::screens::tk_direct::dlg_font16_height()
+        let height = crate::gamecpp::startup::dialog_font_height()
             * (1.0 / 768.0)
             * crate::screens::obj_direct::dlg_window_height();
         if let Some(font) =

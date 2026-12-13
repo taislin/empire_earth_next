@@ -72,7 +72,20 @@ impl Replay<'_> {
 }
 
 impl GaHost for Replay<'_> {
-    fn op(&mut self, op: u32, _r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
+    fn select_units(
+        &mut self,
+        r: &mut EeScreensGaFields,
+        _: ee_base::math::types::GeRectangle,
+        ty: i32,
+        kind: u8,
+    ) -> usize {
+        // The recorded host logged the input rectangle by its symbolic address.
+        let rect = self.handles.value("rect") as usize;
+        let mut i = [i64::from(kind), i64::from(ty), 0, 0, 0, 0, 0, 0];
+        self.op(EE_SCREENS_GA_OP_SELECT_UNITS, r, rect, &mut i, &mut [0.; 8]) as usize
+    }
+
+    fn op(&mut self, op: u32, _r: &mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
         let got = format!("o {op} {} {}|{}", self.handles.name(p as i64), ints(self.handles, i), floats(f));
         let case = self.case.clone();
         let line = self.take().to_string();
@@ -109,9 +122,9 @@ fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
     let n = |k: usize| t[k].parse::<i64>().unwrap();
     let b = |k: usize| n(k) != 0;
     let mut r = EeScreensGaFields::zeroed(n(0) as u32);
-    r.mMessage = h.value(t[1]) as usize as *mut _;
-    r.mCalamityClass = h.value(t[2]) as usize as *mut _;
-    r.mFile = h.value(t[3]) as usize as *mut _;
+    r.mMessage = core::num::NonZeroUsize::new(h.value(t[1]) as usize);
+    r.mCalamityClass = core::num::NonZeroUsize::new(h.value(t[2]) as usize);
+    r.mFile = core::num::NonZeroUsize::new(h.value(t[3]) as usize);
     r.mTechnology = n(4) as i32;
     r.mTargetID = n(5) as i32;
     r.mCasterID = n(6) as i32;
@@ -146,14 +159,14 @@ fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
 }
 
 fn show(h: &Handles, r: &EeScreensGaFields) -> String {
-    let p = |v: *mut core::ffi::c_void| h.name(v as usize as i64);
+    let p = |v: Option<core::num::NonZeroUsize>| h.name(v.map_or(0, core::num::NonZeroUsize::get) as i64);
     let f = |v: f32| format!("{:08x}", v.to_bits());
     format!(
         "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         r.mKind,
         p(r.mMessage),
         p(r.mCalamityClass),
-        if r.mFile.is_null() { "0".to_string() } else { "file".to_string() },
+        if r.mFile.is_none() { "0".to_string() } else { "file".to_string() },
         r.mTechnology,
         r.mTargetID,
         r.mCasterID,
@@ -190,12 +203,10 @@ fn show(h: &Handles, r: &EeScreensGaFields) -> String {
 }
 
 /// One call of the log on the record: the members it sets, then the call over the host.
-fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) -> usize, line: &str) {
+fn call(rec: &mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) -> usize, line: &str) {
     let a: Vec<&str> = line.split_whitespace().skip(1).collect();
     let n = |k: usize| a[k].parse::<i64>().unwrap();
     let x = |k: usize| hex(a[k]);
-    // SAFETY: r is the test's record, no Ga over it yet
-    let rec = unsafe { &mut *r };
     let kind = rec.mKind;
     match (kind, a[0]) {
         (EE_SCREENS_GA_MINI_MAP, "V") => {
@@ -209,7 +220,7 @@ fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) 
         }
         (EE_SCREENS_GA_CALAMITY, "S") => {
             rec.mTechnology = n(1) as i32;
-            rec.mCalamityClass = lookup("cal") as *mut _;
+            rec.mCalamityClass = core::num::NonZeroUsize::new(lookup("cal"));
             return;
         }
         (EE_SCREENS_GA_CALAMITY, "I") => {
@@ -223,14 +234,19 @@ fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) 
         }
         _ => {}
     }
-    let mut g = unsafe { Ga::new(r, host) };
+    let mut g = Ga::new(rec, host);
     match (kind, a[0]) {
         (_, "V") => g.run(),
         (EE_SCREENS_GA_MOUSE_CLICK, "X") => {
             g.click_execute(x(1), x(2), n(3) != 0, n(4) as u32, n(5) != 0, x(6), n(7) != 0);
         }
         (EE_SCREENS_GA_MOUSE_CLICK, "M") => g.select_at_mouse(n(1) as u32),
-        (EE_SCREENS_GA_LASSO, "L") => g.lasso_select(lookup("rect"), n(5) as i32, n(6) as u32, n(7) as i32),
+        (EE_SCREENS_GA_LASSO, "L") => g.lasso_select(
+            ee_base::math::types::GeRectangle { left: x(1), top: x(2), right: x(3), bottom: x(4) },
+            n(5) as i32,
+            n(6) as u32,
+            n(7) as i32,
+        ),
         (EE_SCREENS_GA_BUILD, "B") => g.build(x(1), x(2)),
         (EE_SCREENS_GA_BUILD, "G") => g.build_gate(x(1), x(2), n(3) as i32),
         (EE_SCREENS_GA_BUILD, "W") => g.build_wall(x(1), x(2), x(3), x(4)),
@@ -306,7 +322,7 @@ pub(crate) fn replay(golden: &str) -> usize {
             let mut r = load(&mut handles, &after);
             let mut host =
                 Replay { lines: lines[start..k].to_vec(), next: 0, handles: &mut handles, case: head.to_string() };
-            unsafe { Ga::new(&mut r, &mut host) }.free();
+            Ga::new(&mut r, &mut host).free();
             assert_eq!(host.next, host.lines.len(), "{head}: the destructor's ops");
         }
         k += 1;

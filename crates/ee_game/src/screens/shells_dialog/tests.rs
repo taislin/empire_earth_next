@@ -1,18 +1,17 @@
 use super::*;
 use core::cell::RefCell;
 
-/// A box host recording its ops and the slots' address; DLG_NEW fills slot `a` with `0x100 + a`.
+/// A box host recording its ops; DLG_NEW fills slot `a` with `0x100 + a`.
 #[derive(Default)]
 struct Box_ {
     ops: RefCell<Vec<(u32, u32, u32)>>,
 }
 
 impl DialogCpp for &Box_ {
-    fn dialog(&self, _form: Cpp, slots: *mut usize, op: u32, a: u32, b: u32) -> u32 {
+    fn dialog(&self, _form: Cpp, slots: &[Cell<usize>; SLOTS], op: u32, a: u32, b: u32) -> u32 {
         self.ops.borrow_mut().push((op, a, b));
         if op == crate::screens::dialog::EE_SCREENS_DLG_NEW {
-            // SAFETY: the kind's six slots
-            unsafe { *slots.add(a as usize) = 0x100 + a as usize };
+            slots[a as usize].set(0x100 + a as usize);
         }
         0
     }
@@ -39,7 +38,7 @@ fn the_box_makes_its_controls_into_its_slots_and_keeps_its_mode() {
     let d = Dialog::new(&cpp);
     assert_eq!(d.name(), c"EEUIFError");
     d.init(&c);
-    let s = d.slots.get();
+    let s = d.slots.each_ref().map(Cell::get);
     assert_eq!(&s[..5], &[0x100, 0x101, 0x102, 0x103, 0x104]);
     // the mode is the kind's: Display sets it, Open lays out for it after the base's Open and the background's scale
     d.display_dialog(&c, dialog::Display { mode: dialog::EE_SCREENS_DIALOG_QUESTION, flag: false });

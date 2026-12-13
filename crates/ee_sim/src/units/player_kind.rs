@@ -327,10 +327,9 @@ pub fn ee_units_player_flare_received(player: *mut c_void, from: *mut c_void, x:
 /// # Safety
 /// As [`ee_units_player_add_resource`].
 #[cfg(not(test))]
-pub fn ee_units_player_unit_stranded(player: *mut c_void, unit: *mut c_void) {
-    let p = player as u64;
-    if is_computer(p) {
-        cp::ee_cp_pl_unit_stranded(p, unit as u64);
+pub(crate) fn unit_stranded(player: u64, unit: u64) {
+    if is_computer(player) {
+        cp::ee_cp_pl_unit_stranded(player, unit);
     }
 }
 

@@ -14,6 +14,15 @@ fn string_ids() {
 }
 
 #[test]
+fn extension_boundaries_follow_characters_and_stop_at_the_first_nul() {
+    assert_eq!(strip_extension("灯台.SSA\0backup".as_bytes(), b".ssa"), "灯台".as_bytes());
+    assert_eq!(strip_extension("灯台.x\0.ssa".as_bytes(), b".ssa"), "灯台.x\0.ssa".as_bytes());
+    assert_eq!(strip_extension("x.Été".as_bytes(), ".été".as_bytes()), b"x");
+    assert_eq!(strip_extension(b"X.SSA", b".SSA"), b"X.SSA");
+    assert_eq!(strip_extension(b"\xff.SSA", b".ssa"), b"\xff");
+}
+
+#[test]
 fn extensions() {
     assert_eq!(strip_extension(b"Rome.ssa", b".ssa"), b"Rome");
     assert_eq!(strip_extension(b"Rome.SSA", b".ssa"), b"Rome");

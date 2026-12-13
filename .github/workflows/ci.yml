@@ -97,6 +97,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check simulation globals
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -I tools/port/test_sim_globals.py
+          python3 -I tools/port/sim_globals.py --ratchet "$BASE_SHA"
+
       - name: Unsafe & crust census ratchet
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

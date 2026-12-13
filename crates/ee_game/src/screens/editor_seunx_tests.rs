@@ -12,7 +12,7 @@ struct Fake {
     found_direction: Option<i32>,
 }
 
-/// The ops whose p0 is an out slot.
+/// The statements which acquire a handle.
 const MAKERS: &[u32] = &[
     EE_SCREENS_SEUNX_ACTION_CLICK,
     EE_SCREENS_SEUNX_ACTION_LASSO,
@@ -38,26 +38,22 @@ impl Fake {
         Fake { lines: Vec::new(), next: 0x100, answers: Default::default(), tile: (0, 0), found_direction: None }
     }
 
-    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize) -> i32 {
         self.lines.push((op, p[1], p[2], *i, *f));
         match op {
             EE_SCREENS_SEUNX_MOUSE_TILE => {
-                // SAFETY: the composed op's out pointers (a usize and two c_longs)
-                unsafe {
-                    *(p[1] as *mut i32) = self.tile.0;
-                    *(p[2] as *mut i32) = self.tile.1;
-                }
+                f[0] = self.tile.0 as f32 + 0.5;
+                f[1] = self.tile.1 as f32 + 0.5;
+                f[2] = 2.75;
                 return 0;
             }
             EE_SCREENS_SEUNX_PREVIEW_GATE => {
-                // SAFETY: p2 the composed op's direction; the preview turns it once more
-                unsafe { *(p[2] as *mut i32) += 1 };
+                i[2] += 1;
                 return 0;
             }
             EE_SCREENS_SEUNX_FIND_GATE_WALL => {
                 if let Some(d) = self.found_direction {
-                    // SAFETY: p2 the composed op's direction
-                    unsafe { *(p[2] as *mut i32) = d };
+                    i[2] = d;
                     return 1;
                 }
                 return 0;
@@ -75,8 +71,7 @@ impl Fake {
         if MAKERS.contains(&op) {
             let h = self.answers.get(&(op | 0x8000_0000)).map_or(self.next, |v| *v as usize);
             self.next += 1;
-            // SAFETY: p0 the composed op's out slot
-            unsafe { *(p[0] as *mut usize) = h };
+            *out = h;
             return 0;
         }
         *self.answers.get(&op).unwrap_or(&0)
@@ -90,13 +85,13 @@ impl Fake {
 fn run(fake: &mut Fake, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> (Option<i32>, Vec<SewCall>) {
     let mut calls = Vec::new();
     let r = {
-        let mut x = |op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]| fake.op(op, p, i, f);
+        let mut x =
+            |op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize| fake.op(op, p, i, f, out);
         let mut sew = |c: SewCall| {
             calls.push(c);
             7
         };
-        // SAFETY: the out slots are the test's
-        unsafe { compose(&mut x, &mut sew, op, p, i, f) }
+        compose(&mut x, &mut sew, op, p, i, f)
     };
     (r, calls)
 }
@@ -287,4 +282,26 @@ fn pick_keys_mouse_and_the_rest() {
     );
     let mut fake = Fake::new();
     assert_eq!(run(&mut fake, u32::MAX, [0; 3], &mut [0; 4], &mut [0.0; 4]).0, None);
+}
+
+#[test]
+fn action_returns_the_created_handle() {
+    let mut fake = Fake::new();
+    let handle = action(&mut |op, p, i, f, out| fake.op(op, p, i, f, out), EE_SCREENS_SEUN_ACTION_PLACE_GATE);
+    assert_eq!(handle, 0x100);
+    assert_eq!(fake.ops(), [EE_SCREENS_SEUNX_ACTION_PLACE_GATE]);
+}
+
+#[test]
+fn gate_category_and_placement_permissions_are_independent() {
+    let mut class = ee_sim::world::UnitClass::new();
+    class.fields.mCategory = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32;
+    class.fields.mIsGaiaPlaceable = false;
+    class.fields.mIsPlayerPlaceable = true;
+    assert!(placement_flag(EE_SCREENS_SEUNX_CLASS_IS_GATE, &class));
+    assert!(placement_flag(EE_SCREENS_SEUNX_UNIT_IS_GATE, &class));
+    assert!(!placement_flag(EE_SCREENS_SEUNX_GAIA_PLACEABLE, &class));
+    assert!(placement_flag(EE_SCREENS_SEUNX_PLAYER_PLACEABLE, &class));
+    class.fields.mCategory = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryResource as u32;
+    assert!(!placement_flag(EE_SCREENS_SEUNX_CLASS_IS_GATE, &class));
 }

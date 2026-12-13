@@ -556,7 +556,7 @@ pub(crate) mod game {
     /// # Safety
     /// `class` and `made` are live `EEUnitClass`es, `unit` a live `EEComplexUnit`, on the simulation thread.
     pub fn ee_units_uc_produce(class: *mut c_void, unit: *mut c_void, made: *mut c_void, arg: bool) -> bool {
-        produce_unit(&mut Game, class as usize as u64, unit as usize as u64, made as usize as u64, arg)
+        produce_unit(&mut Game::default(), class as usize as u64, unit as usize as u64, made as usize as u64, arg)
     }
 }
 

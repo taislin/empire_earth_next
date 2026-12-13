@@ -334,6 +334,14 @@ pub(crate) fn surface_lock(surface: *mut c_void, rect: Option<Rect>, flags: u32)
     })
 }
 
+/// Read the CPU storage while the caller has a live GX surface lock.
+pub(crate) fn with_surface_bytes<R>(surface: *mut c_void, read: impl FnOnce(&[u8]) -> Option<R>) -> Option<R> {
+    if surface.is_null() {
+        return None;
+    }
+    with(|gx| read(gx.s(id(surface)).memory.as_deref()?))
+}
+
 pub(crate) fn surface_unlock(surface: *mut c_void) -> GxResult {
     with(|gx| gx.unlock(id(surface)))
 }
@@ -585,24 +593,16 @@ pub fn test_set_present_hook(hook: Option<extern "C" fn(*mut c_void, *mut c_void
 }
 
 /// TEST ONLY: a read-back of a frame as 32-bit BGRA rows.
-pub unsafe fn test_read_frame(
-    frame: *mut c_void,
-    out_pixels: *mut c_void,
-    capacity: u32,
-    out_width: *mut u32,
-    out_height: *mut u32,
-) -> i32 {
-    let guard = lock();
-    let mut gx = guard.gx.borrow_mut();
-    let identifier = id(frame);
-    let (width, height) = (gx.s(identifier).width, gx.s(identifier).height);
-    *out_width = width as u32;
-    *out_height = height as u32;
-    let out = if out_pixels.is_null() {
-        None
-    } else {
-        Some(std::slice::from_raw_parts_mut(out_pixels as *mut u8, width as usize * height as usize * 4))
-    };
-    let (result, _, _) = gx.test_read_frame(identifier, out, capacity as u32);
-    result as i32
+pub fn test_read_frame(frame: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
+    with(|gx| {
+        let surface = id(frame);
+        let (width, height) = (gx.s(surface).width, gx.s(surface).height);
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return None;
+        }
+        let size = width.checked_mul(height)?.checked_mul(4)?;
+        let mut pixels = vec![0; size as usize];
+        let (result, _, _) = gx.test_read_frame(surface, Some(&mut pixels), size);
+        (result == 0).then_some((width, height, pixels))
+    })
 }

@@ -1,5 +1,5 @@
 //! The game's plain global pointers and scalars, stored by Rust (were EEGlobals.cpp's definitions; the C++ headers
-//! keep declaring them `extern`, so every C++ user reads the same symbol as before): the subsystem, manager, font
+//! keep declaring them `extern`, so every C++ user reads the same symbol as before): the subsystem, manager
 //! pointers, the TEST ONLY hooks, the campaigns' network checksums, the install checksum, the
 //! space units' heights, the collision period and its unit (were EEPhysicsModel.cpp's), gFreeCamera, gEmptyString, gLocalPlayerOut (was EEMessage.cpp's), the default player colours (EEServer.cpp's) and the render flags, the grid phase and the letterbox zoom (were EERenderObject.cpp's),
 //! and the game's UI table (gEEGameUI: ee/EEGameUI.h; its members are function
@@ -173,71 +173,25 @@ macro_rules! ee_globals {
 }
 
 ee_globals! {
-    ptr gTextureManager = "?gTextureManager@@3PEAVGETextureManager@@EA";
-    ptr gFontArial8 = "?gFontArial8@@3PEAVGEFont@@EA";
-    ptr gFontArial9 = "?gFontArial9@@3PEAVGEFont@@EA";
-    ptr gU531930 = "?gU531930@@3PEAVGEFont@@EA";
-    ptr gU531934 = "?gU531934@@3PEAVGEFont@@EA";
-    ptr gU531938 = "?gU531938@@3PEAVGEFont@@EA";
-    ptr gFontArial16 = "?gFontArial16@@3PEAVGEFont@@EA";
-    ptr gFontArial18 = "?gFontArial18@@3PEAVGEFont@@EA";
-    ptr gFontArial20 = "?gFontArial20@@3PEAVGEFont@@EA";
-    ptr gFontArial24 = "?gFontArial24@@3PEAVGEFont@@EA";
-    ptr gFontArial36 = "?gFontArial36@@3PEAVGEFont@@EA";
-    ptr gFontArial48 = "?gFontArial48@@3PEAVGEFont@@EA";
-    ptr gFontArial72 = "?gFontArial72@@3PEAVGEFont@@EA";
-    ptr gFontArialBold8 = "?gFontArialBold8@@3PEAVGEFont@@EA";
-    ptr gFontArialBold9 = "?gFontArialBold9@@3PEAVGEFont@@EA";
-    ptr gFontArialBold10 = "?gFontArialBold10@@3PEAVGEFont@@EA";
-    ptr gFontArialBold12 = "?gFontArialBold12@@3PEAVGEFont@@EA";
-    ptr gFontArialBold14 = "?gFontArialBold14@@3PEAVGEFont@@EA";
-    ptr gFontArialBold16 = "?gFontArialBold16@@3PEAVGEFont@@EA";
-    ptr gFontTimesNewRoman9 = "?gFontTimesNewRoman9@@3PEAVGEFont@@EA";
-    ptr gFontTimesNewRoman10 = "?gFontTimesNewRoman10@@3PEAVGEFont@@EA";
-    ptr gFontTimesNewRoman12 = "?gFontTimesNewRoman12@@3PEAVGEFont@@EA";
-    ptr gFontTimesNewRoman14 = "?gFontTimesNewRoman14@@3PEAVGEFont@@EA";
-    ptr gFontCourier8 = "?gFontCourier8@@3PEAVGEFont@@EA";
-    ptr gFontCourier10 = "?gFontCourier10@@3PEAVGEFont@@EA";
-    ptr gFontCourier12 = "?gFontCourier12@@3PEAVGEFont@@EA";
-    ptr gFontCourier14 = "?gFontCourier14@@3PEAVGEFont@@EA";
-    ptr gFontTahoma8 = "?gFontTahoma8@@3PEAVGEFont@@EA";
-    ptr gU531994 = "?gU531994@@3PEAVGEFont@@EA";
-    ptr gFontTahoma10 = "?gFontTahoma10@@3PEAVGEFont@@EA";
-    ptr gFontTahoma12 = "?gFontTahoma12@@3PEAVGEFont@@EA";
-    ptr gFontTahoma14 = "?gFontTahoma14@@3PEAVGEFont@@EA";
-    ptr gFontTahoma16 = "?gFontTahoma16@@3PEAVGEFont@@EA";
-    ptr gFontTahoma18 = "?gFontTahoma18@@3PEAVGEFont@@EA";
-    ptr gFontTahoma20 = "?gFontTahoma20@@3PEAVGEFont@@EA";
-    ptr gFontTahoma24 = "?gFontTahoma24@@3PEAVGEFont@@EA";
-    ptr gFontTahoma36 = "?gFontTahoma36@@3PEAVGEFont@@EA";
-    ptr gFontTahoma48 = "?gFontTahoma48@@3PEAVGEFont@@EA";
-    ptr gFontTahoma72 = "?gFontTahoma72@@3PEAVGEFont@@EA";
-    ptr gSeplScreenFont = "?gSeplScreenFont@@3PEAVGEFont@@EA";
     ptr gConductor = "?gConductor@@3PEAVSEMixer@@EA";
     ptr gSoundManager = "?gSoundManager@@3PEAVSESoundManager@@EA";
     ptr gCommunications = "?gCommunications@@3PEAVNESynchronousCommunications@@EA";
-    ptr gWonNet = "?gWonNet@@3PEAUEeWonNet@@EA";
     ptr gArtificialIntelligence = "?gArtificialIntelligence@@3PEAVEEArtificialIntelligence@@EA";
     ptr gCheatCodes = "?gCheatCodes@@3PEAVEECheatCodes@@EA";
     ptr gUIManager = "?gUIManager@@3PEAVUIManager@@EA";
     ptr gMouse = "?gMouse@@3PEAVEEMouse@@EA";
-    ptr gMiniMap = "?gMiniMap@@3PEAVEEMiniMap@@EA";
     ptr gUserInterface = "?gUserInterface@@3PEAVEEUserInterface@@EA";
-    ptr gMusicManager = "?gMusicManager@@3PEAVEEMusicManager@@EA";
     ptr gMousePointer = "?gMousePointer@@3PEAVRTSMousePointer@@EA";
     ptr gGraphics = "?gGraphics@@3PEAVEEGraphics@@EA";
     ptr gDataPreLoading = "?gDataPreLoading@@3PEAVEEDataPreLoading@@EA";
     ptr gPhysics = "?gPhysics@@3PEAVEEPhysics@@EA";
     ptr gDataPath = "?gDataPath@@3PEAVFSPath@@EA";
-    ptr gCivilizationDataPath = "?gCivilizationDataPath@@3PEAVFSPath@@EA";
     ptr gRasterizer = "?gRasterizer@@3PEAVGERasterizer@@EA";
     ptr gInstance = "?gInstance@@3PEAUHINSTANCE__@@EA";
     ptr gGameWindow = "?gGameWindow@@3PEAVGEWindow@@EA";
     ptr gResource = "?gResource@@3PEAVUResourceFile@@EA";
     ptr gPhysicsSteppingUnit = "?gPhysicsSteppingUnit@@3PEAVEEComplexUnit@@EA";
     ptr gEETestFixtureConfigure = "?gEETestFixtureConfigure@@3P6AXXZEA";
-    ptr gPhysicsAfterTickHook = "?gPhysicsAfterTickHook@@3P6AXXZEA";
-    ptr gEEMessageExecutedTestHook = "?gEEMessageExecutedTestHook@@3P6AXPEAVNEMessage@@H@ZEA";
     ptr gEERenderCaptureFill = "?gEERenderCaptureFill@@3P6AXAEBUEERenderFrameInfo@@IM@ZEA";
     val gAOCRomanChecksum: i32 = 1 => "?gAOCRomanChecksum@@3JA";
     val gAOCPacificChecksum: i32 = 1 => "?gAOCPacificChecksum@@3JA";
@@ -326,17 +280,20 @@ macro_rules! swap {
 pub(crate) use swap;
 
 #[cfg(test)]
+static TEST_POINTER: PtrSlot = AtomicPtr::new(core::ptr::null_mut());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_macros_read_and_write_the_storage() {
-        assert!(!have!(gFontTahoma72));
+        assert!(!have!(TEST_POINTER));
         assert!(!get!(gFreeCamera));
-        set!(gU531930, 8 as *mut c_void);
-        assert!(have!(gU531930));
-        set!(gU531930, core::ptr::null_mut());
-        assert!(!have!(gU531930));
+        set!(TEST_POINTER, 8 as *mut c_void);
+        assert!(have!(TEST_POINTER));
+        set!(TEST_POINTER, core::ptr::null_mut());
+        assert!(!have!(TEST_POINTER));
     }
 
     #[test]
@@ -355,12 +312,15 @@ mod tests {
         assert!(!get!(gCameraFollowing) && !get!(gLocalPlayerOut));
         assert!(get!(gB4C3220));
         assert!(get!(gPhysics).is_null());
-        assert!(get!(gFontTahoma72).is_null());
     }
 
     #[test]
     fn symbols_are_msvc_names() {
-        assert_eq!(NAMES.len(), 96);
+        assert_eq!(NAMES.len(), 50);
+        assert!(!NAMES.iter().any(|(name, _)| *name == "gCivilizationDataPath"));
+        assert!(NAMES.iter().all(|(name, _)| *name != "gEEMessageExecutedTestHook"));
+        assert!(!NAMES.iter().any(|(name, _)| *name == "gMusicManager"));
+        assert!(NAMES.iter().all(|(name, _)| *name != "gPhysicsAfterTickHook"));
         for (name, msvc) in NAMES {
             assert!(msvc.starts_with(&format!("?{name}@@3")), "{name}: {msvc}");
         }

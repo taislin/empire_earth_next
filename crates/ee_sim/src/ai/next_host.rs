@@ -58,13 +58,7 @@ fn cpp(op: i32, me: CpHandle, args: [i64; 3]) -> i64 {
 fn player_op(me: CpHandle, op: i32, a: u64, v: &[i64]) -> i64 {
     // the reflexes' orders have no player (`me` null): their unit operations read none
     let ctx = if me.is_null() {
-        crate::cp::place_game::EeCpPlaceCtx {
-            player: 0,
-            player_id: 0,
-            fields: std::ptr::null_mut(),
-            placement: None,
-            capture: 0,
-        }
+        crate::cp::place_game::EeCpPlaceCtx { session: None, player: 0, player_id: 0, placement: None, capture: 0 }
     } else {
         ctx_of(me.0)
     };
@@ -160,13 +154,13 @@ pub(super) fn population(me: CpHandle, query: PopQuery) -> i64 {
         PopQuery::Limit => pl::ee_cp_pl_population_limit(me.0, 0) as i64,
         PopQuery::TotalWithPending => player_op(me, pl::EE_CP_PLAYER_TOTAL_POPULATION, 0, &[1, 1]),
         PopQuery::BaseLimit => player_op(me, pg::EE_CP_PLAYER_BASE_POP_LIMIT, 0, &[]),
-        PopQuery::Cap => ctx.record().mPopulationCap as i64,
-        PopQuery::DropOffDistance => ctx.record().mDropOffDistance as i64,
+        PopQuery::Cap => ctx.read_fields(|f| f.mPopulationCap as i64),
+        PopQuery::DropOffDistance => ctx.read_fields(|f| f.mDropOffDistance as i64),
     }
 }
 
 pub(super) fn rc_count(me: CpHandle) -> usize {
-    ctx_of(me.0).record().lists().centers.len()
+    ctx_of(me.0).read_fields(|fields| fields.lists().centers.len())
 }
 
 pub(super) fn rc_info(me: CpHandle, k: usize) -> [i64; 3] {
@@ -193,24 +187,23 @@ pub(super) fn goal_unit(goal: u64, target: GoalTargetKind) -> u64 {
         GoalTargetKind::Attack => unreachable!(),
     };
     let mut io = crate::units::rust_goal::EeUnitsGoalIo::default();
-    crate::units::goal_obj::ee_units_goal_call(what, std::ptr::with_exposed_provenance(goal as usize), 0, 0, &mut io)
-        as u64
+    crate::units::goal_obj::invoke_io(goal, what, (0, 0), &mut io) as u64
 }
 
 pub(super) fn danger_count(me: CpHandle) -> usize {
-    ctx_of(me.0).record().lists().zones.len()
+    ctx_of(me.0).read_fields(|fields| fields.lists().zones.len())
 }
 
 pub(super) fn danger_at(me: CpHandle, i: usize) -> EeCpDangerZone {
-    ctx_of(me.0).record().lists().zones[i]
+    ctx_of(me.0).read_fields(|fields| fields.lists().zones[i])
 }
 
 pub(super) fn danger_add(me: CpHandle, zone: EeCpDangerZone) {
-    ctx_of(me.0).record().lists_mut().zones.push(zone);
+    ctx_of(me.0).edit_fields(|fields| fields.lists_mut().zones.push(zone));
 }
 
 pub(super) fn danger_erase(me: CpHandle, i: usize) {
-    ctx_of(me.0).record().lists_mut().zones.remove(i);
+    ctx_of(me.0).edit_fields(|fields| fields.lists_mut().zones.remove(i));
 }
 
 fn order_common(unit: u64, reference: bool, set_goal: impl FnOnce()) {
@@ -237,19 +230,6 @@ pub(super) fn order_move(unit: u64, tile: [i32; 2]) {
     order_common(unit, true, || {
         cpp(EE_AI_NEXT_HOST_SET_LOCATION, CpHandle::NULL, [unit as i64, tile[0] as i64, tile[1] as i64]);
     });
-}
-
-pub(super) fn micro_player(slot: u8) -> CpHandle {
-    let cp = crate::ai::ai_world(|w| {
-        let pid = crate::ids::PlayerId::new(slot)?;
-        let p = w.player(pid)?;
-        let cp = p.computer()?;
-        if cp.objects.mUnitsState.is_none() || cp.objects.mNextState.is_null() || !cp.fields.mActive {
-            return None;
-        }
-        Some(CpHandle(std::ptr::from_ref(p) as usize as u64))
-    });
-    cp.unwrap_or(CpHandle::NULL)
 }
 
 fn cm_table(t: crate::astar::cm::EeAStarCmTable) -> &'static [u64] {

@@ -1012,8 +1012,11 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     /// `GXTestReadFrame`.
     pub fn test_read_frame(&mut self, frame: SurfaceId, out: Option<&mut [u8]>, capacity: u32) -> (i32, u32, u32) {
         let (width, height) = (self.s(frame).width, self.s(frame).height);
+        let Some(size) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+            return (1, width, height);
+        };
         let out = match out {
-            Some(out) if capacity >= width.wrapping_mul(height).wrapping_mul(4) => out,
+            Some(out) if capacity >= size && out.len() >= size as usize => out,
             _ => return (1, width, height),
         };
         self.for_cpu_read(frame); // a read-back; the GPU copy stays valid

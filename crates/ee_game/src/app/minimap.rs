@@ -3,8 +3,7 @@
 //! diagonal walk, over a host of the C++ parts (the tiles' sight, a tile's doppelgangers and units, the terrain
 //! colours) and the terrain mesh ([`crate::minimap_ffi`] reads it directly).
 //!
-//! The C++ keeps the surfaces, textures, critical sections, the transformations' build (ee_gfx minimap.rs) and the
-//! view trapezoid; the classes' dots (`MMPlayerUnit`, `MMMapUnit`) are these records.
+//! The CPU and GPU minimap displays and replay captures read the same owned pixel layers.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 // the C++'s literals, kept
 #![allow(clippy::excessive_precision)]
@@ -103,9 +102,6 @@ pub struct EeAppMiniMap {
     pub dots: Vec<Vec<EeAppMiniMapDot>>,
     /// `mMapUnits`: the units' dots per cell
     pub units: Vec<Vec<EeAppMiniMapUnitDot>>,
-    /// the unit layer's locked pixels and row length (`mPixels`, `mPixelsPerRow`)
-    pub pixels: *mut u16,
-    pub pitch: i32,
     pub map_to_pixel: GeTransformation,
     pub pixel_to_map: GeTransformation,
     pub map_to_cell: GeTransformation,
@@ -115,10 +111,10 @@ pub struct EeAppMiniMap {
     /// the world map's two side lengths (`mL195614`, `mL195610`) at the last redraw's walk
     pub width: i32,
     pub height: i32,
-    /// CPU shadow of the 128 x 128 R5G6B5 terrain texture (behind a lock because `redraw_pixels` takes `&self`).
-    pub terrain_shadow: std::sync::Mutex<Vec<u16>>,
-    /// CPU shadow of the 64 x 64 A4R4G4B4 unit/fog cell layer (`0xf000` = opaque black unexplored).
-    pub cell_shadow: Vec<u16>,
+    /// R5G6B5 terrain pixels, in row order.
+    terrain: std::sync::Mutex<Box<[u16; 128 * 128]>>,
+    /// A4R4G4B4 unit/fog pixels in the same column order as counts and dots.
+    pub(crate) cell_pixels: Box<[u16; CELLS]>,
 }
 
 impl Default for EeAppMiniMap {
@@ -127,8 +123,6 @@ impl Default for EeAppMiniMap {
             counts: [0; CELLS],
             dots: vec![Vec::new(); CELLS],
             units: vec![Vec::new(); CELLS],
-            pixels: std::ptr::null_mut(),
-            pitch: 0,
             map_to_pixel: GeTransformation::default(),
             pixel_to_map: GeTransformation::default(),
             map_to_cell: GeTransformation::default(),
@@ -136,8 +130,8 @@ impl Default for EeAppMiniMap {
             pixel_height: 0,
             width: 0,
             height: 0,
-            terrain_shadow: std::sync::Mutex::new(vec![0u16; 128 * 128]),
-            cell_shadow: vec![0xf000; CELLS],
+            terrain: std::sync::Mutex::new(Box::new([0; 128 * 128])),
+            cell_pixels: Box::new([0xf000; CELLS]),
         }
     }
 }
@@ -192,6 +186,11 @@ impl EeAppMiniMap {
 
     /// `RedrawCell`: the first shown unit's colour, else the first building's, else black, dark or grey by the count.
     pub fn redraw_cell(&mut self, h: &mut impl MiniMapHost, x: i32, y: i32) {
+        // A flattened index alone cannot reject a coordinate that wraps
+        // into an adjacent column or beyond the last row.
+        if !(0..SIDE).contains(&x) || !(0..SIDE).contains(&y) {
+            return;
+        }
         let i = index(x, y);
         let mut pixel = None;
         for d in &self.units[i] {
@@ -208,11 +207,7 @@ impl EeAppMiniMap {
                 _ => 0x777,
             },
         });
-        if i < self.cell_shadow.len() {
-            self.cell_shadow[i] = pixel;
-        }
-        let dst = self.pixels.wrapping_offset((self.pitch * y + x) as isize);
-        *crate::gamecpp::records::at_head_mut(dst as usize, 0) = pixel;
+        self.cell_pixels[i] = pixel;
     }
 
     /// `CountCellOn` (`on`) / `CountCellOff`: one sight source more or less in the cell of a tile (an unexplored
@@ -359,9 +354,10 @@ impl EeAppMiniMap {
         }
     }
 
-    /// `Redraw`'s walk (the C++ cleared the unit layer first): every list and count cleared, then each tile's sight,
+    /// `Redraw` clears the unit layer, lists and counts, then visits each tile's sight,
     /// then each tile's buildings and units, diagonal by diagonal.
     pub fn redraw(&mut self, h: &mut impl MiniMapHost) {
+        self.cell_pixels.fill(0xf000);
         for i in 0..CELLS {
             self.dots[i].clear();
             self.units[i].clear();
@@ -441,37 +437,32 @@ impl EeAppMiniMap {
         out.map(|c| c.clamp(0.0, 1.0))
     }
 
-    /// `RedrawPixels(left, right, bottom, top)`: the terrain texture's pixels of the rectangle, packed R5G6B5 into
-    /// `bits` (rows of `pitch` pixels).
-    #[allow(clippy::too_many_arguments)]
+    /// Update one rectangle and expose exactly this revision to the capture writer.
+    /// Empty rectangles still produce a record. Reject invalid bounds before any write.
     pub fn redraw_pixels(
         &self,
         h: &mut impl MiniMapHost,
         light: GeVector,
-        bits: &mut [u16],
-        pitch: usize,
-        left: i32,
-        right: i32,
-        bottom: i32,
-        top: i32,
+        [left, right, bottom, top]: [i32; 4],
+        capture: impl FnOnce(&[u16], usize),
     ) {
-        let mut shadow = self.terrain_shadow.lock().unwrap_or_else(|e| e.into_inner());
+        if ![left, right, bottom, top].into_iter().all(|edge| (0..=128).contains(&edge)) {
+            return;
+        }
+        let mut terrain = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         for y in bottom..top {
             for x in left..right {
                 let c = self.pixel_color(h, light, x, y);
-                let packed = ee_data::pixel::pack_float(R5G6B5, c[0], c[1], c[2], 1.0) as u16;
-                bits[pitch * y as usize + x as usize] = packed;
-                if (0..128).contains(&x) && (0..128).contains(&y) {
-                    shadow[128 * y as usize + x as usize] = packed;
-                }
+                terrain[128 * y as usize + x as usize] =
+                    ee_data::pixel::pack_float(R5G6B5, c[0], c[1], c[2], 1.0) as u16;
             }
         }
+        capture(terrain.as_slice(), 128);
     }
 
-    /// Composites the 128 x 128 R5G6B5 terrain shadow and 64 x 64 A4R4G4B4 unit/fog cell shadow into a
-    /// top-down 128 x 128 RGBA8 image for the iced HUD minimap seam (until Renderer R3.8 provides a GPU texture).
+    /// Composite terrain and unit/fog cells into the RGBA image used by both HUD render paths.
     pub fn composite_rgba(&self) -> Vec<u8> {
-        let terrain = self.terrain_shadow.lock().unwrap_or_else(|e| e.into_inner());
+        let terrain = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         let min_side = self.width.min(self.height);
         let cell_extent = if min_side > 0 && min_side < SIDE { min_side as f32 } else { SIDE as f32 };
         let mut out = vec![0u8; 128 * 128 * 4];
@@ -480,12 +471,12 @@ impl EeAppMiniMap {
             for x in 0..128usize {
                 let cx =
                     (((x as f32 + 0.5) * (1.0 / 128.0)) * cell_extent).floor().clamp(0.0, (SIDE - 1) as f32) as usize;
-                let t565 = terrain.get(y * 128 + x).copied().unwrap_or(0);
+                let t565 = terrain[y * 128 + x];
                 let tr = (((t565 >> 11) & 0x1f) as u32 * 255 / 31) as u32;
                 let tg = (((t565 >> 5) & 0x3f) as u32 * 255 / 63) as u32;
                 let tb = ((t565 & 0x1f) as u32 * 255 / 31) as u32;
 
-                let cell = self.cell_shadow.get(cx * SIDE as usize + cy).copied().unwrap_or(0xf000);
+                let cell = self.cell_pixels[cx * SIDE as usize + cy];
                 let ca = ((cell >> 12) & 0xf) as u32 * 17;
                 let cr = ((cell >> 8) & 0xf) as u32 * 17;
                 let cg = ((cell >> 4) & 0xf) as u32 * 17;

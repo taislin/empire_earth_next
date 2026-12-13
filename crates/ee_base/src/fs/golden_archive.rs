@@ -9,7 +9,6 @@
 //! golden_archive_replays_long_run` replays a whole file. Windows only (the native errors, the search order).
 
 use std::fmt::Write as _;
-use std::ptr;
 use std::sync::Mutex;
 
 use crate::fs::archive_obj::*;
@@ -92,24 +91,7 @@ impl Replay {
     fn archive_named(&self, file: &str) -> Box<EeFsArchiveObj> {
         let mut spec = self.dir("");
         spec.0.file.assign_bytes(file.as_bytes());
-        let mut a = Box::new(EeFsArchiveObj {
-            archive_file: TempSpec::new().into_inner(),
-            table: ptr::null_mut(),
-            mapping: ptr::null_mut(),
-            view: ptr::null(),
-            view_length: 0,
-        });
-        a.archive_file.basic_init();
-        a.archive_file.init(&self.volume.0, &self.directory.0);
-        a.init_file(&spec.0);
-        a
-    }
-
-    fn drop_archives(&mut self) {
-        for mut a in self.archives.drain(..) {
-            a.finish();
-            drop(TempSpec(a.archive_file));
-        }
+        Box::new(EeFsArchiveObj::new(Some(&spec.0)))
     }
 
     fn wipe(&self) {
@@ -162,7 +144,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
             let line = lines[i];
             i += 1;
             if let Some(rest) = line.strip_prefix("seq ") {
-                r.drop_archives();
+                r.archives.clear();
                 skipping = rest.ends_with(" p");
                 if skipping {
                     continue;
@@ -237,8 +219,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
         }
         Ok(())
     })();
-    // SAFETY: live records
-    r.drop_archives();
+    r.archives.clear();
     r.wipe();
     let _ = std::fs::remove_dir(&r.root);
     result.map(|_| sequences)

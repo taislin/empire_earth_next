@@ -45,8 +45,6 @@ pub const EE_SCREENS_SEP_TERRAIN_PITCH: u32 = 10;
 pub const EE_SCREENS_SEP_CREATE: u32 = 11;
 /// The unit i0 released.
 pub const EE_SCREENS_SEP_RELEASE: u32 = 12;
-/// The unit i0's parts' ids (each referenced) into p (i32s, room for i1) -> their count (0: no such unit).
-pub const EE_SCREENS_SEP_PARTS: u32 = 13;
 /// The unit i0 moved off the map (-10000, -10000).
 pub const EE_SCREENS_SEP_LIFT: u32 = 14;
 /// The ghosts cleared.
@@ -89,6 +87,9 @@ const SEP_NONE: i32 = -1;
 
 /// The world.
 pub trait SepHost {
+    /// Reference each returned unit part and write its id into the caller's slice.
+    fn parts(&mut self, id: i32, out: &mut [i32]) -> usize;
+
     /// One op of the `EE_SCREENS_SEP_*` list; `p` a pointer, `t` a transformation in and out.
     fn sep(&mut self, op: u32, p: usize, t: &mut GeTransformation, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32;
 }
@@ -270,19 +271,12 @@ impl SepMove {
         if id == u32::MAX {
             return;
         }
-        let mut parts = vec![0i32; 64];
-        let mut i = [id as i32, parts.len() as i32, 0, 0, 0, 0, 0, 0];
-        let n = h.sep(
-            EE_SCREENS_SEP_PARTS,
-            parts.as_mut_ptr() as usize,
-            &mut GeTransformation::IDENTITY.clone(),
-            &mut i,
-            &mut [0.0; 4],
-        );
-        if n <= 0 {
+        let mut parts = [0i32; 64];
+        let n = h.parts(id as i32, &mut parts);
+        if n == 0 {
             return;
         }
-        for &unit in &parts[..(n as usize).min(parts.len())] {
+        for &unit in &parts[..n] {
             self.entries.push(SepMoved {
                 t: GeTransformation::IDENTITY,
                 unit,
@@ -409,7 +403,16 @@ mod tests {
     }
 
     impl SepHost for Rec {
-        fn sep(&mut self, op: u32, p: usize, t: &mut GeTransformation, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
+        fn parts(&mut self, id: i32, out: &mut [i32]) -> usize {
+            let mut n = 0;
+            for (slot, unit) in out.iter_mut().zip(self.units.iter().filter(|u| u.0 == id)) {
+                *slot = unit.1;
+                n += 1;
+            }
+            n
+        }
+
+        fn sep(&mut self, op: u32, _: usize, t: &mut GeTransformation, i: &mut [i32; 8], f: &mut [f32; 4]) -> i32 {
             match op {
                 EE_SCREENS_SEP_GHOST_COUNT => return self.ghosts.len() as i32,
                 EE_SCREENS_SEP_GHOST => {
@@ -437,14 +440,6 @@ mod tests {
                     i[4] = i[0] + 1000;
                     self.log.push(format!("board {} {} {} {}", i[0], i[1], i[2], i[3]));
                     return 1;
-                }
-                EE_SCREENS_SEP_PARTS => {
-                    let out = unsafe { core::slice::from_raw_parts_mut(p as *mut i32, i[1] as usize) };
-                    let n = self.units.iter().filter(|u| u.0 == i[0]).count();
-                    for (k, u) in self.units.iter().filter(|u| u.0 == i[0]).enumerate() {
-                        out[k] = u.1;
-                    }
-                    return n as i32;
                 }
                 EE_SCREENS_SEP_PITCHES => return 1,
                 EE_SCREENS_SEP_TERRAIN_PITCH => {

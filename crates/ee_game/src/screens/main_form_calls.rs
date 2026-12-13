@@ -3,16 +3,32 @@
 //! statement, over the one-statement shims of [`Cpp`] (`game_cpp.rs`) on the host's call record (`rec`, an
 //! `EEUIFMGFormCall*`). The host's adapter (`main_form_ffi.rs`) asks [`call`] before the C++ host.
 
+use super::hud_direct::FormCallHead;
 use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as OutL, EeScreensShimULongOut as OutUL};
 use crate::screens::main_form::*;
 use crate::screens::main_game::EE_SCREENS_MG_PAUSE;
 use crate::screens::mouse_modes::*;
 use crate::screens::panel_groups::{EE_SCREENS_GROUP_REFRESH, EE_SCREENS_GROUP_SELECT};
 
+/// Preview the current placement or the form's wall with the caller's tile slice.
+pub(crate) fn preview_wall(c: &mut impl Cpp, rec: &FormCallHead, tiles: &[[i32; 2]]) {
+    c.mf_tiles_clear();
+    for &[x, y] in tiles {
+        c.mf_tile_x(i64::from(x));
+        c.mf_tile_y(i64::from(y));
+        c.mf_tiles_add();
+    }
+    if c.mf_has_wall(rec) {
+        c.mf_preview_wall_call(rec);
+    } else {
+        c.mf_preview_wall_form(rec);
+    }
+}
+
 /// The case `op` (its arguments a, b and the io record), `None` for one that is not here.
 pub(crate) fn call<C: Cpp + ?Sized>(
     c: &mut C,
-    rec: usize,
+    rec: &mut FormCallHead,
     op: u32,
     a: i64,
     b: i64,
@@ -466,23 +482,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         }
         EE_SCREENS_MF_OP_CLEAR_GHOSTS => {
             c.mf_clear_ghosts();
-            0
-        }
-        EE_SCREENS_MF_OP_PREVIEW_WALL => {
-            // the a tiles at b (x, y pairs) previewed with the running placement's (or the form's) wall
-            // SAFETY: the tiles main_form.rs hands with the op (a live slice of a pairs)
-            let tiles = unsafe { core::slice::from_raw_parts(b as usize as *const [i32; 2], a.max(0) as usize) };
-            c.mf_tiles_clear();
-            for t in tiles {
-                c.mf_tile_x(t[0] as i64);
-                c.mf_tile_y(t[1] as i64);
-                c.mf_tiles_add();
-            }
-            if c.mf_has_wall(rec) {
-                c.mf_preview_wall_call(rec);
-            } else {
-                c.mf_preview_wall_form(rec);
-            }
             0
         }
         EE_SCREENS_MF_OP_PREVIEW_PLACEMENT => {

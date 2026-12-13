@@ -2,7 +2,7 @@
 //! in `User Interface Thread/EEUIFMGMainGroup.cpp`): its host (`ee_screenscpp_main_group`'s ops that the records
 //! and the views do not answer), `ShowCommands` (the panel's buttons for the selected unit; the layout itself is
 //! `command_panel.rs`'), the hot keys of a status button (`EEMainGroupHotKey`) and the hot key event's
-//! `ProcessEvent`. `group` is an `EEUIFMGMainGroup*`, units are `EEUnit*`, buttons are HUD slots.
+//! `ProcessEvent`. `group` is a command panel key, units are `EEUnit*`, buttons are HUD slots.
 
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts to the shims' `u32` stay
 #![allow(clippy::unnecessary_cast)]
@@ -246,7 +246,7 @@ pub(crate) fn show_commands(c: &mut impl Cpp, group: usize, unit: usize, mut mem
 /// The group's member `which` (`ee_screens_main_group_member`; none in a test binary).
 fn member(group: usize, which: u32, unit: usize, b: i64) {
     #[cfg(not(test))]
-    crate::screens::main_group_ffi::ee_screens_main_group_member(group as *mut _, which, unit as *mut _, b);
+    crate::screens::main_group_ffi::ee_screens_main_group_member(group, which, unit, b);
     #[cfg(test)]
     let _ = (group, which, unit, b);
 }

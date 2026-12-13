@@ -6,12 +6,10 @@
 
 use std::ffi::c_void;
 
-use crate::formations::units::{formation_arrange, with_formation_fields};
+use crate::formations::units::{place_at, Placement};
 use crate::units::ag::{self, AgHost, EeUnitsAgGroup, EeUnitsAgUnit, LocationFields, NewLocation, Rect, Slot};
 use crate::units::group_host::GameGroups;
 use crate::units::group_obj as go;
-use ee_base::math::transform::RotationOrder;
-use ee_base::math::types::GeTransformation;
 
 // ---- the host operations (`ee_units_ag_host`'s `op`; `a`, `b` objects, `c`, `d` values)
 /// group `a`'s state into `io.group`
@@ -111,17 +109,7 @@ impl AgHost for AgGame {
         crate::world::game_hooks::msg_group_command(g, target, id, command as i32, 0);
     }
     fn arrange(&mut self, g: u64, center: [f32; 3], yaw: Option<f32>) -> Vec<Slot> {
-        let formation = go::formation_of(g);
-        with_formation_fields(formation, |f| {
-            f.mCenter = center;
-            if let Some(yaw) = yaw {
-                f.mHeading = yaw;
-                let mut t = GeTransformation { m: f.mOrientation };
-                t.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
-                f.mOrientation = t.m;
-            }
-        });
-        let slots = formation_arrange(formation, g);
+        let slots = place_at(center, Placement::Group { group: g, yaw });
         slots.into_iter().map(|s| Slot { position: s.position, unit: s.unit as u64, heading: s.heading }).collect()
     }
     fn new_group(&mut self, g: u64) -> u64 {

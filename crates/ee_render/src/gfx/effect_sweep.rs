@@ -125,18 +125,17 @@ fn placed(world: &ee_sim::World, u: &UnitView<'_>) -> bool {
     u.hit_points() > 0 && u.stats().is_some() && c.has_tile_node() && c.tile_xy().0 != -10000
 }
 
-/// The sweep over the game's manager (null: nothing).
-///
-/// # Safety
-/// The game is over; `m` is null or the game's live manager.
-pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
+/// Run after the simulation stops. Resolve the manager through the registered game
+/// so the driver cannot pass a stale manager from a previous game.
+pub fn ee_gfx_effects_sweep() {
+    let w = mgr::mworld();
+    let m = (w.current)();
     if m.is_null() {
         return;
     }
-    let w = mgr::mworld();
     let tags = [EFSW, EFST, EFMU];
-    (w.capture)(EeGfxCaptureOp::Only, 0, tags.as_ptr() as *const u8, 3);
-    (w.capture)(EeGfxCaptureOp::Exclusive, 1, std::ptr::null(), 0);
+    (w.capture)(EeGfxCaptureOp::Only(&tags));
+    (w.capture)(EeGfxCaptureOp::Exclusive(true));
     let graphic = obj::world().unit_graphic;
     let (units, candidates) = ee_sim::world::game_hooks::with_world(|sim_world| {
         let world = WorldView::from_world(sim_world).expect("the world");
@@ -199,19 +198,18 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
                     continue;
                 }
                 rows += 1;
-                // SAFETY: the game's world
-                unsafe { sweep_case(m, kind, entry, g, row, a, b) };
+                sweep_case(m, kind, entry, g, row, a, b);
                 row += 1;
             }
         }
         (w.effect_detail)(i64::from(detail));
     }
-    (w.capture)(EeGfxCaptureOp::Exclusive, 0, std::ptr::null(), 0);
-    (w.capture)(EeGfxCaptureOp::Only, 0, std::ptr::null(), 0);
+    (w.capture)(EeGfxCaptureOp::Exclusive(false));
+    (w.capture)(EeGfxCaptureOp::Only(&[]));
 }
 
 /// One case's creation, steps, save, copy, destruction and record.
-unsafe fn sweep_case(m: *mut EeGfxEffectManager, kind: i32, entry: Entry, g: u64, row: u32, a: u64, b: u64) {
+fn sweep_case(m: *mut EeGfxEffectManager, kind: i32, entry: Entry, g: u64, row: u32, a: u64, b: u64) {
     let w = mgr::mworld();
     let (at, to, location) = ee_sim::world::game_hooks::with_world(|sim_world| {
         let ua = UnitView::from_world_handle(sim_world, a).expect("unit A");

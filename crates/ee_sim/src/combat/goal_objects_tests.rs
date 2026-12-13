@@ -102,3 +102,22 @@ fn save_and_load_round_trip_and_stop_at_the_first_error() {
     goal_drop(goal);
     goal_drop(other);
 }
+
+#[test]
+fn part_flags_follow_the_owning_world_and_reject_removed_links() {
+    use crate::world::{Unit, UnitView};
+    let mut w = crate::World::new();
+    let (prev, _) = w.units_mut().insert(Box::new(Unit::new(true)), false);
+    let (next, _) = w.units_mut().insert(Box::new(Unit::new(true)), false);
+    let mut middle = Box::new(Unit::new(true));
+    middle.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    middle.complex.mNextPart = Some(next);
+    middle.complex.mPreviousPart = Some(prev);
+    let (_, handle) = w.units_mut().insert(middle, false);
+    let flags = |world: &crate::World| linked_parts(world, &UnitView::from_world_handle(world, handle).unwrap());
+    assert_eq!(flags(&w), 3);
+    w.units_mut().remove(next).unwrap();
+    assert_eq!(flags(&w), 2);
+    w.units_mut().remove(prev).unwrap();
+    assert_eq!(flags(&w), 0);
+}

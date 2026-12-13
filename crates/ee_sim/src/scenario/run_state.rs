@@ -11,9 +11,7 @@ use std::ffi::c_void;
 use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeTransformation};
 
 use crate::tech::calamity_record::EeCxxCalamityClass;
-use crate::units::goal_obj::EeUnitsGoalBase;
 use crate::units::group_obj::EeUnitsGroup;
-use crate::world::unit_fields::{EeCxxRtsTile, EeCxxTileUnitNode};
 
 use crate::scenario::effect::EE_SCENARIO_WORLD_CAMERA_POINT;
 use crate::scenario::world_compose::*;
@@ -42,17 +40,14 @@ pub struct EeScenarioRunState {
     pub mGroup: *mut EeUnitsGroup,
     pub mFound: [*mut c_void; 2],
     pub mHeld: *mut c_void,
-    /// the calamity's class (`EECalamityClass*`), the tile and the tile's unit node its walk is at (scenario/RTS round
-    /// 5, fork G: were EESMEffectRun's own members; their statements are host_native.rs's)
+    /// The calamity's class.
     pub mCalamity: *mut EeCxxCalamityClass,
-    pub mMapTile: *mut EeCxxRtsTile,
-    pub mNode: *mut EeCxxTileUnitNode,
     /// the load goal (a cast of a unit's goal, or a new one), the group's and a unit's new goal, the town patrol's
     /// town (an `EEAIArea*`), group and target (an `EEComplexUnit*`) (sim round 1: were EESMEffectRun's own members;
     /// their statements are host_native.rs's)
-    pub mGoal: *mut EeUnitsGoalBase,
-    pub mGroupGoal: *mut EeUnitsGoalBase,
-    pub mUnitGoal: *mut EeUnitsGoalBase,
+    pub mGoal: u64,
+    pub mGroupGoal: u64,
+    pub mUnitGoal: u64,
     pub mTown: *mut c_void,
     pub mPatrol: Option<crate::ids::PatrolGroupId>,
     pub mPatrolTarget: *mut c_void,
@@ -60,13 +55,12 @@ pub struct EeScenarioRunState {
     lists: Option<Box<EeScenarioRunLists>>,
 }
 
-/// The run's lists (were EESMEffectRun's std::vectors): the units Create Units made (their ids), the units a
-/// calamity's tile walk has seen (`EEUnit*`s), the load goal's units and the ones its transport refused
+/// The run's lists (were EESMEffectRun's std::vectors): the units Create Units made (their ids), the
+/// load goal's units and the ones its transport refused
 /// (`EEComplexUnit*`s).
 #[derive(Debug, Default, PartialEq)]
 pub struct EeScenarioRunLists {
     pub created: Vec<u32>,
-    pub seen: Vec<usize>,
     pub load: Vec<u64>,
     pub rejected: Vec<u64>,
     pub graphic: usize,
@@ -104,11 +98,9 @@ impl Default for EeScenarioRunState {
             mFound: [std::ptr::null_mut(); 2],
             mHeld: std::ptr::null_mut(),
             mCalamity: std::ptr::null_mut(),
-            mMapTile: std::ptr::null_mut(),
-            mNode: std::ptr::null_mut(),
-            mGoal: std::ptr::null_mut(),
-            mGroupGoal: std::ptr::null_mut(),
-            mUnitGoal: std::ptr::null_mut(),
+            mGoal: 0,
+            mGroupGoal: 0,
+            mUnitGoal: 0,
             mTown: std::ptr::null_mut(),
             mPatrol: None,
             mPatrolTarget: std::ptr::null_mut(),

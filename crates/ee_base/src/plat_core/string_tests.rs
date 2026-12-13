@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ptr::null;
 
-unsafe fn PlatIToA(value: c_int, buffer: *mut c_char, radix: c_int) -> *mut c_char {
+fn PlatIToA(value: c_int, buffer: &mut [u8; 40], radix: c_int) -> &[u8] {
     if !(2..=36).contains(&radix) {
-        *buffer = 0;
-        return buffer;
+        buffer[0] = 0;
+        return &buffer[..0];
     }
     let negative = radix == 10 && value < 0;
     let mut magnitude = if negative { (value as u32).wrapping_neg() } else { value as u32 };
@@ -22,24 +22,19 @@ unsafe fn PlatIToA(value: c_int, buffer: *mut c_char, radix: c_int) -> *mut c_ch
             break;
         }
     }
-    let mut p = buffer;
+    let start = usize::from(negative);
     if negative {
-        *p = b'-' as c_char;
-        p = p.add(1);
+        buffer[0] = b'-';
     }
-    while n > 0 {
-        n -= 1;
-        *p = digits[n] as c_char;
-        p = p.add(1);
-    }
-    *p = 0;
-    buffer
+    digits[..n].reverse();
+    buffer[start..start + n].copy_from_slice(&digits[..n]);
+    buffer[start + n] = 0;
+    &buffer[..start + n]
 }
 
-unsafe fn PlatMbsUpr(s: *mut u8) -> *mut u8 {
-    let n = c_text::bytes(s.cast()).len();
-    utf8::map_in_place(std::slice::from_raw_parts_mut(s, n), utf8::upper);
-    s
+fn PlatMbsUpr(s: &mut [u8]) {
+    let n = text(s).len();
+    utf8::map_in_place(&mut s[..n], utf8::upper);
 }
 
 fn c(text: &[u8]) -> Vec<u8> {
@@ -50,33 +45,33 @@ fn c(text: &[u8]) -> Vec<u8> {
 fn c_api_contract() {
     // the checks of tests/platform/plat_test.cpp "strings"
     unsafe {
-        assert_eq!(PlatStrICmp(c"Hello".as_ptr(), c"hELLO".as_ptr()), 0);
-        assert!(PlatStrICmp(c"abc".as_ptr(), c"ABD".as_ptr()) < 0);
-        assert!(PlatStrICmp(c"b".as_ptr(), c"A".as_ptr()) > 0);
-        assert!(PlatStrICmp(c"_".as_ptr(), c"a".as_ptr()) < 0);
-        assert_eq!(PlatStrICmp(c"École".as_ptr(), c"école".as_ptr()), 0);
-        let mut buffer = [0 as c_char; 40];
-        let text = |p: *mut c_char| CStr::from_ptr(p).to_bytes().to_vec();
-        assert_eq!(text(PlatIToA(-123, buffer.as_mut_ptr(), 10)), b"-123");
-        assert_eq!(text(PlatIToA(255, buffer.as_mut_ptr(), 16)), b"ff");
-        assert_eq!(text(PlatIToA(-1, buffer.as_mut_ptr(), 16)), b"ffffffff");
-        assert_eq!(text(PlatIToA(5, buffer.as_mut_ptr(), 2)), b"101");
-        assert_eq!(text(PlatIToA(5, buffer.as_mut_ptr(), 1)), b"");
+        assert_eq!(PlatStrICmp(c"Hello".to_bytes(), c"hELLO".to_bytes()), 0);
+        assert!(PlatStrICmp(c"abc".to_bytes(), c"ABD".to_bytes()) < 0);
+        assert!(PlatStrICmp(c"b".to_bytes(), c"A".to_bytes()) > 0);
+        assert!(PlatStrICmp(c"_".to_bytes(), c"a".to_bytes()) < 0);
+        assert_eq!(PlatStrICmp(c"École".to_bytes(), c"école".to_bytes()), 0);
+        let mut buffer = [0; 40];
+        assert_eq!(PlatIToA(-123, &mut buffer, 10), b"-123");
+        assert_eq!(PlatIToA(255, &mut buffer, 16), b"ff");
+        assert_eq!(PlatIToA(-1, &mut buffer, 16), b"ffffffff");
+        assert_eq!(PlatIToA(5, &mut buffer, 2), b"101");
+        assert_eq!(PlatIToA(5, &mut buffer, 1), b"");
 
-        let s = c"Empire Earth".as_ptr().cast::<u8>();
-        assert_eq!(PlatMbsLen(s), 12);
-        assert_eq!(PlatMbsInc(s), s.add(1).cast_mut());
+        let t = c"Empire Earth".to_bytes_with_nul();
+        let s = t.as_ptr();
+        assert_eq!(PlatMbsLen(t), 12);
+        assert_eq!(PlatMbsInc(t), 1);
         assert_eq!(PlatMbsNInc(s, 7), s.add(7).cast_mut());
         assert_eq!(PlatMbsNInc(s, 99), s.add(12).cast_mut());
         assert!(PlatMbsNInc(null(), 3).is_null());
-        let u = c"EMPIRE EARTH".as_ptr().cast::<u8>();
-        assert!(PlatMbsCmp(s, u) > 0);
-        assert_eq!(PlatMbsICmp(s, u), 0);
+        let u = c"EMPIRE EARTH".to_bytes();
+        assert!(PlatMbsCmp(t, u) > 0);
+        assert_eq!(PlatMbsICmp(t, u), 0);
 
         let mut text_buf = *b"Empire Earth: AoC\0";
-        PlatMbsUpr(text_buf.as_mut_ptr());
+        PlatMbsUpr(&mut text_buf);
         assert_eq!(&text_buf, b"EMPIRE EARTH: AOC\0");
-        PlatMbsLwr(text_buf.as_mut_ptr());
+        PlatMbsLwr(&mut text_buf);
         assert_eq!(&text_buf, b"empire earth: aoc\0");
         assert_ne!(PlatIsMbcSpace(b' ' as u32), 0);
         assert_ne!(PlatIsMbcSpace(b'\t' as u32), 0);
@@ -94,25 +89,25 @@ fn multi_byte_characters_through_the_c_api() {
     unsafe {
         let t = c("aé€😀".as_bytes());
         let s = t.as_ptr();
-        assert_eq!(PlatMbsLen(s), 4);
-        assert_eq!(PlatMbsInc(s.add(1)), s.add(3).cast_mut());
-        assert_eq!(PlatMbsInc(s.add(10)), s.add(11).cast_mut(), "at the terminator: one on, as _mbsinc");
+        assert_eq!(PlatMbsLen(&t), 4);
+        assert_eq!(PlatMbsInc(&t[1..]), 2);
+        assert_eq!(PlatMbsInc(&t[10..]), 1, "at the terminator: one on, as _mbsinc");
         assert_eq!(PlatMbsNInc(s, 3), s.add(6).cast_mut());
         let u = c("AÉ€😀".as_bytes());
-        assert_eq!(PlatMbsICmp(s, u.as_ptr()), 0);
+        assert_eq!(PlatMbsICmp(&t, &u), 0);
 
         let mut case = c("Café École ß".as_bytes());
-        PlatMbsUpr(case.as_mut_ptr());
+        PlatMbsUpr(&mut case);
         assert_eq!(&case[..case.len() - 1], "CAFÉ ÉCOLE ß".as_bytes());
-        PlatMbsLwr(case.as_mut_ptr());
+        PlatMbsLwr(&mut case);
         assert_eq!(&case[..case.len() - 1], "café école ß".as_bytes());
         // stray bytes: one character each, never stepped past the terminator
         let junk = c(&[0xC3, b'x', 0xE2, 0x82]);
         let j = junk.as_ptr();
-        assert_eq!(PlatMbsLen(j), 4);
-        assert_eq!(PlatMbsInc(j), j.add(1).cast_mut());
+        assert_eq!(PlatMbsLen(&junk), 4);
+        assert_eq!(PlatMbsInc(&junk), 1);
         assert_eq!(PlatMbsNInc(j, 9), j.add(4).cast_mut());
-        assert_ne!(PlatMbsICmp(j, c(&[0xC4, b'x', 0xE2, 0x82]).as_ptr()), 0);
+        assert_ne!(PlatMbsICmp(&junk, &[0xC4, b'x', 0xE2, 0x82]), 0);
     }
 }
 
@@ -130,36 +125,52 @@ fn code_point_and_wide_exports() {
         assert_eq!(n, 1);
         assert_eq!(PlatCp1252ByteOf(0x2019), 0x92);
         assert_eq!(PlatCp1252ByteOf(0x4E2D), -1);
-
-        let mut w = [0 as WChar; 8];
-        assert_eq!(PlatUtf8ToWide(c"aé€".as_ptr(), PLAT_TEXT_TERMINATED, w.as_mut_ptr(), 8), 3);
-        assert_eq!([w[0] as u32, w[1] as u32, w[2] as u32, w[3] as u32], [0x61, 0xE9, 0x20AC, 0]);
-        assert_eq!(PlatUtf8ToWide(c"abcd".as_ptr(), PLAT_TEXT_TERMINATED, null_mut(), 0), 4);
-        assert_eq!(PlatUtf8ToWide(c"abcdef".as_ptr(), 6, w.as_mut_ptr(), 3), 3, "no room for a terminator");
-        assert_eq!(w[2] as u32, b'c' as u32);
-        assert_eq!(PlatUtf8ToWide(null(), PLAT_TEXT_TERMINATED, w.as_mut_ptr(), 8), 0);
-        assert_eq!(w[0], 0);
-        let mut back = [0 as c_char; 16];
-        let wide: [WChar; 4] = [0x41, 0x20AC, 0xE9, 0];
-        assert_eq!(PlatWideToUtf8(wide.as_ptr(), PLAT_TEXT_TERMINATED, back.as_mut_ptr(), 16), 6);
-        assert_eq!(CStr::from_ptr(back.as_ptr()).to_bytes(), "A€é".as_bytes());
-        assert_eq!(PlatWideToUtf8(wide.as_ptr(), 3, null_mut(), 0), 6);
-        assert_eq!(PlatWideToUtf8(null(), PLAT_TEXT_TERMINATED, back.as_mut_ptr(), 16), 0);
-        // a counted text converts its embedded zeros
-        let zeros: [WChar; 3] = [0x41, 0, 0x42];
-        assert_eq!(PlatWideToUtf8(zeros.as_ptr(), 3, back.as_mut_ptr(), 16), 3);
-        assert_eq!(back[..3].iter().map(|&x| x as u8).collect::<Vec<u8>>(), b"A\0B");
-        #[cfg(windows)]
-        {
-            let pair: [WChar; 3] = [0xD83D, 0xDE00, 0];
-            assert_eq!(PlatWideToUtf8(pair.as_ptr(), PLAT_TEXT_TERMINATED, back.as_mut_ptr(), 16), 4);
-            let lone: [WChar; 2] = [0xDC00, 0];
-            assert_eq!(PlatWideToUtf8(lone.as_ptr(), PLAT_TEXT_TERMINATED, back.as_mut_ptr(), 16), 3);
-        }
-        assert_eq!(PlatCp1252ToUtf8(c"caf\xe9 \x80".as_ptr(), PLAT_TEXT_TERMINATED, back.as_mut_ptr(), 16), 9);
-        assert_eq!(CStr::from_ptr(back.as_ptr()).to_bytes(), "café €".as_bytes());
-        assert_eq!(PlatCp1252ToUtf8(c"caf\xe9".as_ptr(), 4, null_mut(), 0), 5);
     }
+    let mut w = [0 as WChar; 8];
+    assert_eq!(PlatUtf8ToWide(c"aé€".to_bytes_with_nul(), PLAT_TEXT_TERMINATED, Some(&mut w)), 3);
+    assert_eq!([w[0] as u32, w[1] as u32, w[2] as u32, w[3] as u32], [0x61, 0xE9, 0x20AC, 0]);
+    assert_eq!(PlatUtf8ToWide(c"abcd".to_bytes_with_nul(), PLAT_TEXT_TERMINATED, None), 4);
+    assert_eq!(PlatUtf8ToWide(c"abcdef".to_bytes_with_nul(), 6, Some(&mut w[..3])), 3, "no room for a terminator");
+    assert_eq!(w[2] as u32, b'c' as u32);
+    assert_eq!(PlatUtf8ToWide(&[], PLAT_TEXT_TERMINATED, Some(&mut w)), 0);
+    assert_eq!(w[0], 0);
+    let mut back = [0u8; 16];
+    let wide: [WChar; 4] = [0x41, 0x20AC, 0xE9, 0];
+    assert_eq!(PlatWideToUtf8(&wide, PLAT_TEXT_TERMINATED, Some(&mut back)), 6);
+    assert_eq!(CStr::from_bytes_until_nul(&back).unwrap().to_bytes(), "A€é".as_bytes());
+    assert_eq!(PlatWideToUtf8(&wide, 3, None), 6);
+    assert_eq!(PlatWideToUtf8(&[], PLAT_TEXT_TERMINATED, Some(&mut back)), 0);
+    // a counted text converts its embedded zeros
+    let zeros: [WChar; 3] = [0x41, 0, 0x42];
+    assert_eq!(PlatWideToUtf8(&zeros, 3, Some(&mut back)), 3);
+    assert_eq!(&back[..3], b"A\0B");
+    #[cfg(windows)]
+    {
+        let pair: [WChar; 3] = [0xD83D, 0xDE00, 0];
+        assert_eq!(PlatWideToUtf8(&pair, PLAT_TEXT_TERMINATED, Some(&mut back)), 4);
+        let lone: [WChar; 2] = [0xDC00, 0];
+        assert_eq!(PlatWideToUtf8(&lone, PLAT_TEXT_TERMINATED, Some(&mut back)), 3);
+    }
+    assert_eq!(PlatCp1252ToUtf8(c"caf\xe9 \x80".to_bytes_with_nul(), PLAT_TEXT_TERMINATED, Some(&mut back)), 9);
+    assert_eq!(CStr::from_bytes_until_nul(&back).unwrap().to_bytes(), "café €".as_bytes());
+    assert_eq!(PlatCp1252ToUtf8(c"caf\xe9".to_bytes_with_nul(), 4, None), 5);
+}
+
+#[test]
+fn bounded_strings_respect_terminators_and_output_limits() {
+    let mut input = *b"A\0B";
+    PlatMbsLwr(&mut input);
+    assert_eq!(input, *b"a\0B");
+    assert_eq!(PlatMbsLen(&input), 1);
+    assert_eq!(PlatMbsInc(&[]), 0);
+    assert_eq!(PlatMbsCmp(&input, b"a"), 0);
+    assert_eq!(PlatUtf8ToWide(&input, PLAT_TEXT_TERMINATED, None), 1);
+    assert_eq!(PlatUtf8ToWide(&input, 9, None), 3);
+    assert_eq!(PlatWideToUtf8(&[65, 66], PLAT_TEXT_TERMINATED, None), 2);
+    let mut output = [0xcc; 4];
+    assert_eq!(PlatCp1252ToUtf8(&[0x80], 1, Some(&mut output[..2])), 2);
+    assert_eq!(output, [0xe2, 0x82, 0xcc, 0xcc]);
+    assert_eq!(PlatCp1252ToUtf8(&[0x80], 1, Some(&mut [])), 0);
 }
 
 /// The ASCII rows of the golden file captured from the Win32 C++ under code page 1252 (PORT_LEARNINGS "The
@@ -269,35 +280,32 @@ mod golden {
                 _ => (PlatIsMbbLead(v) != 0).to_string(),
             }
         });
-        unsafe {
-            n += check_section(&t, "stricmp", 2, |i, _| {
-                PlatStrICmp(c(&i[0]).as_ptr().cast(), c(&i[1]).as_ptr().cast()).to_string()
-            });
-            n += check_section(&t, "itoa", 0, |_, r| {
-                let mut buffer = [0 as c_char; 64];
-                let out = PlatIToA(r[0].parse().unwrap(), buffer.as_mut_ptr(), r[1].parse().unwrap());
-                String::from_utf8(CStr::from_ptr(out).to_bytes().to_vec()).unwrap()
-            });
-            n += check_section(&t, "mbslen", 1, |i, _| PlatMbsLen(c(&i[0]).as_ptr()).to_string());
-            n += check_section(&t, "mbscmp", 2, |i, _| PlatMbsCmp(c(&i[0]).as_ptr(), c(&i[1]).as_ptr()).to_string());
-            n += check_section(&t, "mbsicmp", 2, |i, _| PlatMbsICmp(c(&i[0]).as_ptr(), c(&i[1]).as_ptr()).to_string());
-            n += check_section(&t, "mbsninc", 1, |i, r| {
-                let s = c(&i[0]);
-                offset_of(&s, PlatMbsNInc(s.as_ptr(), digits(r, 1)))
-            });
-            n += check_section(&t, "mbscase", 1, |i, r| {
-                let mut s = c(&i[0]);
-                match r[1].as_str() {
-                    "lwr" => PlatMbsLwr(s.as_mut_ptr()),
-                    _ => PlatMbsUpr(s.as_mut_ptr()),
-                };
-                hex(&s[..s.len() - 1])
-            });
-            n += check_section(&t, "mbsinc", 1, |i, _| {
-                let s = c(&i[0]);
-                offset_of(&s, PlatMbsInc(s.as_ptr()))
-            });
-        }
+        n += check_section(&t, "stricmp", 2, |i, _| PlatStrICmp(&i[0], &i[1]).to_string());
+        n += check_section(&t, "itoa", 0, |_, r| {
+            let mut buffer = [0; 40];
+            let out = PlatIToA(r[0].parse().unwrap(), &mut buffer, r[1].parse().unwrap());
+            String::from_utf8(out.to_vec()).unwrap()
+        });
+        n += check_section(&t, "mbslen", 1, |i, _| PlatMbsLen(&i[0]).to_string());
+        n += check_section(&t, "mbscmp", 2, |i, _| PlatMbsCmp(&i[0], &i[1]).to_string());
+        n += check_section(&t, "mbsicmp", 2, |i, _| PlatMbsICmp(&i[0], &i[1]).to_string());
+        n += check_section(&t, "mbsninc", 1, |i, r| {
+            let s = c(&i[0]);
+            // SAFETY: s is terminated and live throughout the call.
+            offset_of(&s, unsafe { PlatMbsNInc(s.as_ptr(), digits(r, 1)) })
+        });
+        n += check_section(&t, "mbscase", 1, |i, r| {
+            let mut s = c(&i[0]);
+            match r[1].as_str() {
+                "lwr" => PlatMbsLwr(&mut s),
+                _ => PlatMbsUpr(&mut s),
+            };
+            hex(&s[..s.len() - 1])
+        });
+        n += check_section(&t, "mbsinc", 1, |i, _| {
+            let s = c(&i[0]);
+            PlatMbsInc(&s).to_string()
+        });
         assert!(n >= 1100, "the ASCII golden rows: {n}");
     }
 }

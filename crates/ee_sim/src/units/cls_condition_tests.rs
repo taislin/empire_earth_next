@@ -127,6 +127,19 @@ fn answer(m: &mut Mock, event: u32) -> i32 {
 }
 
 #[test]
+fn active_goal_replay_checks_the_current_goal_only_after_a_match() {
+    let mut m = Mock::default();
+    m.set(EE_UNITS_COND_GOAL, UNIT, 0, 0, ACTIVE_OBJ as i64);
+    m.set(EE_UNITS_COND_GOAL, UNIT, 0, 1, STATE_OBJ as i64);
+    assert!(matches!(m.evaluate_active(UNIT, 4009, true), GoalAnswer::Fallback(Some(g)) if g.obj == ACTIVE_OBJ));
+    assert_eq!(m.log, [(EE_UNITS_COND_GOAL, 0), (EE_UNITS_COND_GOAL_INFO, 0), (EE_UNITS_COND_GOAL_CONDITION, 4009)]);
+    m.log.clear();
+    m.set(EE_UNITS_COND_GOAL_CONDITION, UNIT, ACTIVE_OBJ, 4009, 1);
+    assert_eq!(active_goal_answer(&mut m, UNIT, 4009), Some(2));
+    assert_eq!(m.log, [(EE_UNITS_COND_GOAL, 0), (EE_UNITS_COND_GOAL_CONDITION, 4009), (EE_UNITS_COND_GOAL, 1)]);
+}
+
+#[test]
 fn the_active_goal_answers_first_and_two_when_it_is_not_the_current_goal() {
     let mut m = with(category(EE_CLASS_KIND_LAND, 0));
     m.set(EE_UNITS_COND_GOAL, UNIT, 0, 0, ACTIVE_OBJ as i64);
@@ -272,6 +285,24 @@ fn the_shots_answer_through_combat_and_the_landing_kinds_fall_back() {
 }
 
 #[test]
+fn sunk_box_uses_world_times_model_then_scale_then_position() {
+    // Noncommuting transforms catch a reversed composition. Neither translation
+    // should influence the final position, even when the model has a scale.
+    let mut location = GeTransformation::IDENTITY;
+    location.m[0] = [0.0, -1.0, 0.0, 11.0];
+    location.m[1] = [1.0, 0.0, 0.0, 17.0];
+    let mut internal = GeTransformation::IDENTITY;
+    internal.m[0] = [2.0, 0.0, 0.0, 5.0];
+    internal.m[2] = [0.0, 0.0, 3.0, 9.0];
+    let first = sunk_transform([4.0, -7.0, -2.0], location, internal, 0.5);
+    let second = sunk_transform([0.0; 3], GeTransformation::IDENTITY, GeTransformation::IDENTITY, 1.0);
+    assert_eq!(second, GeTransformation::IDENTITY);
+    assert_eq!(first.m[0], [0.0, -0.5, 0.0, 4.0]);
+    assert_eq!(first.m[1], [1.0, 0.0, 0.0, -7.0]);
+    assert_eq!(first.m[2], [0.0, 0.0, 1.5, -2.0]);
+}
+
+#[test]
 fn dying_is_done_by_kind() {
     // a fortress below -2; a building below -2 or a space building at once
     let mut m = with(category(EE_CLASS_KIND_FORTRESS, 0));
@@ -292,7 +323,7 @@ fn dying_is_done_by_kind() {
     assert_eq!(answer(&mut m, TRIGGER_DYING_ANIMATION_FINISHED), 0);
     m.setf(EE_UNITS_COND_SUNK_TOP_Z, UNIT, 0, 0, 0.5);
     assert_eq!(answer(&mut m, TRIGGER_DYING_ANIMATION_FINISHED), 0);
-    assert!(m.asked(EE_UNITS_COND_SUNK_POSITION) && m.asked(EE_UNITS_COND_SUNK_BOX));
+    assert!(m.asked(EE_UNITS_COND_SUNK_TOP_Z));
     m.setf(EE_UNITS_COND_SUNK_TOP_Z, UNIT, 0, 0, -0.5);
     assert_eq!(answer(&mut m, TRIGGER_DYING_ANIMATION_FINISHED), 1);
     let mut m = with(category(EE_CLASS_KIND_SPACESHIP, EE_CLASS_KIND_PLANET_SPACESHIP));
@@ -397,4 +428,20 @@ fn the_waypoint_and_location_statements_are_the_hosts() {
     assert_eq!(answer(&mut m, TRIGGER_REACHED_BOTTOM_OF_SPACE), 1);
     m.set(EE_UNITS_COND_TILE, UNIT, 0, 0, i64::from(TERRAIN_SPACE));
     assert_eq!(answer(&mut m, TRIGGER_UNIT_HIT_SPACE), 1);
+}
+
+#[test]
+fn goal_snapshot_requires_a_live_location_for_the_forced_flag() {
+    let mut world = crate::World::new();
+    let id = world.goals_mut().alloc(GOAL_LOCATION as u8, true, 0);
+    let raw = id.to_raw();
+    let location = crate::units::location::EeUnitsLocationGoal { forced_move: true, ..Default::default() };
+    world.goals_mut().set_kind_state(raw, crate::world::GoalKind::Location(location));
+    let g = Goal::from_world(&world, raw);
+    assert_eq!((g.obj, g.kind, g.b1c, g.forced), (raw, GOAL_LOCATION, true, true));
+    world.goals_mut().get_mut(id).unwrap().kind = GOAL_ATTACK_UNIT as u8;
+    assert!(!Goal::from_world(&world, raw).forced);
+    world.goals_mut().remove(id);
+    let g = Goal::from_world(&world, raw);
+    assert_eq!((g.obj, g.kind, g.b1c, g.forced), (raw, 0, false, false));
 }

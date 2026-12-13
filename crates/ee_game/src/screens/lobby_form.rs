@@ -177,10 +177,7 @@ pub const EE_SCREENS_LE_RULE_STARTING_CITIZENS: u32 = 21;
 /// One of the rules' values (EE_SCREENS_LE_RULE_*): gameoptions.yaml, db tables, generators, default colours, world constants.
 #[cfg(not(test))]
 pub(crate) fn le_rule(which: u32, arg: u32) -> u32 {
-    use ee_data::tables::{
-        ee_data_list_count, ee_data_list_get, ee_data_world_entry, EeDataGameVariantFields, EeDataList,
-        EeDataStartingResourcesFields,
-    };
+    use ee_data::tables::{ee_data_list_count, ee_data_world_entry, game_variant, starting_resources, EeDataList};
     let rules = crate::gamecpp::options::option_rules();
     match which {
         EE_SCREENS_LE_RULE_EPOCHS => ee_sim::tech::tech_ids::ee_tech_epoch_count() as u32,
@@ -197,43 +194,14 @@ pub(crate) fn le_rule(which: u32, arg: u32) -> u32 {
         EE_SCREENS_LE_RULE_SPEEDS => rules.speeds.len() as u32,
         EE_SCREENS_LE_RULE_SPEED_NAME => rules.speeds.get(arg as usize).map_or(0, |r| r.name_id as u32),
         EE_SCREENS_LE_RULE_VARIANTS => ee_data_list_count(EeDataList::GameVariants) as u32,
-        EE_SCREENS_LE_RULE_VARIANT_SELECTABLE => {
-            if (arg as usize) < ee_data_list_count(EeDataList::GameVariants) {
-                let p = ee_data_list_get(EeDataList::GameVariants, arg as usize) as *const EeDataGameVariantFields;
-                // SAFETY: live entry of `GameVariants`
-                unsafe { (*p).mSelectable as u32 }
-            } else {
-                0
-            }
-        }
-        EE_SCREENS_LE_RULE_VARIANT_NAME => {
-            if (arg as usize) < ee_data_list_count(EeDataList::GameVariants) {
-                let p = ee_data_list_get(EeDataList::GameVariants, arg as usize) as *const EeDataGameVariantFields;
-                // SAFETY: live entry of `GameVariants`
-                unsafe { (*p).mNameID as u32 }
-            } else {
-                0
-            }
-        }
+        EE_SCREENS_LE_RULE_VARIANT_SELECTABLE => game_variant(arg as usize).map_or(0, |row| row.mSelectable as u32),
+        EE_SCREENS_LE_RULE_VARIANT_NAME => game_variant(arg as usize).map_or(0, |row| row.mNameID as u32),
         EE_SCREENS_LE_RULE_RESOURCE_LEVELS => ee_data_list_count(EeDataList::StartingResources) as u32,
-        EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME => {
-            let p = ee_data_list_get(EeDataList::StartingResources, arg as i32 as usize)
-                as *const EeDataStartingResourcesFields;
-            // SAFETY: live entry of `StartingResources`
-            unsafe { (*p).mNameID as u32 }
-        }
-        EE_SCREENS_LE_RULE_STARTING_RESOURCES_NAME => {
-            if (arg as usize) < ee_data_list_count(EeDataList::StartingResources) {
-                let p = ee_data_list_get(EeDataList::StartingResources, arg as usize)
-                    as *const EeDataStartingResourcesFields;
-                // SAFETY: live entry of `StartingResources`
-                unsafe { (*p).mNameID as u32 }
-            } else {
-                0
-            }
+        EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME | EE_SCREENS_LE_RULE_STARTING_RESOURCES_NAME => {
+            starting_resources(arg as usize).map_or(0, |row| row.mNameID as u32)
         }
         EE_SCREENS_LE_RULE_GENERATORS => {
-            crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::ee_rmap_generator_count)
+            crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::generator_catalog).count()
         }
         EE_SCREENS_LE_RULE_DEFAULT_COLOUR => {
             if arg < 16 {

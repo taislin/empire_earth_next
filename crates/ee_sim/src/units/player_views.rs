@@ -39,11 +39,12 @@ pub(crate) fn land_building(c: &ClassView<'_>) -> bool {
 }
 
 /// `EE_UNITS_PLAYER_UNIT_INFO`'s record of unit `u` (the C++ read the class, then the unit, then its complex unit)
-pub(crate) fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
+pub(crate) fn unit_info(world: &crate::World, handle: u64) -> EeUnitsPlayerUnit {
+    let Some(u) = UnitView::from_world_handle(world, handle) else { return EeUnitsPlayerUnit::default() };
     let mut r = EeUnitsPlayerUnit::default();
-    let x = u.complex_unit();
-    r.complex = u.complex_unit_handle();
-    if let Some(c) = u.class() {
+    let x = u.complex_unit_in(world);
+    r.complex = x.map_or(0, |c| c.handle());
+    if let Some(c) = u.class_in(world) {
         r.unit_type = c.unit_type() as u32;
         r.technology = c.technology() as i32;
         r.population = population(&c);
@@ -60,11 +61,11 @@ pub(crate) fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
     }
     r.on_tile = u.has_tile_node();
     r.built = x.is_some_and(|x| x.is_built());
-    r.first_part = x.is_some_and(|x| x.previous_part_handle() == 0);
+    r.first_part = x.is_some_and(|x| world.units().handle_of_opt(x.previous_part_id()) == 0);
     r.hit_points = u.hit_points() as i32;
     r.tile_x = u.tile_xy().0 as i32;
     r.resource_amount = u.resource_amount() as i32;
-    r.container = x.map_or(0, |x| x.container_handle());
+    r.container = x.map_or(0, |x| world.units().handle_of_opt(x.container_id()));
     r.current_research = x.map_or(0, |x| x.current_research() as i32);
     r.build_queue = x.map_or(0, |x| x.build_queue_len() as i32);
     r

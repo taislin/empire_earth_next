@@ -29,6 +29,7 @@ struct Path {
 struct World {
     units: BTreeMap<u64, GroupUnit>,
     refs: BTreeMap<u64, i32>,
+    append_on_release: Option<(G, u64)>,
     flags: BTreeMap<u64, [u8; 17]>,
     formations: BTreeMap<u64, (i64, i32, [f32; 3])>,
     next_formation: u64,
@@ -40,6 +41,7 @@ struct World {
     current: u64,
     selected: u64,
     hot_keys: Vec<u64>,
+    slot_reads: usize,
     lists: BTreeMap<(u64, u32), Vec<u64>>,
     computed: u32,
     keeps: BTreeMap<u32, bool>,
@@ -96,6 +98,10 @@ impl GroupHost for World {
         *self.refs.entry(unit).or_insert(0) += 1;
     }
     fn dereference_unit(&mut self, unit: u64) {
+        if let Some((group, extra)) = self.append_on_release.take() {
+            assert_eq!(first_unit(group), unit);
+            add(self, group, extra);
+        }
         *self.refs.entry(unit).or_insert(0) -= 1;
     }
     fn set_active_group_member(&mut self, unit: u64, group: u64) {
@@ -109,17 +115,25 @@ impl GroupHost for World {
     fn is_complex(&mut self, unit: u64) -> bool {
         self.units.contains_key(&unit)
     }
-    fn formation_new(&mut self, kind: i64) -> u64 {
+    fn formation_new(&mut self, old: u64, kind: i64) -> u64 {
         if !(0..8).contains(&kind) {
-            return 0;
+            return old;
+        }
+        if old != 0 {
+            self.formation_dereference(old);
         }
         self.next_formation += 1;
         let f = 0x9000 + self.next_formation;
         self.formations.insert(f, (kind, 1, [0.0; 3]));
         f
     }
-    fn formation_reference(&mut self, formation: u64) {
-        self.formations.get_mut(&formation).unwrap().1 += 1;
+    fn formation_transfer(&mut self, old: u64, formation: u64) {
+        if old != 0 {
+            self.formation_dereference(old);
+        }
+        if formation != 0 {
+            self.formations.get_mut(&formation).unwrap().1 += 1;
+        }
     }
     fn formation_dereference(&mut self, formation: u64) {
         self.formations.get_mut(&formation).unwrap().1 -= 1;
@@ -133,7 +147,8 @@ impl GroupHost for World {
     fn set_formation_center(&mut self, formation: u64, center: [f32; 3]) {
         self.formations.get_mut(&formation).unwrap().2 = center;
     }
-    fn formation_place(&mut self, formation: u64, units: &[u64]) -> Vec<[f32; 3]> {
+    fn formation_place(&mut self, formation: u64, center: [f32; 3], units: &[u64]) -> Vec<[f32; 3]> {
+        self.set_formation_center(formation, center);
         let c = self.formations[&formation].2;
         (0..units.len()).map(|i| [c[0] + i as f32, c[1], 0.0]).collect()
     }
@@ -206,11 +221,16 @@ impl GroupHost for World {
     fn post_saved_group(&mut self, index: i32) {
         self.log.push(format!("post saved {index}"));
     }
-    fn current_player(&mut self) -> u64 {
-        self.current
+    fn current_selection(&mut self) -> Option<(u64, u64)> {
+        (self.current != 0).then_some((self.current, self.selected))
     }
-    fn selected_group_of(&mut self, _player: u64) -> u64 {
-        self.selected
+    fn player_group_slots(&mut self, player: u64) -> PlayerGroupSlots {
+        self.slot_reads += 1;
+        PlayerGroupSlots {
+            active: self.selections[0],
+            selected: self.selections[1],
+            hot_keys: std::array::from_fn(|i| self.player_group(player, i as i64)),
+        }
     }
     fn player_group(&mut self, _player: u64, index: i64) -> u64 {
         self.hot_keys.get(index as usize).copied().unwrap_or(0xdead)
@@ -676,12 +696,14 @@ fn the_players_groups_finish_release_and_validate() {
         w.hot_keys = (0..20).map(|i| new(&mut w, EE_UNITS_GROUP_KIND_SAVED, PLAYER, i + 1) as u64).collect();
         w.u(a).hit_points = 0;
         validate_player(&mut w, PLAYER);
+        assert_eq!(w.slot_reads, 1);
         assert_eq!(len(busy), 0);
         assert_eq!(w.lists[&(PLAYER, 2)], vec![busy as u64]);
         clear_selections(&mut w, PLAYER);
         release_running(&mut w, PLAYER);
         assert!(!w.lists.contains_key(&(PLAYER, 0)));
         release_others(&mut w, PLAYER);
+        assert_eq!(w.slot_reads, 2);
     }
     assert_eq!(w.refs(a), 0);
     assert!(w.formations.values().all(|f| f.1 == 0), "every group released its formation");
@@ -1299,4 +1321,51 @@ fn the_complex_unit_walk_skips_the_plain_units() {
     w.log.clear();
     damage_taken(&mut w, PLAYER, 0, 30);
     assert_eq!(bodies(&w.log), vec![format!("body {EE_UNITS_PLAYER_BODY_DAMAGE_ADD} 0x0 0 30")]);
+}
+
+#[test]
+fn clearing_a_group_observes_members_appended_by_a_release_callback() {
+    let mut w = World::default();
+    let a = w.unit(0x10, 1, 7, 1);
+    let b = w.unit(0x20, 2, 9, 2);
+    let g = new(&mut w, EE_UNITS_GROUP_KIND_SAVED, PLAYER, 0);
+    add(&mut w, g, a);
+    w.append_on_release = Some((g, b));
+    clear(&mut w, g);
+    assert!(w.append_on_release.is_none());
+    assert_eq!((w.refs(a), w.refs(b)), (0, 0));
+    assert!(units(g).is_empty());
+    assert!(type_counts(g).is_empty());
+    assert_eq!(kind_flags_of(g as u64), 0);
+    dereference(&mut w, g);
+}
+
+#[test]
+fn live_validation_resumes_at_removed_member() {
+    use crate::world::{
+        group::{Group, GroupKind},
+        unit::Unit,
+    };
+    let mut world = crate::World::new();
+    let mut live = Box::new(Unit::new(true));
+    live.rts.mIsValid = true;
+    live.unit.mHitPoints = 40;
+    let (_, a) = world.units_mut().insert(live, true);
+    let (_, b) = world.units_mut().insert(Box::new(Unit::new(true)), true);
+    let id = world.groups_mut().alloc(Group { kind: GroupKind::Active, units: vec![a, b, a], ..Default::default() });
+    let idle = world.groups_mut().alloc(Group::default());
+    let empty = world.groups_mut().alloc(Group { kind: GroupKind::Active, ..Default::default() });
+    let batch = [idle.to_raw(), id.to_raw(), empty.to_raw()];
+    assert_eq!(
+        next_validation_in(&world, &batch, 0),
+        Some((1, Validation::Remove { index: 1, unit: b, refresh: None }))
+    );
+    world.groups_mut().get_mut(id).unwrap().units.remove(1);
+    assert_eq!(next_validation_in(&world, &[id.to_raw()], 1), None);
+    assert_eq!(next_validation_in(&world, &batch, 0), Some((2, Validation::Finish)));
+    let group = world.groups_mut().get_mut(id).unwrap();
+    group.kind = GroupKind::Selected;
+    assert_eq!(next_validation_in(&world, &batch, 0), Some((1, Validation::ShowSelection)));
+    world.groups_mut().get_mut(id).unwrap().requests.insert(1, PathRequest::default());
+    assert_eq!(next_validation_in(&world, &batch, 0), Some((1, Validation::Move { selection: true })));
 }

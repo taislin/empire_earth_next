@@ -276,14 +276,19 @@ const EE_WORLD_VIEW_CHECK_TAG: u32 = 0x4b43_5756;
 
 /// TEST ONLY: the VWCK record of this tick (`ticks`: the physics' ticks done), a no-op unless the capture runs and
 /// keeps VWCK: the tick, the players', units' and tiles' counts, the digest's low and high words.
-pub fn ee_world_view_check(_world: u64, ticks: u32) {
-    if !crate::app::capture_record::active() || !crate::app::capture_record::keeps(EE_WORLD_VIEW_CHECK_TAG) {
+pub fn ee_world_view_check(ticks: u32) {
+    let Some((owner, d)) = crate::world::game_hooks::with_world(|sim_world| {
+        let owner = &sim_world.recording;
+        if !owner.keeps(EE_WORLD_VIEW_CHECK_TAG) {
+            return None;
+        }
+        let digest = WorldView::from_world(sim_world)
+            .map_or_else(EeWorldViewDigest::default, |w| digest_opt(Some(sim_world), &w));
+        Some((owner.clone(), digest))
+    }) else {
         return;
-    }
-    let d = crate::world::game_hooks::with_world(|sim_world| {
-        WorldView::from_world(sim_world).map_or_else(EeWorldViewDigest::default, |w| digest_opt(Some(sim_world), &w))
-    });
-    let mut rec = crate::app::capture_record::Record::new(EE_WORLD_VIEW_CHECK_TAG);
+    };
+    let mut rec = crate::app::capture_record::Record::for_recording(EE_WORLD_VIEW_CHECK_TAG, owner);
     for v in [ticks, d.players, d.units, d.tiles, d.digest as u32, (d.digest >> 32) as u32] {
         rec.u32(v);
     }

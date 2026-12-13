@@ -11,6 +11,7 @@
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use ee_sim::app::capture;
+use ee_sim::combat::captured::CaptureBytes;
 use ee_sim::combat::*;
 use ee_sim::world::{UnitView, WorldView};
 
@@ -40,19 +41,18 @@ fn tag(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
 }
 
-pub(super) fn bytes<T>(value: &T) -> &[u8] {
-    // SAFETY: a plain record of 4-byte fields (no padding): its bytes
-    unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+fn payload(input: &impl CaptureBytes, output: &impl CaptureBytes) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(input) + std::mem::size_of_val(output));
+    input.write_capture_bytes(&mut out);
+    output.write_capture_bytes(&mut out);
+    out
 }
 
 /// One call's record, as `EECombatCapture` writes it.
-fn record<I, O>(name: &[u8; 4], input: &I, output: &O) {
-    if !capture::ee_app_capture_active() {
-        return;
+fn record(name: &[u8; 4], input: &impl CaptureBytes, output: &impl CaptureBytes) {
+    if capture::ee_app_capture_active() {
+        capture::commit(tag(name), &payload(input, output));
     }
-    let mut payload = bytes(input).to_vec();
-    payload.extend_from_slice(bytes(output));
-    capture::commit(tag(name), &payload);
 }
 
 /// `EEUnit::DistanceSquaredTo`: the squared map distance, y difference first.
@@ -250,7 +250,11 @@ mod tests {
         assert_eq!(tag(b"CBTM"), 0x4d54_4243);
         assert_eq!(distance_squared([3.0, 4.0, 9.0], [0.0, 0.0, -2.0]), 25.0);
         let r = EeCombatTimerIn { timer: 1, tick_ms: 2, interval: 3 };
-        assert_eq!(bytes(&r), &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
-        assert_eq!(bytes(&[1.0f32, 2.0]).len(), 8);
+        let result = EeCombatTimerOut { timer: -1, due: 4 };
+        assert_eq!(payload(&r, &result), [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 255, 255, 255, 255, 4, 0, 0, 0]);
+        assert_eq!(
+            payload(&[-0.0f32, f32::from_bits(0x7fc01234)], &-2),
+            [0, 0, 0, 128, 52, 18, 192, 127, 254, 255, 255, 255]
+        );
     }
 }

@@ -144,7 +144,7 @@ fn read_block(file: Pf, limit: u32, zero_fails: bool, fill: u8) -> (i64, Vec<u8>
         return (PF_FAILED, Vec::new());
     }
     let mut bytes = vec![fill; len as usize];
-    let (rr, read) = file.read_chars(bytes.as_mut_ptr(), len);
+    let (rr, read) = file.read_chars(&mut bytes);
     r = rr;
     if r == PF_OK && read != len {
         r = PF_FAILED;
@@ -231,8 +231,7 @@ fn load_player(helper: P, file: Pf, major: u32, minor: u32) -> i64 {
                     ai = bytes;
                 }
             }
-            // SAFETY: the id's bytes
-            if r == PF_OK && ai != b"none" && exec_pp(PpCmd::CpEngine(ai.as_ptr(), ai.len())) == 0 {
+            if r == PF_OK && ai != b"none" && crate::cp_engine::entry_by_id(&ai).is_none() {
                 // SAFETY: the loaded player's record
                 let id = super::records::pl_rts_mut(pl).mPlayerID;
                 crate::ai_host::engine_log(&format!(
@@ -275,11 +274,17 @@ fn load_player(helper: P, file: Pf, major: u32, minor: u32) -> i64 {
 }
 
 fn write_block(file: Pf, bytes: &[u8]) -> i64 {
-    let mut r = file.write_ulong(bytes.len() as u32);
-    if r == PF_OK && !bytes.is_empty() {
-        r = file.write_chars(bytes);
+    let Ok(length) = u32::try_from(bytes.len()) else { return PF_FAILED };
+    let status = file.write_ulong(length);
+    if status != PF_OK || bytes.is_empty() {
+        return status;
     }
-    r
+    let (status, written) = file.write_chars_count(bytes);
+    if status == PF_OK && written != length {
+        PF_FAILED
+    } else {
+        status
+    }
 }
 
 /// `EEPPlayerHelper::Save`: the player count, slot count, local player index and each player with its type (and a
@@ -365,6 +370,7 @@ fn player_type(pl: P) -> i32 {
 /// `EEPSaveGameHeader`'s strings and numbers, its first base (player/tech round 10; the class has no vtable, so the
 /// record is at the header's address). The game options, media strings and chunk tags are C++ members after it.
 #[repr(C)]
+#[derive(Default)]
 pub struct EeGameSaveHeaderFields {
     /// "Load game name"
     pub mName: ee_base::ustring::EeUStringObj,
@@ -392,6 +398,7 @@ pub(crate) fn hdr_tags<'a>(header: P) -> &'a mut Vec<i32> {
 /// `EEPSaveGameHeader` (player/tech round 13: a Rust allocation; its C++ constructor and destructor went): the
 /// record, the game options (`EEGameOptions`), the scenario's seven media strings (`EESMMediaStrings`).
 #[repr(C)]
+#[derive(Default)]
 struct HeaderM {
     base: EeGameSaveHeaderFields,
     options: super::global_objects::GameOptionsM,
@@ -412,8 +419,8 @@ pub(crate) fn hdr_options(header: P) -> P {
 
 /// `&header->mMediaStrings`.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn hdr_media(header: P) -> P {
-    header + std::mem::offset_of!(HeaderM, media)
+pub(crate) fn hdr_media<T>(header: P, f: impl FnOnce(&mut [EeUWideStringObj; 7]) -> T) -> T {
+    f(&mut super::records::at_head_mut::<HeaderM>(header, 0).media)
 }
 
 /// The header's four strings (name, description, player names, date).
@@ -430,15 +437,9 @@ fn hdr_strings(header: P) -> [*mut EeUStringObj; 4] {
 /// `new EEPSaveGameHeader`: the members made in order (the strings, the options, the media strings), then the
 /// constructor's body ([`hdr_init`]).
 pub fn ee_gamecpp_hdr_new() -> *mut c_void {
-    // SAFETY: the record is plain data, valid all-zero (no Vec, Box or reference)
-    let header = Box::into_raw(Box::new(unsafe { super::mem_zeroed::<HeaderM>() })) as P;
-    for s in hdr_strings(header) {
-        *super::records::ref_mut(s) = EeUStringObj::new();
-    }
-    super::options::construct_in_place(hdr_options(header));
-    for m in &mut super::records::at_head_mut::<HeaderM>(header, 0).media {
-        *m = EeUWideStringObj::new();
-    }
+    let mut record = Box::<HeaderM>::default();
+    super::options::ee_gamecpp_options_init(core::ptr::from_mut(&mut record.options).cast());
+    let header = Box::into_raw(record) as P;
     hdr_init(header);
     header as *mut c_void
 }
@@ -515,33 +516,18 @@ fn hdr_init(header: P) {
 }
 
 /// A header's string `s` loaded from (`save` false) or saved to `file` (`UString::Load` / `Save`).
-fn hdr_string(s: &ee_base::ustring::EeUStringObj, file: Pf, save: bool) -> i64 {
-    ustring_file_io(s.rec, file, save)
+fn load_header_text(s: &mut EeUStringObj, file: Pf) -> i64 {
+    let Some(rec) = s.as_record_mut() else { return PF_FAILED };
+    ee_base::ustring::ustring_load(rec, &mut ee_base::fs::CppFile(file.0 as *mut c_void)) as i64
 }
 
-enum PpCmd {
-    CpEngine(*const u8, usize),
-    UStringIo(*const ee_base::ustring::EeUString, Pf, bool),
+fn save_header_text(s: &EeUStringObj, file: Pf) -> i64 {
+    let Some(rec) = s.as_record() else { return PF_FAILED };
+    save_text(rec, file)
 }
 
-fn exec_pp(cmd: PpCmd) -> i64 {
-    // SAFETY: live AI name slice or UString/FSFile handles
-    unsafe {
-        match cmd {
-            PpCmd::CpEngine(p, len) => crate::cp_engine::ee_cp_engine_by_id(p, len) as usize as i64,
-            PpCmd::UStringIo(rec, file, save) => {
-                if save {
-                    ee_base::ustring::ee_ustring_save_file(rec, file.0 as *mut c_void) as i64
-                } else {
-                    ee_base::ustring::ee_ustring_load_file(rec.cast_mut(), file.0 as *mut c_void) as i64
-                }
-            }
-        }
-    }
-}
-
-fn ustring_file_io(rec: *const ee_base::ustring::EeUString, file: Pf, save: bool) -> i64 {
-    exec_pp(PpCmd::UStringIo(rec, file, save))
+fn save_text(rec: &EeUString, file: Pf) -> i64 {
+    ee_base::ustring::ustring_save(rec, &mut ee_base::fs::CppFile(file.0 as *mut c_void)) as i64
 }
 
 /// `EEPSaveGameHeader::Load`: the name and version part, then the body (a save older than 0.255 holds Windows-1252
@@ -562,11 +548,11 @@ pub fn ee_gamecpp_hdr_load(header: *mut c_void, file: *mut c_void) -> i32 {
 /// LoadHeader: the name, description and version; fails for saves older than 0.197.
 fn load_header(header: P, file: Pf) -> i64 {
     let f = hdr_mut(header);
-    let mut r = hdr_string(&f.mName, file, false);
+    let mut r = load_header_text(&mut f.mName, file);
     if r != PF_OK {
         return r;
     }
-    r = hdr_string(&f.mDescription, file, false);
+    r = load_header_text(&mut f.mDescription, file);
     if r != PF_OK {
         return r;
     }
@@ -587,16 +573,19 @@ fn media_io(header: P, file: Pf, save: bool) -> i64 {
     #[cfg(not(test))]
     {
         use ee_sim::wide_text::WideText;
-        let strings = super::slice_from_raw_mut(hdr_media(header) as *mut EeUWideStringObj, 7);
         let mut media = ee_sim::scenario::elements::EESMMediaStrings::new();
-        for (k, src) in strings.iter().enumerate() {
-            *media.string(k) = if src.rec.is_null() { WideText::null() } else { WideText::from_bytes(src.bytes()) };
-        }
+        hdr_media(header, |strings| {
+            for (k, src) in strings.iter().enumerate() {
+                *media.string(k) = if src.rec.is_null() { WideText::null() } else { WideText::from_bytes(src.bytes()) };
+            }
+        });
         let r = ee_sim::scenario::entry::ee_scenario_en_media_io(&mut media, file.0 as *mut c_void, save);
         if !save {
-            for (src, dst) in media.as_array().into_iter().zip(strings.iter_mut()) {
-                dst.assign_bytes(src.bytes());
-            }
+            hdr_media(header, |strings| {
+                for (src, dst) in media.as_array().into_iter().zip(strings.iter_mut()) {
+                    dst.assign_bytes(src.bytes());
+                }
+            });
         }
         r as i64
     }
@@ -609,9 +598,9 @@ fn media_io(header: P, file: Pf, save: bool) -> i64 {
 
 /// LoadBody: the player names, date, game options, player count, chunk tags, media strings and checksum.
 fn load_body(header: P, file: Pf) -> i64 {
-    let mut r = hdr_string(&hdr_mut(header).mPlayerNames, file, false);
+    let mut r = load_header_text(&mut hdr_mut(header).mPlayerNames, file);
     if r == PF_OK {
-        r = hdr_string(&hdr_mut(header).mDate, file, false);
+        r = load_header_text(&mut hdr_mut(header).mDate, file);
     }
     if r == PF_OK {
         r = file.read_ulong(&mut hdr_mut(header).mL4E4);
@@ -655,7 +644,7 @@ fn load_body(header: P, file: Pf) -> i64 {
 /// `EEPSaveGameHeader::LoadFromFile`: a save file opened, copied into memory and its header read from there.
 pub fn ee_gamecpp_hdr_load_from_file(header: *mut c_void, file: *mut c_void) -> i32 {
     let (header, file) = (header as P, file as P);
-    let memory = super::persistent::MemFile::new(1000, 1);
+    let mut memory = super::persistent::MemFile::new(1000, 1);
     let mut r = Pf(file).open(1);
     if r != PF_OK {
         return r as i32;
@@ -673,11 +662,11 @@ pub fn ee_gamecpp_hdr_load_from_file(header: *mut c_void, file: *mut c_void) -> 
 pub fn ee_gamecpp_hdr_save(header: *mut c_void, file: *mut c_void) -> i32 {
     let (header, file) = (header as P, Pf(file as P));
     // the header part
-    let mut r = hdr_string(&hdr_mut(header).mName, file, true);
+    let mut r = save_header_text(&hdr_mut(header).mName, file);
     if r != PF_OK {
         return r as i32;
     }
-    r = hdr_string(&hdr_mut(header).mDescription, file, true);
+    r = save_header_text(&hdr_mut(header).mDescription, file);
     if r != PF_OK {
         return r as i32;
     }
@@ -689,11 +678,11 @@ pub fn ee_gamecpp_hdr_save(header: *mut c_void, file: *mut c_void) -> i32 {
         return r as i32;
     }
     // the body
-    r = hdr_string(&hdr_mut(header).mPlayerNames, file, true);
+    r = save_header_text(&hdr_mut(header).mPlayerNames, file);
     if r != PF_OK {
         return r as i32;
     }
-    r = hdr_string(&hdr_mut(header).mDate, file, true);
+    r = save_header_text(&hdr_mut(header).mDate, file);
     if r != PF_OK {
         return r as i32;
     }
@@ -997,11 +986,10 @@ pub fn pc_load(chunk: P, file: Pf) -> i32 {
     if r != PF_OK {
         return r as i32;
     }
-    let description = super::OwnedPtr::new(super::ustr_new(), super::ustr_free);
+    let mut description = ee_base::ustring::OwnedUString(EeUStringObj::new());
     let mut i = 0;
     while i < count && r == PF_OK {
-        // SAFETY: a live string and the load's live file
-        r = super::ustring_load_file(super::wstr::narrow::state(description.0), file.0) as _;
+        r = load_header_text(&mut description, file);
         if r != PF_OK {
             i += 1;
             continue;
@@ -1009,8 +997,7 @@ pub fn pc_load(chunk: P, file: Pf) -> i32 {
         let mut value: u32 = 0;
         r = file.read_ulong(&mut value);
         if r == PF_OK {
-            let bytes = super::wstr::narrow::bytes(description.0);
-            set.push(&bytes, value);
+            set.push(description.bytes(), value);
         }
         i += 1;
     }
@@ -1033,7 +1020,7 @@ pub fn pc_save(chunk: P, file: Pf) -> i32 {
     while i < count && r == PF_OK {
         let entry = &set.entries[i];
         let mut us = EeUString::from_bytes(&entry.description);
-        r = ustring_file_io(&us, file, true);
+        r = save_text(&us, file);
         us.free_buffer();
         if r == PF_OK {
             r = file.write_ulong(entry.checksum);
@@ -1046,6 +1033,22 @@ pub fn pc_save(chunk: P, file: Pf) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_headers_own_distinct_names_media_and_chunk_lists() {
+        let a = Header::new();
+        let b = Header::new();
+        assert_eq!(hdr_mut(a.0).mName.bytes(), b"Load game name");
+        assert_eq!(hdr_mut(a.0).mNumPlayers, 3);
+        assert_eq!(hdr_mut(a.0).mMinorVersion, 1);
+        hdr_mut(a.0).mName.assign_str("First");
+        hdr_media(a.0, |media| media[6].assign_str("intro"));
+        hdr_tags(a.0).push(77);
+        drop(a);
+        assert_eq!(hdr_mut(b.0).mName.bytes(), b"Load game name");
+        assert_eq!(hdr_media(b.0, |media| media[6].length()), 0);
+        assert!(hdr_tags(b.0).is_empty());
+    }
 
     #[test]
     fn the_player_helper_fields_mirror_the_class() {

@@ -33,9 +33,9 @@ pub fn position(u: &UnitView) -> [f32; 3] {
 }
 
 /// `complex->DistanceSquaredToUnit(other)`: to the other's complex unit's location, else to its tile's corner.
-pub fn distance_squared_to_unit(complex: &UnitView, other: &UnitView) -> f32 {
+pub fn distance_squared_to_unit(world: &crate::World, complex: &UnitView, other: &UnitView) -> f32 {
     let l = complex.location();
-    let to = match other.complex_unit() {
+    let to = match other.complex_unit_in(world) {
         Some(o) => {
             let m = o.location();
             [m[0], m[1]]
@@ -67,17 +67,73 @@ pub fn line_of_sight(u: &UnitView) -> f32 {
 
 /// [`position`] of a unit handle.
 pub fn position_of(unit: u64) -> [f32; 3] {
-    with_unit(unit, position).expect("a live unit")
+    crate::world::game_hooks::with_world(|world| {
+        let u = UnitView::from_world_handle(world, unit).expect("a live unit");
+        if u.is_complex() {
+            return u.location();
+        }
+        let (x, y) = u.tile_xy();
+        tile_position(x, y, u.tile_in(world).map_or(0.0, |t| t.height()))
+    })
 }
 
 /// [`distance_squared_to_unit`] of two handles.
 pub fn distance_squared_to_unit_of(complex: u64, other: u64) -> f32 {
-    with_unit(complex, |c| with_unit(other, |o| distance_squared_to_unit(c, o))).flatten().expect("live units")
+    pair_distance(complex, other, distance_squared_to_unit).expect("live units")
+}
+
+/// Resolve both handles and any linked complex unit against the same arena.
+fn pair_distance(a: u64, b: u64, distance: fn(&crate::World, &UnitView, &UnitView) -> f32) -> Option<f32> {
+    crate::units::rec::with_read(|t| {
+        crate::units::rec::with_unit_view(t, a, |w, first| {
+            let second = crate::units::rec::unit_view_in(t, w, b)?;
+            Some(distance(w, &first, &second))
+        })?
+    })
+}
+
+/// Squared distance between two complex units.
+pub(crate) fn complex_distance(a: u64, b: u64) -> Option<f32> {
+    pair_distance(a, b, |_, first, second| distance_squared_to(first, second))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_lookup_checks_both_handles_and_allows_self() {
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        let (id, handle) = crate::world::game_hooks::with_world_mut(|w| w.units_mut().insert(unit, false));
+        assert_eq!(complex_distance(handle, handle), Some(0.0));
+        assert_eq!(complex_distance(handle, 0), None);
+        assert_eq!(complex_distance(0, handle), None);
+        crate::world::game_hooks::with_world_mut(|w| w.units_mut().remove(id));
+    }
+
+    #[test]
+    fn distance_uses_the_supplied_world_for_links_and_the_tile_corner_otherwise() {
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        unit.physical_model.location.m[0][3] = 1.0;
+        unit.physical_model.location.m[1][3] = 2.0;
+        let (id, _) = world.units_mut().insert(unit, false);
+        let mut part = Box::new(crate::world::Unit::new(false));
+        part.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_UNIT;
+        part.rts.mTileX = 4;
+        part.rts.mTileY = 6;
+        let (part_id, _) = world.units_mut().insert(part, false);
+        let measure = |w: &crate::World| {
+            let first = UnitView::from_world_id(w, id).unwrap();
+            let second = UnitView::from_world_id(w, part_id).unwrap();
+            distance_squared_to_unit(w, &first, &second)
+        };
+        assert_eq!(measure(&world), 25.0);
+        world.units_mut().get_mut(part_id).unwrap().unit.mComplexUnit = Some(id);
+        assert_eq!(measure(&world), 0.0);
+    }
 
     #[test]
     fn a_simple_units_position_is_its_tile_centre() {

@@ -13,19 +13,18 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
-use crate::screens::form_managers::sci_fields;
-use crate::screens::main_form_fields::EeScreensMainFormFields as MfF;
-use crate::screens::uit_direct::{with_mouse, with_options, with_rec, with_unit};
+use crate::gamecpp::{global_objects, records};
+use crate::screens::form_managers::with_sci_fields;
+use crate::screens::uit_direct::{sbt_game_resources, with_unit};
 
 // ---- the game options (`GOPT(o)`: the lobby's or the game's; `gWorld.mLobbyOptions`; gGameState's)
 
 /// `GOPT(o)`'s record (its first base, at the object's start) over `f` (`default` for NULL).
-fn with_opt<R>(o: usize, default: R, f: impl FnOnce(&mut EeAppOptionsFields) -> R) -> R {
+fn with_opt<R>(o: usize, default: R, f: impl FnOnce(&EeAppOptionsFields) -> R) -> R {
     if o == 0 {
         return default;
     }
-    // SAFETY: the shim's contract: a live EEGameOptions, whose plain members are its first base
-    f(unsafe { &mut *(o as *mut EeAppOptionsFields) })
+    f(records::opt_mut(o))
 }
 
 /// `gWorld.mLobbyOptions`' record over `f`.
@@ -46,10 +45,9 @@ pub(crate) fn options_set_difficulty(level: i32) {
 pub(crate) fn world_lobby_single() {
     with_lobby(|o| o.mIsMultiplayer = false)
 }
-/// `gGameState.mGameOptions.mIsMultiplayer = multiplayer` (gGameStateIsMultiplayer is its address).
+/// `gGameState.mGameOptions.mIsMultiplayer = multiplayer`.
 pub(crate) fn sc_game_state_multiplayer(multiplayer: bool) {
-    // SAFETY: the reference global's constant address of gGameState's bool member
-    unsafe { *crate::gamecpp::global_objects::gGameStateIsMultiplayer.0 = multiplayer as u8 }
+    records::g_state_options().mIsMultiplayer = multiplayer;
 }
 
 /// `(int64_t)mLoadType` and the other `unsigned long`s (zero-extended); `mEpochStart`, `mEpochEnd` are `long`s.
@@ -111,14 +109,8 @@ pub(crate) fn lo_victory(o: usize) -> bool {
 /// `(uint32_t)EEGetResourceLevel(gWorld.mGameOptions.mResources)->mAmounts[index]` (0 for no level or an index
 /// past the five).
 pub(crate) fn pgs_level(index: u32) -> u32 {
-    let level = with_options(0, |o| o.mResources as i32 as isize as usize);
-    let r = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::StartingResources, level)
-        as *const ee_data::tables::EeDataStartingResourcesFields;
-    if r.is_null() {
-        return 0;
-    }
-    // SAFETY: the list's live record
-    unsafe { (*r).mAmounts.get(index as usize).map_or(0, |&a| a as u32) }
+    let level = sbt_game_resources() as i32 as isize as usize;
+    crate::gamecpp::app_direct::resource_level_amount(level, index as usize) as u32
 }
 
 // ---- the game options' players (`GOP(p)`)
@@ -128,8 +120,7 @@ fn with_player<R>(p: usize, default: R, f: impl FnOnce(&mut EeAppOptionsPlayerFi
     if p == 0 {
         return default;
     }
-    // SAFETY: the shim's contract: a live EEGameOptionsPlayer, whose plain members are its first base
-    f(unsafe { &mut *(p as *mut EeAppOptionsPlayerFields) })
+    f(records::opt_player_mut(p))
 }
 
 pub(crate) fn lp_kind(p: usize) -> u64 {
@@ -208,38 +199,28 @@ pub(crate) fn lp_set_b36(p: usize, v: bool) {
 
 // ---- the settings, the camera, the mouse
 
-/// gGamePreferences.mSettings' plain members (a static object's base).
-fn settings<'a>() -> &'a mut crate::app::settings::EeAppSettingsFields {
-    // SAFETY: the static preferences' settings record
-    unsafe { &mut *crate::gamecpp::global_objects::settings() }
-}
-
 /// `gWorld.mCameraControl.mMode` (0 before the camera exists).
 fn camera_mode() -> i32 {
-    let f = crate::gamecpp::camera_io::fields();
-    if f.is_null() {
-        return 0;
-    }
-    // SAFETY: the world's camera's record
-    unsafe { (*f).mMode }
+    crate::gamecpp::camera_io::mode()
 }
 
 pub(crate) fn gv_settings_zoom() -> bool {
-    settings().mZoomEnabled
+    global_objects::with_pref(|s| s.mZoomEnabled)
 }
 /// `mZoomStyle = gWorld.mCameraControl.mMode`.
 pub(crate) fn sc_mg_zoom_style() {
-    settings().mZoomStyle = camera_mode()
+    let mode = camera_mode();
+    global_objects::with_pref(|s| s.mZoomStyle = mode);
 }
 pub(crate) fn sc_pgs_set_page(page: i32) {
-    settings().mLastOpenPostGameStatsPage = page as i32
+    global_objects::with_pref(|s| s.mLastOpenPostGameStatsPage = page);
 }
 /// `(int32_t)gWorld.mCameraControl.mMode`.
 pub(crate) fn gv_camera_mode() -> i32 {
     camera_mode() as i32
 }
 pub(crate) fn sc_cam_freeze(frozen: bool) {
-    with_mouse(|m| m.mIsFrozen = frozen)
+    ee_render::gfx::input_views::set_mouse_frozen(frozen)
 }
 // the world's camera (were EEScreens.cpp's `gWorld.mCameraControl.X()` shims)
 pub(crate) fn sc_mg_set_camera_mode(mode: u32) {
@@ -288,28 +269,28 @@ pub(crate) fn sc_complex_mark_moved(complex: usize) {
 // ---- the scenario intro manager's flags (`SCI(m)`), the main game form's
 
 pub(crate) fn sci_set_info_blinking(form: usize, blinking: bool) {
-    with_rec!(form, MainForm, MfF, |r| r.mInfoBlinking = blinking)
+    super::main_form_fields::with_fields(form, |r| r.mInfoBlinking = blinking);
 }
 
 // ---- the scenario intro manager's open files (its record's `FSFileSpec*`s) (LLE/UI round 4, fork D)
 
 pub(crate) fn sci_map(m: usize) -> usize {
-    sci_fields(m).mMap as usize
+    with_sci_fields(m, |f| f.mMap)
 }
 pub(crate) fn sci_file(m: usize) -> usize {
-    sci_fields(m).mFile as usize
+    with_sci_fields(m, |f| f.mFile)
 }
 pub(crate) fn sci_sound(m: usize) -> usize {
-    sci_fields(m).mSound as usize
+    with_sci_fields(m, |f| f.mSound)
 }
 pub(crate) fn sci_map_null(m: usize) {
-    sci_fields(m).mMap = core::ptr::null_mut()
+    with_sci_fields(m, |f| f.mMap = 0)
 }
 pub(crate) fn sci_file_null(m: usize) {
-    sci_fields(m).mFile = core::ptr::null_mut()
+    with_sci_fields(m, |f| f.mFile = 0)
 }
 pub(crate) fn sci_sound_null(m: usize) {
-    sci_fields(m).mSound = core::ptr::null_mut()
+    with_sci_fields(m, |f| f.mSound = 0)
 }
 
 // ---- the lead unit's (ee_sim's), called directly (LLE/UI round 4, fork D)
@@ -328,10 +309,17 @@ pub(crate) fn sci_file_name(m: usize, o: crate::screens::game_cpp::EeScreensShim
 }
 
 /// `*spec = *static_cast<FSFileSpec*>(file)`.
-#[cfg(not(test))]
 fn spec_assign(spec: usize, file: usize) {
-    // SAFETY: two live specs
-    unsafe { ee_base::fs::spec::ee_fs_spec_assign(spec as *mut _, file as *const _) }
+    use ee_base::fs::cppfile::CppFile;
+    let mut dst = CppFile(spec as *mut _);
+    let src = CppFile(file as *mut _);
+    if spec == file {
+        // Assignment resets open/search state even for the same spec. Snapshot the name first.
+        let copy = ee_base::fs::spec::TempSpec::clone_from(src.as_file().as_spec());
+        dst.as_file_mut().as_spec_mut().assign(&copy.0);
+    } else {
+        dst.as_file_mut().as_spec_mut().assign(src.as_file().as_spec());
+    }
 }
 
 #[cfg(not(test))]
@@ -352,7 +340,7 @@ pub(crate) fn sci_spec_from_sound(m: usize, spec: usize) {
 pub(crate) fn sci_find_file(m: usize, name: crate::screens::game_cpp::EeScreensShimText) -> i64 {
     let mut file = sci_file(m);
     let r = crate::screens::fs_direct::data_find_file(name, crate::screens::game_cpp::EeScreensShimPtrOut(&mut file));
-    sci_fields(m).mFile = file as *mut _;
+    with_sci_fields(m, |f| f.mFile = file);
     r as i64
 }
 
@@ -361,27 +349,61 @@ pub(crate) fn sci_find_file(m: usize, name: crate::screens::game_cpp::EeScreensS
 /// `header->SetMajorVersion(kSaveGameMajorVersion)`.
 #[cfg(not(test))]
 pub(crate) fn header_set_major(header: usize) {
-    // SAFETY: a live header's record
-    unsafe {
-        (*crate::gamecpp::persist_parts::hdr(header as _)).mMajorVersion =
-            crate::gamecpp::global_objects::kSaveGameMajorVersion
-    };
+    crate::gamecpp::persist_parts::hdr_mut(header).mMajorVersion = global_objects::kSaveGameMajorVersion;
 }
 
 /// `header->SetMinorVersion(kSaveGameMinorVersion)`.
 #[cfg(not(test))]
 pub(crate) fn header_set_minor(header: usize) {
-    // SAFETY: a live header's record
-    unsafe {
-        (*crate::gamecpp::persist_parts::hdr(header as _)).mMinorVersion =
-            crate::gamecpp::global_objects::kSaveGameMinorVersion
-    };
+    crate::gamecpp::persist_parts::hdr_mut(header).mMinorVersion = global_objects::kSaveGameMinorVersion;
 }
 
 /// `EEScratch<EEPSaveGameHeader*>(kScratchLobbyHeader)->mNumPlayers`.
 #[cfg(not(test))]
 pub(crate) fn gv_header_players() -> u32 {
     let h = crate::screens::es_direct::lobby_header();
-    // SAFETY: the lobby's live header (the caller's: a header is loaded)
-    unsafe { (*crate::gamecpp::persist_parts::hdr(h as _)).mNumPlayers as u32 }
+    crate::gamecpp::persist_parts::hdr_mut(h).mNumPlayers as u32
+}
+
+#[test]
+fn option_and_player_shims_preserve_widths_and_null_defaults() {
+    let mut options = EeAppOptionsFields { mEpochStart: -2, mLoadType: u32::MAX, ..Default::default() };
+    let o = core::ptr::from_mut(&mut options) as usize;
+    assert_eq!(lo_epoch_start(o), -2);
+    assert_eq!(lo_load_type(o), i64::from(u32::MAX));
+    assert_eq!(lo_epoch_start(0), 0);
+    assert!(!lo_multiplayer(0));
+
+    let mut player = EeAppOptionsPlayerFields::default();
+    let p = core::ptr::from_mut(&mut player) as usize;
+    lp_set_kind(p, (1_u64 << 32) + 3);
+    lp_set_loaded_type(p, -1);
+    lp_set_is_ready(p, true);
+    assert_eq!(lp_kind(p), 3);
+    assert_eq!(lp_loaded_type(p), -1);
+    assert!(lp_is_ready(p));
+    lp_set_is_ready(0, true);
+    assert!(!lp_is_ready(0));
+}
+
+#[test]
+fn intro_spec_assignment_preserves_names_on_self_assignment_and_resets_access() {
+    use ee_base::fs::spec::TempSpec;
+
+    let mut source = TempSpec::new();
+    source.0.volume.assign_bytes(b"disk");
+    source.0.directory.assign_bytes(b"scenarios/");
+    source.0.file.assign_bytes(b"test.scn");
+    let mut target = TempSpec::new();
+    let read_access = target.0.file_access;
+    let dst = core::ptr::from_mut(&mut target.0) as usize;
+    spec_assign(dst, core::ptr::from_mut(&mut source.0) as usize);
+    source.0.file.assign_bytes(b"other.scn");
+    target.0.file_access = 2;
+    let same = core::ptr::from_mut(&mut target.0) as usize;
+    spec_assign(same, same);
+    assert_eq!(target.0.volume.bytes(), b"disk");
+    assert_eq!(target.0.directory.bytes(), b"scenarios/");
+    assert_eq!(target.0.file.bytes(), b"test.scn");
+    assert_eq!(target.0.file_access, read_access);
 }

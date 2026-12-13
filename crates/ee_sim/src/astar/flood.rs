@@ -149,21 +149,21 @@ impl FloodHost<'_> {
 impl Host for FloodHost<'_> {
     fn accept_tile(&mut self, x: i32, y: i32, flag: bool) -> bool {
         let result = self.accept(x, y);
-        note_bool(EV_ACCEPT, x, y, i32::from(flag), 0, 0, result)
+        self.view.notes().flag(EV_ACCEPT, [x, y, i32::from(flag), 0, 0], result)
     }
     fn get_cost(&mut self, from_x: i32, from_y: i32, x: i32, y: i32, _parent: Option<(i32, i32)>) -> i32 {
-        note(EV_COST, from_x, from_y, x, y, 0, 1)
+        self.view.notes().answer(EV_COST, [from_x, from_y, x, y, 0], 1)
     }
     fn estimate(&mut self, from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> i32 {
-        note(EV_ESTIMATE, from_x, from_y, to_x, to_y, 0, 1)
+        self.view.notes().answer(EV_ESTIMATE, [from_x, from_y, to_x, to_y, 0], 1)
     }
     fn is_goal_node(&mut self, node: Option<(i32, i32)>) -> bool {
         let (x, y) = node.unwrap_or((0, 0));
-        note_bool(EV_GOAL_NODE, i32::from(node.is_some()), x, y, 0, 0, node.is_none())
+        self.view.notes().flag(EV_GOAL_NODE, [i32::from(node.is_some()), x, y, 0, 0], node.is_none())
     }
     fn search_done(&mut self, _current: Option<(i32, i32)>, _has_open: bool) {
         // the flood goals' SearchDone is the base's empty one; their search never fails, never takes the nearest
-        note(EV_SEARCH_DONE, 0, 0, 0, 0, 0, 0);
+        self.view.notes().answer(EV_SEARCH_DONE, [0, 0, 0, 0, 0], 0);
     }
     fn search_failed(&mut self) -> bool {
         false
@@ -463,6 +463,7 @@ struct ChainGoal {
 }
 
 struct ChainHost<'a, G: ChainGraph> {
+    notes: Notes,
     goal: &'a mut ChainGoal,
     m: &'a mut GraphMachineState,
     graph: &'a G,
@@ -472,17 +473,17 @@ impl<G: ChainGraph> GraphHost for ChainHost<'_, G> {
     fn start_object(&mut self) -> Obj {
         let start = self.goal.start;
         let id = if start != 0 { self.graph.id(start) } else { -1 };
-        note(EV_GRAPH_START, 0, 0, 0, 0, 0, id);
+        self.notes.answer(EV_GRAPH_START, [0, 0, 0, 0, 0], id);
         start
     }
     fn goal_id(&mut self) -> i32 {
         0
     }
     fn estimate(&mut self, from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> i32 {
-        note(EV_GRAPH_ESTIMATE, from_x, from_y, to_x, to_y, 0, 1)
+        self.notes.answer(EV_GRAPH_ESTIMATE, [from_x, from_y, to_x, to_y, 0], 1)
     }
     fn is_goal_node(&mut self, node: Option<&GraphNodeView>) -> bool {
-        note_bool(EV_GRAPH_GOAL_NODE, node.map_or(-1, |n| n.index), 0, 0, 0, 0, node.is_none())
+        self.notes.flag(EV_GRAPH_GOAL_NODE, [node.map_or(-1, |n| n.index), 0, 0, 0, 0], node.is_none())
     }
     fn object_id(&mut self, object: Obj) -> i32 {
         self.graph.id(object)
@@ -508,14 +509,14 @@ impl<G: ChainGraph> GraphHost for ChainHost<'_, G> {
             self.goal.count = self.goal.count.wrapping_add(1);
         }
         let (n, f) = (self.graph.id(neighbor), self.graph.id(from));
-        note_bool(EV_GRAPH_ENTER, n, f, 0, 0, 0, result)
+        self.notes.flag(EV_GRAPH_ENTER, [n, f, 0, 0, 0], result)
     }
     fn step_cost(&mut self, parent: &GraphNodeView, object: Obj) -> i32 {
         let id = self.graph.id(object);
-        note(EV_GRAPH_COST, parent.index, id, 0, 0, 0, 1)
+        self.notes.answer(EV_GRAPH_COST, [parent.index, id, 0, 0, 0], 1)
     }
     fn search_done(&mut self, _current: Option<&GraphNodeView>, _has_open: bool) {
-        note(EV_GRAPH_SEARCH_DONE, 0, 0, 0, 0, 0, 0);
+        self.notes.answer(EV_GRAPH_SEARCH_DONE, [0, 0, 0, 0, 0], 0);
     }
     fn search_failed(&mut self) -> bool {
         false
@@ -616,7 +617,7 @@ fn chain_run<G: ChainGraph>(
         st.init(node_count);
     }
     {
-        let mut host = ChainHost { goal, m, graph };
+        let mut host = ChainHost { goal, m, graph, notes: Notes::default() };
         if fresh {
             graph::start(st, &mut host);
         }
@@ -654,7 +655,7 @@ pub(crate) fn capture_graph_storage(cap: &mut CaptureRun, st: &GraphStorage) {
     }
 }
 
-/// The unit tests' C views (a callbacks struct whose every query panics).
+/// The test view owns a square terrain grid. Unexpected queries panic.
 #[cfg(test)]
 pub(crate) mod test_view {
     use crate::astar::area_goals::{EeAStarBlocker, EeAStarContinentInfo, EeAStarPathAreaInfo};
@@ -729,12 +730,13 @@ pub(crate) mod test_view {
     }
 
     /// A view whose every query panics; the tests set the ones their search asks.
-    pub(crate) fn callbacks() -> EeAStarViewCallbacks {
+    pub(crate) fn callbacks(terrain_rows: Vec<Vec<u8>>) -> EeAStarViewCallbacks {
+        assert!(terrain_rows.iter().all(|row| row.len() == terrain_rows.len()));
         EeAStarViewCallbacks {
-            view: EeAStarWorldView::default(),
-            has_tile: no_b,
-            terrain: no_i,
-            is_edge: no_b,
+            view: EeAStarWorldView { terrain_rows, ..Default::default() },
+            has_tile: |v, x, y| (x as usize) < v.terrain_rows.len() && (y as usize) < v.terrain_rows.len(),
+            terrain: |v, x, y| i32::from(v.terrain_rows[y as usize][x as usize]),
+            is_edge: |_, _, _| false,
             height_level: no_i,
             continent_id: no_u16,
             choke_tile: no_choke,
@@ -780,71 +782,9 @@ pub(crate) mod test_view {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::astar::goals::View;
-    use crate::astar::world_view::EeAStarWorldView;
-    use std::cell::RefCell;
 
-    /// A square map of rows of terrain digits ('0' land, '1' deep water, '9' cliff).
-    struct Map {
-        rows: Vec<&'static [u8]>,
-    }
-
-    impl Map {
-        fn n(&self) -> i32 {
-            self.rows.len() as i32
-        }
-        fn terrain_at(&self, x: i32, y: i32) -> i32 {
-            i32::from(self.rows[y as usize][x as usize] - b'0')
-        }
-    }
-
-    impl View for Map {
-        fn has_tile(&mut self, x: i32, y: i32) -> bool {
-            x >= 0 && y >= 0 && x < self.n() && y < self.n()
-        }
-        fn terrain(&mut self, x: i32, y: i32) -> i32 {
-            self.terrain_at(x, y)
-        }
-        fn is_edge(&mut self, _x: i32, _y: i32) -> bool {
-            false
-        }
-        fn height_level(&mut self, _x: i32, _y: i32) -> i32 {
-            0
-        }
-        fn continent_id(&mut self, _x: i32, _y: i32) -> u16 {
-            1
-        }
-        fn choke_tile(&mut self, _index: i32) -> Option<u32> {
-            None
-        }
-    }
-
-    thread_local! {
-        static MAP: RefCell<Option<Map>> = const { RefCell::new(None) };
-    }
-
-    fn has_tile(_: &EeAStarWorldView, x: i32, y: i32) -> bool {
-        MAP.with(|m| m.borrow_mut().as_mut().unwrap().has_tile(x, y))
-    }
-    fn terrain(_: &EeAStarWorldView, x: i32, y: i32) -> i32 {
-        MAP.with(|m| m.borrow().as_ref().unwrap().terrain_at(x, y))
-    }
-    fn is_edge(_: &EeAStarWorldView, _x: i32, _y: i32) -> bool {
-        false
-    }
-
-    fn callbacks() -> EeAStarViewCallbacks {
-        let mut cb = test_view::callbacks();
-        cb.has_tile = has_tile;
-        cb.terrain = terrain;
-        cb.is_edge = is_edge;
-        cb
-    }
-
-    fn continents(rows: Vec<&'static [u8]>) -> (EeAStarFlood, Vec<(u32, u8, Vec<EePoint>)>) {
-        let n = rows.len() as i32;
-        MAP.with(|m| *m.borrow_mut() = Some(Map { rows }));
-        let cb = callbacks();
+    fn continents(cb: &EeAStarViewCallbacks) -> (EeAStarFlood, Vec<(u32, u8, Vec<EePoint>)>) {
+        let n = cb.view.terrain_rows.len() as i32;
         let mut f = EeAStarFlood::new(EeAStarFloodKind::Continent, 6, n);
         f.init(n, n);
         let mut made = Vec::new();
@@ -853,7 +793,7 @@ mod tests {
                 if f.id_at(x, y) != 0 {
                     continue;
                 }
-                f.run((x, y), (n, n), &cb);
+                f.run((x, y), (n, n), cb);
                 let id = f.state.next_id as u32;
                 f.collect(id);
                 let mut tiles = f.tiles.clone();
@@ -873,7 +813,9 @@ mod tests {
 
     #[test]
     fn a_continent_fill_takes_each_land_and_water_body_once() {
-        let (f, made) = continents(vec![b"0011", b"0011", b"1100", b"1100"]);
+        let rows = vec![vec![0, 0, 1, 1], vec![0, 0, 1, 1], vec![1, 1, 0, 0], vec![1, 1, 0, 0]];
+        let cb = test_view::callbacks(rows);
+        let (f, made) = continents(&cb);
         // the last tile first: (3, 3) is land; diagonal steps join the two land squares and the two water ones
         assert_eq!(made.len(), 2);
         assert_eq!(made[0].1, goals::CATEGORY_LAND);
@@ -882,7 +824,7 @@ mod tests {
         assert_eq!(made[1].2.len(), 8);
         for x in 0..4 {
             for y in 0..4 {
-                let land = MAP.with(|m| m.borrow().as_ref().unwrap().terrain_at(x, y)) == 0;
+                let land = (x < 2) == (y < 2);
                 assert_eq!(f.id_at(x, y), if land { 1 } else { 2 }, "tile ({x}, {y})");
                 assert_eq!(
                     f.extra_at(x, y),
@@ -893,10 +835,23 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_fills_keep_their_terrain_and_notes_separate() {
+        let land = test_view::callbacks(vec![vec![0]]);
+        let water = test_view::callbacks(vec![vec![1]]);
+        let (_, first) = continents(&land);
+        let (_, second) = continents(&water);
+        assert_eq!(first[0].1, goals::CATEGORY_LAND);
+        assert_eq!(second[0].1, goals::CATEGORY_WATER);
+        let notes = land.view.notes.take();
+        assert_eq!(notes.iter().filter(|n| n.0 == EV_SEARCH_DONE).count(), 1);
+        assert_eq!(water.view.notes.take(), notes);
+    }
+
+    #[test]
     fn the_notes_follow_the_cpp_hooks() {
-        TEST_NOTES.with(|n| n.borrow_mut().clear());
-        let _ = continents(vec![b"0"]);
-        let notes = TEST_NOTES.with(|n| n.borrow().clone());
+        let cb = test_view::callbacks(vec![vec![0]]);
+        let _ = continents(&cb);
+        let notes = cb.view.notes.take();
         let kinds: Vec<u8> = notes.iter().map(|n| n.0).collect();
         // Start: the start tile's accept, its estimate; Expand: the goal test of the start node (not the goal), the
         // eight neighbours (four sides, then the diagonals: corner checks off), the next pop (none: the goal)

@@ -84,41 +84,25 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     c_view(a) == c_view(b)
 }
 
-/// The characters of a text (`UWideString::GetLength`: `PlatMbsLen`).
-fn characters(text: &[u8]) -> usize {
-    let mut z = c_view(text).to_vec();
-    z.push(0);
-    unsafe { ee_base::plat_core::string::PlatMbsLen(z.as_ptr()) }
+/// Campaign file operations split off the last four characters only when
+/// there is a nonempty stem. Use the same UTF-8 stepping as UWideString.
+fn split_extension(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    use ee_base::plat_core::utf8::{bytes_of_chars, char_len};
+    let name = c_view(name);
+    let length = char_len(name);
+    (length > 4).then(|| name.split_at(bytes_of_chars(name, length - 4)))
 }
 
-/// `GetIndexedSubstring(first, last)`: from character `first`, `last - first + 1` characters.
-fn indexed(text: &[u8], first: usize, last: usize) -> Vec<u8> {
-    let mut z = c_view(text).to_vec();
-    z.push(0);
-    unsafe {
-        let start = ee_base::plat_core::string::PlatMbsNInc(z.as_ptr(), first);
-        let end = ee_base::plat_core::string::PlatMbsNInc(start, last.wrapping_sub(first).wrapping_add(1));
-        let from = start.offset_from(z.as_ptr()) as usize;
-        let to = end.offset_from(z.as_ptr()) as usize;
-        z[from..to].to_vec()
-    }
-}
-
-/// `UWideString::ToLower` (`PlatMbsLwr`).
-fn lower(text: &[u8]) -> Vec<u8> {
-    let mut z = c_view(text).to_vec();
-    z.push(0);
-    unsafe { ee_base::plat_core::string::PlatMbsLwr(z.as_mut_ptr()) };
-    z.pop();
-    z
-}
-
-/// A listed file's name without its extension when it has that extension (Reset's: longer than four characters, the
-/// last four lowered equal it).
+/// Reset compares the folded suffix against the supplied extension. A name
+/// with a different suffix is returned unchanged, including any trailing bytes.
 pub fn strip_extension(name: &[u8], extension: &[u8]) -> Vec<u8> {
-    let length = characters(name);
-    if length > 4 && same(&lower(&indexed(name, length - 4, length - 1)), extension) {
-        return indexed(name, 0, length - 5);
+    use ee_base::plat_core::utf8::{fold, map_in_place};
+    if let Some((stem, suffix)) = split_extension(name) {
+        let mut suffix = suffix.to_vec();
+        map_in_place(&mut suffix, fold);
+        if same(&suffix, extension) {
+            return stem.to_vec();
+        }
     }
     name.to_vec()
 }
@@ -253,9 +237,8 @@ impl CampaignModel {
             self.error = Self::string(h, IDS_CAMPAIGN_COULDNT_BE_DELETED).1;
             return false;
         }
-        let length = characters(name);
-        let name = if length > 4 { indexed(name, 0, length - 5) } else { c_view(name).to_vec() };
-        if let Some(i) = self.campaigns.iter().position(|s| same(s, &name)) {
+        let stem = split_extension(name).map_or_else(|| c_view(name), |(stem, _)| stem);
+        if let Some(i) = self.campaigns.iter().position(|s| same(s, stem)) {
             self.campaigns.remove(i);
         }
         self.password_entered = false;

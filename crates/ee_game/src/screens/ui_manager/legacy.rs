@@ -39,7 +39,7 @@ pub fn update_mouse(h: &mut impl UiHost) -> i64 {
 
 /// `UIControlsTable::AddControlLike(this, ...)` of the [`EeScreensManagerControl`] at c.
 pub const EE_SCREENS_UM_OP_ADD_LIKE: u32 = 3;
-/// `UIControlsTable::MoveControlsHorizontally(...)` of the [`EeScreensManagerMove`] at c.
+/// `UIControlsTable::MoveControlsHorizontally(...)`.
 pub const EE_SCREENS_UM_OP_MOVE: u32 = 4;
 /// `EECPEngineChoiceCount()`.
 pub const EE_SCREENS_UM_OP_ENGINE_COUNT: u32 = 5;
@@ -60,16 +60,6 @@ pub struct EeScreensManagerControl {
     pub help: u32,
 }
 
-/// One `UIControlsTable::MoveControlsHorizontally`'s arguments.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EeScreensManagerMove {
-    pub form: i32,
-    pub first: i32,
-    pub last: i32,
-    pub left_delta: f32,
-    pub right_delta: f32,
-}
-
 /// The lobby's player column narrowed by this much, the columns right of it moved left by as much.
 const LOBBY_PLAYER_SHRINK: f32 = 0.022;
 /// The engine column's open list: at most this many lines, each this tall.
@@ -80,16 +70,41 @@ const ENGINE_ROW_TOP: f32 = 0.104_302_48;
 const ENGINE_ROW_STEP: f32 = 0.039_113_43;
 const ENGINE_ROW_HEIGHT: f32 = 0.024_771_84;
 
-fn add_like(h: &mut impl UiHost, c: EeScreensManagerControl) {
-    h.op(EE_SCREENS_UM_OP_ADD_LIKE, 0, 0, &c as *const EeScreensManagerControl as i64);
+pub(super) trait RecordHost: UiHost {
+    fn record(&mut self, op: u32, a: i64, b: i64, words: Vec<u32>) -> i64;
 }
 
-fn move_h(h: &mut impl UiHost, first: i32, last: i32, left_delta: f32, right_delta: f32) {
-    let m = EeScreensManagerMove { form: EE_SCREENS_UM_FORM_LOBBY, first, last, left_delta, right_delta };
-    h.op(EE_SCREENS_UM_OP_MOVE, 0, 0, &m as *const EeScreensManagerMove as i64);
+fn add_like(h: &mut impl RecordHost, c: EeScreensManagerControl) {
+    h.record(
+        EE_SCREENS_UM_OP_ADD_LIKE,
+        0,
+        0,
+        vec![
+            c.template_id as u32,
+            c.id as u32,
+            c.form_index as u32,
+            c.group,
+            c.left.to_bits(),
+            c.right.to_bits(),
+            c.top.to_bits(),
+            c.bottom.to_bits(),
+            c.string_begin as u32,
+            c.string_end as u32,
+            c.help,
+        ],
+    );
 }
 
-pub(super) fn add_port_controls(h: &mut impl UiHost) {
+fn move_h(h: &mut impl RecordHost, first: i32, last: i32, left_delta: f32, right_delta: f32) {
+    h.record(
+        EE_SCREENS_UM_OP_MOVE,
+        0,
+        0,
+        vec![EE_SCREENS_UM_FORM_LOBBY as u32, first as u32, last as u32, left_delta.to_bits(), right_delta.to_bits()],
+    );
+}
+
+pub(super) fn add_port_controls(h: &mut impl RecordHost) {
     // the settings' texture resolution combo box, in the video tab's right column below the weather effects check
     // box: a copy of the video card combo box (151) with the strings 33100..33102
     add_like(

@@ -7,7 +7,7 @@
 use super::sim_ops::{h, hdd, EeSimDriverSim as O};
 use crate::gamecpp as gc;
 use ee_sim::units::patrol_group as pg;
-use ee_sim::units::player_lists::{player_list, EE_UNITS_LISTS_PATROLS, EE_UNITS_LISTS_TOWNS};
+use ee_sim::units::player_lists::{player_list, player_town_snapshots, EE_UNITS_LISTS_PATROLS};
 use ee_sim::world::player_fields::EeUnitsPlayerSaved;
 
 /// A patrol group's id (`EEPPatrolGroup`: ee_sim units patrol_group.rs).
@@ -109,43 +109,238 @@ pub fn checksum_text() -> String {
     )
 }
 
-/// The dump file: the Rust's lines go through the C++'s stream, so the C++ dumps (the computer players', the path
-/// manager's, each goal's) write between them in order.
-struct Out {
-    file: usize,
-    text: String,
-}
+/// Preserve the C text stream's platform line endings while writing records in order.
+struct Out<W = std::fs::File>(std::io::BufWriter<W>)
+where
+    W: std::io::Write;
 
-impl Out {
-    fn flush(&mut self) {
-        if !self.text.is_empty() {
-            let text = std::ffi::CString::new(std::mem::take(&mut self.text)).unwrap_or_default();
-            // SAFETY: the stream dump_state opened, a NUL-ended text
-            unsafe { libc::fputs(text.as_ptr(), self.file as *mut libc::FILE) };
-        }
-    }
-    fn push(&mut self, s: &str) {
-        self.text.push_str(s);
-        if self.text.len() > 1 << 16 {
-            self.flush();
-        }
-    }
-    /// a C++ dump into the stream (`op` with the stream as its argument)
-    fn cpp(&mut self, op: O, p: usize) {
-        self.flush();
-        h(op, p, &[self.file as i64]);
+impl<W: std::io::Write> Out<W> {
+    fn push(&mut self, text: &str) {
+        use std::io::Write;
+        #[cfg(windows)]
+        let text = text.replace('\n', "\r\n");
+        let _ = self.0.write_all(text.as_bytes());
     }
 }
 
-/// The bytes of the object at `p`, as hex.
-fn raw(p: usize, size: usize) -> String {
-    // SAFETY: TEST ONLY: `p` is a live C++ object of `size` bytes (sizeof its class), read under the world's lock
-    let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, size) };
-    let mut s = String::with_capacity(size * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
+/// Hex in the diagnostic `rawu` and `raw` lines. A unit is a Rust arena object, so its
+/// memory image includes padding, inactive enum payloads and private allocator state.
+/// Write little-endian fields in declaration order, with zero for absent handles and
+/// collection lengths in place of allocator metadata. Preserve floating-point bits.
+fn unit_hex(u: &ee_sim::world::unit::Unit, complex: bool) -> String {
+    let mut bytes = Vec::with_capacity(if complex { 1024 } else { 128 });
+    macro_rules! put {
+        ($($value:expr),+ $(,)?) => { $(bytes.extend_from_slice(&$value.to_le_bytes());)+ };
     }
-    s
+    let r = &u.rts;
+    let tile = r.mTile.unwrap_or_default();
+    let link = u.tile_node.unwrap_or_default();
+    put!(
+        u.reference_count,
+        r.mTileNode.map_or(0, |h| h.raw()),
+        r.mNext.map_or(0, |id| id.to_raw()),
+        r.mPrevious.map_or(0, |id| id.to_raw()),
+        u8::from(r.mTile.is_some()),
+        tile.x,
+        tile.y,
+        r.mPlayer.map_or(u8::MAX, |id| id.raw()),
+        r.mTileX,
+        r.mTileY,
+        r.mUnitID,
+        u8::from(r.mIsQueuedForDelete),
+        u8::from(r.mIsEditorSelected),
+        u8::from(r.mIsNodeFreed),
+        u8::from(r.mIsValid),
+        r.mObjectKind.mValue,
+        u8::from(r.mInUnitStore),
+        u8::from(u.tile_node.is_some()),
+        link.next,
+        link.prev
+    );
+    let unit = &u.unit;
+    put!(
+        unit.mResourceType,
+        unit.mHitPoints,
+        unit.mResourceAmount,
+        unit.mUnitClass.map_or(0, |id| u32::from(id.raw()) + 1),
+        unit.mComplexUnit.map_or(0, |id| id.to_raw()),
+        unit.mStats.map_or(0, |h| h.raw()),
+        u.hidden_flags.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    if complex {
+        let c = &u.complex;
+        put!(c.mHeight, c.mInitialContactHeading, c.mOpacity, c.mF21C, c.mF220, c.mLaunchYaw);
+        put!(
+            c.mOpenFraction,
+            c.mHealSearchTimer,
+            c.mPushVelocityX,
+            c.mPushVelocityY,
+            c.mVelocity,
+            c.mAnimationFraction
+        );
+        put!(c.mGrowth, c.mCollisionRadius, c.mCollisionResolutionCount, c.mF24C, c.mSight, c.mCalamityFlags);
+        put!(
+            c.mNextTriggerTime,
+            c.mCurrentResearch,
+            c.mAnimation,
+            c.mCurrentPhysicsAction,
+            c.mCurrentPhysicsOrder,
+            c.mFacing
+        );
+        put!(
+            c.mGateDirection,
+            c.mNumBuilders,
+            c.mCrewHitPoints,
+            c.mProductionTime,
+            c.mTrailEffectTimer,
+            c.mGarrisonCount
+        );
+        put!(
+            c.mGarrisonPopulation,
+            c.mFlightTime,
+            c.mRegenerationTimer,
+            c.mExitingUnitID,
+            c.mFormationSlot,
+            c.mLastHitPoints
+        );
+        put!(c.mReloadTimer, c.mCargoRoom, c.mRottingAwayTime, c.mTargetSearchTimer, c.mNumAreaEffects, c.mWakeTimer);
+        put!(c.mWorkTimer, c.mPositiveMorale, c.mNegativeMorale, c.mPowerRegenTimer, c.mPower, c.mNumPathRequests);
+        put!(c.mIsCollidable, c.mFormationRank, c.mWaterState, c.mAmmunition, c.mWeaponTagPoint, c.mNumOrbitals);
+        put!(c.mNumWheels, c.mNumTurretAngles, c.mU2FC, c.mAnimationTime, c.mConversionStartTime, c.mTimesUpdated);
+        put!(c.mNextFrame, c.mGrazeTime, c.mGrowTime, c.mNumAttackers, c.mCloaked, c.mPushImmuneUntil);
+        put!(c.mCamouflageTimer, c.mU32C, c.mAIState, c.mL334, c.mL338, c.mCollisionState);
+        put!(
+            c.mExperience,
+            u8::from(c.mIsDeletable),
+            u8::from(c.mIsCommandable),
+            u8::from(c.mIsClearanceGranted),
+            u8::from(c.mIsAnimationPaused),
+            u8::from(c.mIsPaidFor)
+        );
+        put!(
+            u8::from(c.mIsCloakable),
+            u8::from(c.mIsCloaked),
+            u8::from(c.mIsDisabled),
+            u8::from(c.mIsLocked),
+            u8::from(c.mIsTinted),
+            u8::from(c.mIsPathDone)
+        );
+        put!(
+            u8::from(c.mHasArrived),
+            u8::from(c.mIsBuilt),
+            u8::from(c.mIsDetachedFromAI),
+            u8::from(c.mIsFiringHigh),
+            u8::from(c.mB34F),
+            u8::from(c.mIsRegrowing)
+        );
+        put!(
+            u8::from(c.mIsFoundation),
+            u8::from(c.mCanBeHidden),
+            u8::from(c.mIsCitizen),
+            u8::from(c.mIsPacked),
+            u8::from(c.mIsSpecialAttack),
+            c.mU356
+        );
+        put!(c.mDisabledReason, c.mPlanetID, c.mU35E, c.mRoll, u8::from(c.mHasShiftQueuedBuild), c.mOrbitals.len());
+        put!(
+            c.mWheels.len(),
+            c.mLauncherClass.map_or(0, |id| u32::from(id.raw()) + 1),
+            c.mActiveGroup.map_or(0, |id| id.to_raw()),
+            c.mPreviousPart.map_or(0, |id| id.to_raw()),
+            c.mNextPart.map_or(0, |id| id.to_raw()),
+            c.mHomeBase.map_or(0, |id| id.to_raw())
+        );
+        put!(
+            c.mContainer.map_or(0, |id| id.to_raw()),
+            c.mLastAttacker.map_or(0, |id| id.to_raw()),
+            c.mOwner.map_or(0, |id| id.to_raw()),
+            c.mHolder.map_or(0, |id| id.to_raw()),
+            c.mCommand.map_or(0, |h| h.raw()),
+            c.mActiveGoal.map_or(0, |id| id.to_raw())
+        );
+        put!(
+            c.mGoalState.map_or(0, |id| id.to_raw()),
+            c.mLastResource.map_or(0, |id| id.to_raw()),
+            c.mGatheredResource.map_or(0, |id| id.to_raw()),
+            c.mMine.map_or(0, |id| id.to_raw()),
+            c.mHerd.map_or(0, |h| h.raw()),
+            c.mTurretAngles.len()
+        );
+        put!(
+            c.mBehavior.map_or(0, |id| u32::from(id.raw()) + 1),
+            c.mBlockingUnit.map_or(0, |id| id.to_raw()),
+            c.mSound.map_or(0, |h| h.raw()),
+            c.mCollisionTile.mX,
+            c.mCollisionTile.mY,
+            c.mConversionEffect.mValue,
+            c.mHealEffect.mValue
+        );
+        put!(
+            c.mFireEffect.mValue,
+            c.mU0DC.x,
+            c.mU0DC.y,
+            c.mProjectileStart.x,
+            c.mProjectileStart.y,
+            c.mProjectileStart.z,
+            c.mInitialContactLocation.x,
+            c.mInitialContactLocation.y,
+            c.mInitialContactLocation.z,
+            c.mLastMapPosition.x,
+            c.mLastMapPosition.y,
+            c.mLastMapPosition.z,
+            c.mAngularVelocity.yaw,
+            c.mAngularVelocity.pitch,
+            c.mAngularVelocity.roll
+        );
+        put!(
+            c.mOrientation.yaw,
+            c.mOrientation.pitch,
+            c.mOrientation.roll,
+            c.mColor.red,
+            c.mColor.green,
+            c.mColor.blue,
+            c.mPatrolGroup.map_or(0, |id| id.to_raw()),
+            c.mCargo.len(),
+            c.mBuildQueue.len(),
+            c.mHeldUnits.len()
+        );
+        put!(
+            c.mUnitVariables.len(),
+            c.mBoundedPathTiles.len(),
+            c.mCitizenBuildQueue.len(),
+            c.mIgnoredTargets.len(),
+            c.mAreaEffects.items.len(),
+            c.mAffectingAreaEffects.items.len()
+        );
+        let model = &u.physical_model;
+        put!(u8::from(u.waypoints.is_some()), u.waypoints.as_ref().map_or(0, |wp| wp.len()));
+        for row in model.location.m {
+            for component in row {
+                put!(component);
+            }
+        }
+        put!(
+            model.model.map_or(0, |h| h.to_raw()),
+            model.collision_model.index,
+            model.collision_model.generation,
+            model.scale,
+            model.frame,
+            u8::from(model.built_volumes.is_some())
+        );
+        if let Some(v) = model.built_volumes {
+            for point in [v.center, v.bbox.bottom_left_front, v.bbox.top_right_back] {
+                put!(point.x, point.y, point.z);
+            }
+            put!(v.radius, v.bbox.width, v.bbox.height, v.bbox.depth);
+        }
+    }
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push(char::from(HEX[usize::from(byte >> 4)]));
+        text.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    text
 }
 
 fn f(op: O, p: usize, a: &[i64]) -> String {
@@ -155,13 +350,8 @@ fn f(op: O, p: usize, a: &[i64]) -> String {
 /// --dump-at / --dump-load (TEST ONLY, the save/load fidelity hunt): the state the checksum line sums, item by item.
 /// Reads only (the goals' own out-of-synch checksums are read, as the checksum's flag 0x20 would).
 pub fn dump_state(path: &str) {
-    let Ok(c_path) = std::ffi::CString::new(path) else { return };
-    // SAFETY: NUL-ended path and mode; the C library's text mode, as the C++'s fopen (the C++ dumps write into it)
-    let file = unsafe { libc::fopen(c_path.as_ptr(), c"w".as_ptr()) } as usize;
-    if file == 0 {
-        return;
-    }
-    let mut o = Out { file, text: String::new() };
+    let Ok(file) = std::fs::File::create(path) else { return };
+    let mut o = Out(std::io::BufWriter::with_capacity(1 << 16, file));
     o.push("STATE ");
     o.push(&checksum_text());
     let physics = super::sim_host::physics_record();
@@ -185,7 +375,7 @@ pub fn dump_state(path: &str) {
     // the "ai" parts per player and the computer players' timers (ee_sim next_trace.rs)
     // SAFETY: the simulation thread's dump, the world live
     o.push(&String::from_utf8_lossy(&ee_sim::ai::next_game::trace::out_of_synch_dump()));
-    o.cpp(O::DmPathDump, 0); // the searches in progress, the pending requests, the timers
+    o.push(&ee_sim::astar::pm::dump_text(ee_sim::astar::pm::PathDump::Sim)); // the searches in progress, the pending requests, the timers
     let mut u = h(O::DmWorldFirstUnit, 0, &[]) as usize;
     while u != 0 {
         dump_unit(&mut o, u);
@@ -193,9 +383,6 @@ pub fn dump_state(path: &str) {
     }
     dump_calamities(&mut o);
     dump_regions(&mut o);
-    o.flush();
-    // SAFETY: the stream opened above
-    unsafe { libc::fclose(file as *mut libc::FILE) };
 }
 
 fn dump_players(o: &mut Out) {
@@ -227,12 +414,7 @@ fn dump_players(o: &mut Out) {
         }
         s.push('\n');
         // the towns (hull, patrol group) and the patrol groups (their points as unit@tile)
-        for town in player_list(p as u64, EE_UNITS_LISTS_TOWNS) {
-            let town = town as usize;
-            if town == 0 {
-                continue;
-            }
-            let tf = *crate::gamecpp::records::town(town);
+        for (tf, hull) in player_town_snapshots(p as u64) {
             let group = tf.mPatrolGroup.map_or(0, ee_sim::ids::PatrolGroupId::to_raw) as i64;
             s.push_str(&format!(
                 "TOWN {i} {} units={} patrol={} hull=",
@@ -240,12 +422,8 @@ fn dump_players(o: &mut Out) {
                 ld(tf.mNumUnits as i64),
                 if group != 0 { ld(pg_id(group as usize)) } else { -1 }
             ));
-            for v in 0..lu(h(O::DmTownHullCount, town, &[])) {
-                s.push_str(&format!(
-                    "{},{} ",
-                    ld(h(O::DmTownHullX, town, &[i64::from(v)])),
-                    ld(h(O::DmTownHullY, town, &[i64::from(v)]))
-                ));
+            for point in hull {
+                s.push_str(&format!("{},{} ", ld(point.x as i64), ld(point.y as i64)));
             }
             s.push('\n');
         }
@@ -318,6 +496,15 @@ fn unit_id(u: usize) -> u32 {
     }
 }
 
+/// Resolve contacts in prepend order under the same arena borrow as the other unit references.
+fn append_contacts(s: &mut String, units: &ee_sim::world::unit::Units, unit: &ee_sim::world::unit::Unit) {
+    use std::fmt::Write;
+    for &handle in unit.contacts() {
+        let id = units.get_by_handle(handle).map_or(0, |other| other.rts.mUnitID);
+        write!(s, "{id},").unwrap();
+    }
+}
+
 fn dump_unit(o: &mut Out, u: usize) {
     let player = h(O::DmUnitPlayerId, u, &[]);
     let mut s = format!(
@@ -330,11 +517,10 @@ fn dump_unit(o: &mut Out, u: usize) {
         ld(crate::gamecpp::records::rts(u).mTileY as i64)
     );
     let c = gc::complex_cast(u);
-    // SAFETY (the unit records here): the live unit's (complex unit's) Rust record, read under the world lock
     let x = crate::gamecpp::records::complex_of(c);
     if x == 0 {
-        s.push_str("\n  rawu "); // a simple unit's bytes (layout.json "EEUnit")
-        s.push_str(&raw(u, h(O::DmUnitSize, 0, &[]) as usize));
+        s.push_str("\n  rawu ");
+        s.push_str(&gc::records::with_unit(u, |unit| unit_hex(unit, false)));
         s.push('\n');
         o.push(&s);
         return;
@@ -386,15 +572,11 @@ fn dump_unit(o: &mut Out, u: usize) {
     }
     // what the raw bytes hold only as pointers: the contacts, the last attacker, the area effects
     s.push_str("\n  refs contacts=");
-    let mut n = h(O::DmCxContactHead, x, &[]) as usize;
-    while n != 0 {
-        s.push_str(&format!("{},", lu(h(O::DmNodeUnitId, n, &[]))));
-        n = h(O::DmNodeNext, n, &[]) as usize;
-    }
     let ae = h(O::DmCxAeCount, x, &[]);
     let affecting = h(O::DmCxAffectingCount, x, &[]);
     let (attacker_h, owner_h, holder_h) = crate::gamecpp::records::with_units(|units| {
         units.get_by_handle(x as u64).map_or((0, 0, 0), |u| {
+            append_contacts(&mut s, units, u);
             (
                 units.handle_of_opt(u.complex.mLastAttacker) as usize,
                 units.handle_of_opt(u.complex.mOwner) as usize,
@@ -416,8 +598,8 @@ fn dump_unit(o: &mut Out, u: usize) {
     for a in 0..ae {
         s.push_str(&format!(" own@{},{}", f(O::DmCxAeX, x, &[a]), f(O::DmCxAeY, x, &[a])));
     }
-    s.push_str("\n  raw "); // the unit's bytes (pointers differ by run; build/clang/layout.json names offsets)
-    s.push_str(&raw(c, h(O::DmCxSize, 0, &[]) as usize));
+    s.push_str("\n  raw ");
+    s.push_str(&gc::records::with_unit(c, |unit| unit_hex(unit, true)));
     s.push('\n');
     let id = lu(gc::unit_id(u));
     o.push(&s);
@@ -426,7 +608,7 @@ fn dump_unit(o: &mut Out, u: usize) {
         for g in 0..h(O::DmCxQueueSize, x, &[q]) {
             o.push(&format!("  unit {id} goal {q}.{g}\n"));
             let goal = h(O::DmCxGoal, x, &[q, g]) as usize;
-            o.cpp(O::DmGoalDump, goal);
+            o.push(&gc::unit_ai_host::goal_dump(goal));
         }
     }
 }
@@ -483,11 +665,11 @@ fn dump_calamities(o: &mut Out) {
 /// the units of each map region in order (RTSRegionTable: FindImpactUnit and the target searches walk them)
 /// (ee_combat regions.rs's saved order: the count, then each region's index, size and ids, -1 for none)
 fn dump_regions(o: &mut Out) {
-    let table = h(O::DmMapRegions, 0, &[]) as usize as *const ee_sim::combat::regions::EeCombatUnitRegions;
-    if table.is_null() {
+    let map = gc::records::g_rts().mMap as usize;
+    if map == 0 {
         return;
     }
-    let order = ee_sim::combat::regions::regions_order(Some(crate::gamecpp::records::at_head_mut(table as usize, 0)));
+    let order = ee_sim::combat::regions::regions_order(crate::rts::map::map(map).unit_regions_ref());
     let mut k = 1;
     while k < order.len() {
         let count = order[k + 1] as usize;
@@ -504,6 +686,24 @@ fn dump_regions(o: &mut Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_dump_keeps_order_unsigned_ids_and_missing_references() {
+        use ee_sim::world::unit::{Unit, Units};
+        let mut units = Units::new();
+        let mut target = Box::new(Unit::new(true));
+        target.rts.mUnitID = u32::MAX;
+        let (_, handle) = units.insert(target, false);
+        let mut source = Unit::new(true);
+        let mut line = String::new();
+        append_contacts(&mut line, &units, &source);
+        assert!(line.is_empty());
+        for other in [0, handle, 1, handle] {
+            source.add_contact_head(other);
+        }
+        append_contacts(&mut line, &units, &source);
+        assert_eq!(line, "4294967295,0,4294967295,0,");
+    }
 
     #[test]
     fn hexf_is_the_ucrt_form() {
@@ -527,8 +727,31 @@ mod tests {
     }
 
     #[test]
-    fn raw_is_hex_bytes() {
-        let b = [0u8, 0x1f, 0xa0];
-        assert_eq!(raw(b.as_ptr() as usize, 3), "001fa0");
+    fn dump_keeps_goal_and_path_text_in_order() {
+        let mut out = Out(std::io::BufWriter::new(Vec::new()));
+        for part in ["STATE ", "path\n", "unit\n", "goal α\n"] {
+            out.push(part);
+        }
+        let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert_eq!(out.0.into_inner().unwrap(), format!("STATE path{eol}unit{eol}goal α{eol}").as_bytes());
+    }
+
+    #[test]
+    fn unit_hex_reads_fields_without_layout_or_capacity_dependencies() {
+        use ee_sim::world::unit::Unit;
+        let mut unit = Unit::new(true);
+        let simple = unit_hex(&unit, false);
+        let full = unit_hex(&unit, true);
+        assert!(simple.starts_with("01000000"));
+        assert!(full.starts_with(&simple));
+        assert!(full.len() > simple.len());
+        assert!(full.bytes().all(|b| b.is_ascii_hexdigit()));
+        unit.complex.mCargo.reserve(10);
+        assert_eq!(unit_hex(&unit, true), full);
+        unit.complex.mHeight = -0.0;
+        assert_eq!(&unit_hex(&unit, true)[simple.len()..simple.len() + 8], "00000080");
+        assert_eq!(unit_hex(&unit, false), simple);
+        unit.unit.mHitPoints = -27;
+        assert_ne!(unit_hex(&unit, false), simple);
     }
 }

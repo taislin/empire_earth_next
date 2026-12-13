@@ -12,7 +12,7 @@ use ee_base::math::types::Ge2DPoint;
 
 use crate::screens::editor_unit::*;
 
-// ---- the statements (p0 the made object's out slot, else as named; p1, p2 the operands)
+// Statements take p1 and p2 operands and borrow the result handle.
 /// The actions: `new EESEAMouseClick`, `new EESEALasso`, `new EESEARust(kSEAPlaceUnit)`, `(kSEAPlaceGate)`,
 /// `(kSEAPlaceWall)`, `(kSEAMoveUnit)`.
 pub const EE_SCREENS_SEUNX_ACTION_CLICK: u32 = 25;
@@ -41,14 +41,12 @@ pub const EE_SCREENS_SEUNX_LOCK_ENTER: u32 = 60;
 pub const EE_SCREENS_SEUNX_LOCK_LEAVE: u32 = 61;
 pub const EE_SCREENS_SEUNX_CLEAR_GHOSTS: u32 = 62;
 pub const EE_SCREENS_SEUNX_PREVIEW_PLACEMENT: u32 = 63;
-/// `EEPointUnitOrTileXY(the mouse, *p0, *p1, *p2, true)` (p1, p2 `long`s); the host's tiles cleared, (i0, i1)
-/// pushed, `EEPreviewWall(the tiles, tab p1's wall technology, player)`.
+/// The world point under the cursor goes into f0..f2. The preview uses integer tiles (i0, i1).
 pub const EE_SCREENS_SEUNX_MOUSE_TILE: u32 = 64;
 pub const EE_SCREENS_SEUNX_TILES_CLEAR: u32 = 65;
 pub const EE_SCREENS_SEUNX_TILES_PUSH: u32 = 66;
 pub const EE_SCREENS_SEUNX_PREVIEW_WALL: u32 = 67;
-/// `EEFindGateWall(tile (i0, i1), *p2)` (p2 a `long`); the tab p1's gate ghost (`CreateGate`); `PreviewGate(the
-/// mouse, *p2)` (it may turn it); the gate's direction set to i0.
+/// Find a wall at (i0, i1). Both the search and the preview can change the gate direction in i2.
 pub const EE_SCREENS_SEUNX_FIND_GATE_WALL: u32 = 68;
 pub const EE_SCREENS_SEUNX_CREATE_GATE: u32 = 69;
 pub const EE_SCREENS_SEUNX_PREVIEW_GATE: u32 = 70;
@@ -126,11 +124,6 @@ pub const EE_SCREENS_SEUNX_KEY_PRESSED: u32 = 132;
 pub const EE_SCREENS_SEUNX_KEY_DOWN: u32 = 133;
 /// `new EESEARust(kSEADeleteUnit, NULL, -1, player i1, i0 != 0)`.
 pub const EE_SCREENS_SEUNX_DELETE_ACTION: u32 = 134;
-/// The tab p1's gate's and wall's records into the out slot p0 (`&mBuildGate`, `&mBuildWall`: editor_unit_ffi.rs
-/// answers their members' statements over them).
-pub const EE_SCREENS_SEUNX_GATE_FIELDS: u32 = 135;
-pub const EE_SCREENS_SEUNX_WALL_FIELDS: u32 = 136;
-
 // round 6 (4000..)
 /// The current player's id.
 pub const EE_SCREENS_SEUNX_CURRENT_PLAYER: u32 = 4003;
@@ -140,8 +133,8 @@ const TECH_NONE: i32 = 100000;
 /// A tech tree node's kind of a wall.
 const NODE_KIND_WALL: i32 = 6;
 
-/// One statement: `x(op, p, i, f)` with p the three handles; the answer, i and f as the C++ leaves them.
-pub type Seunx<'a> = dyn FnMut(u32, [usize; 3], &mut [i32; 4], &mut [f32; 4]) -> i32 + 'a;
+/// Each statement borrows a result slot for any acquired handle.
+pub type Seunx<'a> = dyn FnMut(u32, [usize; 3], &mut [i32; 4], &mut [f32; 4], &mut usize) -> i32 + 'a;
 
 /// The placement action's Rust calls (`ee_screens_sew_*`), the action first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,10 +151,22 @@ pub enum SewCall {
 /// The calls' answers (`ee_screens_sew_moving`'s, the others' 0).
 pub type Sew<'a> = dyn FnMut(SewCall) -> i32 + 'a;
 
+/// The three flags read while choosing a class from the editor palette.
+pub(crate) fn placement_flag(op: u32, class: &ee_sim::world::UnitClass) -> bool {
+    match op {
+        EE_SCREENS_SEUNX_GAIA_PLACEABLE => class.fields.mIsGaiaPlaceable,
+        EE_SCREENS_SEUNX_PLAYER_PLACEABLE => class.fields.mIsPlayerPlaceable,
+        EE_SCREENS_SEUNX_CLASS_IS_GATE | EE_SCREENS_SEUNX_UNIT_IS_GATE => {
+            class.fields.mCategory == ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32
+        }
+        _ => unreachable!("not a placement flag"),
+    }
+}
+
 /// A statement on operands p1, p2 with integers a and floats g.
 fn st(x: &mut Seunx, op: u32, p1: usize, p2: usize, a: [i32; 4], g: [f32; 4]) -> i32 {
     let (mut a, mut g) = (a, g);
-    x(op, [0, p1, p2], &mut a, &mut g)
+    x(op, [0, p1, p2], &mut a, &mut g, &mut 0)
 }
 
 /// A plain statement on p1.
@@ -177,32 +182,22 @@ fn on_i(x: &mut Seunx, op: u32, p1: usize, v: i32) -> i32 {
 /// A statement's floats as it leaves them.
 fn floats(x: &mut Seunx, op: u32, p1: usize) -> [f32; 4] {
     let mut g = [0.0; 4];
-    x(op, [0, p1, 0], &mut [0; 4], &mut g);
+    x(op, [0, p1, 0], &mut [0; 4], &mut g, &mut 0);
     g
 }
 
-/// A making statement: the object the C++ writes into the out slot p0.
+/// Return the handle acquired by one statement.
 fn mk(x: &mut Seunx, op: u32, p1: usize, p2: usize, a: [i32; 4], g: [f32; 4]) -> usize {
     let mut out: usize = 0;
     let (mut a, mut g) = (a, g);
-    x(op, [&mut out as *mut usize as usize, p1, p2], &mut a, &mut g);
+    x(op, [0, p1, p2], &mut a, &mut g, &mut out);
     out
-}
-
-/// The made object into the op's out slot `p0[k]`.
-///
-/// # Safety
-/// `p0` is the op's out array of at least `k + 1` pointers.
-unsafe fn put(p0: usize, k: usize, v: usize) {
-    unsafe { *(p0 as *mut usize).add(k) = v };
 }
 
 /// The mouse's tile (`EEPointUnitOrTileXY`).
 fn mouse_tile(x: &mut Seunx) -> (i32, i32) {
-    let (mut unit, mut tx, mut ty): (usize, i32, i32) = (0, 0, 0);
-    let p = [&mut unit as *mut usize as usize, &mut tx as *mut i32 as usize, &mut ty as *mut i32 as usize];
-    x(EE_SCREENS_SEUNX_MOUSE_TILE, p, &mut [0; 4], &mut [0.0; 4]);
-    (tx, ty)
+    let point = floats(x, EE_SCREENS_SEUNX_MOUSE_TILE, 0);
+    (point[0] as i32, point[1] as i32)
 }
 
 /// The wall tool's ghosts at the mouse: its first tile, or the tiles from its start to the mouse.
@@ -238,13 +233,11 @@ fn preview_wall(x: &mut Seunx, tab: usize) {
 /// The gate tool's ghost on the wall under the mouse, else no ghost.
 fn preview_gate(x: &mut Seunx, tab: usize) {
     let (tx, ty) = mouse_tile(x);
-    let mut direction = on(x, EE_SCREENS_SEUNX_GATE_DIRECTION, tab) as i32;
-    let p = [0, 0, &mut direction as *mut i32 as usize];
-    if x(EE_SCREENS_SEUNX_FIND_GATE_WALL, p, &mut [tx as i32, ty as i32, 0, 0], &mut [0.0; 4]) != 0 {
+    let mut tile = [tx, ty, on(x, EE_SCREENS_SEUNX_GATE_DIRECTION, tab), 0];
+    if x(EE_SCREENS_SEUNX_FIND_GATE_WALL, [0; 3], &mut tile, &mut [0.0; 4], &mut 0) != 0 {
         on(x, EE_SCREENS_SEUNX_CREATE_GATE, tab);
-        let p = [0, 0, &mut direction as *mut i32 as usize];
-        x(EE_SCREENS_SEUNX_PREVIEW_GATE, p, &mut [0; 4], &mut [0.0; 4]);
-        on_i(x, EE_SCREENS_SEUNX_SET_DIRECTION, tab, direction as i32);
+        x(EE_SCREENS_SEUNX_PREVIEW_GATE, [0; 3], &mut tile, &mut [0.0; 4], &mut 0);
+        on_i(x, EE_SCREENS_SEUNX_SET_DIRECTION, tab, tile[2]);
     } else {
         on(x, EE_SCREENS_SEUNX_LOCK_ENTER, 0);
         on(x, EE_SCREENS_SEUNX_CLEAR_GHOSTS, 0);
@@ -266,11 +259,22 @@ fn pick(x: &mut Seunx, list: usize, player: i32, line: i32) -> (usize, usize, us
     (player, class, node)
 }
 
-/// The op composed, or `None` for the C++ host's.
-///
-/// # Safety
-/// `p` are the op's handles as `ee_screenscpp_seun` takes them (its out slots live).
-pub unsafe fn compose(
+/// Make the requested editor action and return its handle directly.
+pub fn action(x: &mut Seunx, kind: i32) -> usize {
+    let what = match kind {
+        EE_SCREENS_SEUN_ACTION_CLICK => EE_SCREENS_SEUNX_ACTION_CLICK,
+        EE_SCREENS_SEUN_ACTION_LASSO => EE_SCREENS_SEUNX_ACTION_LASSO,
+        EE_SCREENS_SEUN_ACTION_PLACE_UNIT => EE_SCREENS_SEUNX_ACTION_PLACE_UNIT,
+        EE_SCREENS_SEUN_ACTION_PLACE_GATE => EE_SCREENS_SEUNX_ACTION_PLACE_GATE,
+        EE_SCREENS_SEUN_ACTION_PLACE_WALL => EE_SCREENS_SEUNX_ACTION_PLACE_WALL,
+        EE_SCREENS_SEUN_ACTION_ROTATE => EE_SCREENS_SEUNX_ACTION_ROTATE,
+        _ => EE_SCREENS_SEUNX_ACTION_MOVE_UNIT,
+    };
+
+    mk(x, what, 0, 0, [0; 4], [0.0; 4])
+}
+
+pub fn compose(
     x: &mut Seunx,
     sew: &mut Sew,
     op: u32,
@@ -280,21 +284,6 @@ pub unsafe fn compose(
 ) -> Option<i32> {
     let z = [0.0f32; 4];
     Some(match op {
-        EE_SCREENS_SEUN_OP_ACTION => {
-            let what = match i[0] {
-                EE_SCREENS_SEUN_ACTION_CLICK => EE_SCREENS_SEUNX_ACTION_CLICK,
-                EE_SCREENS_SEUN_ACTION_LASSO => EE_SCREENS_SEUNX_ACTION_LASSO,
-                EE_SCREENS_SEUN_ACTION_PLACE_UNIT => EE_SCREENS_SEUNX_ACTION_PLACE_UNIT,
-                EE_SCREENS_SEUN_ACTION_PLACE_GATE => EE_SCREENS_SEUNX_ACTION_PLACE_GATE,
-                EE_SCREENS_SEUN_ACTION_PLACE_WALL => EE_SCREENS_SEUNX_ACTION_PLACE_WALL,
-                EE_SCREENS_SEUN_ACTION_ROTATE => EE_SCREENS_SEUNX_ACTION_ROTATE,
-                _ => EE_SCREENS_SEUNX_ACTION_MOVE_UNIT,
-            };
-            let a = mk(x, what, 0, 0, [0; 4], z);
-            // SAFETY: p0 the op's out slot
-            unsafe { put(p[0], 0, a) };
-            0
-        }
         EE_SCREENS_SEUN_OP_RELEASE => {
             on(x, EE_SCREENS_SEUNX_RELEASE_ACTION, p[0]);
             0

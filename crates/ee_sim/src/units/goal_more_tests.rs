@@ -9,6 +9,7 @@ struct Mock {
     log: Vec<(i32, u64, u64, i64, [f32; 3])>,
     answers: BTreeMap<(i32, i64), i64>,
     point: [f32; 3],
+    lists: Vec<Vec<u64>>,
 }
 
 impl Mock {
@@ -24,6 +25,12 @@ impl Mock {
 impl GoalSplitHost for Mock {
     fn raw(&mut self, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64 {
         self.log.push((op, a, b, io.i[0], [io.f[0], io.f[1], io.f[2]]));
+        if op == EE_UNITS_GOAL_HOST_X_SURROUNDING_FILL {
+            io.tiles.extend([(5, 6), (-1, 7)]);
+        }
+        if matches!(op, EE_UNITS_GOAL_HOST_X_NEXT_RESOURCE | EE_UNITS_GOAL_HOST_X_RESOURCE_OF_KIND) {
+            self.lists.push(io.list.clone());
+        }
         if op == EE_UNITS_GOAL_HOST_X_BOARDING_FIND {
             assert_eq!(&io.f[3..6], &[4.0, 5.0, 6.0]);
             io.f[3..6].copy_from_slice(&self.point);
@@ -61,17 +68,12 @@ fn boarding_hands_the_out_point_in_and_back() {
 
 #[test]
 fn surrounding_tiles_go_onto_the_sink() {
-    let mut h = Mock::default()
-        .answer(EE_UNITS_GOAL_HOST_X_TILES_COUNT, 0, 2)
-        .answer(EE_UNITS_GOAL_HOST_X_TILE_X, 0, 5)
-        .answer(EE_UNITS_GOAL_HOST_X_TILE_Y, 0, 6)
-        .answer(EE_UNITS_GOAL_HOST_X_TILE_X, 1, -1)
-        .answer(EE_UNITS_GOAL_HOST_X_TILE_Y, 1, 7);
-    let mut io = EeUnitsGoalIo::default();
+    let mut h = Mock::default();
+    let mut io = EeUnitsGoalIo { tiles: vec![(1, 2)], ..Default::default() };
     split_more(&mut h, EE_UNITS_GOAL_HOST_SURROUNDING_TILES, 3, 0, &mut io);
-    assert_eq!(io.tiles, vec![(5, 6), (-1, 7)]);
-    assert_eq!(h.log[1].0, EE_UNITS_GOAL_HOST_X_SURROUNDING_FILL);
-    assert_eq!(h.log[1].1, 3);
+    assert_eq!(io.tiles, [(1, 2), (5, 6), (-1, 7)]);
+    assert_eq!(h.ops(), [EE_UNITS_GOAL_HOST_X_SURROUNDING_FILL]);
+    assert_eq!(h.log[0].1, 3);
 }
 
 #[test]
@@ -81,21 +83,12 @@ fn resource_searches_take_the_handed_units() {
     let mut io = EeUnitsGoalIo { list: passed.to_vec(), ..Default::default() };
     io.i[0] = 4;
     assert_eq!(split_more(&mut h, EE_UNITS_GOAL_HOST_NEXT_RESOURCE, 1, 2, &mut io), Some(99));
-    assert_eq!(
-        h.ops(),
-        vec![
-            EE_UNITS_GOAL_HOST_X_UNITS_CLEAR,
-            EE_UNITS_GOAL_HOST_X_UNITS_PUSH,
-            EE_UNITS_GOAL_HOST_X_UNITS_PUSH,
-            EE_UNITS_GOAL_HOST_X_NEXT_RESOURCE
-        ]
-    );
-    assert_eq!((h.log[1].2, h.log[2].2), (21, 22));
-    let mut h = Mock::default();
-    let mut io = EeUnitsGoalIo::default();
-    io.i[..4].copy_from_slice(&[3, 2, 1, 77]);
-    split_more(&mut h, EE_UNITS_GOAL_HOST_RESOURCE_OF_KIND, 1, 2, &mut io);
-    assert_eq!(h.ops(), vec![EE_UNITS_GOAL_HOST_X_UNITS_CLEAR, EE_UNITS_GOAL_HOST_X_RESOURCE_OF_KIND]);
+    assert_eq!(h.ops(), [EE_UNITS_GOAL_HOST_X_NEXT_RESOURCE]);
+    assert_eq!(io.list, passed);
+    let mut next = EeUnitsGoalIo::default();
+    next.i[..4].copy_from_slice(&[3, 2, 1, 77]);
+    split_more(&mut h, EE_UNITS_GOAL_HOST_RESOURCE_OF_KIND, 1, 2, &mut next);
+    assert_eq!(h.lists, [passed.to_vec(), vec![]]);
     assert_eq!(h.log[1].3, 3);
 }
 
@@ -103,21 +96,7 @@ fn resource_searches_take_the_handed_units() {
 fn the_mining_beam_starts_at_the_resource() {
     let mut h = Mock::default();
     split_more(&mut h, EE_UNITS_GOAL_HOST_MINING_BEAM, 1, 6, &mut EeUnitsGoalIo::default());
-    assert_eq!(h.log[1], (EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT, 1, 0, 0, [6.0, 2.0, 3.0]));
-    assert_eq!(
-        h.ops(),
-        &[
-            EE_UNITS_GOAL_HOST_X_RESET_EFFECT,
-            EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT,
-            EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT
-        ]
-    );
-}
-
-#[test]
-fn the_rendezvous_units() {
-    let units = [31u64];
-    let mut h = Mock::default();
-    complexes_in(&mut h, &EeUnitsGoalIo { list: units.to_vec(), ..Default::default() });
-    assert_eq!(h.ops(), vec![EE_UNITS_GOAL_HOST_X_COMPLEXES_CLEAR, EE_UNITS_GOAL_HOST_X_COMPLEXES_PUSH]);
+    assert_eq!(h.log[1].2, 0);
+    assert_eq!(h.log[0], (EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT, 1, 0, 0, [6.0, 2.0, 3.0]));
+    assert_eq!(h.ops(), &[EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT, EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT]);
 }

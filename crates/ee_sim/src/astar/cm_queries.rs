@@ -7,7 +7,6 @@
 
 use crate::astar::cm::{EeAStarCmRecord, EeAStarCmTable};
 use crate::astar::cm_capture::{self as cap, Query};
-use crate::astar::cm_io;
 use crate::astar::cm_query;
 use crate::astar::continent_grid::EePoint;
 use crate::astar::hull::EeHullPoint;
@@ -210,17 +209,6 @@ pub fn remove_forest_tile(r: &mut EeAStarCmRecord, unit: u64) {
 }
 
 const RESOURCE_WOOD: i64 = 3;
-
-fn cap_i(v: i64) {
-    cap::ee_astar_cntq_i(v as i32);
-}
-
-/// A query's change ends with the state's digest.
-pub fn cntq_state(r: &EeAStarCmRecord) {
-    let d = cm_io::capture_digest(r);
-    cap_i(d as u32 as i32 as i64);
-    cap_i((d >> 32) as u32 as i32 as i64);
-}
 
 /// `RemoveSectorTiles(sector)`: its pending tiles dropped.
 pub fn remove_sector_tiles_of(r: &mut EeAStarCmRecord, sector: u64) {

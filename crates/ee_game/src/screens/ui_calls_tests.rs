@@ -139,23 +139,23 @@ fn the_builder_music_and_choice() {
     ui_game(&mut f, 1, EE_SCREENS_UG_OP_CIV_CHOOSE, 0, 0);
     assert_eq!(
         f.calls(),
-        "civ_builder_button_blinking(false)\nplayer_civilization_chosen()\nplayer_civilization_locked()\nciv_choice_push()"
+        "civ_builder_button_blinking(false)\ncbh_set_civ_chosen(true)\ncbh_set_civ_locked(true)\nciv_choice_push()"
     );
 }
 
 #[test]
 fn the_messages_events_and_actions() {
     let mut f = Fake::default();
-    ui_message(&mut f, EE_SCREENS_UI_OP_LOCK, 1, 0);
-    ui_message(&mut f, EE_SCREENS_UI_OP_LOCK, 2, 0);
-    ui_message(&mut f, EE_SCREENS_UI_OP_UNLOCK, 1, 0);
+    ui_message(&mut f, EE_SCREENS_UI_OP_LOCK, 1);
+    ui_message(&mut f, EE_SCREENS_UI_OP_LOCK, 2);
+    ui_message(&mut f, EE_SCREENS_UI_OP_UNLOCK, 1);
     assert_eq!(f.calls(), "world_read_lock()\nworld_write_lock()\nworld_read_unlock()");
     let mut f = Fake::default();
-    ui_message(&mut f, EE_SCREENS_UI_OP_HOST_GONE, 0, 0);
+    ui_message(&mut f, EE_SCREENS_UI_OP_HOST_GONE, 0);
     assert_eq!(f.calls(), "set_quit_flag()\nboot_client_host_gone_new()\npost_action(0)\naction_dereference(0)\nclient_disconnect()\ncommunications()\nnew_client()\nclient_start_threads()");
     let mut f = Fake::default();
     f.answer("chat_entry_new", &[3]);
-    ui_message(&mut f, EE_SCREENS_UI_OP_DIALOG_LOG, 8, 0);
+    ui_message(&mut f, EE_SCREENS_UI_OP_DIALOG_LOG, 8);
     assert_eq!(
         f.calls(),
         "chat_entry_new()\nchat_entry_text_from_dialog(3, 8)\nchat_entry_set_type(3, 1)\nchat_log_add(3)\nchat_entry_delete(3)"
@@ -189,4 +189,12 @@ fn window_events_one_call_ops() {
     let bits = 0.5f32.to_bits() as i64;
     assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_SET_MASTER_VOLUME, bits), Some(0));
     assert_eq!(f.calls(), "conductor()\nui_has_window()\nui_set_master_volume(0.5)");
+}
+
+#[test]
+fn quick_load_posts_a_distinct_action_and_releases_both_references() {
+    let mut f = Fake::default();
+    f.answer("new_editor_quick_load", &[73]);
+    assert_eq!(ui_message(&mut f, EE_SCREENS_UI_OP_QUICK_LOAD, 91), Some(0));
+    assert_eq!(f.calls(), "new_editor_quick_load()\npost_action(73)\naction_dereference(73)\naction_dereference(91)");
 }

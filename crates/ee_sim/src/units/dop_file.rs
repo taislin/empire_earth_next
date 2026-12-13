@@ -388,13 +388,13 @@ pub(crate) mod game {
         }
     }
 
-    thread_local! {
-        /// the model id `Load` read (a C++ `long`, a media index the repair turns into the model)
-        static MODEL_ID: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// One doppelganger operation owns the model id between the read and the
+    /// assignment, as well as any work delegated to the unit host.
+    #[derive(Default)]
+    struct Game {
+        world: World,
+        model_id: i32,
     }
-
-    /// The game's host: the fields' reads, writes and copies on the doppelganger's record here, the rest the C++'s.
-    struct Game;
 
     impl DopHost for Game {
         fn dop(&mut self, op: i32, dop: u64, a: u64, b: i64, c: i64) -> i64 {
@@ -412,26 +412,20 @@ pub(crate) mod game {
                     i64::from(write_field(&mut file(), &fields, b))
                 }
                 EE_UNITS_DOP_COPY_FIELD if b == EE_UNITS_DOP_FIELD_TRANSFORMATION => {
-                    World.dop(EE_UNITS_DOP_COPY_TRANSFORMATION, dop, a, 0, 0)
+                    self.world.dop(EE_UNITS_DOP_COPY_TRANSFORMATION, dop, a, 0, 0)
                 }
                 EE_UNITS_DOP_COPY_FIELD => {
                     let other = crate::units::obj_fields::with_doppelganger(a, |d| d.complex).unwrap_or_default();
                     crate::units::obj_fields::with_doppelganger_mut(dop, |d| copy_field(&mut d.complex, &other, b));
                     0
                 }
-                // the loaded model id (a cell: was the C++ `sDopModelID`; units round 15)
-                EE_UNITS_DOP_READ_MODEL_ID => {
-                    let mut v = MODEL_ID.get();
-                    let r = file().read_i32(&mut v);
-                    MODEL_ID.set(v);
-                    i64::from(r)
-                }
+                EE_UNITS_DOP_READ_MODEL_ID => i64::from(file().read_i32(&mut self.model_id)),
                 EE_UNITS_DOP_SET_MODEL_FROM_ID => {
-                    let m = crate::world::unit_class_fields::GraphicObjectHandle::from_raw(MODEL_ID.get() as usize);
+                    let m = crate::world::unit_class_fields::GraphicObjectHandle::from_raw(self.model_id as usize);
                     crate::units::obj_fields::with_doppelganger_mut(dop, |d| d.complex.mModel = m);
                     0
                 }
-                _ => World.dop(op, dop, a, b, c),
+                _ => self.world.dop(op, dop, a, b, c),
             }
         }
     }
@@ -441,11 +435,11 @@ pub(crate) mod game {
     pub fn ee_units_dop_body(what: i32, d: u64, a: *mut c_void, b: i64, c: i64) -> i64 {
         let a = a as usize as u64;
         match what {
-            EE_UNITS_DOP_DO_LOAD => return load(&mut Game, d, a, b, c),
-            EE_UNITS_DOP_DO_SAVE => return save(&mut Game, d, a, b, c),
-            EE_UNITS_DOP_DO_INITIALIZE => initialize(&mut Game, d, a, b, c),
-            EE_UNITS_DOP_DO_INITIALIZE_COPY => initialize_copy(&mut Game, d, a, b, c),
-            EE_UNITS_DOP_DO_RESTORE_CONTACTS => restore_loaded_contacts(&mut Game),
+            EE_UNITS_DOP_DO_LOAD => return load(&mut Game::default(), d, a, b, c),
+            EE_UNITS_DOP_DO_SAVE => return save(&mut Game::default(), d, a, b, c),
+            EE_UNITS_DOP_DO_INITIALIZE => initialize(&mut Game::default(), d, a, b, c),
+            EE_UNITS_DOP_DO_INITIALIZE_COPY => initialize_copy(&mut Game::default(), d, a, b, c),
+            EE_UNITS_DOP_DO_RESTORE_CONTACTS => restore_loaded_contacts(&mut Game::default()),
             _ => {}
         }
         0

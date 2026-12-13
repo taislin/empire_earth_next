@@ -270,6 +270,5 @@ fn no_store_answers_none() {
     // SAFETY: NULL stores
     unsafe {
         assert!(ee_gfx_tags_find(std::ptr::null(), Some(h(0x100)), 0).is_null());
-        ee_gfx_tags_free(std::ptr::null_mut());
     }
 }

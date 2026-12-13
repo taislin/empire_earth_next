@@ -48,6 +48,7 @@ struct World {
     draws: u32,
     notes: Vec<(u32, u32, usize)>,
     trampled: Vec<(u64, u64)>,
+    gate_walk: Option<(u64, Vec<u64>)>,
     routed: Vec<u64>,
     tick: EeUnitsPmTick,
 }
@@ -340,30 +341,19 @@ impl PmHost for World {
     fn trample(&mut self, obj: u64, other: u64) {
         self.trampled.push((obj, other));
     }
-    fn contact_first(&mut self, obj: u64) -> u64 {
-        // a node is (unit << 8) + index + 1
-        if self.u(obj).contacts.is_empty() {
-            0
-        } else {
-            (obj << 8) + 1
-        }
-    }
-    fn contact_next(&mut self, node: u64) -> u64 {
-        let (obj, i) = (node >> 8, (node & 0xff) as usize);
-        if i < self.u(obj).contacts.len() {
-            node + 1
-        } else {
-            0
-        }
-    }
-    fn contact_unit(&mut self, node: u64) -> u64 {
-        let (obj, i) = (node >> 8, (node & 0xff) as usize);
-        self.u(obj).contacts[i - 1]
+    fn contact_snapshot(&mut self, obj: u64) -> Vec<u64> {
+        self.u(obj).contacts.clone()
     }
     fn contact_count(&mut self, obj: u64) -> i32 {
         self.u(obj).contacts.len() as i32
     }
-    fn contact_gate(&mut self, _obj: u64) -> i32 {
+    fn contact_gate(&mut self, obj: u64) -> i32 {
+        if let Some((source, visited)) = &mut self.gate_walk {
+            visited.push(obj);
+            let source = *source;
+            self.u(source).contacts.clear();
+            return 2;
+        }
         0
     }
     fn tile(&mut self, x: i32, y: i32) -> u64 {
@@ -377,25 +367,8 @@ impl PmHost for World {
         let (x, y) = key_tile(tile);
         EeUnitsPmTile { terrain_type: self.tiles.get(&(x, y)).map(|t| t.0).unwrap_or(0), ai_value: 0, height: 0.0 }
     }
-    fn tile_unit_first(&mut self, tile: u64) -> u64 {
-        let (x, y) = key_tile(tile);
-        if self.tiles[&(x, y)].1.is_empty() {
-            0
-        } else {
-            (tile << 8) + 1
-        }
-    }
-    fn tile_unit_next(&mut self, node: u64) -> u64 {
-        let (x, y) = key_tile(node >> 8);
-        if ((node & 0xff) as usize) < self.tiles[&(x, y)].1.len() {
-            node + 1
-        } else {
-            0
-        }
-    }
-    fn tile_unit(&mut self, node: u64) -> u64 {
-        let (x, y) = key_tile(node >> 8);
-        self.tiles[&(x, y)].1[(node & 0xff) as usize - 1]
+    fn tile_units(&mut self, tile: u64) -> Vec<u64> {
+        self.tiles[&key_tile(tile)].1.clone()
     }
     fn is_edge_tile(&mut self, _x: i32, _y: i32) -> bool {
         false
@@ -472,6 +445,57 @@ fn the_kinds_are_the_singletons_order() {
     assert_eq!(Kind::from_index(11), Some(Kind::Spaceship));
     assert_eq!(Kind::from_index(12), None);
     assert!(Kind::SeaAnimal.is_submerged() && Kind::SubmergedNaval.is_submerged() && !Kind::Naval.is_submerged());
+}
+
+#[test]
+fn idle_dispatch_keeps_pending_contacts_roll_and_collision_time() {
+    let mut unit = crate::world::Unit::new(true);
+    unit.unit.mHitPoints = 1;
+    unit.complex.mCurrentPhysicsAction = 3;
+    unit.complex.mIsCollidable = 1;
+    unit.complex.mVelocity = -0.;
+    let idle = StepInputs::from_unit(&unit);
+    assert!(idle.alive && idle.stationary && !idle.after_step_pending);
+    unit.add_contact_head(9);
+    assert!(StepInputs::from_unit(&unit).after_step_pending);
+    unit.complex.mIsCollidable = 0;
+    assert!(!StepInputs::from_unit(&unit).after_step_pending);
+    unit.complex.mRoll = 0.3;
+    assert!(StepInputs::from_unit(&unit).after_step_pending);
+    unit.complex.mRoll = 0.;
+    unit.complex.mCollisionResolutionCount = 1.;
+    unit.complex.mAngularVelocity.yaw = 0.01;
+    let moving = StepInputs::from_unit(&unit);
+    assert!(moving.after_step_pending && !moving.stationary);
+}
+
+#[test]
+fn turning_and_speed_inputs_follow_the_live_class_and_waypoints() {
+    use crate::units::pm_flight::{speed_input_in, turn_input_in};
+    let mut world = crate::World::new();
+    let mut unit = crate::world::Unit::new(true);
+    let mut class = crate::world::UnitClass::new();
+    let mut stats = crate::world::UnitClassUpgrade::new(None);
+    stats.fields.mAcceleration = 1.25;
+    stats.fields.mMaxAngularVelocity = 1.5;
+    unit.unit.mStats = crate::ids::StatsHandle::from_u64(world.register_upgrade(stats));
+    unit.complex.mAngularVelocity.yaw = -0.125;
+    unit.complex.mVelocity = 2.;
+    class.fields.mSlopeSpeedPenalty = 0.25;
+    class.fields.mFiresBroadside = true;
+    class.fields.mFacingOffset = 0.5;
+    unit.waypoints = Some(Box::default());
+    unit.waypoints.as_mut().unwrap().add([3., 4., 0.], [0.; 3]);
+    let first = speed_input_in(&world, &unit, Some(&class), false);
+    assert_eq!((first.speed, first.accel, first.slope_penalty), (2., 1.25, 0.25));
+    assert_eq!((first.waypoints, first.path_length), (1, 0.));
+    unit.waypoints.as_mut().unwrap().add([3., 4., 2.], [0.; 3]);
+    let next = speed_input_in(&world, &unit, Some(&class), true);
+    assert_eq!((next.waypoints, next.path_length, next.slope_penalty), (2, 7., 0.));
+    let aim = turn_input_in(&world, &unit, Some(&class), true);
+    assert_eq!((aim.max, aim.rate, aim.broadside, aim.facing_offset), (1.5, -0.125, 1, 0.5));
+    let forward = turn_input_in(&world, &unit, Some(&class), false);
+    assert_eq!((forward.broadside, forward.facing_offset), (0, 0.));
 }
 
 #[test]
@@ -785,4 +809,65 @@ fn follow_carrier_places_the_plane_along_the_deck() {
     w.u(carrier).tags = None;
     crate::units::pm_air::follow_carrier(&mut w.ctx(), u);
     assert_eq!(w.routed.len(), 1);
+}
+
+#[test]
+fn collision_walk_keeps_its_snapshot_when_a_gate_clears_the_list() {
+    let mut w = World::new();
+    let source = w.add(ident(), 1.0);
+    let a = w.add(ident(), 1.0);
+    let b = w.add(ident(), 1.0);
+    w.u(source).contacts = vec![b, a, b];
+    w.gate_walk = Some((source, Vec::new()));
+    let view = w.view_of(source);
+    collide_base(&mut w.ctx(), Kind::Land, view);
+    assert!(w.u(source).contacts.is_empty());
+    assert_eq!(w.gate_walk.unwrap().1, [b, a, b]);
+}
+
+#[test]
+fn collision_motion_samples_live_fields_and_does_not_cache_contacts() {
+    let mut world = crate::World::new();
+    let mut unit = crate::world::Unit::new(true);
+    let mut class = crate::world::UnitClass::new();
+    class.fields.mIsMelee = true;
+    let mut stats = crate::world::UnitClassUpgrade::new(None);
+    stats.fields.mMaxVelocity = 3.;
+    unit.unit.mStats = crate::ids::StatsHandle::from_u64(world.register_upgrade(stats));
+    unit.complex.mCollisionRadius = 0.75;
+    unit.complex.mVelocity = 1.5;
+    unit.physical_model.location.m[0][3] = 5.;
+    let a = CollisionMotion::from_unit(&world, &unit, Some(&class));
+    unit.complex.mVelocity = 0.;
+    unit.complex.mCollisionState = 2;
+    let b = CollisionMotion::from_unit(&world, &unit, None);
+    assert_eq!((a.location.x(), a.radius, a.velocity, a.max_velocity), (5., 0.75, 1.5, 3.));
+    assert!(a.melee && !b.melee);
+    assert_eq!((b.velocity, b.state), (0., 2));
+}
+
+#[test]
+fn push_axes_are_mutated_together_and_unchanged_zero_keeps_its_sign() {
+    let mut w = World::new();
+    let obj = w.add(ident(), 0.5);
+    let u = w.view_of(obj);
+    w.u(obj).cx.mPushVelocityX = 3.;
+    w.u(obj).cx.mPushVelocityY = -4.;
+    add_push(&mut w.ctx(), u, -2., 1.);
+    assert_eq!((w.u(obj).cx.mPushVelocityX, w.u(obj).cx.mPushVelocityY), (1., -3.));
+    w.u(obj).cx.mPushVelocityX = -0.;
+    clear_push(&mut w.ctx(), u);
+    assert_eq!(w.u(obj).cx.mPushVelocityX.to_bits(), (-0.0f32).to_bits());
+    assert_eq!(w.u(obj).cx.mPushVelocityY, 0.);
+}
+
+#[test]
+fn collision_rest_threshold_is_strict_for_mobile_units() {
+    let mut cx = EeUnitsComplexUnitFields { mPushVelocityX: -TURN_EPSILON, ..Default::default() };
+    assert!(!linear_rest(&cx, 1.));
+    assert!(linear_rest(&cx, 0.));
+    cx.mPushVelocityX *= 0.5;
+    assert!(linear_rest(&cx, 1.));
+    cx.mVelocity = 0.5;
+    assert!(!linear_rest(&cx, 0.));
 }

@@ -426,9 +426,53 @@ pub fn player_lists(p: u64) -> *mut EeUnitsPlayerLists {
     crate::units::player::with_player(p, |pl| pl.objects.mLists.as_ptr()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Resolve the player and its town table in the same world borrow. No
+/// player-owned list or town reference escapes the callback.
+fn with_player_data<R>(
+    p: u64,
+    f: impl FnOnce(&crate::world::Player, &crate::astar::objects::TownTable) -> R,
+) -> Option<R> {
+    if p == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| Some(f(w.player_by_handle(p)?, w.towns())))
+}
+
 /// Runs `f` on player `p`'s owned lists (`None` if `p` has no live lists).
 pub fn with_player_lists<R>(p: u64, f: impl FnOnce(&EeUnitsPlayerLists) -> R) -> Option<R> {
-    crate::world::game_hooks::with_world(|w| w.player_by_handle(p)?.lists.as_deref().map(f))
+    with_player_data(p, |pl, _| pl.lists.as_deref().map(f)).flatten()
+}
+
+/// Read a town's area only while the player, list entry and town are all live.
+pub fn with_player_town<R>(
+    p: u64,
+    index: usize,
+    f: impl FnOnce(&crate::astar::area::EeAStarAreaRecord) -> R,
+) -> Option<R> {
+    with_player_data(p, |pl, towns| {
+        let handle = ee_units_lists_at(pl.lists.as_deref()?, EE_UNITS_LISTS_TOWNS, index);
+        Some(f(&towns.get(handle)?.area.area))
+    })
+    .flatten()
+}
+
+/// Capture the player's live towns and hulls in list order while both tables are borrowed.
+/// Resolving the patrol groups afterwards may reenter the world.
+pub fn player_town_snapshots(p: u64) -> Vec<(crate::cp::town::EeTownFields, Vec<crate::astar::hull::EeHullPoint>)> {
+    with_player_data(p, |pl, towns| {
+        let Some(lists) = pl.lists.as_deref() else { return Vec::new() };
+        lists.lists[EE_UNITS_LISTS_TOWNS as usize]
+            .iter()
+            .filter_map(|&handle| towns.get(handle))
+            .map(|town| (town.town, town.area.area.hull_points().to_vec()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Take a copy of the group handle before any operation that can re-enter the world.
+pub fn active_group(p: u64) -> super::player_objects::SelectedGroupHandle {
+    with_player_data(p, |pl, _| pl.objects.mActiveGroup).unwrap_or(super::player_objects::SelectedGroupHandle::NONE)
 }
 
 /// Runs `f` mutably on player `p`'s owned lists (`None` if `p` has no live lists).

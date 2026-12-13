@@ -354,12 +354,8 @@ pub const EE_UNITS_CU_LOCATION_X: i32 = 177;
 pub const EE_UNITS_CU_LOCATION_Y: i32 = 178;
 /// `gWorld.mMap->GetTile(b, c)`
 pub const EE_UNITS_CU_MAP_TILE: i32 = 179;
-/// tile `a`'s `mUnits`
-pub const EE_UNITS_CU_TILE_FIRST_NODE: i32 = 180;
-/// tile node `a`'s `mNext`
-pub const EE_UNITS_CU_NODE_NEXT: i32 = 181;
-/// tile node `a`'s `mUnit->GetComplexUnit()`
-pub const EE_UNITS_CU_NODE_COMPLEX: i32 = 182;
+/// unit `a`'s `GetComplexUnit()`
+pub const EE_UNITS_CU_UNIT_COMPLEX: i32 = 182;
 /// complex unit `a`'s `mIsCollidable`
 pub const EE_UNITS_CU_OTHER_COLLIDABLE: i32 = 183;
 /// complex unit `a`'s `mHitPoints`
@@ -410,8 +406,142 @@ const MINIMUM_FOOTPRINT: f32 = 1.0;
 
 /// The C++ statements of the bodies.
 pub trait CuHost {
+    /// Complete a single lifecycle phase before any callback can reenter the host.
+    #[cfg(not(test))]
+    fn update_life(&mut self, unit: u64, change: crate::units::cu_life::LifeUpdate) {
+        crate::units::rec::with_unit_mut(unit, |u| change.apply(&mut u.complex));
+    }
+
+    #[cfg(test)]
+    fn update_life(&mut self, _unit: u64, _change: crate::units::cu_life::LifeUpdate) {}
+
+    #[cfg(not(test))]
+    fn copy_step(&mut self, handles: [u64; 2], step: crate::units::cu_life::CopyStep) {
+        if handles[0] == handles[1] || handles.contains(&0) {
+            return;
+        }
+        crate::units::rec::with_units_mut(|units| {
+            if let Some((dst, src)) = units.get2_by_handle_mut(handles) {
+                step.apply(&mut dst.complex, &src.complex);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn copy_step(&mut self, _handles: [u64; 2], _step: crate::units::cu_life::CopyStep) {}
+
+    #[cfg(not(test))]
+    fn upgrade_limits(&mut self, handle: u64) -> crate::units::cu_life::UpgradeLimits {
+        crate::world::unit_class_upgrade::with_upgrade(handle, |u| crate::units::cu_life::UpgradeLimits {
+            hit_points: u.fields.mMaxHitPoints,
+            power: u.fields.mPower,
+            flight_time: u.fields.mFlightTime,
+            reload_time: u.fields.mReloadTime,
+        })
+        .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn upgrade_limits(&mut self, _handle: u64) -> crate::units::cu_life::UpgradeLimits {
+        Default::default()
+    }
+
+    /// The random draw has completed. Borrow the class and upgrade together,
+    /// then release the world before calling the land-building predicate.
+    #[cfg(not(test))]
+    fn reset_defaults(&mut self, unit: u64, has_stats: bool) -> crate::units::unit_bulk::EeUnitsComplexResetIn {
+        crate::units::host_fwd::with_unit_and_class(unit, |world, record, class| {
+            let stats =
+                if has_stats { world.upgrade(crate::ids::StatsHandle::opt_u64(record.unit.mStats)) } else { None };
+            crate::units::unit_bulk::EeUnitsComplexResetIn {
+                reload_time: stats.map_or(0, |s| s.fields.mReloadTime),
+                power_regeneration: stats.map_or(0, |s| s.fields.mPowerRegeneration),
+                garrison_count: class.map_or(0, |c| c.fields.mInitialGarrisonCount),
+                cloakable: class.is_some_and(|c| c.fields.mIsCloakable),
+                ..Default::default()
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn reset_defaults(&mut self, _unit: u64, _has_stats: bool) -> crate::units::unit_bulk::EeUnitsComplexResetIn {
+        Default::default()
+    }
+
+    #[cfg(not(test))]
+    fn initial_properties(&mut self, unit: u64, class: u64) -> crate::units::cu_life::InitialProperties {
+        let read = |class: &crate::world::UnitClass| crate::units::cu_life::InitialProperties {
+            cargo_room: class.fields.mTransportCapacity,
+            collision_radius: class.fields.mInnerCollisionSphere,
+            category: class.fields.mCategory,
+            deletable: class.fields.mIsDeletable,
+        };
+        if class == 0 {
+            crate::units::rec::with_unit_class(unit, |_, cls| read(cls))
+        } else {
+            crate::units::rec::with_class_ref(class, read)
+        }
+        .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn initial_properties(&mut self, _unit: u64, _class: u64) -> crate::units::cu_life::InitialProperties {
+        Default::default()
+    }
+
+    #[cfg(not(test))]
+    fn graphic_orbital(&mut self, graphic: u64, index: usize) -> crate::world::unit_fields::EeUnitsOrbital {
+        (crate::host::game().graphic_orbital)(graphic as usize, index).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn graphic_orbital(&mut self, _graphic: u64, _index: usize) -> crate::world::unit_fields::EeUnitsOrbital {
+        Default::default()
+    }
+
+    #[cfg(not(test))]
+    fn graphic_wheel(&mut self, graphic: u64, index: usize) -> crate::world::unit_fields::EeUnitsWheel {
+        (crate::host::game().graphic_wheel)(graphic as usize, index).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn graphic_wheel(&mut self, _graphic: u64, _index: usize) -> crate::world::unit_fields::EeUnitsWheel {
+        Default::default()
+    }
+
+    /// The tile list in traversal order, detached before the first unit callback.
+    fn snapshot_units(&mut self, _tile: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
     /// one statement (`EE_UNITS_CU_*`) on the complex unit `unit`
     fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64;
+
+    /// Detach the entire list before calling into a peer or releasing a reference.
+    #[cfg(not(test))]
+    fn take_contacts(&mut self, unit: u64) -> Vec<u64>;
+
+    #[cfg(test)]
+    fn take_contacts(&mut self, _unit: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Test recorders only need the length. The game shuffles the borrowed slice directly.
+    fn shuffle_tiles(&mut self, unit: u64, tiles: &mut [[i32; 2]]) {
+        self.cu(
+            crate::units::cu_life::EE_UNITS_CU_SCRATCH_TILES_SHUFFLE,
+            unit,
+            0,
+            tiles.len() as i64,
+            0,
+            &mut [0.0; 4],
+        );
+    }
+
+    fn insurance_notice(&mut self, unit: u64, player: u64, _text: &[u8]) {
+        self.cu(crate::units::cu_small::EE_UNITS_CU_S_INSURANCE_CHAT_LINE, unit, player, 0, 0, &mut [0.0; 4]);
+    }
 
     /// `unit->mPhysicalModel.SetLocation(*m)` (default forwards to `cu` for test mocks).
     fn pm_set_location(&mut self, unit: u64, m: &[[f32; 4]; 4]) {
@@ -513,36 +643,6 @@ pub trait CuHost {
     /// `gCivPowersManager.GetPower(kCivPowerInsurance, *out)` (default forwards to `cu` for test mocks).
     fn get_insurance(&mut self, unit: u64, out: &mut crate::tech::civ::EeTechCivPower) -> bool {
         self.cu(EE_UNITS_CU_GET_INSURANCE, unit, 0, std::ptr::from_mut(out) as usize as i64, 0, &mut [0.0; 4]) != 0
-    }
-
-    /// `ee_units_complex_reset(&mut unit.complex, input)` (default forwards to `cu` for test mocks).
-    fn complex_reset(&mut self, unit: u64, input: &crate::units::unit_bulk::EeUnitsComplexResetIn) {
-        self.cu(
-            crate::units::cu_life::EE_UNITS_CU_COMPLEX_RESET,
-            unit,
-            std::ptr::from_ref(input) as usize as u64,
-            0,
-            0,
-            &mut [0.0; 4],
-        );
-    }
-
-    /// `ee_units_complex_copy(phase, &mut units[0].complex, &units[1].complex, input)` (default forwards to `cu` for test mocks).
-    fn complex_copy(
-        &mut self,
-        units: [u64; 2],
-        phase: u32,
-        input: Option<&crate::units::unit_bulk::EeUnitsComplexCopyIn>,
-    ) {
-        let inp = input.map_or(0, |r| std::ptr::from_ref(r) as usize as u64);
-        self.cu(
-            crate::units::cu_life::EE_UNITS_CU_COMPLEX_COPY,
-            units[0],
-            inp,
-            i64::from(phase),
-            units[1] as i64,
-            &mut [0.0; 4],
-        );
     }
 }
 
@@ -1088,17 +1188,14 @@ pub fn find_contacts<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
             if tile == 0 {
                 continue;
             }
-            let mut node = sa(h, EE_UNITS_CU_TILE_FIRST_NODE, unit, tile) as u64;
-            while node != 0 {
-                let other = sa(h, EE_UNITS_CU_NODE_COMPLEX, unit, node) as u64;
-                let next = |h: &mut H| sa(h, EE_UNITS_CU_NODE_NEXT, unit, node) as u64;
+            for handle in h.snapshot_units(tile) {
+                let other = sa(h, EE_UNITS_CU_UNIT_COMPLEX, unit, handle) as u64;
                 if other == 0
                     || other == unit
                     || sa(h, EE_UNITS_CU_OTHER_COLLIDABLE, unit, other) == 0
                     || sa(h, EE_UNITS_CU_OTHER_HIT_POINTS, unit, other) <= 0
                     || sa(h, EE_UNITS_CU_OTHER_IS_FOUNDATION, unit, other) != 0
                 {
-                    node = next(h);
                     continue;
                 }
                 let class = sa(h, EE_UNITS_CU_OTHER_CLASS, unit, other) as u64;
@@ -1112,7 +1209,6 @@ pub fn find_contacts<H: CuHost + ?Sized>(h: &mut H, unit: u64) {
                     sab(h, EE_UNITS_CU_ADD_CONTACT, unit, unit, other as i64);
                     sab(h, EE_UNITS_CU_ADD_CONTACT, unit, other, unit as i64);
                 }
-                node = next(h);
             }
         }
     }
@@ -1160,7 +1256,10 @@ pub mod game {
     }
 
     /// the game's host (the other cu_* modules' extern functions use it too)
-    pub(crate) struct Game;
+    #[derive(Default)]
+    pub(crate) struct Game {
+        geometry: crate::units::cu_more::Geometry,
+    }
 
     impl crate::units::cu_cargo::CuCargoHost for Game {
         fn find_placement(&mut self, p: &crate::units::cu_cargo::Placement, m: &mut [[f32; 4]; 4]) -> bool {
@@ -1187,6 +1286,22 @@ pub mod game {
     use crate::units::cu_life::{EE_UNITS_CU_FANATICISM_PARAM, EE_UNITS_CU_FANATICISM_PERIOD};
 
     impl CuHost for Game {
+        fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+            crate::units::host_fwd::with_tile(tile, crate::world::Tile::unit_snapshot).unwrap_or_default()
+        }
+
+        fn take_contacts(&mut self, unit: u64) -> Vec<u64> {
+            crate::units::rec::with_unit_mut(unit, crate::world::unit::Unit::take_contacts).unwrap_or_default()
+        }
+
+        fn shuffle_tiles(&mut self, _unit: u64, tiles: &mut [[i32; 2]]) {
+            crate::units::uu_direct::ai_random_shuffle(tiles, crate::units::uc_view::physics_random_range);
+        }
+
+        fn insurance_notice(&mut self, _unit: u64, player: u64, text: &[u8]) {
+            (crate::host::game().insurance_notice)(player, text);
+        }
+
         fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
             if let Some(v) = crate::units::tech_cases::cu(op, unit, a, b) {
                 return v;
@@ -1232,8 +1347,7 @@ pub mod game {
                 }
                 _ => {}
             }
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            if let Some(v) = unsafe { crate::units::cu_fwd_view::cu_fwd(op, unit, a, b, c, f) } {
+            if let Some(v) = crate::units::cu_fwd_view::cu_fwd(&mut self.geometry, op, unit, a, b, c, f) {
                 return v;
             }
             // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
@@ -1295,40 +1409,21 @@ pub mod game {
             *out = found.unwrap_or_default();
             found.is_some()
         }
-
-        fn complex_reset(&mut self, unit: u64, input: &crate::units::unit_bulk::EeUnitsComplexResetIn) {
-            crate::units::rec::with_unit_mut(unit, |u| {
-                crate::units::unit_bulk::ee_units_complex_reset(&mut u.complex, input);
-            });
-        }
-
-        fn complex_copy(
-            &mut self,
-            units: [u64; 2],
-            phase: u32,
-            input: Option<&crate::units::unit_bulk::EeUnitsComplexCopyIn>,
-        ) {
-            crate::units::rec::with_units_mut(|arena| {
-                if let Some((dst, src)) = arena.get2_by_handle_mut(units) {
-                    crate::units::unit_bulk::ee_units_complex_copy(phase, &mut dst.complex, &src.complex, input);
-                }
-            });
-        }
     }
 
     /// Safe typed `UnloadCargoAt(index, location)` entry point.
     pub fn unload_cargo_at_matrix(unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
-        crate::units::cu_cargo::unload_cargo_at(&mut Game, unit, index as u32 as i64, location)
+        crate::units::cu_cargo::unload_cargo_at(&mut Game::default(), unit, index as u32 as i64, location)
     }
 
     /// Safe typed `UnloadCargoByID(id, location)` entry point.
     pub fn unload_cargo_by_id_matrix(unit: u64, id: i64, location: &[[f32; 4]; 4]) -> u64 {
-        crate::units::cu_world::unload_cargo_by_id(&mut Game, unit, id, location)
+        crate::units::cu_world::unload_cargo_by_id(&mut Game::default(), unit, id, location)
     }
 
     /// Safe internal entry for `EE_UNITS_CU_DO_*` bodies on `unit`.
     pub(crate) fn run_body(action: i32, unit: u64, args: (i64, i64, i64)) -> i64 {
-        run(&mut Game, action, unit, args.0, args.1, args.2)
+        run(&mut Game::default(), action, unit, args.0, args.1, args.2)
     }
 
     /// `EEComplexUnit`'s body `what` (`EE_UNITS_CU_DO_*`) on `unit`.
@@ -1336,7 +1431,7 @@ pub mod game {
     /// # Safety
     /// `unit` is a live `EEComplexUnit`, on the simulation thread.
     pub fn ee_units_cu_body(what: i32, unit: *mut c_void, a: i64, b: i64, c: i64) -> i64 {
-        run(&mut Game, what, unit as usize as u64, a, b, c)
+        run(&mut Game::default(), what, unit as usize as u64, a, b, c)
     }
 }
 

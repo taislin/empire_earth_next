@@ -11,8 +11,7 @@ fn replays_the_golden() {
     assert!(all.len() > 50, "{} chat line cases", all.len());
     let mut calls = 0;
     for (n, case) in all.iter().enumerate() {
-        let mut fields = EeScreensChatLineFields::default();
-        let rec = unsafe { Rec::new(&mut fields) };
+        let rec = Rec::new(EeScreensChatLineFields::default());
         let mut h = Replay::new(&case.init, format!("case {n} init"));
         init(&rec, hex_f(&format!("{:08x}", case.head[2].to_bits())));
         h.done();

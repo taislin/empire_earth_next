@@ -4,7 +4,7 @@ use super::*;
 fn initialize_and_shutdown() {
     let _guard = test_system();
     RELATIVE_CALLS.lock().unwrap().clear();
-    assert_eq!(unsafe { initialize_globals(0x40 as *mut c_void, false, 0, 300) }, 0);
+    assert_eq!(initialize_globals(true, false, 0, 300), 0);
     let k = system_keyboard();
     let m = system_mouse();
     assert!(!k.is_null() && !m.is_null());
@@ -60,7 +60,7 @@ fn initialize_and_shutdown() {
     assert_eq!(UiKey::LeftMouse.value(), 0);
     assert_eq!(UiKey::RightMouse.value(), 0);
     ee_input_shutdown(false); // nothing left: only the devices again
-    assert_eq!(*RELATIVE_CALLS.lock().unwrap(), vec![(0x40, 1), (0x40, 0), (0x40, 1), (0x40, 0)]);
+    assert_eq!(*RELATIVE_CALLS.lock().unwrap(), vec![1, 0, 1, 0]);
     ee_input_set_double_press_delay(250);
 }
 
@@ -78,4 +78,14 @@ fn the_key_names_come_from_the_strings_and_a_missing_one_repeats() {
     }
     // past the table: every name is the empty first one
     assert!(key_names(60000).iter().all(|n| *n == [0]));
+}
+
+#[test]
+fn headless_input_never_changes_window_capture() {
+    let _guard = test_system();
+    RELATIVE_CALLS.lock().unwrap().clear();
+    assert_eq!(initialize_globals(false, false, 0, 250), 0);
+    ee_input_mouse_resume_window(system_mouse());
+    ee_input_shutdown(false);
+    assert!(RELATIVE_CALLS.lock().unwrap().is_empty());
 }

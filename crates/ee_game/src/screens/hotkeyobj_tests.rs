@@ -340,8 +340,7 @@ fn shift_and_a_dispatch_press_hold_and_release_on_the_system_keyboard() {
     use ee_base::input::ffi::{ee_input_handle_event, ee_input_keyboard_refresh, ee_input_keyboard_resume};
     use ee_base::plat_ui::event::{PLAT_EVENT_KEY_DOWN as KEY_DOWN, PLAT_EVENT_KEY_UP as KEY_UP};
 
-    // SAFETY: a null window selects the headless input path and no window is accessed.
-    assert_eq!(unsafe { system::initialize_globals(core::ptr::null_mut(), false, 0, 250) }, 0);
+    assert_eq!(system::initialize_globals(false, false, 0, 250), 0);
     struct Shutdown;
     impl Drop for Shutdown {
         fn drop(&mut self) {

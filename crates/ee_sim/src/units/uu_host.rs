@@ -9,10 +9,10 @@ use crate::units::uu_world_ops;
 use ee_base::math::types::GeTransformation;
 
 use crate::units::rec::{unit_view, with_unit, with_unit_mut};
-use crate::units::uu::{EeUnitsUuClass, EeUnitsUuUnit, UuComplexFields, UuHost};
+use crate::units::uu::{class_flags, unit_record, EeUnitsUuClass, EeUnitsUuUnit, UuHost};
 use crate::units::uu_tiles::Tile;
 use crate::units::uu_world::UuWorld;
-use crate::world::{ClassView, GroupView, PlayerView, TileView, UnitView, WorldRead, WorldView};
+use crate::world::{ClassView, GroupView, PlayerView, TileView, WorldRead, WorldView};
 
 /// `ee_units_uu_host_world`'s questions and writes (one C++ switch).
 const WORLD_CAN_PRODUCE: i32 = 4;
@@ -90,65 +90,10 @@ fn group_read<R: Default>(group: u64, f: impl FnOnce(GroupView<'_>) -> R) -> R {
     crate::units::rec::with_group(group, f).unwrap_or_default()
 }
 
-/// A class's `IsLandBuilding()` and `FliesOver()` (the dispatch table's bodies, EEUnitClassKinds.cpp).
-fn class_flags(c: &ClassView<'_>) -> (u8, u8) {
-    use crate::units::cls_dispatch::{EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
-    let category = c.category();
-    if category >= 256 {
-        return (0, 0);
-    }
-    let land = matches!(EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING][category as usize], 1 | 3);
-    let domains: u8 = c.unit_class().fields.mDomains;
-    let flies = match EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_FLIES_OVER][category as usize] {
-        1 => true,
-        2 => domains & MOVEMENT_AIR != 0,
-        _ => false,
-    };
-    (u8::from(land), u8::from(flies))
-}
-
-/// `kMovementAir`
-const MOVEMENT_AIR: u8 = 1;
-
 /// A class's record (`ee_units_uu_host_class` was).
 fn class_record(c: &ClassView<'_>) -> EeUnitsUuClass {
     let (land_building, flies_over) = class_flags(c);
     EeUnitsUuClass { obj: c.handle(), fields: c.unit_class().fields, land_building, flies_over }
-}
-
-/// A unit's record (`ee_units_uu_host_unit` was): its records, pointers and the class's two virtuals' answers.
-fn unit_record(u: &UnitView<'_>) -> EeUnitsUuUnit {
-    let complex = u.complex_unit();
-    let class = u.class();
-    let player = u.player();
-    let (land_building, flies_over) = class.as_ref().map_or((0, 0), class_flags);
-    let mut out = EeUnitsUuUnit {
-        obj: u.handle(),
-        rts: *u.rts().get(),
-        unit: *u.fields().get(),
-        cx: complex.as_ref().map(|c| UuComplexFields::from_fields(c.complex().get())),
-        class_fields: class.as_ref().map(|c| c.unit_class().fields),
-        class_obj: class.as_ref().map_or(0, |c| c.handle()),
-        complex: u.complex_unit_handle(),
-        player: player.as_ref().map_or(0, |p| p.handle()),
-        tile: u.tile().map_or(0, |t| t.handle()),
-        player_id: player.as_ref().map_or(-1, |p| p.id() as i32),
-        on_map: u8::from(u.has_tile_node()),
-        land_building,
-        flies_over,
-        ..EeUnitsUuUnit::default()
-    };
-    let Some(c) = complex else { return out };
-    out.active_group = c.active_group_handle();
-    out.location = c.location();
-    if let Some(s) = c.stats() {
-        let sf = &s.upgrade().fields;
-        out.stats_max_velocity = sf.mMaxVelocity;
-        out.stats_attack = sf.mAttack;
-        out.has_stats = 1;
-    }
-    out.command = c.command_type() as i32;
-    out
 }
 
 /// The game's world.
@@ -184,7 +129,7 @@ impl UuHost for Game {
         (crate::host::game().ee_units_map_mesh_z)(0, x, y)
     }
     fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
-        read(|t| unit_view(t, obj).map(|u| unit_record(&u)).unwrap_or_default())
+        crate::world::game_hooks::with_world(|world| unit_record(world, obj))
     }
     fn class_of_type(&mut self, unit_type: i32) -> EeUnitsUuClass {
         read(|t| ClassView::by_index(t, unit_type as usize).map(|c| class_record(&c)).unwrap_or_default())
@@ -238,13 +183,9 @@ impl UuHost for Game {
         if virtual_call {
             return surrounding_tiles_of(class, target, 1);
         }
-        with_tile_vec(|list| {
-            crate::units::uc_rest::game::call(
-                crate::units::uc_rest::EE_UNITS_UC_DO_R_BASE_SURROUNDING,
-                (class, target),
-                (list, 1, 0),
-            );
-        })
+        let mut tiles = Vec::new();
+        crate::units::uc_rest::game::collect_surrounding((class, target), 1, false, &mut tiles);
+        tiles
     }
     fn container_continent(&mut self, container: u64, unit: u64) -> u64 {
         let Some((cls_id, cx)) = crate::units::rec::with_units(|units| {
@@ -335,7 +276,7 @@ impl UuHost for Game {
         read(|t| {
             let w = WorldView::global(t);
             w.and_then(|w| w.player(index as usize))
-                .map(|p| p.units().map(|u| u.handle()).collect())
+                .map(|p| crate::units::player_units::player_unit_handles(p, false))
                 .unwrap_or_default()
         })
     }
@@ -503,20 +444,10 @@ impl uu_world_ops::UuOps for Ops {
     fn world_f(&mut self, which: i32, a: u64, b: u64, f: f32) -> f32 {
         world_f(which, a, b, f)
     }
-    // `c_long` is 64 bits off Windows: the cast is needed there
-    #[allow(clippy::unnecessary_cast)]
     fn spot(&mut self, which: i32, unit: u64, _x: i32, _y: i32, out: &mut [f32; 6]) -> i32 {
-        match which {
-            4 => with_unit(unit, |u| u.unit.mHitPoints).unwrap_or(0),
-            5 => with_unit(unit, |u| i32::from(u.unit.mComplexUnit.is_some())).unwrap_or(0),
-            _ => {
-                if let Some(v) = crate::units::uu_cases::spot(which, unit) {
-                    return v;
-                }
-                // SAFETY: the objects are live ones the C++ gave; six floats
-                crate::units::host_fwd::uu_spot(which, unit, out).unwrap_or(0)
-            }
-        }
+        crate::units::uu_cases::spot(which, unit)
+            .or_else(|| crate::units::host_fwd::uu_spot(which, unit, out))
+            .unwrap_or(0)
     }
     fn note_event(&mut self, a: i32, b: i32, c: i32) {
         crate::units::uu_note::ee_units_uu_note_event(a, b, c);
@@ -530,56 +461,13 @@ fn world(which: i32, a: u64, b: u64, c: u64, x: i32, y: i32, f: f32) -> u64 {
     if let Some(v) = crate::units::tech_cases::world(which, b) {
         return v;
     }
-    match which {
-        WORLD_LOADING => u64::from(crate::units::rec::loading_saved_game()),
-        28 => read(|t| unit_view(t, a).and_then(|u| u.class()).map_or(0, |c| c.unit_type())),
-        29 => read(|t| {
-            u64::from(unit_view(t, a).and_then(|u| u.class()).is_some_and(|c| c.unit_class().fields.mIsDeletable))
-        }),
-        30 => with_unit(a, |u| u.unit.mResourceAmount as i64 as u64).unwrap_or(0),
-        31 => {
-            with_unit_mut(a, |u| u.unit.mResourceAmount = 0);
-            0
-        }
-        39 => read(|t| {
-            unit_view(t, a)
-                .and_then(|u| u.class())
-                .map_or(0, |c| c.unit_class().fields.mTransportCapacity as i64 as u64)
-        }),
-        40 => with_unit(a, |u| u.complex.mCargoRoom as i64 as u64).unwrap_or(0),
-        49 => read(|t| {
-            u64::from(unit_view(t, a).and_then(|u| u.class()).is_some_and(|c| {
-                let cf = &c.unit_class().fields;
-                cf.mIsWall && !cf.mIsTower
-            }))
-        }),
-        51 => read(|t| unit_view(t, a).and_then(|u| u.stats()).map_or(0, |s| s.max_hit_points() as u64)),
-        55 => with_unit(a, |u| u64::from(u.complex.mIsPaidFor)).unwrap_or(0),
-        56 => {
-            with_unit_mut(a, |u| u.complex.mIsPaidFor = true);
-            0
-        }
-        57 => read(|t| unit_view(t, a).and_then(|u| u.class()).map_or(0, |c| c.category())),
-        58 => read(|t| u64::from(unit_view(t, a).and_then(|u| u.complex_unit()).is_some_and(|c| c.is_built()))),
-        _ => {
-            if let Some(v) = crate::units::uu_cases::world(which, a, x) {
-                return v;
-            }
-            if let Some(v) = crate::units::uu_cases::calls::world(which, a, b) {
-                return v;
-            }
-            if let Some(v) = crate::units::uu_cases::views::world(which) {
-                return v;
-            }
-            // SAFETY: the objects are live ones the C++ gave (each question's own contract in the C++ switch)
-            {
-                if let Some(v) = crate::units::host_fwd::uu_world(which, a, b, c, x, y, f) {
-                    return v;
-                }
-                (crate::host::game().ee_units_uu_host_world)(which, a, b, c, x, y, f)
-            }
-        }
+    if which == WORLD_LOADING {
+        return u64::from(crate::units::rec::loading_saved_game());
     }
+    crate::units::uu_cases::world(which, a, x)
+        .or_else(|| crate::units::uu_cases::calls::world(which, a, b))
+        .or_else(|| crate::units::host_fwd::uu_world(which, a, b, c, x, y, f))
+        .unwrap_or_else(|| (crate::host::game().ee_units_uu_host_world)(which, a, b, c, x, y, f))
 }
 
 fn world_f(which: i32, a: u64, b: u64, f: f32) -> f32 {
@@ -591,14 +479,6 @@ fn world_f(which: i32, a: u64, b: u64, f: f32) -> f32 {
     }
     match which {
         WORLD_F_DEPOSIT_FACTOR => crate::units::host_fwd::game_variant_fields().mDepositFactor,
-        6 => read(|t| unit_view(t, a).and_then(|u| u.stats()).map_or(0.0, |s| s.scale())),
-        7 => read(|t| unit_view(t, a).and_then(|u| u.complex_unit()).map_or(0.0, |c| c.hit_points() as i32 as f32)),
-        8 => read(|t| {
-            unit_view(t, a)
-                .and_then(|u| u.complex_unit())
-                .and_then(|c| c.stats())
-                .map_or(0.0, |s| s.max_hit_points() as i32 as f32)
-        }),
         _ => 0.0,
     }
 }
@@ -727,77 +607,9 @@ impl UuWorld for Game {
     }
 }
 
-/// Allocates a temporary tile vector slot, passes its handle to `f`, and returns the collected tiles.
-fn with_tile_vec(f: impl FnOnce(u64)) -> Vec<Tile> {
-    let h = crate::units::uc_scratch_view::push_tile_list();
-    f(h);
-    crate::units::uc_scratch_view::pop_tile_list(h)
-}
-
-/// `class->GetSurroundingTiles(unit, tiles, corners, false)` (ucn_noted.rs) into a fresh list, as the
-/// originals' locals: the tiles.
+/// Returns a fresh surrounding-tile list, including for recursive searches.
 pub(crate) fn surrounding_tiles_of(class: u64, unit: u64, corners: i32) -> Vec<Tile> {
-    with_tile_vec(|list| {
-        crate::units::ucn_noted::ee_units_ucn_surrounding_tiles(class, unit, list, corners, false);
-    })
-}
-
-/// Reads the tiles of a temporary tile vector handle.
-pub(crate) fn tiles_of_handle(h: u64) -> Vec<Tile> {
-    if h == 0 {
-        return Vec::new();
-    }
-    crate::units::uc_scratch_view::with_tile_list(h, |v| v.clone())
-}
-
-/// Replaces the tiles of a temporary tile vector handle.
-pub(crate) fn set_tiles_handle(h: u64, tiles: &[Tile]) {
-    if h != 0 {
-        crate::units::uc_scratch_view::with_tile_list(h, |v| {
-            v.clear();
-            v.extend_from_slice(tiles);
-        });
-    }
-}
-
-/// Reads a `std::vector<EEUnit*>`'s handles by vector handle.
-pub(crate) fn units_of_handle(h: u64) -> Vec<u64> {
-    let n = (crate::host::game().ee_units_uu_host_units_len)(h) as usize;
-    let mut out = vec![0; n];
-    if n > 0 {
-        (crate::host::game().ee_units_uu_host_units_get)(h, &mut out);
-    }
-    out
-}
-
-/// Replaces a `std::vector<EEUnit*>`'s handles by vector handle.
-pub(crate) fn set_units_handle(h: u64, units: &[u64]) {
-    (crate::host::game().ee_units_uu_host_units_set)(h, units)
-}
-
-/// Reads a `std::vector<EEUnit*>` by handle, runs `f`, and writes the updated handles back.
-pub(crate) fn with_cpp_units<R>(h: u64, f: impl FnOnce(&mut Vec<u64>) -> R) -> R {
-    let mut units = units_of_handle(h);
-    let r = f(&mut units);
-    set_units_handle(h, &units);
-    r
-}
-
-/// A fresh, empty `std::vector<EEUnit*>` (its owner deletes it: [`units_vector_delete`]).
-pub fn units_vector_new() -> u64 {
-    (crate::host::game().ee_units_uu_host_units_new)()
-}
-
-/// Deletes a vector of [`units_vector_new`].
-pub fn units_vector_delete(v: u64) {
-    (crate::host::game().ee_units_uu_host_units_delete)(v)
-}
-
-/// `f` on a fresh `std::vector<EEUnit*>` holding `units` (a body's local list; deleted after).
-pub fn with_units_vector<R>(units: &[u64], f: impl FnOnce(u64) -> R) -> R {
-    let v = units_vector_new();
-    set_units_handle(v, units);
-    let r = f(v);
-    units_vector_delete(v);
-    r
+    let mut tiles = Vec::new();
+    crate::units::ucn_noted::ee_units_ucn_surrounding_tiles(class, unit, &mut tiles, corners, false);
+    tiles
 }

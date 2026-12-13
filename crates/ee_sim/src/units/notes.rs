@@ -5,7 +5,9 @@
 //! 32-bit words into an FNV-1a 64; the update and action operations are gathered per unit and noted as one call
 //! when the unit's step (kind 12) or its outermost `ActionChanged` (kind 13) returns.
 
-use std::sync::Mutex;
+mod stream;
+pub(super) use stream::Active;
+pub use stream::NoteStream;
 
 /// `kUnitStateUpdate`
 const NOTE_KIND_UPDATE: u32 = 12;
@@ -121,11 +123,34 @@ impl Notes {
     }
 }
 
-static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
+/// Unit-step diagnostics belong to the world whose store and models they describe.
+#[derive(Default, Debug)]
+pub(crate) struct Diagnostics {
+    pub(crate) reads: crate::units::step::Reads,
+    pub(crate) physics: crate::units::pm_note::PmStepNotes,
+    pub(crate) notes: Notes,
+    most_unrecorded: u32,
+    pub(super) last_selection: Vec<String>,
+    /// The last tree spot contributes to UUTL even on an unsuccessful search.
+    pub(super) gather_spot: Option<std::sync::Arc<std::sync::Mutex<[f32; 3]>>>,
+    pub(super) utilities: Option<NoteStream<128>>,
+    pub(super) class_bodies: Option<NoteStream<64>>,
+    #[cfg(test)]
+    pub(super) utility_host: crate::units::uu_note::TestHost,
+}
 
-fn with<R>(f: impl FnOnce(&mut Notes) -> R) -> R {
-    let mut g = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Notes::default))
+impl Diagnostics {
+    pub(crate) fn new_peak(&mut self, missing: u32) -> Option<u32> {
+        if missing <= self.most_unrecorded {
+            return None;
+        }
+        self.most_unrecorded = missing;
+        Some(missing)
+    }
+}
+
+pub(super) fn with<R>(f: impl FnOnce(&mut Diagnostics) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| f(&mut w.unit_diagnostics))
 }
 
 /// Whether the notes are taken (the simulation capture runs: `EEUnitStepNoting`).
@@ -136,28 +161,28 @@ pub fn noting() -> bool {
 /// A step leaf's note (nothing while no capture runs).
 pub fn step(kind: u32, id: u32, words: &[u32]) {
     if noting() {
-        with(|n| n.step(kind, id, words));
+        with(|d| d.notes.step(kind, id, words));
     }
 }
 
 /// A state note (nothing while no capture runs).
 pub fn state(kind: u32, id: u32, words: &[u32]) {
     if noting() {
-        with(|n| n.state(kind, id, words));
+        with(|d| d.notes.state(kind, id, words));
     }
 }
 
 /// An update host operation's note.
 pub fn update(op: i32, a: i64, b: i64) {
     if noting() {
-        with(|n| n.update(op, a, b));
+        with(|d| d.notes.update(op, a, b));
     }
 }
 
 /// An `ActionChanged` host operation's note.
 pub fn action(op: i32, a: i64, b: i64) {
     if noting() {
-        with(|n| n.action(op, a, b));
+        with(|d| d.notes.action(op, a, b));
     }
 }
 
@@ -173,17 +198,19 @@ pub fn host_op(code: i32, first_action: i32, a: i64, b: i64) {
 
 /// `EEUnitUpdateCommit(id)`: after a unit's step
 pub fn ee_units_note_update_commit(id: u32) {
-    with(|n| n.update_commit(id));
+    if noting() {
+        with(|d| d.notes.update_commit(id));
+    }
 }
 
 /// `EEUnitActionScope(id)`: an `ActionChanged` begins
 pub fn ee_units_note_action_begin(id: u32) {
-    with(|n| n.action_begin(id));
+    with(|d| d.notes.action_begin(id));
 }
 
 /// `~EEUnitActionScope`: the `ActionChanged` returns
 pub fn ee_units_note_action_end() {
-    with(|n| n.action_end());
+    with(|d| d.notes.action_end());
 }
 
 /// `EEUnitStepCommit()`: the tick's USTM and USST records (`ticks`: the physics' ticks done). A leaf's store read
@@ -192,7 +219,7 @@ pub fn ee_units_note_step_commit(ticks: u32) {
     if !noting() {
         return;
     }
-    let mismatches = crate::units::step::with_reads(|r| r.mismatches);
+    let (mismatches, (ustm, usst)) = with(|d| (d.reads.mismatches, d.notes.commit(ticks)));
     if mismatches != 0 {
         eprintln!(
             "EE-UNIT-STEP: a store read (records differing from the members) of unit 0x00000000: Rust {mismatches}, \
@@ -201,7 +228,6 @@ pub fn ee_units_note_step_commit(ticks: u32) {
         crate::app::capture::ee_app_capture_flush();
         std::process::exit(3);
     }
-    let (ustm, usst) = with(|n| n.commit(ticks));
     crate::app::capture::commit(0x4d54_5355, &ustm); // "USTM"
     crate::app::capture::commit(0x5453_5355, &usst); // "USST"
 }
@@ -209,6 +235,52 @@ pub fn ee_units_note_step_commit(ticks: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_a_world_detaches_in_flight_notes_and_selection_history() {
+        let mut world = crate::World::new();
+        let d = &mut world.unit_diagnostics;
+        d.last_selection.push("units=1".into());
+        let utility = d.utilities.get_or_insert_with(Default::default).enter(true).unwrap();
+        let body = d.class_bodies.get_or_insert_with(Default::default).enter(true).unwrap();
+        utility.push(9);
+        world.clear();
+        let fresh = &mut world.unit_diagnostics;
+        assert!(fresh.last_selection.is_empty());
+        let next_utility = fresh.utilities.get_or_insert_with(Default::default).enter(true).unwrap();
+        let next_body = fresh.class_bodies.get_or_insert_with(Default::default).enter(true).unwrap();
+        utility.finish(1, &[]);
+        body.finish(1, &[3]);
+        assert_eq!(next_utility.finish(2, &[4]).record, None);
+        assert_eq!(next_body.finish(2, &[5]).record, None);
+    }
+
+    #[test]
+    fn pending_notes_and_read_failures_are_local_to_one_world_and_one_game() {
+        let mut first = crate::World::new();
+        let mut second = crate::World::new();
+        first.with_unit_store_ctx(|_, d| {
+            d.reads.mismatches = 1;
+            d.notes.step(2, 7, &[9]);
+            assert_eq!(d.physics.note(1, 3, 7, 0, &[]).record, None);
+            assert_eq!(d.new_peak(7), Some(7));
+            assert_eq!(d.new_peak(7), None);
+            assert_eq!(d.new_peak(3), None);
+        });
+
+        let assert_fresh = |world: &mut crate::World| {
+            world.with_unit_store_ctx(|_, d| {
+                assert_eq!(d.reads.mismatches, 0);
+                assert_eq!(d.new_peak(3), Some(3));
+                assert_eq!(d.physics.note(2, 3, 7, 0, &[]).record, None);
+                assert_eq!(d.notes.commit(2), Notes::default().commit(2));
+            });
+        };
+        assert_fresh(&mut second);
+        assert_eq!(first.unit_diagnostics.reads.mismatches, 1);
+        first.clear();
+        assert_fresh(&mut first);
+    }
 
     #[test]
     fn a_note_folds_its_words_as_the_cpp_did() {

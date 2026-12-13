@@ -7,10 +7,10 @@
 //! length and done flag). An Update that leaves nothing and finds nothing queued writes no record.
 //!
 //! The record reads only the manager's queues and the objects, so it is the same over any implementation of them.
-//! Its scopes are a thread's stack: the manager's calls open theirs in `pm::call`, the two bounded
-//! searches open theirs through `capture_open` / `capture_close`; only the outermost records.
+//! Each simulation world keeps a stack of scopes. Manager calls open theirs in `pm::call`. The two bounded
+//! searches open theirs through `capture_open` and `capture_close`. Only the outermost records.
 
-use std::cell::RefCell;
+use crate::astar::world_view::{read_world, write_world};
 
 use crate::app::capture_record::Record;
 use crate::astar::pm::*;
@@ -53,15 +53,12 @@ impl Entry {
 }
 
 /// One open scope.
-struct Scope {
+#[derive(Debug)]
+pub(crate) struct Scope {
     on: bool,
     kind: u32,
     rec: Record,
     before: Vec<Entry>,
-}
-
-thread_local! {
-    static SCOPES: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
 }
 
 fn token() -> WorldRead {
@@ -70,8 +67,8 @@ fn token() -> WorldRead {
 }
 
 fn with_top(f: impl FnOnce(&mut Record)) {
-    SCOPES.with(|s| {
-        if let Some(top) = s.borrow_mut().last_mut() {
+    write_world(|world| {
+        if let Some(top) = world.path_scopes.last_mut() {
             if top.on {
                 f(&mut top.rec);
             }
@@ -80,7 +77,7 @@ fn with_top(f: impl FnOnce(&mut Record)) {
 }
 
 fn top_on() -> bool {
-    SCOPES.with(|s| s.borrow().last().is_some_and(|t| t.on))
+    read_world(|world| world.path_scopes.last().is_some_and(|t| t.on))
 }
 
 fn request_record(host: &mut dyn PathHost, request: u64) -> RequestRecord {
@@ -180,9 +177,12 @@ fn write_request(rec: &mut Record, host: &mut dyn PathHost, request: u64) {
 }
 
 fn open(m: &PathManager, host: &mut dyn PathHost, kind: u32) -> bool {
-    let outer = SCOPES.with(|s| s.borrow().is_empty());
-    let on = outer && crate::app::capture_record::active();
-    let mut scope = Scope { on, kind, rec: Record::new(TAG), before: Vec::new() };
+    let record = read_world(|world| {
+        (world.path_scopes.is_empty() && world.recording.active())
+            .then(|| Record::for_recording(TAG, world.recording.clone()))
+    });
+    let on = record.is_some();
+    let mut scope = Scope { on, kind, rec: record.unwrap_or_default(), before: Vec::new() };
     if on {
         scope.rec.u32(kind);
         scope.before = entries(m, host);
@@ -195,12 +195,12 @@ fn open(m: &PathManager, host: &mut dyn PathHost, kind: u32) -> bool {
             }
         }
     }
-    SCOPES.with(|s| s.borrow_mut().push(scope));
+    write_world(|world| world.path_scopes.push(scope));
     on
 }
 
 fn close(m: &PathManager, host: &mut dyn PathHost) {
-    let Some(mut s) = SCOPES.with(|s| s.borrow_mut().pop()) else { return };
+    let Some(mut s) = write_world(|world| world.path_scopes.pop()) else { return };
     if !s.on {
         return;
     }
@@ -239,6 +239,9 @@ fn close(m: &PathManager, host: &mut dyn PathHost) {
 /// record does not cover.
 pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) -> bool {
     use PathCall as C;
+    if !crate::app::capture_record::active() {
+        return false;
+    }
     let kind = match c {
         C::Update => KIND_UPDATE,
         C::Reset => KIND_RESET,
@@ -262,7 +265,7 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
         r.i32(t.0);
         r.i32(t.1);
     };
-    let mut rec = SCOPES.with(|s| std::mem::take(&mut s.borrow_mut().last_mut().expect("open").rec));
+    let mut rec = write_world(|world| std::mem::take(&mut world.path_scopes.last_mut().expect("open").rec));
     match *c {
         C::RequestPendingPaths => {
             rec.u32(m.pending.len() as u32);
@@ -318,7 +321,7 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
         }
         _ => {}
     }
-    SCOPES.with(|s| s.borrow_mut().last_mut().expect("open").rec = rec);
+    write_world(|world| world.path_scopes.last_mut().expect("open").rec = rec);
     true
 }
 
@@ -335,9 +338,9 @@ pub(crate) fn close_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall,
             r.i32(y);
         }),
         (PathCall::RequestPath { .. }, PathReply::Request(request)) if top_on() => {
-            let mut rec = SCOPES.with(|s| std::mem::take(&mut s.borrow_mut().last_mut().expect("open").rec));
+            let mut rec = write_world(|world| std::mem::take(&mut world.path_scopes.last_mut().expect("open").rec));
             write_request(&mut rec, host, request);
-            SCOPES.with(|s| s.borrow_mut().last_mut().expect("open").rec = rec);
+            write_world(|world| world.path_scopes.last_mut().expect("open").rec = rec);
         }
         _ => {}
     }
@@ -347,7 +350,7 @@ pub(crate) fn close_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall,
 /// Opens the record of a search the callers make (`kind`: 3 `FindPath`, 4 `FindBoundedPath`); whether it
 /// records.
 pub fn capture_open(kind: u32) -> bool {
-    with_manager(|m, host| open(m, host, kind)).unwrap_or(false)
+    crate::app::capture_record::active() && with_manager(|m, host| open(m, host, kind)).unwrap_or(false)
 }
 
 /// The open record's next word (a u32, i32 or f32's bits).
@@ -357,7 +360,9 @@ pub fn capture_word(bits: u32) {
 
 /// Closes the record `capture_open` opened.
 pub fn capture_close() {
-    with_manager(|m, host| close(m, host));
+    if crate::app::capture_record::active() {
+        with_manager(|m, host| close(m, host));
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +371,18 @@ mod tests {
 
     struct NoHost;
     impl PathHost for NoHost {
+        fn endpoints(&self, map: u64, tiles: [(i32, i32); 2]) -> crate::astar::pm::Endpoints {
+            crate::astar::pm::Endpoints { map, tiles }
+        }
+        fn clock(&self) -> crate::astar::pm::PathClock {
+            unreachable!()
+        }
+        fn world_unit(&self, _id: u32) -> u64 {
+            unreachable!()
+        }
+        fn unit_stranded(&mut self, _unit: u64) {
+            unreachable!()
+        }
         fn call(&mut self, _op: i32, _io: &mut EePathIo) -> i64 {
             0
         }
@@ -394,11 +411,11 @@ mod tests {
         capture_word(1);
         close(&m, &mut host);
         close(&m, &mut host);
-        assert!(SCOPES.with(|s| s.borrow().is_empty()));
+        assert!(read_world(|world| world.path_scopes.is_empty()));
         assert!(!open_call(&m, &mut host, &PathCall::Clear), "Clear has no record");
         open(&m, &mut host, 3);
         assert!(!open_call(&m, &mut host, &PathCall::ApplyRunning), "the loaded game's put back opens none");
-        assert_eq!(SCOPES.with(|s| s.borrow().len()), 1, "and leaves the C++ scope open");
+        assert_eq!(read_world(|world| world.path_scopes.len()), 1, "and leaves the C++ scope open");
         close(&m, &mut host);
     }
 }

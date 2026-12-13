@@ -242,19 +242,6 @@ pub mod game {
         Store.player_drop(player);
     }
 
-    /// The combat reads' fill of a unit out of every list ([`object_record`]).
-    pub fn ee_combat_host_unit_record(object: u64, out: &mut EeUnitRecord) {
-        *out = object_record(&mut Game, &mut Store, object);
-    }
-
-    /// The combat reads' table of a player without one: its id and enemy words.
-    pub fn ee_combat_host_player_table(object: u64, id: &mut u32, enemies: &mut [u32]) {
-        let words = enemy_words(&mut Game, object);
-        *id = q(&mut Game, EE_UNITS_US_PLAYER_ID, object, 0) as u32;
-        let n = words.len().min(enemies.len());
-        enemies[..n].copy_from_slice(&words[..n]);
-    }
-
     /// `EEUnitOrderReset()`: the update order from the world's list.
     pub fn ee_units_order_reset_world() {
         let ids = order_ids(&mut Game);

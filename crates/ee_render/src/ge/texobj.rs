@@ -609,12 +609,11 @@ pub unsafe fn ee_ge_texman_set_screen(p: *mut EeGeTextureManager, screen: *mut c
     (*p).screen = screen as usize
 }
 
-/// `GetTexturePath`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_texman_path(p: *mut EeGeTextureManager) -> *mut c_void {
-    (*p).path as *mut c_void
+impl EeGeTextureManager {
+    /// The manager retains the texture path until replacement or teardown.
+    pub fn texture_path(&self) -> *mut c_void {
+        self.path as *mut c_void
+    }
 }
 
 /// `GetTextureCount`.

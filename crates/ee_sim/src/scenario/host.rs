@@ -135,6 +135,10 @@ pub trait Host {
     fn tiles(&mut self, _op: u32, _a: i32, _b: i32, _c: i32) -> Vec<(i32, i32)> {
         Vec::new()
     }
+    /// Unit handles in tile-list order, isolated from any effects created during the walk.
+    fn tile_units(&mut self, _x: i32, _y: i32) -> Vec<u64> {
+        Vec::new()
+    }
     /// A world call of an effect's run (`EE_SCENARIO_WORLD_*`, effect.rs), six arguments (unused ones 0).
     fn world(&mut self, _op: u32, _args: [i64; 6]) -> i64 {
         0
@@ -209,6 +213,15 @@ impl EeScenarioHost<'_> {
 }
 
 impl Host for EeScenarioHost<'_> {
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<u64> {
+        crate::scenario::world_views::read_world(|w| {
+            w.map()
+                .and_then(|m| m.tile(i64::from(x), i64::from(y)))
+                .map(crate::world::Tile::unit_snapshot)
+                .unwrap_or_default()
+        })
+    }
+
     fn read4(&mut self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
         let mut cpp = |op: u32| self.call_read(op, 0, 0, 0, 0);
         // the members the world views hold (unit_views.rs); the host answers the rest

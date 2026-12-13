@@ -14,9 +14,7 @@ use crate::units::cu_cargo::*;
 use crate::units::cu_life::*;
 use crate::units::cu_misc::*;
 use crate::units::cu_world::*;
-use crate::units::goal_more::{
-    EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT, EE_UNITS_GOAL_HOST_X_RESET_EFFECT, EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT,
-};
+use crate::units::goal_more::EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT;
 use crate::units::goal_split::*;
 use crate::units::rust_goal::*;
 fn edit_unit(unit: u64, f: impl FnOnce(&mut crate::world::unit::Unit)) -> Option<i64> {
@@ -26,24 +24,10 @@ fn edit_unit(unit: u64, f: impl FnOnce(&mut crate::world::unit::Unit)) -> Option
     })
 }
 use crate::world::view::{ClassView, PlayerView, WorldRead, WorldView};
-use std::cell::Cell;
 use std::os::raw::c_void;
 
 /// `kResourceAny`
 const RESOURCE_ANY: u64 = 1;
-
-thread_local! {
-    /// The statements' shared locals that were EEUGRust.cpp's file statics (units round 16): the mining beam's
-    /// effect, the line of fire's blocker and last tile.
-    static EFFECT: Cell<u32> = const { Cell::new(0) };
-    static BLOCKER: Cell<u64> = const { Cell::new(0) };
-    static BLOCK_TILE: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
-}
-
-/// A cell's address for the C++ statement that still writes it (`io.i[7]`, which those statements leave unused).
-fn addr<T>(cell: &'static std::thread::LocalKey<Cell<T>>) -> i64 {
-    cell.with(|c| c.as_ptr() as usize as i64)
-}
 
 /// The statement `op` of the goals' host when it is a plain one (None for the C++ table's).
 pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
@@ -54,22 +38,8 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
             return Some(v);
         }
         match op {
-            EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT => {
-                io.i[7] = addr(&EFFECT);
-                return None;
-            }
-            EE_UNITS_GOAL_HOST_X_RESET_EFFECT => {
-                EFFECT.set(0);
-                return Some(0);
-            }
             EE_UNITS_GOAL_HOST_LINE_TO_UNIT_BLOCKED => {
-                let mut tile = BLOCK_TILE.get();
-                let mut blocker = BLOCKER.get();
-                let [x, y] = &mut tile;
-                let blocked = crate::units::uu_line::game::ee_units_lf_line_blocked(a, b, &mut blocker, x, y);
-                BLOCKER.set(blocker);
-                BLOCK_TILE.set(tile);
-                return Some(i64::from(blocked != 0));
+                return Some(i64::from(crate::units::uu_line::line_blocked_in_game(a, b)));
             }
             // units round 16 (fork C): the one-call statements
             EE_UNITS_GOAL_HOST_REGROW => {
@@ -108,10 +78,7 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
             EE_UNITS_GOAL_HOST_X_COMPUTER_PLAYER => u()?.player()?.computer_player_handle() as i64,
             EE_UNITS_GOAL_HOST_X_GATHER_TIME => *u()?.stats()?.upgrade().fields.mGatherTimes.get(i0 as usize)? as i64,
             EE_UNITS_GOAL_HOST_X_SET_WORK_TIMER => edit_unit(a, |u| u.complex.mWorkTimer = i0 as i32)?,
-            EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT => {
-                let eff = EFFECT.get();
-                edit_unit(a, |u| u.complex.mFireEffect.mValue = eff)?
-            }
+            EE_UNITS_GOAL_HOST_X_SET_FIRE_EFFECT => edit_unit(a, |u| u.complex.mFireEffect.mValue = b as u32)?,
             EE_UNITS_GOAL_HOST_X_ADD_RESOURCE_AMOUNT => edit_unit(a, |u| u.unit.mResourceAmount += 1)?,
             EE_UNITS_GOAL_HOST_HAS_CARGO => {
                 let u = u()?;
@@ -227,11 +194,6 @@ pub(crate) fn gt_view(op: i32, a: u64, b: u64, c: i64, d: i64) -> Option<i64> {
                 let map = WorldView::global(t)?.map()?;
                 map.tile(c as i32 as i64, d as i32 as i64).map_or(0, |k| k.handle() as i64)
             }
-            EE_UNITS_GT_FIRST_NODE => {
-                crate::units::host_fwd::with_tile(a, |tl| crate::world::map::tile_cursor::first(tl) as i64).unwrap_or(0)
-            }
-            EE_UNITS_GT_NODE_UNIT => crate::world::map::tile_cursor::unit(a) as i64,
-            EE_UNITS_GT_NEXT_NODE => crate::world::map::tile_cursor::next(a) as i64,
             EE_UNITS_GT_SET_GATHERED => {
                 // SAFETY: the member's call on the live unit
                 done({

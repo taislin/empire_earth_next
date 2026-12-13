@@ -587,8 +587,8 @@ impl MenuHost for Form {
 }
 
 /// `EEScreenEvent::ProcessEvent`: the screen event `event` on `form` (`UIForm*`) from `entity`; `kErrorOK` (0).
-pub unsafe fn ee_screens_event(event: u32, form: *mut c_void, entity: *mut c_void) -> i32 {
-    let mut host = Form(form, entity);
+pub fn ee_screens_event(event: u32, form: usize, entity: usize) -> i32 {
+    let mut host = Form(form as *mut c_void, entity as *mut c_void);
     // (first: its posted loads' codes carry a slot in bits 16..23)
     if let Some(result) = crate::screens::civ_choice_ffi::dispatch(event) {
         return result;
@@ -596,7 +596,7 @@ pub unsafe fn ee_screens_event(event: u32, form: *mut c_void, entity: *mut c_voi
     if let Some(result) = crate::screens::campaign_editor_ffi::dispatch(event) {
         return result;
     }
-    if let Some(result) = crate::screens::scenario_editor_ffi::dispatch(form as usize, event) {
+    if let Some(result) = crate::screens::scenario_editor_ffi::dispatch(form, event) {
         return result;
     }
     if let Some(result) = crate::screens::splash_ffi::dispatch(&mut host, event) {

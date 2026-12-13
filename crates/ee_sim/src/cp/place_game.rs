@@ -18,12 +18,12 @@ use super::placement::{self as pl, EeCpPlaceResult, EeCpPlacement};
 /// What the C++ hands every call: the computer player and its placement.
 #[derive(Clone)]
 pub struct EeCpPlaceCtx {
+    /// None for placement operations that have no player.
+    pub(crate) session: Option<std::sync::Arc<crate::ai::Session>>,
     /// the `EEComputerPlayer*` (its `EEPlayer*`: the first base)
     pub player: u64,
     /// `mPlayerID`
     pub player_id: u32,
-    /// the player's record (`static_cast<EeCpFields*>(player)`)
-    pub fields: *mut EeCpFields,
     /// owned placement object (`None`: no placement)
     pub placement: Option<std::sync::Arc<super::placement::EeCpPlacementObj>>,
     /// `EESimCaptureRecord::Active()`: the tile lists go through the noted entry points (their TEST ONLY notes)
@@ -31,15 +31,23 @@ pub struct EeCpPlaceCtx {
 }
 
 impl EeCpPlaceCtx {
-    /// The player's record (the game object's, not this context's: a short-lived `&mut` per access).
-    #[allow(clippy::mut_from_ref)]
-    pub fn record(&self) -> &mut EeCpFields {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::unit_arrays::mut_at(self.fields as usize) }
+    /// Keep references inside a single world borrow. Resolve again after any
+    /// engine callback, since it can replace the player or its lists.
+    pub(crate) fn read_fields<R>(&self, read: impl FnOnce(&EeCpFields) -> R) -> R {
+        crate::units::player::with_player(self.player, |p| read(&p.computer().expect("computer player").fields))
+            .expect("registered player")
     }
+
+    pub(crate) fn edit_fields<R>(&self, edit: impl FnOnce(&mut EeCpFields) -> R) -> R {
+        crate::units::player::with_player_mut(self.player, |p| {
+            edit(&mut p.computer_mut().expect("computer player").fields)
+        })
+        .expect("registered player")
+    }
+
     /// The record's centres' handles, in order (taken before the forwarders run).
     pub fn center_handles(&self) -> Vec<u64> {
-        self.record().lists().handles().collect()
+        self.read_fields(|r| r.lists().handles().collect())
     }
     /// Reads or writes the placement's town centre tile (`None` when the player has no placement).
     pub(crate) fn town_tile(&self) -> Option<Tile> {
@@ -271,10 +279,10 @@ impl PlaceHost for Game<'_> {
         self.q(EE_CP_PLACE_EPOCH, 0, &[]) as i32
     }
     fn drop_off_distance(&mut self) -> i32 {
-        self.ctx().record().mDropOffDistance as i32
+        self.ctx().read_fields(|r| r.mDropOffDistance) as i32
     }
     fn tower_spacing(&mut self) -> f32 {
-        self.ctx().record().mTowerSpacing
+        self.ctx().read_fields(|r| r.mTowerSpacing)
     }
     fn town(&mut self) -> Tile {
         self.town_slot(None)
@@ -369,9 +377,11 @@ impl PlaceHost for Game<'_> {
             f(c);
             return;
         }
-        if let Some(c) = self.ctx().record().lists_mut().center_mut(center) {
-            f(c);
-        }
+        self.ctx().edit_fields(|r| {
+            if let Some(c) = r.lists_mut().center_mut(center) {
+                f(c);
+            }
+        });
     }
     fn unit_reference(&mut self, unit: u64) {
         self.q(EE_CP_CENTER_UNIT_REFERENCE, unit, &[]);
@@ -444,7 +454,7 @@ impl PlaceHost for Game<'_> {
         self.q(EE_CP_PLACE_HAS_MAP, 0, &[]) != 0
     }
     fn map_flags(&mut self) -> u32 {
-        map_characteristics()
+        map_characteristics().unwrap_or(0)
     }
     fn tile_terrain(&mut self, t: Tile) -> Option<i32> {
         let r = self.q(EE_CP_PLACE_TILE_TERRAIN, 0, &xy(t));
@@ -612,8 +622,8 @@ impl PlaceHost for Game<'_> {
 }
 
 impl PlayerHost for Game<'_> {
-    fn fields(&mut self) -> &mut EeCpFields {
-        self.ctx().record()
+    fn with_fields<R>(&mut self, f: impl FnOnce(&mut EeCpFields) -> R) -> R {
+        self.ctx().edit_fields(f)
     }
     fn behavior_float(&mut self, i: i32) -> f32 {
         self.qf(EE_CP_PLAYER_BEHAVIOR_FLOAT, 0, 0, &[i as i64]).1.f[0]
@@ -671,7 +681,7 @@ impl PlayerHost for Game<'_> {
             .position(|c| lists::center_addr(c) == center)
             .expect("ee_sim::cp: centre made by center_create");
         let c = self.pending_centers.remove(idx);
-        self.ctx().record().lists_mut().list_center(c, front);
+        self.ctx().edit_fields(|r| r.lists_mut().list_center(c, front));
     }
     fn center_is_within(&mut self, center: u64, unit: u64) -> bool {
         lists::is_within_radius(self, center, unit)
@@ -707,13 +717,15 @@ impl PlayerHost for Game<'_> {
         };
         crate::units::msvc_sort::sort_by(&mut order, |&a, &b| key(a) < key(b));
         // the sort only read the centres
-        let l = self.ctx().record().lists_mut();
-        let mut boxes: Vec<Option<Box<lists::CpCenter>>> =
-            std::mem::take(&mut l.centers).into_iter().map(Some).collect();
-        for c in order {
-            let i = centers.iter().position(|&h| h == c).expect("a sorted centre");
-            l.centers.push(boxes[i].take().expect("each centre once"));
-        }
+        self.ctx().edit_fields(|r| {
+            let l = r.lists_mut();
+            let mut boxes: Vec<Option<Box<lists::CpCenter>>> =
+                std::mem::take(&mut l.centers).into_iter().map(Some).collect();
+            for c in order {
+                let i = centers.iter().position(|&h| h == c).expect("a sorted centre");
+                l.centers.push(boxes[i].take().expect("each centre once"));
+            }
+        });
     }
     fn favorite_candidate(&mut self, class: u32, kind: i32, epoch: i32) -> Option<(i32, i32)> {
         let (handle, enabled, ai_kind, unit_type) = world_read(|t| {
@@ -724,7 +736,7 @@ impl PlayerHost for Game<'_> {
             .then_some((ai_kind as i32, unit_type as i32))
     }
     fn history_push(&mut self, unit_type: u32, epoch: i32) {
-        self.ctx().record().lists_mut().history.push((unit_type as u32, epoch as i32));
+        self.ctx().edit_fields(|r| r.lists_mut().history.push((unit_type as u32, epoch as i32)));
     }
     fn is_epoch(&mut self, id: i32) -> bool {
         self.q(EE_CP_PLAYER_IS_EPOCH, 0, &[id as i64]) != 0
@@ -733,7 +745,7 @@ impl PlayerHost for Game<'_> {
         self.q(EE_CP_PLAYER_UNIT_IS_BUILDING, unit, &[]) != 0
     }
     fn unit_research(&mut self, unit: u64) -> Vec<i32> {
-        unit_view(unit, |u| {
+        crate::cp::read_unit(unit, |_, u| {
             let mut out = vec![u.current_research() as i32];
             out.extend((0..u.build_queue_len()).map(|q| u.build_queue_technology(q).unwrap_or(0) as i32));
             out
@@ -753,7 +765,10 @@ impl PlayerHost for Game<'_> {
         self.q(EE_CP_PLAYER_IS_TRANSPORT, unit, &[]) != 0
     }
     fn cargo(&mut self, unit: u64) -> Vec<u64> {
-        unit_view(unit, |u| (0..u.cargo_len()).map(|i| u.cargo_handle(i)).collect()).unwrap_or_default()
+        crate::cp::read_unit(unit, |w, u| {
+            u.complex_fields().mCargo.iter().map(|&id| w.units().handle_of_opt(id)).collect()
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -761,18 +776,12 @@ fn world_read<R>(f: impl FnOnce(&crate::world::WorldRead) -> R) -> R {
     crate::cp::cp_world_read(f)
 }
 
-fn unit_view<R>(unit: u64, f: impl FnOnce(crate::world::UnitView<'_>) -> R) -> Option<R> {
-    let id = crate::cp::unit_id_of(unit)?;
-    world_read(|t| crate::world::UnitView::of_id(t, id).map(f))
-}
-
 impl Game<'_> {
     fn with_center<R>(&mut self, center: u64, f: impl FnOnce(&mut lists::CpCenter) -> R) -> R {
         if let Some(c) = self.pending_centers.iter_mut().find(|cc| lists::center_addr(cc) == center) {
             return f(c);
         }
-        let c = self.ctx().record().lists_mut().center_mut(center).expect("live resource centre");
-        f(c)
+        self.ctx().edit_fields(|r| f(r.lists_mut().center_mut(center).expect("live resource centre")))
     }
 }
 
@@ -851,21 +860,21 @@ pub fn ee_cp_wall_class(epoch: i32) -> i32 {
 /// The destructor's: the units to kill dereferenced (from the last), the centres deleted, the lists dropped.
 pub fn lists_free(ctx: &EeCpPlaceCtx) {
     let mut h = game(ctx);
-    let kill = std::mem::take(&mut ctx.record().lists_mut().kill);
+    let kill = ctx.edit_fields(|r| std::mem::take(&mut r.lists_mut().kill));
     for &id in kill.iter().rev() {
         let u = h.resolve(id);
         if u != 0 {
             h.unit_dereference(u);
         }
     }
-    let centers = std::mem::take(&mut ctx.record().lists_mut().centers);
+    let centers = ctx.edit_fields(|r| std::mem::take(&mut r.lists_mut().centers));
     lists::delete_centers(&mut h, centers);
-    ctx.record().mLists = None;
+    ctx.edit_fields(|r| r.mLists = None);
 }
 
 /// `DeleteVectorContents(mResourceCenters)` (`Clear`).
 pub fn centers_delete(ctx: &EeCpPlaceCtx) {
-    let centers = std::mem::take(&mut ctx.record().lists_mut().centers);
+    let centers = ctx.edit_fields(|r| std::mem::take(&mut r.lists_mut().centers));
     lists::delete_centers(&mut game(ctx), centers);
 }
 
@@ -888,24 +897,24 @@ pub fn centers_restore(ctx: &EeCpPlaceCtx, major: u32, minor: u32) -> i32 {
 pub fn center_load(ctx: &EeCpPlaceCtx, f: &mut SaveFile<'_>, major: u32, minor: u32) -> i32 {
     let mut h = game(ctx);
     let (r, c) = lists::load(&mut h, major, minor, f);
-    ctx.record().lists_mut().centers.push(c);
+    ctx.edit_fields(|r| r.lists_mut().centers.push(c));
     r
 }
 
 /// Centre `i`'s `Save` (`cp::save`'s CENTER_SAVE).
 pub fn center_save_at(ctx: &EeCpPlaceCtx, i: usize, f: &mut SaveFile<'_>, major: u32, minor: u32) -> i32 {
     let mut h = game(ctx);
-    let c = ctx.record().lists().handle_at(i);
+    let c = ctx.read_fields(|r| r.lists().handle_at(i));
     lists::save(&mut h, c, major, minor, f)
 }
 
 /// Centre `i`'s main unit (`EEUnit*`, 0 none), active flag and unit count (the next engine's view).
 pub fn center_info(ctx: &EeCpPlaceCtx, i: usize) -> [i64; 3] {
     let mut h = game(ctx);
-    let (main, active, n) = {
-        let c = &ctx.record().lists().centers[i];
+    let (main, active, n) = ctx.read_fields(|r| {
+        let c = &r.lists().centers[i];
         (c.main, c.active, c.units.len())
-    };
+    });
     let main = h.resolve(main);
     [main as i64, i64::from(active), n as i64]
 }
@@ -913,14 +922,14 @@ pub fn center_info(ctx: &EeCpPlaceCtx, i: usize) -> [i64; 3] {
 /// Centre `i`'s unit `j` (`EEUnit*`, 0 freed).
 pub fn center_unit(ctx: &EeCpPlaceCtx, i: usize, j: usize) -> u64 {
     let mut h = game(ctx);
-    let id = ctx.record().lists().centers[i].units[j];
+    let id = ctx.read_fields(|r| r.lists().centers[i].units[j]);
     h.resolve(id)
 }
 
 /// Centre `i`'s `GetCenter` on a default tile (the next engine's view).
 pub fn center_get_center_at(ctx: &EeCpPlaceCtx, i: usize, tile: &mut Tile) {
     let mut h = game(ctx);
-    let c = ctx.record().lists().handle_at(i);
+    let c = ctx.read_fields(|r| r.lists().handle_at(i));
     lists::get_center(&mut h, c, tile);
 }
 
@@ -951,12 +960,11 @@ pub fn restore_favorites(ctx: &EeCpPlaceCtx) {
     ev::restore_favorites(&mut game(ctx))
 }
 
-/// `ChooseCivilization`'s pick: the civilization's name (NUL-terminated), or null for none
-pub fn choose_civilization(ctx: &EeCpPlaceCtx, epoch: i32, waterless: bool, space: bool) -> *const u8 {
-    match ev::choose_civilization(&mut game(ctx), epoch, waterless, space) {
-        Some(i) => ev::CP_CIVILIZATIONS[i].as_ptr(),
-        None => std::ptr::null(),
-    }
+/// Selected file name without the table's trailing NUL.
+pub fn choose_civilization(ctx: &EeCpPlaceCtx, epoch: i32, waterless: bool, space: bool) -> Option<&'static [u8]> {
+    let index = ev::choose_civilization(&mut game(ctx), epoch, waterless, space)?;
+    let bytes = ev::CP_CIVILIZATIONS[index].as_bytes();
+    Some(bytes.strip_suffix(&[0]).unwrap_or(bytes))
 }
 
 /// `EECPRetireObsoleteUnits`
@@ -974,9 +982,7 @@ pub fn avoids_enemies(ctx: &EeCpPlaceCtx, unit: u64) -> bool {
     ev::avoids_enemies(&mut game(ctx), unit)
 }
 
-/// `gWorld.mMap->mMapCharacteristics` (0 without a map).
-pub(crate) fn map_characteristics() -> u32 {
-    world_read(|t| {
-        crate::world::WorldView::global(t).and_then(|w| w.map()).map_or(0, |m| m.as_map().fields.mMapCharacteristics)
-    })
+/// Read the map and its characteristics together. A zero flag word can still describe a live map.
+pub(crate) fn map_characteristics() -> Option<u32> {
+    crate::cp::cp_world(|w| w.map().map(|m| m.fields.mMapCharacteristics))
 }

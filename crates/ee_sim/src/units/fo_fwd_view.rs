@@ -72,11 +72,6 @@ pub(crate) fn ub_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, e: i64) -> Option<
             let w = crate::units::uc_rest::EE_UNITS_UC_DO_R_LAST_LINKED;
             crate::units::uc_rest::game::call(w, (a, 0), (b, 0, 0))
         }
-        // `a->SetTransformation(*b, true)`
-        EE_UNITS_UB_SET_TRANSFORMATION => {
-            crate::units::u12a_small::game::set_transformation_handle(a, b, true);
-            0
-        }
         EE_UNITS_UB_MOVE_TO => {
             ee_units_eu_body(crate::units::eu_body::EE_UNITS_EU_DO_MOVE_TO, p(a), long(c), long(d), 1);
             0

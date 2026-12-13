@@ -169,12 +169,15 @@ fn the_lobby_start_and_boot() {
     // a computer slot's boot (4): both counts down (wrapping, as the unsigned chars)
     let mut f = Fake::default();
     f.answer("server_dynamic", &[50]).answer("won_info_humans", &[0]).answer("won_info_players", &[2]);
-    f.answer("lobby_boot", &[60]);
-    run(&mut f, EE_SCREENS_GAME_LE_BOOT_REFUSE, 4, 0, 0);
+    let mut p = crate::screens::lobby_form::LobbyPlayer::default();
+    p.r.kind = 4;
+    super::boot_refuse(&mut f, &p);
     assert_eq!(
         f.calls(),
-        "server_dynamic()\nwon_info_reset()\nwon_net()\nwon_info_humans()\nwon_info_set_humans(255)\n\
-         won_info_players()\nwon_info_set_players(1)\nlobby_boot()\nserver_refuse_boot(50)\nwon_net()"
+        format!(
+            "server_dynamic()\nwon_info_reset()\nwon_net()\nwon_info_humans()\nwon_info_set_humans(255)\n\
+         won_info_players()\nwon_info_set_players(1)\nserver_refuse_boot(50, {p:?})\nwon_net()"
+        )
     );
 }
 
@@ -200,14 +203,16 @@ fn the_options_menu() {
          form_set_music(20, \"menu.mp3\")\nserver_dynamic()\nserver_pause(50)\npost_pause_information(true)\n\
          intro_set_flag(0, false)\nintro_set_flag(1, true)\nsave_main_game_form()"
     );
-    let mut f = Fake::default();
-    f.answer("user_pause_new", &[8]);
-    run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, 0, 0, 0);
-    assert_eq!(f.calls(), "user_pause_new()\npost_action(8)");
-    let mut f = Fake::default();
-    f.answer("user_pause_new", &[8]);
-    run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, 1, 0, 0);
-    assert_eq!(f.calls(), "user_pause_new()\npost_action(8)\naction_dereference(8)");
+}
+
+#[test]
+fn pause_from_options_or_hud_releases_the_posters_reference() {
+    for source in [0, 1] {
+        let mut f = Fake::default();
+        f.answer("user_pause_new", &[8]);
+        run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, source, 0, 0);
+        assert_eq!(f.calls(), "user_pause_new()\npost_action(8)\naction_dereference(8)");
+    }
 }
 
 #[test]

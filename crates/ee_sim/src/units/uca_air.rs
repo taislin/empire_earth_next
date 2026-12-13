@@ -140,20 +140,6 @@ pub const EE_UNITS_UCA_HEIGHT_AT: i32 = 2058;
 pub const EE_UNITS_UCA_ATC_QUEUE_LANDING: i32 = 2059;
 /// `unit->SetGoal(EEUGRust::NewAttackGround(f[0..3], goal a->GetB1C()), 0, 0)`
 pub const EE_UNITS_UCA_ATTACK_GROUND_GOAL: i32 = 2060;
-/// `f[0] = unit->mHeight`
-pub const EE_UNITS_UCA_HEIGHT: i32 = 2061;
-/// `unit->mHeight = f[0]`
-pub const EE_UNITS_UCA_SET_HEIGHT_FIELD: i32 = 2062;
-/// `unit->SetInitialContactLocation(f[0..3])`
-pub const EE_UNITS_UCA_SET_CONTACT: i32 = 2063;
-/// `unit->mInitialContactLocation != f[0..3]`
-pub const EE_UNITS_UCA_CONTACT_DIFFERS: i32 = 2064;
-/// `unit->mInitialContactLocation = f[0..3]`
-pub const EE_UNITS_UCA_SET_CONTACT_FIELD: i32 = 2065;
-/// `f[0] = unit->mInitialContactHeading`
-pub const EE_UNITS_UCA_CONTACT_HEADING: i32 = 2066;
-/// `unit->mInitialContactHeading = f[0]`
-pub const EE_UNITS_UCA_SET_CONTACT_HEADING: i32 = 2067;
 /// goal `a`'s `mKind`
 pub const EE_UNITS_UCA_GOAL_KIND: i32 = 2068;
 /// `f[0] = ` complex unit `a`'s `mVelocity`
@@ -377,8 +363,6 @@ pub fn landable_op<H: UcHost + UcaRust + ?Sized>(
     airport: &mut u64,
 ) -> i64 {
     let mut s = S { h: &mut *h, class, unit };
-    let position = point(&mut s, EE_UNITS_UCA_LOCATION, 0);
-    let goal = s.s(EE_UNITS_UCA_GOAL_STATE) as u64;
     let runway = |s: &mut S<'_, H>| {
         let kind = s.s(EE_UNITS_UCA_AIR_TRAFFIC_TYPE);
         kind == 1 || kind == 3
@@ -413,8 +397,12 @@ pub fn landable_op<H: UcHost + UcaRust + ?Sized>(
                 s.b(EE_UNITS_UCA_APPROACH_CARRIER, i64::from(a != 0));
             }
         }
-        EE_UNITS_ACT_SECONDARY_TARGET => secondary_target(&mut s, goal),
+        EE_UNITS_ACT_SECONDARY_TARGET => {
+            let goal = s.s(EE_UNITS_UCA_GOAL_STATE) as u64;
+            secondary_target(&mut s, goal);
+        }
         EE_UNITS_ACT_TAKEOFF => {
+            let position = point(&mut s, EE_UNITS_UCA_LOCATION, 0);
             let atc = s.s(EE_UNITS_UCA_ATC) as u64;
             if s.s(EE_UNITS_UCA_HOME_BASE) == 0 {
                 if s.a(EE_UNITS_UCA_ATC_SLOT_COUNT, atc) as u32 == 0 {
@@ -463,29 +451,19 @@ pub fn landable_op<H: UcHost + UcaRust + ?Sized>(
             return s.a(EE_UNITS_UCA_ATC_QUEUE_LANDING, atc);
         }
         EE_UNITS_ACT_BOMBER_GROUND_GOAL => {
+            let goal = s.s(EE_UNITS_UCA_GOAL_STATE) as u64;
             let mut target = [0.0f32; 3];
             s.point(EE_UNITS_UCA_FIND_DROP, 0, 0, 0, &mut target);
             s.point(EE_UNITS_UCA_ATTACK_GROUND_GOAL, goal, 0, 0, &mut target);
         }
-        EE_UNITS_ACT_INITIAL_ATTACK_HEIGHT => {
-            let height = s.float(EE_UNITS_UCA_HEIGHT, 0, 0);
-            if height < s.float(EE_UNITS_UCA_CRUISE, 0, 0) && s.float(EE_UNITS_UCA_CRUISE, 0, 0) != height {
-                let cruise = s.float(EE_UNITS_UCA_CRUISE, 0, 0);
-                s.with_float(EE_UNITS_UCA_SET_HEIGHT_FIELD, 0, cruise);
-            }
-        }
+        EE_UNITS_ACT_INITIAL_ATTACK_HEIGHT => s.h.edit_unit(unit, UnitEdit::RaiseToCruise(class)),
         EE_UNITS_ACT_CONTACT_HERE => {
-            let mut p = position;
-            if a != 0 {
-                s.point(EE_UNITS_UCA_SET_CONTACT, 0, 0, 0, &mut p);
-            } else if s.point(EE_UNITS_UCA_CONTACT_DIFFERS, 0, 0, 0, &mut p) != 0 {
-                s.point(EE_UNITS_UCA_SET_CONTACT_FIELD, 0, 0, 0, &mut p);
-            }
-            if s.float(EE_UNITS_UCA_CONTACT_HEADING, 0, 0) != 0.0 {
-                s.with_float(EE_UNITS_UCA_SET_CONTACT_HEADING, 0, 0.0);
-            }
+            let position = point(&mut s, EE_UNITS_UCA_LOCATION, 0);
+            s.h.edit_unit(unit, UnitEdit::StartContact(position));
         }
         EE_UNITS_ACT_LANDABLE_PATH => {
+            let position = point(&mut s, EE_UNITS_UCA_LOCATION, 0);
+            let goal = s.s(EE_UNITS_UCA_GOAL_STATE) as u64;
             let mut target = [0.0f32; 3];
             if s.a(EE_UNITS_UCA_GOAL_KIND, goal) == GOAL_ATTACK_UNIT {
                 let enemy = s.point(EE_UNITS_UCA_FIND_DROP, 0, 0, 0, &mut target) as u64;
@@ -884,7 +862,10 @@ pub(crate) mod game {
     use crate::units::uc_body::game::uc_host;
 
     /// The air classes' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
-    struct GameA;
+    #[derive(Default)]
+    struct GameA {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
 
     impl UcHost for GameA {
         #[allow(clippy::too_many_arguments)]
@@ -892,16 +873,24 @@ pub(crate) mod game {
             if let Some(v) = crate::units::tech_cases::uca(op, unit, a, b, c) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Air, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Air,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
@@ -937,17 +926,17 @@ pub(crate) mod game {
     /// Safe handle-based entry point for Rust callers passing no float buffer.
     pub(crate) fn call(stmt: i32, objs: [u64; 2], b: i64) -> i64 {
         let mut f = [0.0f32; 3];
-        run(&mut GameA, stmt, objs[0], objs[1], b, &mut f)
+        run(&mut GameA::default(), stmt, objs[0], objs[1], b, &mut f)
     }
 
     /// Safe internal entry for `EE_UNITS_UCA_DO_*` bodies with a 3-float inout buffer.
     pub(crate) fn run_uca(action: i32, objs: (u64, u64), f: &mut [f32; 3]) -> i64 {
-        run(&mut GameA, action, objs.0, objs.1, 0, f)
+        run(&mut GameA::default(), action, objs.0, objs.1, 0, f)
     }
 
     /// Safe internal entry for `EELandableActionOperation`.
     pub(crate) fn landable_op_call(objs: (u64, u64), mode: i32, c: i64, slot: &mut u64) -> i64 {
-        landable_op(&mut GameA, mode, objs.0, objs.1, c, slot)
+        landable_op(&mut GameA::default(), mode, objs.0, objs.1, c, slot)
     }
 }
 

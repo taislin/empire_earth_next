@@ -5,19 +5,16 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use ee_sim::astar::cm_io::{EeAStarCmIo, EE_ASTAR_CM_REGION_SIZE, EE_ASTAR_CM_SET_REGION_SIZE};
 use ee_sim::astar::cm_query::EE_ASTAR_CM_RANDOM;
-use ee_sim::astar::cm_restore::{
-    EE_ASTAR_CM_BUILD_MAP, EE_ASTAR_CM_CLEAR_MAP, EE_ASTAR_CM_DEBUG_OUT, EE_ASTAR_CM_REGISTER,
-};
+use ee_sim::astar::cm_restore::{EE_ASTAR_CM_BUILD_MAP, EE_ASTAR_CM_CLEAR_MAP, EE_ASTAR_CM_REGISTER};
 use ee_sim::astar::cm_world::{
     EE_ASTAR_CM_PHYSICS_RANDOM, EE_ASTAR_CM_PHYSICS_RANDOM_DRAW, EE_ASTAR_CM_RANDOM_RANGE, EE_ASTAR_CM_REGROW_UNIT,
     EE_ASTAR_CM_SET_REGROWING,
 };
 use ee_sim::world::{ClassView, UnitView, WorldView};
-
-use crate::gamecpp::{h, O};
 
 /// `kUnitTypeResEagle`: the regrown forest's unit class
 const TYPE_RES_EAGLE: usize = 0x147;
@@ -46,10 +43,8 @@ fn physics_random_range(min: i32, _max: i32) -> i32 {
     min
 }
 
-/// `gEEAIRegionSize` (`gPathManager.mLC8`: ee_game global_objects.rs)
-fn region_size() -> *mut i32 {
-    crate::gamecpp::global_objects::gEEAIRegionSize.0 as *mut i32
-}
+/// The map archive restores this independent scalar. Readers only need its value.
+static REGION_SIZE: AtomicI32 = AtomicI32::new(5);
 
 /// The host (`EeAStarCmHostFn`).
 pub fn host(op: i32, io: &mut EeAStarCmIo) -> i64 {
@@ -68,25 +63,13 @@ pub fn host(op: i32, io: &mut EeAStarCmIo) -> i64 {
                 0,
             );
         }
-        EE_ASTAR_CM_DEBUG_OUT => {
-            h(O::DuDebugOut, 0, &[io.h[0] as i64]);
+        EE_ASTAR_CM_REGION_SIZE => return i64::from(REGION_SIZE.load(Ordering::Relaxed)),
+        EE_ASTAR_CM_SET_REGION_SIZE => REGION_SIZE.store(io.i[0] as i32, Ordering::Relaxed),
+        EE_ASTAR_CM_RANDOM => {
+            let rng: &mut ee_base::random::EeURandom = crate::gamecpp::records::at_head_mut(io.h[0] as usize, 0);
+            return rng.generate_int(0, io.i[0] as i32) as i64;
         }
-        EE_ASTAR_CM_REGION_SIZE | EE_ASTAR_CM_SET_REGION_SIZE | EE_ASTAR_CM_RANDOM | EE_ASTAR_CM_SET_REGROWING => {
-            match op {
-                EE_ASTAR_CM_REGION_SIZE => {
-                    return *crate::gamecpp::records::at_head_mut::<i32>(region_size() as usize, 0) as i64;
-                }
-                EE_ASTAR_CM_SET_REGION_SIZE => {
-                    *crate::gamecpp::records::at_head_mut::<i32>(region_size() as usize, 0) = io.i[0] as i32;
-                }
-                EE_ASTAR_CM_RANDOM => {
-                    let rng: &mut ee_base::random::EeURandom =
-                        crate::gamecpp::records::at_head_mut(io.h[0] as usize, 0);
-                    return rng.generate_int(0, io.i[0] as i32) as i64;
-                }
-                _ => crate::gamecpp::records::cx(io.h[0] as usize).mIsRegrowing = true,
-            }
-        }
+        EE_ASTAR_CM_SET_REGROWING => crate::gamecpp::records::cx(io.h[0] as usize).mIsRegrowing = true,
         EE_ASTAR_CM_RANDOM_RANGE => return physics_random_range(io.i[0] as i32, io.i[1] as i32) as i64,
         EE_ASTAR_CM_PHYSICS_RANDOM => {
             return (physics() + core::mem::offset_of!(crate::physics::EePhysicsObject, random)) as i64;
@@ -126,4 +109,16 @@ pub fn ee_astar_cm_unit_host(what: i32, unit: u64) -> u32 {
             ee_units_ck_body(ee_sim::units::uu_cloak::EE_UNITS_CK_DO_LAND_CONTINENT_OF, unit, 0, 0, 0) as u16;
     }
     u32::from(fields.mPlanetID)
+}
+
+#[test]
+fn archive_region_size_round_trips_through_the_host() {
+    let mut io = EeAStarCmIo::default();
+    let original = host(EE_ASTAR_CM_REGION_SIZE, &mut io);
+    assert_eq!(original, 5);
+    for size in [1, 17, 257, original] {
+        io.i[0] = size;
+        assert_eq!(host(EE_ASTAR_CM_SET_REGION_SIZE, &mut io), 0);
+        assert_eq!(host(EE_ASTAR_CM_REGION_SIZE, &mut EeAStarCmIo::default()), size);
+    }
 }

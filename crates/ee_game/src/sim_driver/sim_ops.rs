@@ -25,8 +25,7 @@ pub enum EeSimDriverSim {
     ComplexOnMap,
     ComplexAttack,
     ComplexIsPriest,
-    ComplexSetLocation,
-    ComplexPosition,
+    ComplexPosition = Self::ComplexIsPriest as u32 + 2,
     ComplexSetGoal,
     SearchAlongList,
     NewAttackUnit,
@@ -41,8 +40,7 @@ pub enum EeSimDriverSim {
     ClassWaterImpact,
     ClassGroundImpact,
     // the capture and its sweeps
-    PhysicsRandom,
-    GroupCommandSweep,
+    GroupCommandSweep = Self::ClassGroundImpact as u32 + 2,
     MiniMapSnapshot,
     DialogShowing,
     ShowDialogMessage,
@@ -60,12 +58,8 @@ pub enum EeSimDriverSim {
     DmUnitChecksum,
     DmComplexChecksum,
     DmActiveUnitId,
-    DmTownHullCount,
-    DmTownHullX,
-    DmTownHullY,
 
-    DmPathDump,
-    DmUnitPlayerId,
+    DmUnitPlayerId = 66,
     DmCxCommand,
     DmCxWpCount,
     DmCxFrame,
@@ -73,23 +67,16 @@ pub enum EeSimDriverSim {
     DmCxQueueSize,
     DmCxGoal,
     DmGoalOos,
-    DmGoalDump,
-    DmCxContactHead,
-    DmNodeNext,
-    DmNodeUnitId,
-    DmCxAeCount,
+    DmCxAeCount = 78,
     DmCxAffectingCount,
     DmCxAffectingUnitId,
-    DmCxSize,
-    DmUnitSize,
-    DmCalClass,
+    DmCalClass = Self::DmCxAffectingUnitId as u32 + 3,
     DmCalOos,
     DmCalTileX,
     DmCalTileY,
     DmCalTargetUnitId,
     DmCalCasterId,
-    DmMapRegions,
-    DmCxLocX,
+    DmCxLocX = Self::DmCalCasterId as u32 + 2,
     DmCxLocY,
     DmCxLocZ,
     DmCxWpX,
@@ -107,7 +94,7 @@ use EeSimDriverSim as O;
 mod sys {
 
     pub(crate) use ee_sim::units::cu_body::game::ee_units_cu_body;
-    pub(crate) use ee_sim::units::uck_dispatch::game::ee_units_uck_dispatch;
+    pub(crate) use ee_sim::units::uck_dispatch::game::call as class_call;
     pub(crate) use ee_sim::units::uu_fill::game::ee_units_lf_can_heal;
     pub(crate) use ee_sim::units::uu_search::game::ee_units_sr_search_along_list;
 }
@@ -125,134 +112,115 @@ fn call(op: O, p: usize, a: &[i64], f: &[f32], _s: Option<&str>) -> i64 {
 fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
     use gc::records as rec;
     let cpp = p as *mut c_void;
-    let null = std::ptr::null_mut::<c_void>();
-    // SAFETY: each arm mirrors the live C++ / Rust object call for `op`
-    let r = unsafe {
-        match op {
-            // the world, the network, the scenario
-            O::NumPlayers => rec::g_rts().mNumPlayers as i64,
-            O::SendToAllAndWait => {
-                ee_net::net::ffi_server::ee_net_sv_send_to_all_and_wait(
-                    gc::net::global().server,
-                    cpp as usize,
-                    15000,
-                    12,
-                );
-                0
-            }
-            O::DerefMessage => {
-                crate::lle::nemsg::release(p);
-                0
-            }
-            O::ShowDialogMessage => {
-                let manager = rec::g_fields().mScenarioManager as *mut c_void;
-                ee_sim::scenario::entry::ee_scenario_en_manager(
-                    manager,
-                    ee_sim::scenario::entry::EE_SCENARIO_MN_SHOW_DIALOG,
-                );
-                0
-            }
-            // the units and their classes (the records; the class bodies' dispatch)
-            O::UnitIsBuilding => {
-                // EEUnitClass::IsBuilding: the class body table's row by category (ee/EEUnitKind.h EEClassBody)
-                let category = rec::uc(rec::unit_class(p)).mCategory;
-                use ee_sim::units::cls_dispatch::{EE_UNITS_BODY_IS_BUILDING, EE_UNIT_CLASS_BODIES};
-                i64::from(category < 256 && EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_BUILDING][category as usize] == 1)
-            }
-            O::UnitType => rec::uc(rec::unit_class(p)).mUnitType as i32 as i64,
-            O::ComplexOnMap => i64::from(rec::rts(p).mTileNode.is_some()),
-            O::ComplexIsPriest => i64::from(ee_sim::units::uc_is::ee_units_uc_is(
-                rec::unit_class(p) as u64,
-                ee_sim::units::uc_is::EE_UNITS_UC_IS_PRIEST,
-            )),
-            O::ComplexPosition => crate::gamecpp::gameops_direct::un_position(p, &[a[0]], &[]),
-            O::ComplexSetGoal => {
-                ee_sim::units::goals::ee_units_unit_set_goal(p as u64, a[0] as u64, false, 0);
-                0
-            }
-            O::SearchAlongList => {
-                sys::ee_units_sr_search_along_list(p as u64, a[0] as i32, a[1] as i32, f[0]);
-                0
-            }
-            O::NewAttackUnit => crate::gamecpp::gameops_direct::new_attack_unit(p, &[a[0], 0, 0], &[]),
-            O::NewAttackGround => crate::gamecpp::gameops_direct::new_attack_ground(0, &[f.as_ptr() as i64, 0], &[]),
-            O::CanHeal => {
-                sys::ee_units_lf_can_heal(p as u64, a[0] as u64);
-                0
-            }
-            O::ClassCount => crate::tech_tree::objects::class_count(),
-            O::ClassCreateUnit => {
-                let xy = i64::from(a[0] as u32) | (i64::from(a[1] as u32) << 32);
-                let player = a[2] as u32 as i32 as i64;
-                sys::ee_units_uck_dispatch(UCK_CREATE_UNIT, cpp, null, a[3] as u64, xy, player * 2, null.cast())
-            }
-            O::ClassLaunchProjectile => {
-                let mut at = [f[0], f[1], f[2]];
-                let unit = a[0] as *mut c_void;
-                sys::ee_units_uck_dispatch(UCK_LAUNCH_PROJECTILE, cpp, unit, 0, 0, 0, at.as_mut_ptr());
-                0
-            }
-            O::ClassWaterImpact | O::ClassGroundImpact => {
-                let row = if op == O::ClassWaterImpact { UCK_WATER_IMPACT } else { UCK_GROUND_IMPACT };
-                i64::from(sys::ee_units_uck_dispatch(row, cpp, a[0] as *mut c_void, 0, 0, 0, null.cast()) != 0)
-            }
-            // the map's sight (EEMap::AddSight, RemoveSight, FogSeen of the world's map)
-            O::MapAddSight | O::MapRemoveSight => {
-                let map = gc::map::world_map() as *mut c_void;
-                gc::map_more::ee_gamecpp_mx_sight(map, cpp, f[0], f[1], f[2], a[0] != 0, op == O::MapAddSight);
-                0
-            }
-            O::MapFogSeen => {
-                gc::map::ee_gamecpp_map_sight_pass(
-                    gc::map::world_map() as *mut core::ffi::c_void,
-                    0,
-                    p as *mut core::ffi::c_void,
-                );
-                0
-            }
-            // the state dump's (dump.rs)
-            O::DmPhysOos => {
-                let physics = gc::globals::get!(gPhysics);
-                crate::physics::ee_physics_out_of_synch_checksum(physics, false, a[0] as u32) as i64
-            }
-            O::DmPhysSeed => crate::gamecpp::stats_capture::physics_seed() as i64,
-            O::DmUnitChecksum => {
-                let c = gc::complex_cast(p);
-                if c == 0 {
-                    0
-                } else {
-                    i64::from(sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, c as *mut c_void, a[0], 0, 0) as i32 as u32)
-                }
-            }
-            O::DmComplexChecksum => i64::from(sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, cpp, a[0], 0, 0) as i32 as u32),
-            O::DmUnitPlayerId => {
-                let pl = rec::unit_player(p);
-                if pl == 0 {
-                    -1
-                } else {
-                    (*rec::pl_rts(pl)).mPlayerID as i64
-                }
-            }
-            O::DmWorldFirstUnit => crate::gamecpp::app_direct::world_first_unit(rec::g_world()) as i64,
-            O::DmPathDump => {
-                let mut s = ee_sim::astar::pm::dump_text(ee_sim::astar::pm::PathDump::Sim);
-                if !s.is_empty() {
-                    s.push('\0');
-                    gc::crt_fputs(a[0] as usize, s.as_ptr().cast());
-                }
-                0
-            }
-            O::DmActiveUnitId => unit_id(crate::rts::units::ee_rts_unit_resolve(a[0] as u32) as usize),
-            O::DmGoalOos => {
-                let goal = p as *const ee_sim::units::goal_obj::EeUnitsGoalBase;
-                let r = ee_sim::units::goal_obj::ee_units_goal_call(GOAL_CHECKSUM, goal, 0, 0, std::ptr::null_mut());
-                i64::from(r as i32 as u32)
-            }
-            O::DmCalOos => i64::from(gc::calamity_objects::ee_gamecpp_calamity_checksum(cpp) as u32),
-            O::DmCalTargetUnitId => unit_id(rec::cal_links(p).mTargetUnit as usize),
-            O::DmCalCasterId => unit_id(rec::cal_links(p).mCasterUnit as usize),
-            _ => return crate::test_fixture::sim_direct(op, p, a, f),
+    let r = match op {
+        // the world, the network, the scenario
+        O::NumPlayers => rec::g_rts().mNumPlayers as i64,
+        O::SendToAllAndWait => {
+            ee_net::net::ffi_server::ee_net_sv_send_to_all_and_wait(gc::net::global().server, cpp as usize, 15000, 12);
+            0
         }
+        O::DerefMessage => {
+            crate::lle::nemsg::release(p);
+            0
+        }
+        O::ShowDialogMessage => {
+            let manager = rec::g_fields().mScenarioManager as *mut c_void;
+            ee_sim::scenario::entry::ee_scenario_en_manager(
+                manager,
+                ee_sim::scenario::entry::EE_SCENARIO_MN_SHOW_DIALOG,
+            );
+            0
+        }
+        // the units and their classes (the records; the class bodies' dispatch)
+        O::UnitIsBuilding => {
+            // EEUnitClass::IsBuilding: the class body table's row by category (ee/EEUnitKind.h EEClassBody)
+            let category = rec::uc(rec::unit_class(p)).mCategory;
+            use ee_sim::units::cls_dispatch::{EE_UNITS_BODY_IS_BUILDING, EE_UNIT_CLASS_BODIES};
+            i64::from(category < 256 && EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_BUILDING][category as usize] == 1)
+        }
+        O::UnitType => rec::uc(rec::unit_class(p)).mUnitType as i32 as i64,
+        O::ComplexOnMap => i64::from(rec::rts(p).mTileNode.is_some()),
+        O::ComplexIsPriest => i64::from(ee_sim::units::uc_is::ee_units_uc_is(
+            rec::unit_class(p) as u64,
+            ee_sim::units::uc_is::EE_UNITS_UC_IS_PRIEST,
+        )),
+        O::ComplexPosition => crate::gamecpp::gameops_direct::un_position(p, &[a[0]], &[]),
+        O::ComplexSetGoal => {
+            ee_sim::units::goals::ee_units_unit_set_goal(p as u64, a[0] as u64, false, 0);
+            0
+        }
+        O::SearchAlongList => {
+            sys::ee_units_sr_search_along_list(p as u64, a[0] as i32, a[1] as i32, f[0]);
+            0
+        }
+        O::NewAttackUnit => crate::gamecpp::gameops_direct::new_attack_unit(p, &[a[0], 0, 0], &[]),
+        O::NewAttackGround => crate::gamecpp::gameops_direct::new_attack_ground(0, &[f.as_ptr() as i64, 0], &[]),
+        O::CanHeal => {
+            sys::ee_units_lf_can_heal(p as u64, a[0] as u64);
+            0
+        }
+        O::ClassCount => crate::tech_tree::objects::class_count(),
+        O::ClassCreateUnit => {
+            let xy = i64::from(a[0] as u32) | (i64::from(a[1] as u32) << 32);
+            let player = a[2] as u32 as i32 as i64;
+            sys::class_call(UCK_CREATE_UNIT, [p as u64, 0, a[3] as u64], [xy, player * 2], None)
+        }
+        O::ClassLaunchProjectile => {
+            let mut at = [f[0], f[1], f[2]];
+            sys::class_call(UCK_LAUNCH_PROJECTILE, [p as u64, a[0] as u64, 0], [0, 0], Some(&mut at));
+            0
+        }
+        O::ClassWaterImpact | O::ClassGroundImpact => {
+            let row = if op == O::ClassWaterImpact { UCK_WATER_IMPACT } else { UCK_GROUND_IMPACT };
+            i64::from(sys::class_call(row, [p as u64, a[0] as u64, 0], [0, 0], None) != 0)
+        }
+        // the map's sight (EEMap::AddSight, RemoveSight, FogSeen of the world's map)
+        O::MapAddSight | O::MapRemoveSight => {
+            let map = gc::map::world_map() as *mut c_void;
+            gc::map_more::ee_gamecpp_mx_sight(map, cpp, f[0], f[1], f[2], a[0] != 0, op == O::MapAddSight);
+            0
+        }
+        O::MapFogSeen => {
+            gc::map::ee_gamecpp_map_sight_pass(
+                gc::map::world_map() as *mut core::ffi::c_void,
+                0,
+                p as *mut core::ffi::c_void,
+            );
+            0
+        }
+        // the state dump's (dump.rs)
+        O::DmPhysOos => {
+            let physics = gc::globals::get!(gPhysics);
+            crate::physics::ee_physics_out_of_synch_checksum(physics, false, a[0] as u32) as i64
+        }
+        O::DmPhysSeed => crate::gamecpp::stats_capture::physics_seed() as i64,
+        O::DmUnitChecksum => {
+            let c = gc::complex_cast(p);
+            if c == 0 {
+                0
+            } else {
+                i64::from(sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, c as *mut c_void, a[0], 0, 0) as i32 as u32)
+            }
+        }
+        O::DmComplexChecksum => i64::from(sys::ee_units_cu_body(CU_DO_GET_CHECKSUM, cpp, a[0], 0, 0) as i32 as u32),
+        O::DmUnitPlayerId => {
+            let pl = rec::unit_player(p);
+            if pl == 0 {
+                -1
+            } else {
+                rec::pl_rts_mut(pl).mPlayerID as i64
+            }
+        }
+        O::DmWorldFirstUnit => crate::gamecpp::app_direct::world_first_unit(rec::g_world()) as i64,
+        O::DmActiveUnitId => unit_id(crate::rts::units::ee_rts_unit_resolve(a[0] as u32) as usize),
+        O::DmGoalOos => {
+            let r = ee_sim::units::goal_obj::invoke(p as u64, GOAL_CHECKSUM, (0, 0));
+            i64::from(r as i32 as u32)
+        }
+        O::DmCalOos => i64::from(gc::calamity_objects::ee_gamecpp_calamity_checksum(cpp) as u32),
+        O::DmCalTargetUnitId => unit_id(rec::cal_links(p).mTargetUnit as usize),
+        O::DmCalCasterId => unit_id(rec::cal_links(p).mCasterUnit as usize),
+        _ => return crate::test_fixture::sim_direct(op, p, a, f),
     };
     Some(r)
 }
@@ -268,9 +236,7 @@ fn unit_id(u: usize) -> i64 {
 
 /// The complex unit's physical model's location (`mPhysicalModel.GetLocation()`, copied).
 pub fn location(cx: usize) -> GeTransformation {
-    let mut t = GeTransformation::default();
-    crate::gamecpp::gameops_direct::cx_location(cx, &[&mut t as *mut GeTransformation as i64], &[]);
-    t
+    gc::records::with_unit(cx, |unit| unit.physical_model.location)
 }
 
 /// The float operations answered here (as [`direct`]).

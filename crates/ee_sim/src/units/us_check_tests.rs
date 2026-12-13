@@ -56,9 +56,9 @@ impl UsHost for Mock {
         assert_eq!((objects, ids, enemies.len(), enemies[0]), (&[104u64][..], &[1u32][..], 17, 9));
         0
     }
-    fn order_check(&mut self, ids: &[u32]) -> (u32, u32) {
+    fn order_check(&mut self, ids: &[u32]) -> (u32, Option<u32>) {
         assert_eq!(ids, &[11, 12]);
-        (0, 0)
+        (0, None)
     }
     fn order_count(&mut self) -> u32 {
         2

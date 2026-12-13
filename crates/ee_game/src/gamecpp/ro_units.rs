@@ -22,8 +22,7 @@ pub static RU_UNIT_PANEL_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// The render lists as ee_gfx reads them in place (ro_lists.rs' view, valid until the next fill).
 pub fn lists_view() -> EeGfxRfilFrame {
-    // SAFETY: a plain record of pointers and counts (C++'s `= {}`)
-    let mut frame: EeGfxRfilFrame = unsafe { super::mem_zeroed() };
+    let mut frame = EeGfxRfilFrame::default();
     super::ro_lists::view(&mut frame);
     frame
 }
@@ -59,7 +58,7 @@ fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
 
 /// EERenderObject::GetUnitOpacity: a unit's opacity this frame (see-through modes, its own fade, buildings fading in
 /// front of the near clipping plane); whether it is drawn translucent.
-pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool {
+pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: &mut f32) -> bool {
     let host = EeGfxOpacityHost {
         context: std::ptr::null_mut(),
         own: opacity_own,
@@ -70,14 +69,22 @@ pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool
         physical_frame: opacity_physical_frame,
         mesh_z: opacity_mesh_z,
     };
-    let viewport = super::rast::game_viewport();
+    let viewport = super::rast::game_viewport_ref();
     let cinematic = super::records::g_fields().mInCinematic;
     let orthographic = super::global_objects::with_pref(|p| p.mB5D6);
     let facts = crate::sim_world::with_world(|w| {
         let u = ee_sim::world::UnitView::from_world_handle(w, unit as u64).expect("a unit");
         ee_render::gfx::fill::EeGfxUnitOpacityFacts::of(w, u, show_hidden)
     });
-    super::gfxops_direct::fill_unit_opacity(&facts, show_hidden, cinematic, orthographic, viewport, &host, opacity)
+    ee_render::gfx::fill::unit_opacity_from_facts(
+        &facts,
+        show_hidden,
+        cinematic,
+        orthographic,
+        viewport,
+        &host,
+        opacity,
+    )
 }
 
 /// The units' pass of the effects: queue 3 (`DrawPass5`), batched per texture.

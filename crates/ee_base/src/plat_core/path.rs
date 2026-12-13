@@ -483,7 +483,11 @@ pub unsafe fn PlatPathGetDataRoot(out: *mut c_char, size: u32) -> u32 {
         #[cfg(windows)]
         return imp::invalid_param();
     }
-    let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
+    data_root_into(std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize))
+}
+
+/// Copy the game-form data root into a bounded buffer, including its terminating NUL.
+pub fn data_root_into(buf: &mut [u8]) -> u32 {
     #[cfg(windows)]
     {
         match imp::data_root_bytes() {

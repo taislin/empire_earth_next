@@ -1,51 +1,125 @@
-//! The game's mouse (`gMouse`, an `EEMouse`: RTSMouse.h) and main viewport (`gViewport`, Empire Earth.cpp) for the
-//! Rust callers (the UI lane's; the graphics + LLE cluster's third round). The C++ objects stay the C++'s (their
-//! users are C++ and read them in place); each registers the addresses of its members here when it is made
-//! (`EEMouse`'s constructor, `EEGraphics`'), and the accessors read and write those members as the C++'s inline
-//! accessors do. Before the registration (or after the mouse's destruction) they answer None.
-//!
-//! The members are read as the C++ reads them, without a lock: the mouse's position is the input thread's
-//! (`RTSMouse::Update` under `mInputLock`); a reader on another thread may see a position a frame old, as the C++
-//! readers do.
+//! Shared cursor state and the renderer’s borrowed viewport. The mouse owner
+//! and renderer share an Arc so neither needs a pointer into the other's fields.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
 
 use crate::ge::viewport::GeViewport;
 use crate::gfx::mouse;
 
-/// Where the mouse's members are (`&gMouse->mPosition`, ...).
-#[derive(Clone, Copy, Debug)]
-pub struct EeGfxMouseView {
-    pub position: *mut Ge2DPoint,
-    pub bounds: *mut GeRectangle,
-    pub wheel: *mut i32,
-    pub pointer: *mut i32,
-    pub overlay: *mut i32,
-    pub frozen: *mut bool,
-    pub shift_mode: *mut bool,
-    pub sensitivity: *mut f32,
+/// Position and its constraints change together. Keep this lock local to
+/// arithmetic, never across input callbacks, logging, or rendering.
+#[derive(Debug, Default)]
+struct Motion {
+    position: Ge2DPoint,
+    bounds: GeRectangle,
+    sensitivity: f32,
 }
 
-// SAFETY: the addresses of a live C++ object's members, used only through the accessors below (the C++'s own reads
-// cross threads alike)
-unsafe impl Send for EeGfxMouseView {}
+/// Independent signals use relaxed atomics. The overlay picture is fixed at construction.
+#[derive(Debug, Default)]
+pub struct MouseSignals {
+    pointer: AtomicI32,
+    frozen: AtomicBool,
+    shift: AtomicBool,
+    wheel: AtomicI32,
+    overlay: i32,
+    motion: Mutex<Motion>,
+}
+
+impl MouseSignals {
+    pub fn new(overlay: i32, sensitivity: f32) -> Self {
+        Self { overlay, motion: Mutex::new(Motion { sensitivity, ..Motion::default() }), ..Self::default() }
+    }
+    pub fn position(&self) -> Ge2DPoint {
+        self.motion.lock().unwrap().position
+    }
+    pub fn set_position(&self, position: Ge2DPoint) {
+        let mut motion = self.motion.lock().unwrap();
+        motion.position = mouse::clamp_position(position, &motion.bounds);
+    }
+    pub fn set_bounds(&self, bounds: GeRectangle, clamp: bool) {
+        let mut motion = self.motion.lock().unwrap();
+        motion.bounds = bounds;
+        if clamp {
+            motion.position = mouse::clamp_position(motion.position, &bounds);
+        }
+    }
+    pub fn sensitivity(&self) -> f32 {
+        self.motion.lock().unwrap().sensitivity
+    }
+    pub fn set_sensitivity(&self, sensitivity: f32) {
+        self.motion.lock().unwrap().sensitivity = sensitivity;
+    }
+    pub fn move_by(
+        &self,
+        desktop: [u32; 2],
+        axes: [i32; 2],
+        min_x: &mut i32,
+        min_y: &mut i32,
+    ) -> mouse::EeGfxMouseMove {
+        let mut motion = self.motion.lock().unwrap();
+        let input = mouse::EeGfxMouseInput {
+            position: motion.position,
+            bounds: motion.bounds,
+            sensitivity: motion.sensitivity,
+            desktop_width: desktop[0],
+            desktop_height: desktop[1],
+            move_x: axes[0],
+            move_y: axes[1],
+        };
+        let movement = mouse::update_move(&input, min_x, min_y);
+        if movement.moved {
+            motion.position = movement.position;
+        }
+        movement
+    }
+    pub fn wheel(&self) -> i32 {
+        self.wheel.load(Ordering::Relaxed)
+    }
+    pub fn set_wheel(&self, value: i32) {
+        self.wheel.store(value, Ordering::Relaxed);
+    }
+    pub fn overlay(&self) -> i32 {
+        self.overlay
+    }
+    pub fn pointer(&self) -> i32 {
+        self.pointer.load(Ordering::Relaxed)
+    }
+    pub fn frozen(&self) -> bool {
+        self.frozen.load(Ordering::Relaxed)
+    }
+    pub fn shift_mode(&self) -> bool {
+        self.shift.load(Ordering::Relaxed)
+    }
+
+    pub fn set_pointer(&self, shape: i32) {
+        self.pointer.store(shape, Ordering::Relaxed);
+    }
+    pub fn set_frozen(&self, frozen: bool) {
+        self.frozen.store(frozen, Ordering::Relaxed);
+    }
+    pub fn set_shift_mode(&self, shift: bool) {
+        self.shift.store(shift, Ordering::Relaxed);
+    }
+}
 
 struct ViewportAt(*mut GeViewport);
-// SAFETY: as above
+// SAFETY: the viewport owner keeps this viewport live for readers until
+// unregistering it, which waits for active reads via the viewport mutex.
 unsafe impl Send for ViewportAt {}
 
-static MOUSE: Mutex<Option<EeGfxMouseView>> = Mutex::new(None);
+static MOUSE: Mutex<Option<Arc<MouseSignals>>> = Mutex::new(None);
 static VIEWPORT: Mutex<Option<ViewportAt>> = Mutex::new(None);
 
-/// The mouse's members registered (NULL: the mouse is gone).
-///
-/// # Safety
-/// `view` is NULL or its pointers are a live mouse's members until the next call.
-pub unsafe fn ee_gfx_input_mouse_set(view: *const EeGfxMouseView) {
-    // SAFETY: the caller's contract
-    *MOUSE.lock().unwrap() = (!view.is_null()).then(|| unsafe { *view });
+pub fn register_mouse(signals: Arc<MouseSignals>) {
+    *MOUSE.lock().unwrap() = Some(signals);
+}
+
+pub fn unregister_mouse() {
+    *MOUSE.lock().unwrap() = None;
 }
 
 /// The main viewport registered (NULL: none).
@@ -56,65 +130,82 @@ pub unsafe fn ee_gfx_main_viewport_set(viewport: *mut GeViewport) {
     *VIEWPORT.lock().unwrap() = (!viewport.is_null()).then_some(ViewportAt(viewport));
 }
 
-fn mouse() -> Option<EeGfxMouseView> {
-    *MOUSE.lock().unwrap()
+fn with_mouse<T>(f: impl FnOnce(&MouseSignals) -> T) -> Option<T> {
+    MOUSE.lock().unwrap().as_deref().map(f)
 }
 
-fn read<T: Copy>(p: *mut T) -> T {
-    // SAFETY: a registered member (the registration's contract); volatile as the C++'s volatile members
-    unsafe { std::ptr::read_volatile(p) }
+/// One frame cannot mix a position from an old mouse with replacement cursor signals.
+pub fn pointer_state() -> Option<([f32; 2], u32, u32, bool)> {
+    with_mouse(|m| {
+        let at = m.position();
+        ([at.x, at.y], m.pointer().max(0) as u32, m.overlay().max(0) as u32, m.shift_mode())
+    })
 }
 
-/// `gMouse->mPosition`.
 pub fn mouse_position() -> Option<Ge2DPoint> {
-    mouse().map(|m| read(m.position))
+    with_mouse(MouseSignals::position)
 }
 
-/// `gMouse->SetPosition(position)`: the position, clamped into the bounds (`ClampPosition`).
 pub fn set_mouse_position(position: Ge2DPoint) {
-    if let Some(m) = mouse() {
-        let p = mouse::clamp_position(position, &read(m.bounds));
-        // SAFETY: the registered member
-        unsafe { std::ptr::write_volatile(m.position, p) };
-    }
+    with_mouse(|m| m.set_position(position));
 }
 
-/// `gMouse->mWheel`.
+/// The simulation fixture can place the pointer outside the current client area.
+pub fn restore_mouse_position(position: Ge2DPoint) {
+    with_mouse(|m| m.motion.lock().unwrap().position = position);
+}
+
+pub fn set_mouse_bounds(bounds: GeRectangle, clamp: bool) {
+    with_mouse(|m| m.set_bounds(bounds, clamp));
+}
+
+pub fn set_mouse_sensitivity(value: f32) {
+    with_mouse(|m| m.set_sensitivity(value));
+}
+
 pub fn mouse_wheel() -> Option<i32> {
-    mouse().map(|m| read(m.wheel))
+    with_mouse(MouseSignals::wheel)
 }
 
 /// `gMouse->mPointer` (the pointer picture: RTSMouse.cpp's and EEMouse.cpp's tables).
 pub fn mouse_pointer() -> Option<i32> {
-    mouse().map(|m| read(m.pointer))
+    with_mouse(MouseSignals::pointer)
 }
 
 /// `gMouse->mPointer = pointer`.
 pub fn set_mouse_pointer(pointer: i32) {
-    if let Some(m) = mouse() {
-        // SAFETY: the registered (volatile) member
-        unsafe { std::ptr::write_volatile(m.pointer, pointer) };
-    }
+    with_mouse(|m| m.set_pointer(pointer));
+}
+
+pub fn set_mouse_shift_mode(enabled: bool) {
+    with_mouse(|m| m.set_shift_mode(enabled));
+}
+
+pub fn set_mouse_frozen(frozen: bool) {
+    with_mouse(|m| m.set_frozen(frozen));
 }
 
 /// `gMouse->mOverlay`.
 pub fn mouse_overlay() -> Option<i32> {
-    mouse().map(|m| read(m.overlay))
+    with_mouse(MouseSignals::overlay)
 }
 
 /// `gMouse->mIsFrozen`.
 pub fn mouse_frozen() -> Option<bool> {
-    mouse().map(|m| read(m.frozen))
+    with_mouse(MouseSignals::frozen)
 }
 
 /// `gMouse->mSensitivity`.
 pub fn mouse_sensitivity() -> Option<f32> {
-    mouse().map(|m| read(m.sensitivity))
+    with_mouse(MouseSignals::sensitivity)
 }
 
 /// A copy of `gViewport` (its rectangles, planes, camera and clipping distances).
 pub fn main_viewport() -> Option<GeViewport> {
-    VIEWPORT.lock().unwrap().as_ref().map(|v| read(v.0))
+    VIEWPORT.lock().unwrap().as_ref().map(|v| {
+        // SAFETY: viewport registration guarantees validity throughout this read.
+        unsafe { std::ptr::read_volatile(v.0) }
+    })
 }
 
 #[cfg(test)]

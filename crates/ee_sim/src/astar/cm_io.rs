@@ -116,6 +116,11 @@ pub fn set_forest_next_renewal(h: u64, time: u32) {
     crate::astar::objects::with_forest(h, |f| f.next_renewal = time);
 }
 
+/// The empty-set result is the input point, also used for a retired town.
+pub(crate) fn closest_town_tile(town: u64, point: EePoint) -> EePoint {
+    crate::astar::objects::with_area(town, |_, tiles| tiles.set.closest_point(point)).unwrap_or(point)
+}
+
 /// The area `h`'s tile count (`GetNumTiles`).
 pub fn area_tile_count(h: u64) -> i32 {
     crate::astar::objects::with_area(h, |_, t| t.set.size() as i32).unwrap_or(0)
@@ -1074,25 +1079,33 @@ fn new_object(t: EeAStarCmTable) -> u64 {
     crate::astar::objects::new_object(t)
 }
 
-fn delete_object(_t: EeAStarCmTable, h: u64) {
-    crate::astar::objects::free_object(h);
+fn delete_objects(handles: &[u64]) {
+    if handles.iter().all(|&h| h == 0) {
+        return;
+    }
+    crate::astar::world_view::write_world(|world| {
+        let store = world.areas_mut();
+        for &h in handles {
+            if h != 0 {
+                store.free_by_handle(h);
+            }
+        }
+    });
 }
 
 /// Deletes table `t`'s objects and empties it (`DeleteVectorContents`).
 pub fn delete_table(r: &mut EeAStarCmRecord, t: EeAStarCmTable) {
     let objects = std::mem::take(&mut r.tables_mut().tables[t as usize]);
-    for h in objects {
-        delete_object(t, h);
-    }
+    delete_objects(&objects);
 }
 
 /// A table resized to `n`, the objects past it deleted (`KeepTable`).
 fn keep_table(r: &mut EeAStarCmRecord, t: EeAStarCmTable, n: usize) {
-    let extra: Vec<u64> = r.tables().tables[t as usize].iter().skip(n).copied().collect();
-    for h in extra {
-        delete_object(t, h);
+    let table = &mut r.tables_mut().tables[t as usize];
+    if let Some(extra) = table.get(n..) {
+        delete_objects(extra);
     }
-    r.tables_mut().tables[t as usize].resize(n, 0);
+    table.resize(n, 0);
 }
 
 /// `ReadTable`: entries present or not; new objects, or with `keep` the table's own where it has one.
@@ -1107,7 +1120,7 @@ fn read_table(i: &mut In, r: &mut EeAStarCmRecord, t: EeAStarCmTable, keep: bool
         let present = i.flag()?;
         if !present {
             let old = std::mem::take(&mut r.tables_mut().tables[t as usize][k]);
-            delete_object(t, old);
+            delete_objects(&[old]);
             continue;
         }
         if r.tables().tables[t as usize][k] == 0 {
@@ -1245,7 +1258,7 @@ pub fn read_regions(r: &mut EeAStarCmRecord, bytes: &[u8]) -> Option<Loaded> {
     for k in 0..n {
         if !i.flag()? {
             let old = std::mem::take(&mut r.tables_mut().tables[EeAStarCmTable::Continents as usize][k]);
-            delete_object(EeAStarCmTable::Continents, old);
+            delete_objects(&[old]);
             continue;
         }
         if r.tables().tables[EeAStarCmTable::Continents as usize][k] == 0 {
@@ -1486,6 +1499,40 @@ pub fn read_area_bytes(h: u64, block: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_area_queries_follow_the_town_and_herd_lifetimes() {
+        use crate::astar::{cm_host, cm_io, hull::EeHullPoint, objects};
+
+        let town = objects::new_town_storage(0);
+        let herd = objects::new_herd(9);
+        let query = EePoint { x: 2, y: 1 };
+        assert_eq!(closest_town_tile(town, query), query);
+        objects::with_area(town, |area, tiles| {
+            area.set_hull(&[
+                EeHullPoint::new(0, 0),
+                EeHullPoint::new(4, 0),
+                EeHullPoint::new(4, 4),
+                EeHullPoint::new(0, 4),
+            ]);
+            tiles.set.insert_all(&[EePoint { x: 1, y: 1 }, EePoint { x: 3, y: 1 }, EePoint { x: 8, y: 8 }]);
+        })
+        .unwrap();
+        objects::with_area(herd, |_, tiles| tiles.set.insert(query)).unwrap();
+
+        assert_eq!(cm_io::area_tile_count(town), 3);
+        assert_eq!(cm_io::area_tile_count(herd), 1);
+        assert!(cm_host::contains(town, 1, 1));
+        assert!(!cm_host::contains(town, 2, 1)); // inside the hull, absent from the set
+        assert!(!cm_host::contains(town, 8, 8)); // present in the set, outside the hull
+        assert_eq!(closest_town_tile(town, query), EePoint { x: 3, y: 1 });
+
+        objects::delete_town_storage(town);
+        objects::delete_herd_storage(herd);
+        assert!(!cm_host::contains(town, 1, 1));
+        assert_eq!(cm_io::area_tile_count(herd), 0);
+        assert_eq!(closest_town_tile(town, query), query);
+    }
 
     fn set() -> EeSparseArray {
         EeSparseArray::default()

@@ -9,192 +9,90 @@
 use core::ffi::c_void;
 
 use crate::screens::game_cpp::EeScreensShimText;
-use crate::screens::hud_direct::{wide_bytes, BoxCallHead, FormCallHead};
-use crate::screens::scratch::EeScreensScratch as S;
+use crate::screens::hud_direct::{BoxCallHead, CppWide, EeScreensCursorRead as CursorRead, FormCallHead};
+use crate::screens::scratch::WideSlot as S;
 
-/// A shim's text (its bytes as handed over).
-fn text(t: EeScreensShimText<'_>) -> &[u8] {
-    t.bytes()
-}
-
-// ---- the status box's value labels (the call record's held text)
-
-pub(crate) fn box_text(call: usize) -> Vec<u8> {
-    // SAFETY: the shim's contract: a live EEUIFMGStatusBoxCall
-    unsafe { wide_bytes(&(*(call as *const BoxCallHead)).text) }
-}
 // ---- gMouse, gUnitPicker, the sound manager
 
 /// `gMouse->SetBounds(GERectangle(left, top, right, bottom))`: the bounds kept, the position clamped to them.
 pub(crate) fn mouse_set_bounds(left: f32, top: f32, right: f32, bottom: f32) {
-    let m = crate::gamecpp::records::g_mouse_rts();
-    m.mBounds = ee_base::math::types::GeRectangle { left, top, right, bottom };
-    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
+    ee_render::gfx::input_views::set_mouse_bounds(ee_base::math::types::GeRectangle { left, top, right, bottom }, true);
 }
 
 /// `gUnitPicker.PickUnit(GE2DPoint(x, y), flags)`: the unit under the point, referenced (0 if none).
 fn pick_at(x: f32, y: f32, flags: u32) -> usize {
-    let p = [x, y];
-    // SAFETY: the live picker and a readable point
-    unsafe {
-        crate::gamecpp::picker::ee_gamecpp_picker_pick(
-            crate::gamecpp::picker::unit_picker() as *mut c_void,
-            p.as_ptr(),
-            flags as i32,
-            true,
-        ) as usize
-    }
+    crate::gamecpp::picker::pick_default_at([x, y], flags as i32, true)
 }
 /// The same at `gMouse->mPosition`.
 pub(crate) fn pick_at_mouse(flags: u32) -> usize {
-    let p = crate::gamecpp::records::g_mouse_rts().mPosition;
+    let p = ee_render::gfx::input_views::mouse_position().unwrap_or_default();
     pick_at(p.x, p.y, flags)
 }
 pub(crate) fn su_pick() -> usize {
     pick_at_mouse(0)
 }
 /// `R(rec)->mPicked = gUnitPicker.PickUnit(gMouse->mPosition, 0)`.
-pub(crate) fn mf_pick(rec: usize) -> usize {
+pub(crate) fn mf_pick(rec: &mut FormCallHead) -> usize {
     let u = pick_at_mouse(0);
-    // SAFETY: the host's live call record
-    unsafe { (*(rec as *mut FormCallHead)).o.mPicked = u as *mut c_void };
+    rec.o.mPicked = crate::gamecpp::records::arena_unit_id(u as u64);
     u
 }
-pub(crate) fn md_pick(rec: usize, x: f32, y: f32) -> bool {
+pub(crate) fn md_pick(rec: &mut FormCallHead, x: f32, y: f32) -> bool {
     let u = pick_at(x, y, 0);
-    // SAFETY: the host's live call record
-    unsafe { (*(rec as *mut FormCallHead)).o.mPicked = u as *mut c_void };
+    rec.o.mPicked = crate::gamecpp::records::arena_unit_id(u as u64);
     u != 0
 }
 /// `CR(ctx)->mTarget = gUnitPicker.PickUnit(gMouse->mPosition, flags)`.
-pub(crate) fn cur_pick(ctx: usize, flags: u32) {
+pub(crate) fn cur_pick(ctx: &mut CursorRead, flags: u32) {
     let u = pick_at_mouse(flags);
-    // SAFETY: the cursor's live read record
-    unsafe { (*(ctx as *mut crate::screens::hud_direct::EeScreensCursorRead)).target = u as *mut c_void };
+    ctx.target = u as *mut c_void;
 }
 
 // ---- the HUD controls' host cases (`ee_screenscpp_hud_ctl`, EEUIRustControl::HostOp)
 
-// Find campaign and scenario maps in the save resources or on the data path.
-/// A plain scratch slot (`&EEScratch<T>(slot)`, zeros until written).
-fn scratch<'a, T>(s: S) -> &'a mut T {
-    // SAFETY: the slot's storage, sized and aligned for `T`, a plain type; the UI thread's
-    unsafe {
-        &mut *(crate::screens::scratch::ee_screens_scratch(
-            s,
-            core::mem::size_of::<T>(),
-            core::mem::align_of::<T>(),
-            None,
-        ) as *mut T)
+/// Give each lookup its own file. A nested preview must not overwrite the
+/// outer preview's file or release its archive member.
+fn map_file(name: &[u8]) -> Option<crate::gamecpp::OwnedPtr> {
+    use crate::gamecpp::OwnedPtr;
+    use ee_base::{
+        fs::{path_obj::EeFsPath, spec::TempSpec, status},
+        ustring::OwnedUString,
+    };
+
+    let mut resource = 0;
+    let result = crate::screens::ui15a_direct::ee_screenscpp_open_save_game_file(
+        EeScreensShimText::of(name),
+        EeScreensShimText::of(b""),
+        &mut resource,
+    );
+    let resource = OwnedPtr::new(resource, crate::screens::fs_direct::spec_delete);
+    if result == status::OK {
+        return Some(resource);
     }
+
+    let path = EeFsPath::startup_directory_path(b"");
+    let mut directory = TempSpec::startup();
+    let mut file = core::ptr::null_mut();
+    let result = path.find_file(&OwnedUString::from_bytes(name), &mut file, &mut directory.0);
+    let file = OwnedPtr::new(file as usize, crate::screens::fs_direct::spec_delete);
+    (result == status::OK).then_some(file)
 }
-fn mb_directory() -> *mut ee_base::fs::spec::EeFsSpec {
-    crate::screens::fs_direct::spec_slot(S::kScratchMBDirectory)
-}
-/// `EEOpenSaveGameFile(name, "", EEScratch<FSFileSpec*>(kScratchMBFile))`.
-fn open_save_game_file(name: &[u8]) -> i64 {
-    use crate::screens::ui15a_direct::ee_screenscpp_open_save_game_file;
-    let t = EeScreensShimText::of;
-    // SAFETY: the texts for the call; the slot holds the found spec
-    unsafe { ee_screenscpp_open_save_game_file(t(name), t(b""), scratch::<usize>(S::kScratchMBFile)) as i64 }
-}
-/// The directory spec reset to `FSFileSpec()`, its volume and directory the startup path's.
-pub(crate) fn mb_directory_reset() {
-    crate::screens::fs_direct::spec_reset(mb_directory());
-}
-pub(crate) fn mb_directory_volume() {
-    crate::screens::fs_direct::set_volume_startup(mb_directory());
-}
-pub(crate) fn mb_directory_directory() {
-    crate::screens::fs_direct::set_directory_startup(mb_directory(), b"");
-}
-/// `path->AddDirectory(directory, true)`.
-pub(crate) fn mb_path_add(path: usize) {
-    crate::screens::fs_direct::path_add_directory(path, mb_directory() as usize);
-}
-/// `path->FindFile(name, EEScratch<FSFileSpec*>(kScratchMBFile))`.
-fn path_find(path: usize, name: &[u8]) -> i64 {
-    use ee_base::fs::spec::EeFsString;
-    let name = ee_base::plat_ui::font::c_terminated(name);
-    let mut n = EeFsString::blank();
-    // SAFETY: a live FSPath (the counted head, then its Rust path); a record to initialise, a C string; the slot
-    unsafe {
-        ee_base::ustring::ee_ustring_init_text(n.us(), name.as_ptr().cast::<core::ffi::c_char>());
-        let r = ee_base::fs::path_obj::ee_fs_path_find_file(
-            ee_render::ge::cppobj::counted::<ee_base::fs::path_obj::EeFsPath>(path),
-            &n,
-            scratch::<*mut ee_base::fs::spec::EeFsSpec>(S::kScratchMBFile),
-            core::ptr::null_mut(),
-        );
-        n.free();
-        r as i64
-    }
-}
+
 /// Decode the map once for the iced model, preferring the saved game resource.
 pub(crate) fn map_picture(name: &[u8]) -> Option<crate::iced_ui::theme::MapBackdrop> {
-    use crate::screens::obj_direct;
-    obj_direct::mb_file_clear();
-    mb_directory_reset();
-    let mut found = open_save_game_file(name) == 0;
-    if !found {
-        mb_directory_volume();
-        mb_directory_directory();
-        let path = crate::screens::fs_direct::path_new();
-        mb_path_add(path);
-        found = path_find(path, name) == 0;
-        obj_direct::ref_release(path);
-    }
-    let file = *scratch::<*mut ee_base::fs::spec::EeFsSpec>(S::kScratchMBFile) as usize;
-    let picture = if found {
-        ee_base::fs::spec::read_spec_bytes(file)
-            .and_then(|(_, bytes)| crate::iced_ui::scenario_intro::decode_backdrop_bytes(&bytes))
-    } else {
-        None
-    };
-    if obj_direct::mb_file() {
-        mb_file_delete();
-    }
-    picture
-}
-/// `FSDeleteFile(EEScratch<FSFileSpec*>(kScratchMBFile))`.
-pub(crate) fn mb_file_delete() {
-    crate::screens::fs_direct::spec_delete(*scratch::<usize>(S::kScratchMBFile));
+    let file = map_file(name)?;
+    let (_, bytes) = ee_base::fs::spec::read_spec_bytes(file.0)?;
+    crate::iced_ui::scenario_intro::decode_backdrop_bytes(&bytes)
 }
 
 // ---- the platform: the C runtime's locale, the FPU, the game window, the mixer's mute, the mouse's lock
 
-/// The C runtime's `LC_ALL`, `LC_CTYPE`, `LC_NUMERIC`.
-#[cfg(any(windows, target_os = "macos"))]
-const LC: (i32, i32, i32) = (0, 2, 4);
-#[cfg(not(any(windows, target_os = "macos")))]
-const LC: (i32, i32, i32) = (6, 0, 1);
-/// cbindgen:ignore
-mod sys {
-    use core::ffi::c_char;
-    pub(crate) use ee_base::plat_winit::exports::PlatWindowMinimize;
-    extern "C" {
-        pub fn setlocale(category: i32, locale: *const c_char) -> *mut c_char;
-        // the platform's (ee_base plat exports)
-    }
-}
-use sys::{setlocale, PlatWindowMinimize};
-fn locale(category: i32, name: Option<&[u8]>) {
-    let z = name.map(ee_base::plat_ui::font::c_terminated);
-    // SAFETY: a C string or NULL (the query)
-    unsafe { setlocale(category, z.as_ref().map_or(core::ptr::null(), |z| z.as_ptr().cast::<core::ffi::c_char>())) };
-}
+use ee_base::plat_winit::exports::PlatWindowMinimize;
+
 pub(crate) fn set_locale_all(name: EeScreensShimText) {
-    locale(LC.0, Some(text(name)));
+    crate::native_runtime::set_startup_locale(name.bytes());
 }
-pub(crate) fn set_locale_numeric_english() {
-    locale(LC.2, Some(b"English"));
-}
-pub(crate) fn set_locale_ctype_c() {
-    locale(LC.1, Some(b"C"));
-}
-pub(crate) fn query_locale() {
-    locale(LC.0, None);
-}
+
 /// `kFPPrecision53`.
 const FP_PRECISION_53: u32 = 0x10000;
 pub(crate) fn fpu_set_precision_53() {
@@ -210,19 +108,15 @@ pub(crate) fn fpu_set_rounding_mode(mode: u32) {
     ee_base::util::fp::ee_util_fp_set_rounding(mode);
 }
 
-fn game_window() -> *mut ee_render::ge::smallobj::EeGeWin {
-    // SAFETY: the global is the game window or NULL
-    unsafe { ee_render::ge::cppobj::plain(crate::gamecpp::globals::get!(gGameWindow) as usize) }
-}
-/// `gGameWindow->GetClientOrigin()` (the origin stored in the window).
+/// Refresh the stored client origin before a pointer update.
 pub(crate) fn game_window_client_origin() {
-    // SAFETY: the live game window
-    unsafe { ee_render::ge::smallobj::ee_ge_win_origin(game_window()) };
+    crate::gamecpp::app_direct_ops::window_client_origin();
 }
-/// `PlatWindowMinimize(gGameWindow->GetOSRepresentation())`.
 pub(crate) fn ui_minimize() {
-    // SAFETY: the live game window's platform window
-    unsafe { PlatWindowMinimize(ee_render::ge::smallobj::ee_ge_win_os(game_window()).cast()) };
+    let window = super::obj_direct::game_window_os(super::obj_direct::game_window());
+    if window != 0 {
+        PlatWindowMinimize(core::ptr::with_exposed_provenance_mut(window));
+    }
 }
 pub(crate) fn ui_mute(muted: bool) {
     ee_audio::mixer::ffi::SPIMSetMuted(muted);
@@ -230,9 +124,7 @@ pub(crate) fn ui_mute(muted: bool) {
 /// `gMouse->SetPosition(the game window's centre)`.
 pub(crate) fn ui_center_mouse() {
     let w = |height: bool| (crate::screens::obj_direct::window_size(height) >> 1) as f32;
-    let m = crate::gamecpp::records::g_mouse_rts();
-    m.mPosition = ee_base::math::types::Ge2DPoint { x: w(false), y: w(true) };
-    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
+    ee_render::gfx::input_views::set_mouse_position(ee_base::math::types::Ge2DPoint { x: w(false), y: w(true) });
 }
 pub(crate) fn mouse_input_lock_enter() {
     crate::rts::ge_direct::mouse_input_enter();
@@ -271,37 +163,25 @@ pub(crate) fn mg_hot_key_unpressed_event(key: usize, event: usize) {
     }
 }
 
-fn rec_form(rec: usize) -> *mut c_void {
-    // SAFETY: the host's live call record
-    unsafe { (*(rec as *const FormCallHead)).o.mForm }
+fn rec_form(rec: &FormCallHead) -> *mut c_void {
+    rec.o.mForm
 }
-/// A `GEFont*`'s Rust font.
-fn font(f: usize) -> *const ee_render::ge::smallobj::EeGeFont {
-    // SAFETY: a live GEFont (the reference count's head, then its Rust font)
-    unsafe { ee_render::ge::cppobj::counted::<ee_render::ge::smallobj::EeGeFont>(f) }
-}
-/// `gFontTahoma16->GetHeight()`.
-pub(crate) fn dlg_font16_height() -> f32 {
-    let f = font(crate::gamecpp::globals::get!(gFontTahoma16) as usize);
-    // SAFETY: the live font
-    unsafe { ee_render::ge::smallobj::ee_ge_font_value(f, ee_render::ge::smallobj::EeGeFontValue::Height) as f32 }
-}
-pub(crate) fn mf_tooltip_shadow(rec: usize) -> bool {
+pub(crate) fn mf_tooltip_shadow(rec: &FormCallHead) -> bool {
     super::world_form::get(rec_form(rec)).is_some_and(|form| form.tooltip_shadow())
 }
-pub(crate) fn mf_set_tooltip_shadow(rec: usize, value: bool) {
+pub(crate) fn mf_set_tooltip_shadow(rec: &FormCallHead, value: bool) {
     if let Some(form) = super::world_form::get(rec_form(rec)) {
         form.set_tooltip_shadow(value);
     }
 }
 /// Mouse modes inspect the same panel visibility as the HUD renderer.
-pub(crate) fn md_entity_enabled(_rec: usize, group: i64) -> bool {
+pub(crate) fn md_entity_enabled(_rec: &FormCallHead, group: i64) -> bool {
     crate::iced_ui::hud_model::group_enabled(group as u32)
 }
 /// `AddHotKey(key, modifiers, the four events, group, always fire)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mf_add_hot_key(
-    rec: usize,
+    rec: &FormCallHead,
     key: u32,
     m1: u32,
     m2: u32,
@@ -329,10 +209,10 @@ pub(crate) fn mg_cancel_hidden(_group: usize) -> bool {
 // ---- the scenario's dialog message (owned in `ee_sim::scenario::store`): the information panel's text, a chat entry's
 
 /// Copy the posted text while the scenario message still owns it.
-pub(crate) fn mf_info_set_text(rec: usize) {
-    // SAFETY: the host's live call record
-    let m = unsafe { (*(rec as *const FormCallHead)).o.mMessage as usize as u64 };
-    let text = ee_sim::ids::ScenarioMessageId::from_raw(m)
+pub(crate) fn mf_info_set_text(rec: &FormCallHead) {
+    let text = rec
+        .o
+        .mMessage
         .and_then(|id| ee_sim::scenario::store::with_message(id, |msg| msg.mText.bytes_vec()))
         .unwrap_or_default();
     crate::iced_ui::hud_model::record_label(crate::iced_ui::hud::CTL_DIALOG_MESSAGE, &text);
@@ -342,8 +222,7 @@ pub(crate) fn chat_entry_text_from_dialog(entry: usize, dialog: usize) {
     if let Some(t) = ee_sim::ids::ScenarioMessageId::from_raw(dialog as u64)
         .and_then(|id| ee_sim::scenario::store::with_message(id, |msg| msg.mText.bytes_vec()))
     {
-        let t = std::ffi::CString::new(t).unwrap_or_default();
-        crate::screens::chat_log_ffi::ee_screens_chat_entry_set_text(entry, t.as_ptr());
+        crate::screens::chat_log_ffi::ee_screens_chat_entry_set_text(entry, t);
     }
 }
 /// `ee_scenario_message_free(dialog)` (the message the UI thread was posted).
@@ -359,25 +238,22 @@ pub(crate) fn chat_line(t: &[u8]) {
     crate::screens::es_direct::add_chat_log(EeScreensShimText::of(t), 0);
 }
 pub(crate) fn sbt_chat_add_string() {
-    // SAFETY: the slot's live string
-    chat_line(&unsafe { wide_bytes(crate::screens::str_direct::scratch_handle(S::kScratchSBTString)) });
+    let value = CppWide { rec: crate::screens::str_direct::scratch(S::kScratchSBTString) };
+    let bytes = value.bytes().to_vec();
+    chat_line(&bytes);
 }
-fn rec_text(rec: usize) -> Vec<u8> {
-    // SAFETY: the host's live call record
-    unsafe { wide_bytes(&(*(rec as *const FormCallHead)).text) }
-}
-pub(crate) fn mf_chat_log_error(rec: usize) {
-    chat_line(&rec_text(rec));
+pub(crate) fn mf_chat_log_error(rec: &FormCallHead) {
+    let bytes = rec.text.bytes().to_vec();
+    chat_line(&bytes);
 }
 /// `strlen(R(rec)->mText)`.
-pub(crate) fn sbt_text_length(rec: usize) -> i64 {
-    rec_text(rec).len() as i64
+pub(crate) fn sbt_text_length(rec: &FormCallHead) -> i64 {
+    rec.text.bytes().len() as i64
 }
 /// `SBC(call).mText += EEScratch<UWideString>(kScratchSBSuffix)`.
-pub(crate) fn sb_text_append_suffix(call: usize) {
-    let mut t = box_text(call);
-    // SAFETY: the slot's live string
-    t.extend(unsafe { wide_bytes(crate::screens::str_direct::scratch_handle(S::kScratchSBSuffix)) });
-    // SAFETY: the call's live held text
-    unsafe { crate::screens::hud_direct::wide_assign(&mut (*(call as *mut BoxCallHead)).text, &t) };
+pub(crate) fn sb_text_append_suffix(call: &mut BoxCallHead) {
+    let mut text = call.text.bytes().to_vec();
+    let suffix = CppWide { rec: crate::screens::str_direct::scratch(S::kScratchSBSuffix) };
+    text.extend_from_slice(suffix.bytes());
+    call.text.assign_bytes(&text);
 }

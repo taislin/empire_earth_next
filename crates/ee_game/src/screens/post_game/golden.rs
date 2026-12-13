@@ -23,10 +23,45 @@ const GOLDEN: &[u8] = include_bytes!("../golden_post_game.txt");
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
 }
-fn from_bytes<T: Copy>(bytes: &[u8]) -> T {
-    assert_eq!(bytes.len(), core::mem::size_of::<T>());
-    // SAFETY: the bytes are a `T` the C++ host wrote (repr(C), plain integers, floats and bools of 0 or 1)
-    unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const T) }
+fn decode_history(bytes: &[u8]) -> EeScreensPgsHistory {
+    crate::screens::golden_record::record!(
+        EeScreensPgsHistory,
+        bytes,
+        records,
+        start_time,
+        end_time,
+        current_record,
+        tile_count,
+        victory_enabled,
+        is_scenario,
+        is_campaign,
+        current_slot,
+        levels,
+    )
+}
+
+fn decode_record(bytes: &[u8]) -> EeScreensPgsRecord {
+    crate::screens::golden_record::record!(
+        EeScreensPgsRecord,
+        bytes,
+        colour,
+        result,
+        team,
+        end_time,
+        resources,
+        score,
+        economy_score,
+        epoch_score,
+        military_score,
+        tech_score,
+        slot,
+        human,
+        values,
+        territory,
+        increases,
+        epoch_points,
+        epoch_second,
+    )
 }
 
 struct Replay {
@@ -127,10 +162,10 @@ fn golden_post_game() {
         for line in &case[1..] {
             let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
             match kind {
-                "h" => r.history = Some(from_bytes(&unhex(rest))),
+                "h" => r.history = Some(decode_history(&unhex(rest))),
                 "r" => {
                     let (i, bytes) = rest.split_once(' ').unwrap();
-                    r.records.insert(u32::from_str_radix(i, 16).unwrap(), from_bytes(&unhex(bytes)));
+                    r.records.insert(u32::from_str_radix(i, 16).unwrap(), decode_record(&unhex(bytes)));
                 }
                 "t" => {
                     let t: Vec<&str> = rest.split(' ').collect();

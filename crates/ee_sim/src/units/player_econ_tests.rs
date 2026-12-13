@@ -1,8 +1,4 @@
 use super::*;
-use std::sync::Mutex;
-
-/// The capture thread is one per process: the tests that set it run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
 use crate::units::player::{EeUnitsPlayerIo, EE_UNITS_PLAYER_NODE, EE_UNITS_PLAYER_NODE_COST};
 use crate::units::player_save::EeUnitsPlayerSaved;
 use crate::world::player_fields::EeUnitsPlayerFields;
@@ -28,13 +24,20 @@ impl PlayerHost for Host {
 #[derive(Default)]
 struct Econ {
     on: bool,
+    session: EconCapture,
     records: Vec<Vec<i32>>,
     units: Vec<(u32, bool, bool)>,
 }
 
 impl EconHost for Econ {
+    fn enter_decision(&mut self) -> bool {
+        self.session.enter()
+    }
+    fn leave_decision(&mut self) {
+        self.session.leave();
+    }
     fn capturing(&mut self) -> bool {
-        self.on
+        self.on && self.session.on_tick_thread()
     }
     fn commit(&mut self, record: &[i32]) {
         self.records.push(record.to_vec());
@@ -84,10 +87,9 @@ fn with_player(f: impl FnOnce(&mut Player<Host>)) {
 
 #[test]
 fn the_outermost_decision_on_the_ticks_thread_records_its_fields() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    note_capture_thread();
     with_player(|p| {
         let mut e = Econ { on: true, ..Default::default() };
+        e.session.note_tick();
         let x = EconArgs { object: 1005, a: 4, b: 1, ..Default::default() };
         assert_eq!(run(p, &mut e, EE_UNITS_ECON_CAN_AFFORD, &x), 1);
         assert_eq!(e.records, vec![vec![2, 3, 5, 4, 1, 1, -1, 1, 2, 3, 4, 5, 9]]);
@@ -101,26 +103,31 @@ fn the_outermost_decision_on_the_ticks_thread_records_its_fields() {
 
 #[test]
 fn a_nested_decision_and_an_idle_capture_record_nothing() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    note_capture_thread();
     with_player(|p| {
-        let mut e = Econ { on: false, ..Default::default() };
+        let mut e = Econ::default();
+        e.session.note_tick();
         run(p, &mut e, EE_UNITS_ECON_TOTAL_POPULATION, &EconArgs::default());
         assert!(e.records.is_empty());
         e.on = true;
-        DEPTH.with(|d| d.set(1));
-        run(p, &mut e, EE_UNITS_ECON_TOTAL_POPULATION, &EconArgs::default());
-        DEPTH.with(|d| d.set(0));
+        {
+            let outer = Decision::new(&mut e);
+            for _ in 0..2 {
+                run(p, outer.host, EE_UNITS_ECON_TOTAL_POPULATION, &EconArgs::default());
+            }
+        }
         assert!(e.records.is_empty());
+        run(p, &mut e, EE_UNITS_ECON_TOTAL_POPULATION, &EconArgs::default());
+        assert_eq!(e.records.len(), 1);
     });
 }
 
 #[test]
 fn another_thread_does_not_record() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     with_player(|p| {
         let mut e = Econ { on: true, ..Default::default() };
-        std::thread::spawn(note_capture_thread).join().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| e.session.note_tick()).join().unwrap();
+        });
         run(p, &mut e, EE_UNITS_ECON_TOTAL_POPULATION, &EconArgs::default());
         assert!(e.records.is_empty());
     });
@@ -128,10 +135,9 @@ fn another_thread_does_not_record() {
 
 #[test]
 fn repair_scales_by_the_hit_points_and_a_classless_payment_records_minus_one() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    note_capture_thread();
     with_player(|p| {
         let mut e = Econ { on: true, ..Default::default() };
+        e.session.note_tick();
         // 100 of 200 hit points at a cost of 10 each: affordable
         let x = EconArgs { object: 5, a: 8, b: 100, ..Default::default() };
         assert_eq!(run(p, &mut e, EE_UNITS_ECON_CAN_AFFORD_REPAIR, &x), 1);
@@ -147,14 +153,52 @@ fn repair_scales_by_the_hit_points_and_a_classless_payment_records_minus_one() {
 
 #[test]
 fn the_reason_text_is_measured_for_the_three_text_decisions() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    note_capture_thread();
     with_player(|p| {
         let mut e = Econ { on: true, ..Default::default() };
+        e.session.note_tick();
         let x = EconArgs { a: 1, b: 2, text: 77, ..Default::default() };
         run(p, &mut e, EE_UNITS_ECON_CAN_IMPROVE, &x);
         let r = &e.records[0];
         assert_eq!(r[2..5], [1, 2, 1]);
         assert_eq!(r[6], 12);
     });
+}
+
+#[test]
+fn recordings_on_one_thread_have_independent_tick_and_decision_ownership() {
+    with_player(|p| {
+        let mut first = Econ { on: true, ..Default::default() };
+        let mut second = Econ { on: true, ..Default::default() };
+        first.session.note_tick();
+        let scope = Decision::new(&mut first);
+        run(p, &mut second, EE_UNITS_ECON_NUM_HEROES, &EconArgs::default());
+        assert!(second.records.is_empty());
+        second.session.note_tick();
+        run(p, &mut second, EE_UNITS_ECON_NUM_HEROES, &EconArgs::default());
+        assert_eq!(second.records.len(), 1);
+        run(p, scope.host, EE_UNITS_ECON_NUM_HEROES, &EconArgs::default());
+        assert!(scope.host.records.is_empty());
+    });
+}
+
+#[test]
+fn overlapping_threads_own_separate_outer_scopes_and_only_the_latest_tick_records() {
+    let mut e = Econ { on: true, ..Default::default() };
+    e.session.note_tick();
+    let outer = Decision::new(&mut e);
+    std::thread::scope(|scope| {
+        let host = &mut *outer.host;
+        scope
+            .spawn(move || {
+                host.session.note_tick();
+                with_player(|p| {
+                    run(p, host, EE_UNITS_ECON_NUM_HEROES, &EconArgs::default());
+                });
+            })
+            .join()
+            .unwrap();
+    });
+    assert_eq!(outer.host.records.len(), 1);
+    record(outer.host, outer.outer, EE_UNITS_ECON_TOTAL_POPULATION, &[0, 0], 42, 0);
+    assert_eq!(outer.host.records.len(), 1);
 }

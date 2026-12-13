@@ -19,7 +19,8 @@
 
 use std::fmt::Write;
 
-use ee_base::plat_core::string::{PlatCp1252ToUtf8, PlatMbsLen, PlatUtf8Decode};
+use ee_base::plat_core::string::{PlatCp1252ToUtf8, PlatMbsLen};
+use ee_base::plat_core::utf8;
 
 use crate::ge::bitmap::stretched_coords;
 use crate::ge::font::tests::Plat;
@@ -120,20 +121,14 @@ fn digest(memory: &[u16]) -> u64 {
 
 /// The fake `PlatFontMeasure`: an advance per code point, one pixel more for a measured run; logged.
 fn fake_measure(log: &mut String, font: &Font, s: &[u8]) -> i32 {
-    let zs = z(s);
     let mut w = 0i32;
     let mut n = 0u32;
-    let mut at = 0usize;
-    while at < s.len() {
-        let mut l = 0u32;
-        // SAFETY: terminated
-        let c = unsafe { PlatUtf8Decode(zs[at..].as_ptr().cast(), &mut l) };
-        if l == 0 {
+    for (_, c, _) in utf8::chars(s) {
+        if c == 0 {
             break;
         }
         w += (mix(font.seed ^ c) % 9) as i32 * font.scale;
         n += 1;
-        at += l as usize;
     }
     if n != 0 {
         w += 1;
@@ -152,8 +147,7 @@ impl Replay {
     fn extent(&mut self, font: &Option<Font>, text: &[u8], extent: &mut GeRectangle) {
         let Some(f) = font.clone() else { return };
         let zt = z(text);
-        // SAFETY: terminated
-        let characters = unsafe { PlatMbsLen(zt.as_ptr()) } as u32;
+        let characters = PlatMbsLen(&zt) as u32;
         let log = &mut self.log;
         *extent = text_extent(&zt, characters, f.height, &Plat, |s| fake_measure(log, &f, s));
     }
@@ -227,12 +221,10 @@ impl Replay {
         let size = (256 >> drop, 256 >> drop, drop);
         let mut extent = GeRectangle::default();
         for character in u32::from(font.first)..=u32::from(font.last) {
-            let byte = character as u8 as std::ffi::c_char;
-            let mut cell = [0 as std::ffi::c_char; 8];
-            // SAFETY: valid buffers
-            unsafe { PlatCp1252ToUtf8(&byte, 1, cell.as_mut_ptr(), 8) };
-            let text: Vec<u8> = cell.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-            self.extent(&Some(font.clone()), &text, &mut extent);
+            let mut cell = [0u8; 8];
+            PlatCp1252ToUtf8(&[character as u8], 1, Some(&mut cell));
+            let text = cell.split(|&c| c == 0).next().unwrap_or_default();
+            self.extent(&Some(font.clone()), text, &mut extent);
             let (rect, new_texture) = packer.place(extent.right - extent.left, extent.bottom - extent.top);
             if new_texture {
                 if let Some(s) = surfaces.last_mut() {
@@ -257,14 +249,11 @@ impl Replay {
             }
             let t = surfaces.len() - 1;
             // the fake glyph
-            let zt = z(&text);
-            let mut l = 0u32;
-            // SAFETY: terminated
-            let c = unsafe { PlatUtf8Decode(zt.as_ptr().cast(), &mut l) };
+            let c = utf8::decode(&cell).0;
             let (lx, ly) = (rect.left, rect.top);
             let w = (extent.right - extent.left) as i32;
             let h = (extent.bottom - extent.top) as i32;
-            writeln!(self.log, "  drawtext s{t} {} {} {w} {h} {} 1 0", b(lx), b(ly), hex(&text)).unwrap();
+            writeln!(self.log, "  drawtext s{t} {} {} {w} {h} {} 1 0", b(lx), b(ly), hex(text)).unwrap();
             let s = &mut surfaces[t];
             let stride = (s.pitch / 2) as usize;
             for y in 0..h {

@@ -8,6 +8,17 @@ use crate::screens::ui_thread::UiHost;
 
 struct GameHost(*mut c_void);
 
+impl ui_game::UiQueue for GameHost {
+    fn receive(&mut self) -> Option<[i64; 3]> {
+        let ui = crate::screens::ui_objects::ui()?;
+        let (result, message) = ui.mThread.as_ref()?.receive(&ee_base::ts::PlatHost, &ee_base::ts::SCHEDULER);
+        if result != ee_base::ts::EE_TS_OK {
+            return None;
+        }
+        message.map(|m| [i64::from(m.message), m.parameter1 as i64, m.parameter2 as i64])
+    }
+}
+
 impl UiHost for GameHost {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         if let Some(r) = crate::screens::ui_objects_ffi::ui_game(self.0, op, a, b, c) {
@@ -49,7 +60,12 @@ pub fn ee_screens_ui_run(ui: *mut c_void) -> i64 {
 /// `EnterScenarioEditor`, `StartLoadingFromEditor`, `RestartGame`, `ShowCivilizationBuilder`) with its arguments on
 /// the UI object `ui`.
 pub fn ee_screens_ui_member(ui: *mut c_void, which: u32, a: i64, b: i64, c: i64) {
-    ui_game::member(&mut GameHost(ui), which, a, b, c);
+    let host = &mut GameHost(ui);
+    if which == ui_game::EE_SCREENS_UG_DO_ENTER_EDITOR {
+        ui_game::enter_editor_request(host, a != 0);
+    } else {
+        ui_game::member(host, which, a, b, c);
+    }
 }
 
 /// Refresh the active game's waiting status under the UI frame lock.

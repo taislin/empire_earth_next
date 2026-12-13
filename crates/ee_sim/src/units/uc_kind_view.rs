@@ -11,13 +11,12 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::units::rec::{unit_view, with_unit, with_unit_mut};
+use crate::units::rec::{unit_view, with_unit};
+use crate::units::uc_body::UnitEdit;
 use crate::units::uc_view::{air_traffic, effect_detailed, long, physics_generate, physics_saved, ulong, Ctx, Kind};
-use crate::world::view::UnitView;
 
 use crate::units::uc_anim::*;
 use crate::units::uc_create::*;
-use crate::units::uc_rest::*;
 use crate::units::uca_air::*;
 use crate::units::ucb_gate::*;
 use crate::units::ucb_release::*;
@@ -31,16 +30,26 @@ use crate::units::ucs_shots::*;
 use crate::units::ucx_transports::*;
 
 /// The kind `kind`'s statement `op` when it is a plain one.
-pub(crate) fn kind_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
+pub(crate) fn kind_view(
+    scratch: &mut super::uc_scratch_view::Scratch,
+    kind: Kind,
+    x: &Ctx<'_>,
+    op: i32,
+    b: i64,
+    c: i64,
+    f: &mut [f32; 4],
+) -> Option<i64> {
     match kind {
         Kind::Class => None,
         Kind::Air => air(x, op, f).or_else(|| crate::units::uca_view::air_view(x, op, b, c, f)),
         Kind::Buildings => buildings(x, op, b, f).or_else(|| crate::units::ucb_view::buildings_view(x, op, b, c)),
         Kind::Ground => ground(x, op, b, c, f),
-        Kind::Kinds => kinds(x, op, b).or_else(|| kinds_call(x, op, b, c, f)),
-        Kind::People => people(x, op, f).or_else(|| crate::units::ucp_view::people_view(x, op, b, c, f)),
+        Kind::Kinds => kinds(x, op, b).or_else(|| kinds_call(scratch, x, op, b, c, f)),
+        Kind::People => people(x, op, f).or_else(|| crate::units::ucp_view::people_view(scratch, x, op, b, c, f)),
         Kind::Shots => shots(x, op, b, c, f),
-        Kind::Transports => transports(x, op, f).or_else(|| crate::units::ucx_view::transports_view(x, op, b, c, f)),
+        Kind::Transports => {
+            transports(x, op, f).or_else(|| crate::units::ucx_view::transports_view(scratch, x, op, b, c, f))
+        }
     }
 }
 
@@ -68,14 +77,6 @@ pub(crate) fn orientation(f: &[f32; 4]) -> ee_base::math::types::GeOrientation {
     ee_base::math::types::GeOrientation { yaw: f[0], pitch: f[1], roll: f[2] }
 }
 
-/// `unit->mInitialContactLocation = (f[0], f[1], f[2])`.
-fn set_contact(u: &UnitView<'_>, f: &[f32; 4]) {
-    with_unit_mut(u.handle(), |unit| {
-        unit.complex.mInitialContactLocation = point(f);
-    });
-}
-
-/// `unit->mPlayer->mComputerPlayer`./// `kUnitTypeCatalina`, `kUnitTypeDock`, `kUnitTypeNavyYard` (rust/sim/unit_ids.h)
 const KINDS_TYPE_CATALINA: u64 = 731;
 const KINDS_TYPE_DOCK: u64 = 36;
 const KINDS_TYPE_NAVY_YARD: u64 = 65;
@@ -85,24 +86,30 @@ const KINDS_TYPE_NAVY_YARD: u64 = 65;
 /// effect's detail level within `gEffectDetail`; the trail's: hit points `> 0`, `mTrailEffect`, a moving unit and
 /// its detail level.
 fn effects_due(x: &Ctx<'_>, op: i32) -> Option<bool> {
-    let (cls, u) = (x.cls()?, x.u()?);
+    let cls = x.cls()?;
     let links = cls.links();
-    let hp = u.hit_points();
+    // Most classes have no matching effect. Do not enter the unit arena
+    // until a class-level check says that its live state matters.
     if op == EE_UNITS_UCK_TRAIL_DUE {
         let trail = links.mTrailEffect;
-        let velocity: f32 = u.complex_fields().mVelocity;
-        return Some(hp > 0 && !trail.is_null() && velocity != 0.0 && effect_detailed(trail.raw() as u64));
+        if trail.is_null() {
+            return Some(false);
+        }
+        let u = x.u()?;
+        return Some(u.hit_points() > 0 && u.complex_fields().mVelocity != 0.0 && effect_detailed(trail.raw() as u64));
     }
     let ripple = links.mRippleEffect;
+    if ripple.is_null()
+        || (op == EE_UNITS_UCK_RIPPLES_DUE_4 && !matches!(cls.unit_type(), KINDS_TYPE_DOCK | KINDS_TYPE_NAVY_YARD))
+    {
+        return Some(false);
+    }
+    let u = x.u()?;
+    let hp = u.hit_points();
     let due = match op {
-        EE_UNITS_UCK_RIPPLES_DUE => !ripple.is_null() && u.class()?.unit_type() == KINDS_TYPE_CATALINA && hp != 0,
-        EE_UNITS_UCK_RIPPLES_DUE_4 => {
-            (cls.unit_type() == KINDS_TYPE_DOCK || cls.unit_type() == KINDS_TYPE_NAVY_YARD)
-                && !ripple.is_null()
-                && hp != 0
-        }
-        EE_UNITS_UCK_RIPPLES_DUE_5 => !ripple.is_null() && hp > 0,
-        _ => !ripple.is_null() && hp != 0,
+        EE_UNITS_UCK_RIPPLES_DUE => u.class()?.unit_type() == KINDS_TYPE_CATALINA && hp != 0,
+        EE_UNITS_UCK_RIPPLES_DUE_5 => hp > 0,
+        _ => hp != 0,
     };
     Some(due && effect_detailed(ripple.raw() as u64))
 }
@@ -128,50 +135,17 @@ fn air(x: &Ctx<'_>, op: i32, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCA_HOME_BASE => u()?.home_base_handle() as i64,
         EE_UNITS_UCA_CONTAINER => u()?.container_handle() as i64,
         EE_UNITS_UCA_PARATROOPER_BOMBER => i64::from(x.cls()?.unit_class().fields.mIsParatrooperBomber),
-        EE_UNITS_UCA_HEIGHT => {
-            f[0] = u()?.height();
-            0
-        }
-        EE_UNITS_UCA_SET_HEIGHT_FIELD => {
-            with_unit_mut(x.unit, |u| u.complex.mHeight = f[0])?;
-            0
-        }
-        // units round 17 (fork A): the math members are the record's
-        EE_UNITS_UCA_SET_CONTACT => {
-            let p = point(f);
-            with_unit_mut(x.unit, |u| {
-                if u.complex.mInitialContactLocation != p {
-                    u.complex.mInitialContactLocation = p;
-                }
-            })?;
-            0
-        }
-        EE_UNITS_UCA_CONTACT_DIFFERS => {
-            i64::from(with_unit(x.unit, |u| u.complex.mInitialContactLocation)? != point(f))
-        }
         EE_UNITS_UCA_ANGULAR_VELOCITY => {
             let v = with_unit(x.unit, |u| u.complex.mAngularVelocity)?;
             f[..3].copy_from_slice(&[v.yaw, v.pitch, v.roll]);
             0
         }
         EE_UNITS_UCA_SET_ANGULAR_VELOCITY => {
-            with_unit_mut(x.unit, |u| u.complex.mAngularVelocity = orientation(f))?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::AngularVelocity(orientation(f)))?;
             0
         }
         EE_UNITS_UCA_SET_ORIENTATION => {
-            with_unit_mut(x.unit, |u| u.complex.mOrientation = orientation(f))?;
-            0
-        }
-        EE_UNITS_UCA_SET_CONTACT_FIELD => {
-            set_contact(&u()?, f);
-            0
-        }
-        EE_UNITS_UCA_CONTACT_HEADING => {
-            f[0] = u()?.complex_fields().mInitialContactHeading;
-            0
-        }
-        EE_UNITS_UCA_SET_CONTACT_HEADING => {
-            with_unit_mut(x.unit, |u| u.complex.mInitialContactHeading = f[0])?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::Orientation(orientation(f)))?;
             0
         }
         EE_UNITS_UCA_GOAL_KIND => goal_kind(x.a)?,
@@ -197,7 +171,7 @@ fn air(x: &Ctx<'_>, op: i32, f: &mut [f32; 4]) -> Option<i64> {
             0
         }
         EE_UNITS_UCA_SET_OPACITY_OF => {
-            with_unit_mut(x.a, |u| u.complex.mOpacity = f[0])?;
+            crate::units::uc_body::apply_unit_edit(x.a, UnitEdit::Opacity(f[0]))?;
             0
         }
         EE_UNITS_UCA_NEXT_PART_OF => o()?.next_part_handle() as i64,
@@ -231,11 +205,6 @@ fn buildings(x: &Ctx<'_>, op: i32, b: i64, f: &mut [f32; 4]) -> Option<i64> {
             i64::from(o.complex_unit()?.is_built() && o.hit_points() > 0)
         }
         EE_UNITS_UCB_IS_TINTED => i64::from(o()?.complex_fields().mIsTinted),
-        EE_UNITS_UCB_TILE_NODES | EE_UNITS_UCB_TILE_UNITS => {
-            crate::units::rec::with_tile_mut(x.a, |tl| crate::world::map::tile_cursor::first(tl) as i64).unwrap_or(0)
-        }
-        EE_UNITS_UCB_GATE_NODE_UNIT | EE_UNITS_UCB_NODE_UNIT => crate::world::map::tile_cursor::unit(x.a) as i64,
-        EE_UNITS_UCB_GATE_NODE_NEXT | EE_UNITS_UCB_NODE_NEXT => crate::world::map::tile_cursor::next(x.a) as i64,
         EE_UNITS_UCB_TINTED_WALL => {
             let o = o()?;
             i64::from(
@@ -283,7 +252,7 @@ fn buildings(x: &Ctx<'_>, op: i32, b: i64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCB_REGENERATION => long(u()?.stats()?.upgrade().fields.mRegeneration),
         EE_UNITS_UCB_CONVERSION_START => ulong(u()?.complex_fields().mConversionStartTime),
         EE_UNITS_UCB_CLEAR_CONVERSION_START => {
-            with_unit_mut(x.unit, |u| u.complex.mConversionStartTime = 0)?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::ClearConversionStart)?;
             0
         }
         EE_UNITS_UCB_CRUISE_ALTITUDE => {
@@ -310,7 +279,6 @@ fn ground(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64>
         EE_UNITS_UCG_TILE_X_OF => o()?.tile_xy().0,
         EE_UNITS_UCG_TILE_Y_OF => o()?.tile_xy().1,
         EE_UNITS_UCG_QUEUED_FOR_DELETE => i64::from(o()?.queued_for_delete()),
-        EE_UNITS_UCG_RESOURCE_TYPE => o()?.resource_type() as i64,
         EE_UNITS_UCG_UNIT_TYPE => u()?.class()?.unit_type() as i64,
         EE_UNITS_UCG_CRUISE_ALTITUDE_OF => {
             f[0] = x.oc()?.unit_class().fields.mCruiseAltitude;
@@ -321,27 +289,9 @@ fn ground(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64>
             f[0] = u()?.complex_fields().mCollisionRadius;
             0
         }
-        EE_UNITS_UCG_WHEEL_COUNT => ulong(u()?.complex_fields().mNumWheels),
-        // `theSimple->SetResourceType(theClass->mResourceType)`, `SetResourceAmount(theClass->mResourceAmount)`
-        EE_UNITS_UCG_SET_RESOURCE_TYPE => {
-            let v: i32 = x.cls()?.unit_class().fields.mResourceType;
-            with_unit_mut(x.a, |u| u.unit.mResourceType = v as u32)?;
-            0
-        }
-        EE_UNITS_UCG_SET_RESOURCE_AMOUNT => {
-            let v: i32 = x.cls()?.unit_class().fields.mResourceAmount;
-            with_unit_mut(x.a, |u| u.unit.mResourceAmount = v)?;
-            0
-        }
-        // `theUnit->SetPower(theUnit->mUnitClass->mPower)`
-        EE_UNITS_UCG_SET_CLASS_POWER => {
-            let v: i32 = u()?.class()?.unit_class().fields.mPower;
-            with_unit_mut(x.unit, |u| u.complex.mPower = v)?;
-            0
-        }
         // `theOther->SetFlightTime((unsigned long)inB)` (a long member)
         EE_UNITS_UCG_SET_FLIGHT_TIME_OF => {
-            with_unit_mut(x.a, |u| u.complex.mFlightTime = b as u32 as i32)?;
+            crate::units::uc_body::apply_unit_edit(x.a, UnitEdit::FlightTime(b as i32))?;
             0
         }
         // `gWorld.GetMap()->GetTile(inB, inC)`
@@ -427,7 +377,7 @@ fn people(x: &Ctx<'_>, op: i32, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCP_STATS_OF => o()?.stats().map_or(0, |s| s.handle() as i64),
         EE_UNITS_UCP_CONVERSION_START => ulong(u()?.complex_fields().mConversionStartTime),
         EE_UNITS_UCP_CLEAR_CONVERSION_START => {
-            with_unit_mut(x.unit, |u| u.complex.mConversionStartTime = 0)?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::ClearConversionStart)?;
             0
         }
         EE_UNITS_UCP_STATS_CREATION_SOUND => {
@@ -437,7 +387,7 @@ fn people(x: &Ctx<'_>, op: i32, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCP_CLASS_CATEGORY => x.cls()?.category() as i64,
         EE_UNITS_UCP_CLOAKED => ulong(u()?.complex_fields().mCloaked),
         EE_UNITS_UCP_CLEAR_CLOAKED => {
-            with_unit_mut(x.unit, |u| u.complex.mCloaked = 0)?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::Cloaked(0))?;
             0
         }
         EE_UNITS_UCP_TICK_TIME => {
@@ -466,7 +416,7 @@ fn shots(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> 
             0
         }
         EE_UNITS_UCS_SET_CONTACT_LOCATION => {
-            set_contact(&u()?, f);
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::Contact(point(f)))?;
             0
         }
         EE_UNITS_UCS_UNIT_TYPE => u()?.class()?.unit_type() as i64,
@@ -480,10 +430,6 @@ fn shots(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> 
         EE_UNITS_UCS_TILE_OF => o()?.tile().map_or(0, |t| t.handle() as i64),
         EE_UNITS_UCS_PREVIOUS_PART => o()?.previous_part_handle() as i64,
         EE_UNITS_UCS_NEXT_PART => o()?.next_part_handle() as i64,
-        EE_UNITS_UCS_SET_LIFETIME => {
-            with_unit_mut(x.unit, |u| u.complex.mCloaked = 300000)?;
-            0
-        }
         // units round 14: the shots' host's other plain statements
         EE_UNITS_UCS_TRAIL_DETAILED => i64::from(effect_detailed(x.cls()?.links().mTrailEffect.raw() as u64)),
         EE_UNITS_UCS_RIPPLE_DETAILED => i64::from(effect_detailed(x.cls()?.links().mRippleEffect.raw() as u64)),
@@ -499,14 +445,8 @@ fn shots(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> 
                 if op == EE_UNITS_UCS_LAUNCHER_CP_BASE { SHOTS_TYPE_CP_MISSILE_BASE } else { SHOTS_TYPE_MISSILE_BASE };
             i64::from(l.unit_type() == ty)
         }
-        EE_UNITS_UCS_SET_LAUNCH_DELAY => {
-            let l = x.class_of(u()?.launcher_class_handle())?;
-            let delay: i32 = l.unit_class().fields.mMissileDelayTime;
-            with_unit_mut(x.unit, |u| u.complex.mFlightTime = delay)?;
-            0
-        }
         EE_UNITS_UCS_SET_FLIGHT_TIME => {
-            with_unit_mut(x.unit, |u| u.complex.mFlightTime = b as u32 as i32)?;
+            crate::units::uc_body::apply_unit_edit(x.unit, UnitEdit::FlightTime(b as i32))?;
             0
         }
         EE_UNITS_UCS_TILE_HEIGHT => {
@@ -569,13 +509,19 @@ fn population(x: &Ctx<'_>, add: bool) -> Option<()> {
 /// Rust entry point (ee/EEUnit.h): the entry point called here with the arguments the member passed on (a `long`
 /// truncated, a bool 0 or 1, the location's and the transformation's floats in place), and the population count
 /// stores of `POPULATION_SUB` and `_ADD`.
-fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
+fn kinds_call(
+    scratch: &mut super::uc_scratch_view::Scratch,
+    x: &Ctx<'_>,
+    op: i32,
+    b: i64,
+    c: i64,
+    f: &mut [f32; 4],
+) -> Option<i64> {
     use crate::units::cls_host::{
         ee_units_cls_condition, ee_units_cls_landing_has_arrived, ee_units_tr_naval_has_arrived,
     };
     use crate::units::cls_move_host::ee_units_mv_has_arrived;
     use crate::units::uc_create::game::call as uc_call;
-    use crate::units::uc_rest::game::call as uc_rest_call;
     use crate::units::uca_air::game::call as uca_call;
     use crate::units::ucb_gate::game::ee_units_ucb_gate;
     use crate::units::ucb_release::game::ee_units_ucb_call;
@@ -591,7 +537,7 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
     let p = |h: u64| with_exposed_provenance_mut::<c_void>(h as usize);
     let (k, u, n) = (p(class), p(unit), null_mut::<c_void>());
     // `(long)inB`, `(long)inC`, `inC != 0`, `(long)(inC >> 1)` and `inC & 1`, as the members took them
-    let (lb, lc, bc) = (b as i32 as i64, c as i32 as i64, i64::from(c != 0));
+    let (lb, lc) = (b as i32 as i64, c as i32 as i64);
     let (player, found) = ((c >> 1) as i32 as i64, c & 1);
     let flag = |v: i64| i64::from(v != 0);
     // the Rust entry points the C++ members called, with the live class, unit and objects the body handed
@@ -653,19 +599,13 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 return Some(flag(ee_units_ucb_call(EE_UNITS_UCB_DO_SELECT_TO_RELEASE, [class, unit, 0], [0, 0], None)))
             }
             EE_UNITS_UCK_GATE_SURROUNDING => {
-                ee_units_ucb_gate(
-                    EE_UNITS_UCB_DO_GATE_SURROUNDING,
-                    (k as usize as u64, u as usize as u64),
-                    (a, lb, bc),
-                    0.0,
-                    None,
-                );
+                super::ucb_gate::game::collect_surrounding((class, unit), lb, c != 0, &mut scratch.surrounding)
             }
             EE_UNITS_UCK_BUILDING_SURROUNDING => {
-                ee_units_ucb_call(EE_UNITS_UCB_DO_SURROUNDING_TILES, [class, unit, a], [lb, bc], None);
+                super::ucb_release::game::collect_surrounding((class, unit), lb, c != 0, &mut scratch.surrounding)
             }
             EE_UNITS_UCK_BASE_SURROUNDING => {
-                uc_rest_call(EE_UNITS_UC_DO_R_BASE_SURROUNDING, (class, unit), (a, lb, bc));
+                super::uc_rest::game::collect_surrounding((class, unit), lb, c != 0, &mut scratch.surrounding)
             }
             EE_UNITS_UCK_D_BASE_ADD_TO_REGION => {
                 uc_call(EE_UNITS_UC_DO_ADD_TO_REGION, [class, 0, a], [0, 0], None, None);

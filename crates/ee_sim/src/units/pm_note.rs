@@ -10,8 +10,6 @@
 //! The steps per model so far (the capture's coverage) go to stderr every 4000 ticks:
 //! "EE-PM-COUNT <tick> <land> <airplane> .. <spaceship> deck <the deck walks>".
 
-use std::sync::Mutex;
-
 use crate::app::capture_record::{FNV_BASIS, FNV_PRIME};
 
 /// "PMST"
@@ -91,17 +89,8 @@ impl PmStepNotes {
     }
 }
 
-static NOTES: Mutex<Option<PmStepNotes>> = Mutex::new(None);
-
-/// The process' notes.
-pub fn with_notes<R>(f: impl FnOnce(&mut PmStepNotes) -> R) -> R {
-    let mut n = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    f(n.get_or_insert_with(PmStepNotes::default))
-}
-
-/// A step's note: the finished tick's record written, the coverage line printed.
-pub fn note(ticks: u32, kind: u32, unit_id: u32, action: u32, state: &[u32]) {
-    let out = with_notes(|n| n.note(ticks, kind, unit_id, action, state));
+/// Write only after the simulation world has been released.
+pub fn publish(out: PmStepOut) {
     if let Some(words) = out.record {
         let mut r = crate::app::capture_record::Record::new(PM_STEP_TAG);
         for w in words {

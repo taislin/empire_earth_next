@@ -90,19 +90,7 @@ extern "C" fn present_hook(_window: *mut std::ffi::c_void, frame: *mut std::ffi:
         return;
     }
     let Some(dir) = DIRECTORY.get() else { return };
-    let (mut width, mut height) = (0, 0);
-    // SAFETY: the renderer's frame, inside its present
-    unsafe { test_read_frame(frame, std::ptr::null_mut(), 0, &mut width, &mut height) };
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
-        return;
-    }
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
-    // SAFETY: as above; the buffer holds the frame
-    let read =
-        unsafe { test_read_frame(frame, pixels.as_mut_ptr().cast(), pixels.len() as _, &mut width, &mut height) };
-    if read != 0 {
-        return;
-    }
+    let Some((width, height, pixels)) = test_read_frame(frame) else { return };
     let temporary = format!("{dir}/frame.tmp");
     let mut bytes = text::bmp_header(u64::from(width), u64::from(height)).to_vec();
     bytes.extend_from_slice(&pixels);

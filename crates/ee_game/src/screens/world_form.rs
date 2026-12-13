@@ -38,13 +38,18 @@ pub(crate) struct FormSpec {
 
 #[derive(Default)]
 struct View {
+    destroying: bool,
     mouse: UiPoint,
     rect: UiRect,
     music: Vec<u8>,
     shadow: bool,
 }
 
+pub(super) type EditorCiv = Arc<Mutex<crate::civilization::EeGameCivFields>>;
+
 pub(crate) struct WorldForm {
+    editor: Option<EditorCiv>,
+    pub(super) hud: Option<Box<super::main_form_fields::RustMainGameForm>>,
     address: usize,
     id: u32,
     layout: Layout,
@@ -63,9 +68,62 @@ pub(crate) fn get(form: *mut c_void) -> Option<Arc<WorldForm>> {
     FORMS.lock().unwrap().get(&(form as usize)).cloned()
 }
 
+/// In production the registry only accepts allocations of the matching form type.
+/// Tests can use a token to exercise layout and stack operations without the game.
+#[cfg(test)]
 pub(crate) fn register<T>(record: core::ptr::NonNull<T>, spec: FormSpec) {
-    let address = record.as_ptr() as usize;
+    register_address(record.as_ptr() as usize, spec, None, None);
+}
+
+pub(super) fn register_hud(spec: FormSpec) -> *mut c_void {
+    assert_eq!(spec.form_id, crate::iced_ui::FORM_MAIN_GAME);
+    let mut hud = Box::<super::main_form_fields::RustMainGameForm>::default();
+    let form = core::ptr::from_mut(&mut *hud).cast::<c_void>();
+    super::main_form_fields::register_objects(form as usize);
+    register_address(form as usize, spec, Some(hud), None);
+    form
+}
+
+pub(super) fn group_owner(key: usize) -> Option<Arc<WorldForm>> {
+    if key == 0 {
+        return None;
+    }
+    FORMS
+        .lock()
+        .unwrap()
+        .values()
+        .find(|state| {
+            state.hud.as_ref().is_some_and(|hud| hud.group_key.load(std::sync::atomic::Ordering::Acquire) == key)
+        })
+        .cloned()
+}
+
+pub(super) fn editor_owner(address: usize) -> Option<EditorCiv> {
+    get(address as *mut c_void)?.editor.clone()
+}
+
+pub(super) fn register_editor(editor: crate::civilization::EeGameCivFields) -> *mut c_void {
+    // The editor and its civilization share a stable identity for the builder.
+    let owner = Arc::new(Mutex::new(editor));
+    let form = core::ptr::from_mut(&mut *owner.lock().unwrap()).cast::<c_void>();
+    register_address(
+        form as usize,
+        FormSpec { form_id: crate::iced_ui::FORM_SCENARIO_EDITOR, ..FormSpec::default() },
+        None,
+        Some(owner),
+    );
+    form
+}
+
+fn register_address(
+    address: usize,
+    spec: FormSpec,
+    hud: Option<Box<super::main_form_fields::RustMainGameForm>>,
+    editor: Option<EditorCiv>,
+) {
     let state = WorldForm {
+        editor,
+        hud,
         address,
         id: spec.form_id,
         layout: spec.layout,
@@ -78,6 +136,11 @@ pub(crate) fn register<T>(record: core::ptr::NonNull<T>, spec: FormSpec) {
 impl WorldForm {
     pub(crate) fn address(&self) -> usize {
         self.address
+    }
+
+    /// A destroy callback may attempt to release its own form again.
+    pub(super) fn begin_destroy(&self) -> bool {
+        !core::mem::replace(&mut self.view.lock().unwrap().destroying, true)
     }
 
     pub(crate) fn unregister(&self) {
@@ -165,6 +228,30 @@ pub(crate) fn window_size() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_editor_survives_unregistration_until_the_builder_closes() {
+        let key = register_editor(Default::default());
+        let held = editor_owner(key as usize).unwrap();
+        let weak = Arc::downgrade(&held);
+        get(key).unwrap().unregister();
+        assert!(editor_owner(key as usize).is_none());
+        assert_eq!(core::ptr::from_mut(&mut *held.lock().unwrap()).cast::<c_void>(), key);
+        drop(held);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn destroy_keeps_the_record_visible_but_claims_it_only_once() {
+        let mut token = 0u8;
+        let key = core::ptr::from_mut(&mut token).cast();
+        register(core::ptr::NonNull::from(&mut token), FormSpec { form_id: 303, ..Default::default() });
+        let form = get(key).unwrap();
+        assert!(form.begin_destroy());
+        assert!(!get(key).unwrap().begin_destroy());
+        form.unregister();
+        assert!(get(key).is_none());
+    }
 
     #[test]
     fn resizing_a_form_recomputes_its_bounds_and_preserves_its_view_state() {

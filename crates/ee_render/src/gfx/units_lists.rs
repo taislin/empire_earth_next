@@ -14,7 +14,7 @@ use crate::gfx::effect_reads::{layout, Gobj};
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::fill::EeGfxFillObject;
 use crate::gfx::raster::{EeGfxModel, EeGfxObject, EeGfxRaster, EeGfxTexture};
-use crate::gfx::rfil::{slice, EeGfxListGhost, EeGfxListUnit, EeGfxRfilFrame, EeGfxRfilPair, EeGfxRfilPairs};
+use crate::gfx::rfil::{slice, EeGfxListGhost, EeGfxListUnit, EeGfxRfilFrame, EeGfxRfilPair};
 use crate::gfx::ro_units::{
     draw_labels, render_scene, EeGfxGhostRecord, EeGfxRenderObject, EeGfxRenderUnit, EeGfxUnitsScene,
 };
@@ -133,15 +133,8 @@ fn index(entry: usize, pool: usize, stride: usize) -> u32 {
     (entry.wrapping_sub(pool) / stride) as u32
 }
 
-fn map_indices(map: EeGfxRfilPairs, pool: usize, stride: usize) -> Vec<u32> {
-    if map.data.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: the frame's flattened map
-    unsafe { std::slice::from_raw_parts(map.data, map.count) }
-        .iter()
-        .map(|p: &EeGfxRfilPair| index(p.value as usize, pool, stride))
-        .collect()
+fn map_indices(map: &[EeGfxRfilPair], pool: usize, stride: usize) -> Vec<u32> {
+    map.iter().map(|p| index(p.value, pool, stride)).collect()
 }
 
 fn pointer_indices(span: crate::gfx::rfil::EeGfxRfilSpan, pool: usize, stride: usize) -> Vec<u32> {
@@ -195,11 +188,11 @@ pub unsafe fn draw_lists(raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxUnits
     let objects: Vec<EeGfxRenderObject> =
         (0..f.shadows_used).map(|i| object_record(&rd::<EeGfxFillObject>(shadows_pool, i * shadow_stride))).collect();
     let lists = [
-        map_indices(f.maps[0], units_pool, unit_stride),
-        map_indices(f.maps[1], units_pool, unit_stride),
+        map_indices(&f.maps[0], units_pool, unit_stride),
+        map_indices(&f.maps[1], units_pool, unit_stride),
         pointer_indices(f.selected_units, units_pool, unit_stride),
-        map_indices(f.maps[3], shadows_pool, shadow_stride),
-        map_indices(f.maps[4], shadows_pool, shadow_stride),
+        map_indices(&f.maps[3], shadows_pool, shadow_stride),
+        map_indices(&f.maps[4], shadows_pool, shadow_stride),
         pointer_indices(f.selected_objects, shadows_pool, shadow_stride),
     ];
     let debug_text: &[u8] = if f.label_name.is_null() {

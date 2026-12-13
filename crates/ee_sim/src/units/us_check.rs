@@ -58,16 +58,13 @@ pub trait UsHost {
     fn store_checksum_flags(&mut self) -> (u64, u64);
     /// `ee_units_player_check`
     fn player_check(&mut self, objects: &[u64], ids: &[u32], enemies: &[u32]) -> u32;
-    /// `ee_units_order_check` (the index plus one of the first difference, 0 for none; the unrecorded count)
-    fn order_check(&mut self, ids: &[u32]) -> (u32, u32);
+    /// `ee_units_order_check` (the index plus one of the first difference, 0 for none; a new peak unrecorded count)
+    fn order_check(&mut self, ids: &[u32]) -> (u32, Option<u32>);
     /// `ee_units_order_count`
     fn order_count(&mut self) -> u32;
     /// the USCK record
     fn record(&mut self, r: &Record);
 }
-
-/// the most stepped units without a store record seen yet (the original's function static)
-static MOST_UNRECORDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn fill<H: UsHost + ?Sized>(h: &mut H, unit: u64, owner: u32, player: u64) -> EeUnitRecord {
     let mut r = EeUnitRecord::default();
@@ -187,9 +184,7 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
         );
         check.mismatches = check.mismatches.wrapping_add(1);
     }
-    if unrecorded > MOST_UNRECORDED.load(std::sync::atomic::Ordering::Relaxed) {
-        // TEST ONLY: stepped units with no store record (the step's leaves read it)
-        MOST_UNRECORDED.store(unrecorded, std::sync::atomic::Ordering::Relaxed);
+    if let Some(unrecorded) = unrecorded {
         let tick = h.us(EE_UNITS_US_TICK, 0, 0, 0, None) as u32;
         eprintln!(
             "EE-UNIT-ORDER: {} stepped units without a store record at {} (tick {})",
@@ -243,7 +238,7 @@ pub mod game {
         fn player_check(&mut self, objects: &[u64], ids: &[u32], enemies: &[u32]) -> u32 {
             check_players(objects, ids, enemies)
         }
-        fn order_check(&mut self, ids: &[u32]) -> (u32, u32) {
+        fn order_check(&mut self, ids: &[u32]) -> (u32, Option<u32>) {
             order_check(ids)
         }
         fn order_count(&mut self) -> u32 {

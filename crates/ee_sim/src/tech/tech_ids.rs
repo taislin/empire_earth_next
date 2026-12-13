@@ -1,80 +1,88 @@
-//! The tech ids' two tables (were EETechTree.cpp's `gEpochCount` and `sNodeEpochs`): the epoch count, which the
-//! tech tree file sets when `gTechTree` loads (15, the original's, until then), and the epoch each node id was
-//! loaded in (`EETechTreeEpochOf`: an epoch's own id, a node's block; -1 for none). ee/EETechTreeTechID.h reads
-//! them inline.
-//!
-//! Written once per database load on the loading thread; read from every thread (the physics, the AI, the
-//! interface), so behind a lock.
+//! The loaded tech store owns the epoch count, names, and node-to-epoch
+//! mapping as one catalog. Loading another file replaces the lookup tables
+//! before publishing its final block count.
 
+use super::store;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The original's epoch count (`kTechEpochAll`).
 pub const EE_TECH_DEFAULT_EPOCH_COUNT: i32 = 15;
 
-static EPOCH_COUNT: AtomicI32 = AtomicI32::new(EE_TECH_DEFAULT_EPOCH_COUNT);
-
-/// `IDS_EPOCH_NAME_FIRST` (ee/EEStringIDs.h): "Prehistoric Age", then one per epoch
 const IDS_EPOCH_NAME_FIRST: i32 = 30145;
-/// `IDS_RANDOM_EPOCH`: the game options' random start epoch
 const IDS_RANDOM_EPOCH: i32 = 30160;
+
+#[derive(Debug)]
+pub(super) struct EpochCatalog {
+    pub(super) count: i32,
+    node_epochs: BTreeMap<i32, i32>,
+    titles: Vec<i32>,
+}
+
+impl Default for EpochCatalog {
+    fn default() -> Self {
+        Self { count: EE_TECH_DEFAULT_EPOCH_COUNT, node_epochs: BTreeMap::new(), titles: Vec::new() }
+    }
+}
+
+impl EpochCatalog {
+    pub(super) fn epoch_of(&self, id: i32) -> i32 {
+        if super::tree::is_epoch_id(id, self.count) {
+            return id;
+        }
+        self.node_epochs.get(&id).copied().unwrap_or(-1)
+    }
+
+    fn title_id(&self, epoch: i32) -> i32 {
+        if super::tree::is_epoch_id(epoch, self.count) {
+            if let Some(&title) = self.titles.get(epoch as usize).filter(|&&title| title != 0) {
+                return title;
+            }
+        }
+        if epoch == self.count {
+            return IDS_RANDOM_EPOCH;
+        }
+        IDS_EPOCH_NAME_FIRST.wrapping_add(epoch)
+    }
+}
 
 /// `EEEpochCount()`.
 pub fn epoch_count() -> i32 {
-    EPOCH_COUNT.load(Ordering::Relaxed)
+    store::with(|s| s.epochs.count)
 }
 
 /// `EEIsEpochID`: an epoch's id is its position.
 pub fn is_epoch_id(id: i32) -> bool {
-    id >= 0 && id < epoch_count()
-}
-
-/// `EETechTreeEpochOf` using an already-borrowed `World::tech_node_epochs` map.
-pub(crate) fn epoch_of_in(node_epochs: &BTreeMap<i32, i32>, id: i32) -> i32 {
-    if is_epoch_id(id) {
-        return id;
-    }
-    node_epochs.get(&id).copied().unwrap_or(-1)
+    super::tree::is_epoch_id(id, epoch_count())
 }
 
 /// `EETechTreeEpochOf`: an epoch's own id, else the block the node was loaded in, else -1.
 pub fn epoch_of(id: i32) -> i32 {
-    if is_epoch_id(id) {
-        return id;
-    }
-    crate::world::game_hooks::with_world(|w| w.tech_node_epochs.get(&id).copied().unwrap_or(-1))
+    store::with(|s| s.epochs.epoch_of(id))
 }
 
-/// The epoch count (`gEpochCount`).
-pub fn ee_tech_epoch_count() -> i32 {
-    epoch_count()
-}
+pub use epoch_count as ee_tech_epoch_count;
+pub use epoch_of as ee_tech_epoch_of;
 
 /// Sets the epoch count (the tech tree file's block count, `EETechTree::Load`).
 pub fn ee_tech_set_epoch_count(count: i32) {
-    EPOCH_COUNT.store(count, Ordering::Relaxed);
+    store::with_mut(|s| s.epochs.count = count);
 }
 
-/// The epoch of a tech id ([`epoch_of`]).
-pub fn ee_tech_epoch_of(id: i32) -> i32 {
-    epoch_of(id)
-}
-
-/// Forgets every node's epoch and every epoch's title (a new tech tree file).
+/// A new file clears the names and nodes. The previous count stays in effect until load completes.
 pub fn ee_tech_clear_node_epochs() {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.tech_node_epochs.clear();
-        w.tech_titles.clear();
+    store::with_mut(|s| {
+        s.epochs.node_epochs.clear();
+        s.epochs.titles.clear();
     });
 }
 
-/// Records gTechTree's epoch `epoch`'s title string (the file's record, `EETechTreeEpoch::Load`).
+/// Records gTechTree's epoch title string (`EETechTreeEpoch::Load`).
 pub fn ee_tech_set_epoch_title(epoch: i32, title: i32) {
     if epoch < 0 {
         return;
     }
-    crate::world::game_hooks::with_world_mut(|w| {
-        let t = &mut w.tech_titles;
+    store::with_mut(|s| {
+        let t = &mut s.epochs.titles;
         if t.len() <= epoch as usize {
             t.resize(epoch as usize + 1, 0);
         }
@@ -82,25 +90,15 @@ pub fn ee_tech_set_epoch_title(epoch: i32, title: i32) {
     });
 }
 
-/// `EEEpochTitleID`: the epoch's title string ("Bronze Age"; epochs.yaml), else the epoch's default name; for the
-/// epoch count, the game options' "Random Epoch".
+/// Loaded title string, default epoch name, or the game options' random epoch.
 pub fn ee_tech_epoch_title_id(epoch: i32) -> i32 {
-    if is_epoch_id(epoch) {
-        let title = crate::world::game_hooks::with_world(|w| w.tech_titles.get(epoch as usize).copied().unwrap_or(0));
-        if title != 0 {
-            return title;
-        }
-    }
-    if epoch == epoch_count() {
-        return IDS_RANDOM_EPOCH;
-    }
-    IDS_EPOCH_NAME_FIRST.wrapping_add(epoch)
+    store::with(|s| s.epochs.title_id(epoch))
 }
 
 /// Records the epoch block a node was loaded in (`EERegisterTechNode`).
 pub fn ee_tech_register_node(id: i32, epoch: i32) {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.tech_node_epochs.insert(id, epoch);
+    store::with_mut(|s| {
+        s.epochs.node_epochs.insert(id, epoch);
     });
 }
 
@@ -108,7 +106,21 @@ pub fn ee_tech_register_node(id: i32, epoch: i32) {
 mod tests {
     use super::*;
 
-    // one test: the tables are the process's (other tests read the default count)
+    #[test]
+    fn each_world_keeps_its_database_across_game_resets() {
+        let mut first = crate::World::new();
+        let other = crate::World::new();
+        first.tech_mut().epochs.count = 16;
+        first.tech_mut().epochs.node_epochs.insert(5000, 15);
+        first.clear();
+        assert_eq!(first.tech().epochs.epoch_of(15), 15);
+        assert_eq!(first.tech().epochs.epoch_of(5000), 15);
+        assert_eq!(first.tech().epochs.title_id(16), IDS_RANDOM_EPOCH);
+        assert_eq!(other.tech().epochs.epoch_of(15), -1);
+        assert_eq!(other.tech().epochs.epoch_of(5000), -1);
+        assert_eq!(other.tech().epochs.title_id(15), IDS_RANDOM_EPOCH);
+    }
+
     #[test]
     fn epochs_and_nodes() {
         assert_eq!(epoch_count(), EE_TECH_DEFAULT_EPOCH_COUNT);

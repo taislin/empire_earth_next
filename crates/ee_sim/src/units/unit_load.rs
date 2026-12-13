@@ -701,7 +701,7 @@ fn load_to_late<H: SaveHost, C: RecordAccess<EeUnitsComplexUnitFields>>(rd: &mut
 pub fn ee_units_unit_load(f: EeUnitsUnitSaveFn<'_>, unit_handle: u64, depth: i32, inp: &EeUnitsUnitSaveIn) -> i32 {
     let complex_h =
         if crate::world::game_hooks::is_installed() && unit_handle != 0 && depth >= 2 { unit_handle } else { 0 };
-    let mut c_host = crate::units::unit_save::CallbackHost { f, unit: complex_h };
+    let mut c_host = crate::units::unit_save::CallbackHost::new(f, complex_h);
     // the C++ loops' parts in Rust over the callback's statements (dop_save.rs)
     let mut callback = crate::units::dop_save::DopSaveHost { inner: &mut c_host };
     // the plain stores in place once the layout is registered (unit_save_views.rs)
@@ -778,3 +778,6 @@ pub fn finish_hit_points(unit: &mut EeUnitsUnitFields, max_hit_points: i32) {
 #[cfg(test)]
 #[path = "unit_load_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::loaded_built_flag;

@@ -9,9 +9,9 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
+use ee_base::math::types::GeTransformation;
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::units::actions::*;
 use crate::units::ai::{EE_UNITS_AI_H_ACTION_CHANGED, EE_UNITS_AI_H_START_ACTION};
@@ -23,11 +23,10 @@ use crate::units::cu_body::EE_UNITS_CU_DO_START_ACTION;
 use crate::units::cu_world::EE_UNITS_CU_DO_FIND_PASSENGER;
 use crate::units::rec::{with_unit, with_unit_mut};
 use crate::units::uai_cond::{
-    EE_UNITS_UAI_ATTACK_GOAL, EE_UNITS_UAI_ATTACK_TARGET, EE_UNITS_UAI_CAN_CONVERT, EE_UNITS_UAI_CITIZEN_QUEUE_SIZE,
-    EE_UNITS_UAI_CONVERT_ATTACK, EE_UNITS_UAI_CONVERT_FLAG, EE_UNITS_UAI_FIND_NEARBY_TARGET,
-    EE_UNITS_UAI_FIND_PASSENGER, EE_UNITS_UAI_FIND_TARGET_NEAR, EE_UNITS_UAI_GOAL_FORCED_MOVE,
-    EE_UNITS_UAI_IS_LAND_BUILDING, EE_UNITS_UAI_NEW_ATTACK, EE_UNITS_UAI_NEW_BUILD_REPAIR, EE_UNITS_UAI_NOTICE_FOREIGN,
-    EE_UNITS_UAI_SET_GOAL, EE_UNITS_UAI_WORLD_UNIT,
+    EE_UNITS_UAI_ATTACK_GOAL, EE_UNITS_UAI_ATTACK_TARGET, EE_UNITS_UAI_CITIZEN_QUEUE_SIZE, EE_UNITS_UAI_CONVERT_ATTACK,
+    EE_UNITS_UAI_FIND_NEARBY_TARGET, EE_UNITS_UAI_FIND_PASSENGER, EE_UNITS_UAI_FIND_TARGET_NEAR,
+    EE_UNITS_UAI_GOAL_FORCED_MOVE, EE_UNITS_UAI_IS_LAND_BUILDING, EE_UNITS_UAI_NEW_ATTACK,
+    EE_UNITS_UAI_NEW_BUILD_REPAIR, EE_UNITS_UAI_NOTICE_FOREIGN, EE_UNITS_UAI_SET_GOAL, EE_UNITS_UAI_WORLD_UNIT,
 };
 use crate::units::upd_entry::EeUnitsUpdateContext;
 use crate::units::upd_split::*;
@@ -39,10 +38,6 @@ use crate::units::update::{
 
 fn p(h: u64) -> *mut c_void {
     std::ptr::with_exposed_provenance_mut(h as usize)
-}
-
-fn ptr_const<T>(h: u64) -> *const T {
-    std::ptr::with_exposed_provenance(h as usize)
 }
 
 /// `mUnitClass`
@@ -93,14 +88,6 @@ fn distance_3d(unit: u64, point: [f32; 3]) -> f32 {
     crate::units::uc_rest::game::call_f(crate::units::uc_rest::EE_UNITS_UC_DO_R_DISTANCE_3D, [0, unit, 0], point)
 }
 
-thread_local! {
-    /// `ee_units_cls_cond_host`'s `sCondPoint` (drop location and ground point).
-    static COND_POINT: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) };
-}
-
-/// EECanConvert's out flag between the trigger host's CAN_CONVERT and CONVERT_FLAG (EEUnitAI.cpp's `sCondFlag`)
-static CONVERT_FLAG: AtomicBool = AtomicBool::new(false);
-
 /// `player->NoticeForeignUnit(unit)`: a player meets another when it first sees a unit of a non-gaia player.
 pub(crate) fn notice_foreign(player: u64, unit: u64) {
     let owner = crate::units::cu_fwd_view::owner(unit);
@@ -142,12 +129,18 @@ pub(crate) fn new_attack(attacker: u64, target: u64, arg: bool) -> usize {
     }) as usize
 }
 
-thread_local! {
-    /// `ee_units_cls_cond_host`'s sunk-test locals (`sCondSunkPosition`, `sCondSunkTransformation`, `sCondSunkBox`).
-    static COND_SUNK_POS: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) };
-    static COND_SUNK_XFORM: std::cell::Cell<ee_base::math::types::GeTransformation> =
-        const { std::cell::Cell::new(ee_base::math::types::GeTransformation::IDENTITY) };
-    static COND_SUNK_TOP_Z: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+/// Take a single frame for both the internal transform and the box. Neither
+/// graphics callback needs a world borrow or any state from another query.
+fn sunk_top_z(unit: u64) -> f32 {
+    use crate::units::host_fwd::{unit_frame, unit_pm_model, unit_position, unit_scale, unit_transform};
+
+    let position = unit_position(unit);
+    let model = unit_pm_model(unit);
+    let frame = unit_frame(unit);
+    let internal = GeTransformation { m: (crate::host::game().ee_units_gemod_internal_transform)(model, frame) };
+    let location = GeTransformation { m: unit_transform(unit) };
+    let transform = crate::units::cls_condition::sunk_transform(position, location, internal, unit_scale(unit));
+    (crate::host::game().ee_units_gemod_box_transform_top_z)(model, frame, &transform.m)
 }
 
 /// The answer of the trigger host's statement `op` when its member's body is Rust (None: the host's).
@@ -158,32 +151,16 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
             crate::units::host_fwd::world_mesh_q(crate::units::host_fwd::MAP_Q_VALID_TILE, c, d)
         }
         crate::units::uai_cond::EE_UNITS_UAI_FIND_DROP => {
-            let mut pt = COND_POINT.get();
-            let res = crate::combat::cg_query::ee_units_cgq_find_drop_location(a, 0, &mut pt);
-            COND_POINT.set(pt);
-            res as i64
-        }
-        crate::units::uai_cond::EE_UNITS_UAI_POINT => {
-            io.as_mut()?.p = COND_POINT.get();
-            0
-        }
-        crate::units::uai_cond::EE_UNITS_UAI_CLEAR_POINT => {
-            COND_POINT.set([0.0; 3]);
-            0
+            crate::combat::cg_query::ee_units_cgq_find_drop_location(a, 0, &mut io?.p) as i64
         }
         crate::units::uai_cond::EE_UNITS_UAI_GROUND_POINT => {
-            let input = io.as_ref()?.p;
-            let pt = (crate::host::game().ee_units_map_ground_point)(0, input);
-            COND_POINT.set(pt);
-            0
-        }
-        crate::units::uai_cond::EE_UNITS_UAI_POINT_Z => {
-            io.as_mut()?.f = COND_POINT.get()[2];
+            let io = io?;
+            io.f = (crate::host::game().ee_units_map_ground_point)(0, io.p)[2];
             0
         }
         crate::units::uai_cond::EE_UNITS_UAI_STRAY => {
-            let m = crate::units::host_fwd::unit_transform(a);
-            let (tx, ty, height) = with_unit(a, |u| (u.rts.mTileX, u.rts.mTileY, u.complex.mHeight))?;
+            let (m, tx, ty, height) =
+                with_unit(a, |u| (u.physical_model.location.m, u.rts.mTileX, u.rts.mTileY, u.complex.mHeight))?;
             let pt = ee_base::math::types::Ge3DPoint { x: tx as f32 + 0.5, y: ty as f32 + 0.5, z: height };
             let dist = ee_base::math::types::GeTransformation { m }.distance_to_point(pt);
             let max = f32::from_bits(crate::units::host_fwd::world_float(
@@ -199,9 +176,9 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
         }
         // units round 22 (were the C++ host's): the computer player's and the default attack response range
         crate::units::uai_cond::EE_UNITS_UAI_CP_RESPONSE_RANGE => {
-            let player = crate::units::rec::unit_player_handle(a);
-            io.as_mut()?.f = crate::units::host_fwd::with_player(player, |pl| {
-                pl.computer.as_deref().map(|cp| cp.fields.mMaxAttackResponseRange)
+            io.as_mut()?.f = crate::units::host_fwd::with_world_unit(a, |world, unit| {
+                let owner = world.player_handle(unit.rts.mPlayer?);
+                Some(world.player_by_handle(owner)?.computer()?.fields.mMaxAttackResponseRange)
             })
             .flatten()?;
             0
@@ -258,14 +235,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
                 crate::units::pm_flight::unit_rate(a, crate::units::pm_flight::EE_UNITS_PM_RATE_MAX_VELOCITY);
             0
         }
-        // `ee_units_ucp_can_convert(a, b, &flag)`; the flag (EECanConvert's out) read by CONVERT_FLAG
-        EE_UNITS_COND_CAN_CONVERT | EE_UNITS_UAI_CAN_CONVERT => {
-            let mut flag = CONVERT_FLAG.load(Ordering::Relaxed);
-            let r = crate::units::ucp_people::game::ee_units_ucp_can_convert(p(a), p(b), &mut flag);
-            CONVERT_FLAG.store(flag, Ordering::Relaxed);
-            i64::from(r)
-        }
-        EE_UNITS_UAI_CONVERT_FLAG => i64::from(CONVERT_FLAG.load(Ordering::Relaxed)),
+        EE_UNITS_COND_CAN_CONVERT => i64::from(crate::units::ucp_people::game::conversion(a, b).0),
         EE_UNITS_UAI_NOTICE_FOREIGN => {
             notice_foreign(crate::units::cu_fwd_view::owner(a), b);
             0
@@ -304,66 +274,8 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
             let anim = with_unit(a, |u| u.complex.mAnimation as usize).unwrap_or(0);
             crate::units::rec::with_graphic_fields(model, |g| g.mFrameCounts[anim] as i64).unwrap_or(0)
         }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_POSITION => {
-            let pos = crate::units::host_fwd::unit_position(a);
-            COND_SUNK_POS.with(|cell| cell.set(pos));
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_LOCATE => {
-            let gm = crate::units::host_fwd::unit_pm_model(a);
-            let frame = crate::units::host_fwd::unit_frame(a);
-            let internal = (crate::host::game().ee_units_gemod_internal_transform)(gm, frame);
-            let loc = ee_base::math::types::GeTransformation { m: crate::units::host_fwd::unit_transform(a) };
-            let applied = loc.compose(&ee_base::math::types::GeTransformation { m: internal });
-            COND_SUNK_XFORM.with(|cell| cell.set(applied));
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_SCALE => {
-            let s = crate::units::host_fwd::unit_scale(a);
-            COND_SUNK_XFORM.with(|cell| {
-                let mut t = cell.get();
-                t.scale(s, s, s);
-                cell.set(t);
-            });
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_SET_X => {
-            let pos = COND_SUNK_POS.with(|cell| cell.get());
-            COND_SUNK_XFORM.with(|cell| {
-                let mut t = cell.get();
-                t.m[0][3] = pos[0];
-                cell.set(t);
-            });
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_SET_Y => {
-            let pos = COND_SUNK_POS.with(|cell| cell.get());
-            COND_SUNK_XFORM.with(|cell| {
-                let mut t = cell.get();
-                t.m[1][3] = pos[1];
-                cell.set(t);
-            });
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_SET_Z => {
-            let pos = COND_SUNK_POS.with(|cell| cell.get());
-            COND_SUNK_XFORM.with(|cell| {
-                let mut t = cell.get();
-                t.m[2][3] = pos[2];
-                cell.set(t);
-            });
-            0
-        }
-        crate::units::cls_condition::EE_UNITS_COND_SUNK_BOX => {
-            let gm = crate::units::host_fwd::unit_pm_model(a);
-            let frame = crate::units::host_fwd::unit_frame(a);
-            let t = COND_SUNK_XFORM.with(|cell| cell.get());
-            let z = (crate::host::game().ee_units_gemod_box_transform_top_z)(gm, frame, &t.m);
-            COND_SUNK_TOP_Z.with(|cell| cell.set(z));
-            0
-        }
         crate::units::cls_condition::EE_UNITS_COND_SUNK_TOP_Z => {
-            io?.f = COND_SUNK_TOP_Z.with(|cell| cell.get());
+            io?.f = sunk_top_z(a);
             0
         }
         _ => return None,
@@ -378,8 +290,13 @@ fn herd_animal_fields(herd: u64) -> ee_data::tables::EeDataAnimalFields {
 
 /// `unit->mGoalState->Call(op, unit)` (`Work`, `Step`, the face-yaw call)
 fn goal_state_call(unit: u64, op: i32) -> i64 {
-    let goal = with_unit(unit, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw)).unwrap_or(0);
-    crate::units::goal_obj::invoke(goal, op, (unit, 0))
+    use crate::units::goal_obj::GoalCall;
+    let call = crate::units::host_fwd::with_world_unit(unit, |world, u| {
+        let goal = u.complex.mGoalState;
+        GoalCall::from_record(goal.map_or(0, crate::ids::GoalId::to_raw), op, goal.and_then(|id| world.goals().get(id)))
+    })
+    .unwrap_or_else(|| GoalCall::from_record(0, op, None));
+    call.invoke((unit, 0))
 }
 
 /// The update host's read `code` of the context's class and unit when it is one Rust call (None: the C++ host's).
@@ -421,11 +338,13 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
         }
         EE_UNITS_UPD_X_QUEUE_TAKEOFF => {
             let airport = a as u64;
-            let player = crate::units::rec::unit_player_handle(airport);
-            let idx = crate::units::host_fwd::with_class(class_of(airport), |c| c.fields.mAirTrafficType as usize)
-                .unwrap_or(1)
-                - 1;
-            if let Some(atc) = crate::units::host_fwd::with_player(player, |pl| pl.objects.mAirTraffic[idx]).flatten() {
+            let controller = crate::units::host_fwd::with_unit_and_class(airport, |world, u, class| {
+                let owner = world.player_handle(u.rts.mPlayer?);
+                let idx = class.map_or(1, |c| c.fields.mAirTrafficType as usize) - 1;
+                world.player_by_handle(owner)?.objects.mAirTraffic[idx]
+            })
+            .flatten();
+            if let Some(atc) = controller {
                 crate::units::atc::host_queue_request(atc, p(unit), p(airport), 0);
             }
             0
@@ -600,7 +519,7 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
             let op = crate::combat::goal_dispatch::EE_COMBAT_GOAL_NEW_HEAL;
             let healee = ctx.mHealee as usize as u64;
             let goal = crate::units::goal_calls::ee_units_goal_new_io(15, false, op, healee, 0, None);
-            crate::units::goals::ee_units_unit_set_goal(unit, goal as usize as u64, a != 0, 0);
+            crate::units::goals::ee_units_unit_set_goal(unit, goal, a != 0, 0);
             0
         }
         // `NewLocation(&mInitialContactLocation, false, false, true, mInitialContactHeading, false, 0)`
@@ -610,14 +529,14 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
             let goal = crate::units::goal_calls::ee_units_goal_new_location(
                 false, at.x, at.y, at.z, false, true, heading, false, 0,
             );
-            crate::units::goals::ee_units_unit_set_goal(unit, goal as usize as u64, a != 0, 0);
+            crate::units::goals::ee_units_unit_set_goal(unit, goal, a != 0, 0);
             0
         }
         // `NewGather(NULL, a, false)`
         EE_UNITS_UPD_X_GATHER_AT => {
             let op = crate::units::rust_goal::EE_UNITS_GOAL_NEW_GATHER;
             let goal = crate::units::goal_calls::ee_units_goal_new_io(6, false, op, 0, a as u64, None);
-            crate::units::goals::ee_units_unit_set_goal(unit, goal as usize as u64, false, 0);
+            crate::units::goals::ee_units_unit_set_goal(unit, goal, false, 0);
             0
         }
         EE_UNITS_UPD_X_ATTACK_GOAL => {
@@ -628,7 +547,7 @@ pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: 
         EE_UNITS_UPD_X_ATTACK_TARGET => crate::combat::goal_attack::ee_combat_attack_of(a as u64).target as i64,
         EE_UNITS_UPD_X_SET_ATTACK_TARGET => {
             let op = crate::combat::goal_dispatch::EE_COMBAT_GOAL_SET_TARGET;
-            crate::units::goal_obj::ee_units_goal_call(op, ptr_const(a as u64), b as u64, 0, null_mut());
+            crate::units::goal_obj::invoke(a as u64, op, (b as u64, 0));
             0
         }
         // `ee_units_uck_sound(class, unit, sound a, &sound_params[0..3])`

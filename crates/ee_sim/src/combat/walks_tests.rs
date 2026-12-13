@@ -214,7 +214,7 @@ fn line_of_fire_diagonal_corners_and_skips() {
     assert_eq!(w.log, ["start false", "line 0,0 2,2", "top"]);
 }
 
-/// A map of tile lists; units are handles 100 + n, nodes 1000 + n.
+/// A map of tile lists; units are handles 100 + n.
 struct Field {
     tiles: BTreeMap<(i32, i32), Vec<u64>>,
     distance: BTreeMap<u64, f32>,
@@ -224,20 +224,11 @@ struct Field {
 }
 
 impl AreaHost for Field {
-    fn tile_first(&mut self, x: i32, y: i32) -> EeCombatHandle {
-        self.tiles.get(&(x, y)).and_then(|v| v.first()).map_or(0, |&u| u + 900)
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<EeCombatHandle> {
+        self.tiles.get(&(x, y)).cloned().unwrap_or_default()
     }
-    fn node_next(&mut self, node: EeCombatHandle) -> EeCombatHandle {
-        let unit = node - 900;
-        for v in self.tiles.values() {
-            if let Some(p) = v.iter().position(|&u| u == unit) {
-                return v.get(p + 1).map_or(0, |&u| u + 900);
-            }
-        }
-        0
-    }
-    fn node_unit(&mut self, node: EeCombatHandle) -> EeCombatHandle {
-        node - 900
+    fn complex_unit(&mut self, unit: EeCombatHandle) -> EeCombatHandle {
+        unit
     }
     fn distance_squared(&mut self, unit: EeCombatHandle) -> f32 {
         self.distance[&unit]
@@ -265,7 +256,7 @@ fn area_victims_walk_columns_then_rows_once_each() {
         log: Vec::new(),
     };
     // radius 1.5: ceil 2 tiles around (5, 5); 102 out of range, 103 untargetable, 105 own without friendly damage,
-    // 101 once (the second node too is 101 in this fake), the target 104 counted as hit already
+    // 101 once (also on the second tile), the target 104 counted as hit already
     let input = EeCombatAreaIn { tile_x: 5, tile_y: 5, radius: 1.5, friendly_factor: 0.0, target: 104 };
     area_victims(&input, &mut f);
     assert_eq!(f.log, ["hit 101"]);

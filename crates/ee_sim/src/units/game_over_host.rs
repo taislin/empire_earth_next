@@ -83,8 +83,7 @@ impl GameOverHost for Game<'_> {
     }
     fn complex_units(&mut self, player: u64) -> Vec<u64> {
         // `GetNextComplexUnit`'s walk: each unit's complex unit, in list order
-        self.player(player)
-            .map_or_else(Vec::new, |p| p.units().map(|u| u.complex_unit_handle()).filter(|&x| x != 0).collect())
+        self.player(player).map_or_else(Vec::new, |p| crate::units::player_units::player_unit_handles(p, true))
     }
     fn unit(&mut self, unit: u64) -> RecoverUnit {
         let Some(u) = crate::units::rec::unit_view(self.token, unit) else { return RecoverUnit::default() };

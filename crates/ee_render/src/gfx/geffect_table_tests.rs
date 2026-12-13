@@ -1,7 +1,4 @@
-use std::sync::Mutex as StdMutex;
-
 use super::*;
-use crate::gfx::effect_reads::tests::{register, FGeffect, FGobj};
 
 #[test]
 fn media_are_filed_by_kind_in_table_order() {
@@ -13,101 +10,91 @@ fn media_are_filed_by_kind_in_table_order() {
     assert_eq!(filed.iter().map(Vec::len).sum::<usize>(), 3);
 }
 
-static CALLS: StdMutex<Vec<(bool, usize)>> = StdMutex::new(Vec::new());
+static CALLS: Mutex<Vec<(bool, usize)>> = Mutex::new(Vec::new());
 
-fn fake_load(media: *mut c_void) {
-    CALLS.lock().unwrap().push((true, media as usize));
+const HOST: EeGfxGeffectHost = EeGfxGeffectHost {
+    media_count: |object| Some(u32::from(object == 22)),
+    media_load: |object| CALLS.lock().unwrap().push((true, object)),
+    media_unload: |object| CALLS.lock().unwrap().push((false, object)),
+};
+
+fn effect(kind: i32, id: u32, object: usize, linked: [u32; 3]) -> EffectRow {
+    EffectRow { fields: EeDataGraphicEffectFields { mKind: kind, mID: id, ..Default::default() }, object, linked }
 }
 
-fn fake_unload(media: *mut c_void) {
-    CALLS.lock().unwrap().push((false, media as usize));
+fn loads(handle: usize) -> i32 {
+    EFFECTS.read().unwrap().records[&handle].loads.load(Ordering::Relaxed)
 }
 
-const HOST: EeGfxGeffectHost = EeGfxGeffectHost { media_load: fake_load, media_unload: fake_unload };
-
-fn effect(kind: i32, id: u32, object: usize, linked: [usize; 3]) -> Box<FGeffect> {
-    let mut e = Box::new(FGeffect { object, linked, ..Default::default() });
-    e.fields.mKind = kind;
-    e.fields.mID = id;
-    e
+#[test]
+fn record_keeps_legacy_reference_media_and_field_offsets() {
+    use std::mem::{offset_of, size_of};
+    assert_eq!(offset_of!(GraphicEffectRecord, ref_kind), 0);
+    assert_eq!(offset_of!(GraphicEffectRecord, references), size_of::<usize>());
+    assert_eq!(offset_of!(GraphicEffectRecord, media_kind), 2 * size_of::<usize>());
+    assert_eq!(offset_of!(GraphicEffectRecord, fields), 3 * size_of::<usize>());
+    assert_eq!(offset_of!(GraphicEffectRecord, linked), offset_of!(GraphicEffectRecord, object) + size_of::<usize>());
 }
 
-fn addr<T>(b: &T) -> usize {
-    b as *const T as usize
-}
-
-// one test for the process-wide tables (the tests of a binary run in parallel)
+// One test owns the process-wide tables while other tests run in parallel.
 #[test]
 fn the_tables_and_the_loads() {
-    register();
-    // two graphics of kind 5 (one loaded), one of kind 6, an empty slot
-    let loaded = Box::new(FGobj { media_use: EeDataMediaUse::new(1, 0), ..Default::default() });
-    let mut kind5 = Box::new(FGobj::default());
-    kind5.fields.mKind = 5;
-    let mut kind5b = Box::new(FGobj::default());
-    kind5b.fields.mKind = 5;
-    let mut kind6 = Box::new(FGobj::default());
-    kind6.fields.mKind = 6;
-    let media = [
-        addr(&*kind5) as *mut c_void,
-        std::ptr::null_mut(),
-        addr(&*kind6) as *mut c_void,
-        addr(&*kind5b) as *mut c_void,
-    ];
-    // SAFETY: four entries, each NULL or a fake graphic object
-    unsafe { ee_gfx_geffect_sort_media(&media) };
+    ee_gfx_geffect_sort_media(&[(51, Some(5)), (0, None), (61, Some(6)), (52, Some(5))]);
     assert_eq!(ee_gfx_geffect_kind_count(5), 2);
-    assert_eq!(ee_gfx_geffect_kind_at(5, 1) as usize, addr(&*kind5b));
+    assert_eq!(ee_gfx_geffect_kind_at(5, 1) as usize, 52);
     assert_eq!(ee_gfx_geffect_kind_at(5, 2), std::ptr::null_mut());
     assert_eq!(ee_gfx_geffect_kind_at(5, -1), std::ptr::null_mut());
     assert_eq!(ee_gfx_geffect_kind_count(-3), 0);
     assert_eq!(ee_gfx_geffect_kind_count(0x48), 0);
-
-    // a kind-only follow-on, a graphic not yet loaded, a loaded one
-    let follow = effect(5, 30, 0, [0; 3]);
-    let unloaded = Box::new(FGobj::default());
-    let first = effect(1, 20, addr(&*unloaded), [addr(&*follow), 0, 0]);
-    let second = effect(1, 21, addr(&*loaded), [0; 3]);
-    let table = [addr(&*first), 0, addr(&*second)];
-    ee_gfx_geffect_table_set(&table);
-    assert_eq!(ee_gfx_geffect_count(), 3);
-    assert_eq!(ee_gfx_geffect_get(2) as usize, addr(&*second));
-    assert_eq!(ee_gfx_geffect_get(3), std::ptr::null_mut());
-    assert_eq!(ee_gfx_geffect_index_of(addr(&*second) as *const c_void), 2);
-    assert_eq!(ee_gfx_geffect_index_of(addr(&*follow) as *const c_void), 3);
-    // the simulation's reads of a registered graphic effect by its handle (the scenario's EE_SCENARIO_WX_GFX_KIND):
-    // the effect's fields for one in the table, none for another address
+    let none = [u32::MAX; 3];
+    let rows =
+        vec![Some(effect(1, 20, 21, [3, 1, 200])), None, Some(effect(1, 21, 22, none)), Some(effect(5, 30, 0, none))];
+    replace_effects(rows, 11, 3, |_| panic!("empty table"));
+    assert_eq!(ee_gfx_geffect_count(), 4);
+    let first = ee_gfx_geffect_get(0) as usize;
+    let second = ee_gfx_geffect_get(2) as usize;
+    let follow = ee_gfx_geffect_get(3) as usize;
+    assert_ne!(first, 0);
+    assert_eq!(ee_gfx_geffect_get(1), std::ptr::null_mut());
+    assert_eq!(ee_gfx_geffect_get(4), std::ptr::null_mut());
+    assert_eq!(ee_gfx_geffect_index_of(second as *const c_void), 2);
+    assert_eq!(ee_gfx_geffect_index_of(std::ptr::dangling()), 4);
+    assert_eq!(EFFECTS.read().unwrap().records[&first].linked, [follow, 0, 0]);
     {
         use ee_sim::world::effects::Effects;
         let effects = &crate::gfx::sim_effects::RENDER_EFFECTS;
-        assert_eq!(effects.graphic_effect_fields_by_handle(addr(&*second) as u64).map(|f| f.mKind), Some(1));
-        assert_eq!(effects.graphic_effect_fields_by_handle(addr(&*follow) as u64), None);
+        assert_eq!(effects.graphic_effect_fields_by_handle(second as u64).map(|f| f.mKind), Some(1));
+        assert_eq!(effects.graphic_effect_fields_by_handle(1), None);
         assert_eq!(effects.graphic_effect_fields_by_handle(0), None);
     }
 
-    CALLS.lock().unwrap().clear();
-    // SAFETY: fake effects of the test layout
-    unsafe {
-        ee_gfx_geffect_load(addr(&*first) as *mut c_void, true, &HOST);
-        ee_gfx_geffect_load(addr(&*second) as *mut c_void, true, &HOST);
-        ee_gfx_geffect_unload(addr(&*first) as *mut c_void, &HOST);
-    }
+    ee_gfx_geffect_load(first, true, &HOST);
+    ee_gfx_geffect_load(second, true, &HOST);
+    ee_gfx_geffect_unload(first, &HOST);
     assert_eq!(
         *CALLS.lock().unwrap(),
-        vec![
-            (true, addr(&*unloaded)),
-            (true, addr(&*kind5)),
-            (true, addr(&*kind5b)),
-            (true, addr(&*loaded)),
-            (false, addr(&*unloaded)),
-            (false, addr(&*kind5)),
-            (false, addr(&*kind5b)),
-        ]
+        vec![(true, 21), (true, 51), (true, 52), (true, 22), (false, 21), (false, 51), (false, 52)]
     );
-    assert_eq!((first.num_loads, follow.num_loads, second.num_loads), (0, 0, 1));
-    // only the first effect's graphic was not loaded when used on demand
-    let ids = ee_gfx_geffect_ids();
-    assert_eq!(ids, vec![20]);
-    ee_gfx_geffect_table_set(&[]);
+    assert_eq!((loads(first), loads(follow), loads(second)), (0, 0, 1));
+    assert_eq!(ee_gfx_geffect_ids(), vec![20]);
+
+    // A running effect can still release its graphic after its table has gone.
+    let mut retained = Vec::new();
+    replace_effects(vec![None, None], 11, 3, |handle| {
+        assert_eq!(ee_gfx_geffect_count(), 2);
+        retained.push(handle);
+    });
+    assert_eq!(retained, vec![first, second, follow]);
+    assert_eq!(geffect_fields_by_handle(second as u64), None);
+    assert_eq!(geffect_fields(1), None);
+    ee_gfx_geffect_unload(second, &HOST);
+    assert_eq!(loads(second), 0);
+    for handle in retained {
+        release_effect(handle);
+    }
+    CALLS.lock().unwrap().clear();
+    ee_gfx_geffect_load(first, true, &HOST);
+    assert!(CALLS.lock().unwrap().is_empty());
+    clear_effects(|_| panic!("missing effect slots hold no references"));
     assert_eq!(ee_gfx_geffect_count(), 0);
 }

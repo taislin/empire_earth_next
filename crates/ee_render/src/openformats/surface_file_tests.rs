@@ -74,7 +74,7 @@ impl SurfTarget for TestHost {
         log("NoAlpha");
         with(|w| w.no_alpha)
     }
-    fn lock(&self) -> i32 {
+    fn lock(&mut self) -> i32 {
         log("Lock");
         with(|w| {
             w.locked = !w.lock_fails;
@@ -85,7 +85,7 @@ impl SurfTarget for TestHost {
             }
         })
     }
-    fn unlock(&self) -> i32 {
+    fn unlock(&mut self) -> i32 {
         log("Unlock");
         with(|w| w.locked = false);
         0
@@ -194,11 +194,11 @@ fn pixel32(x: usize, y: usize) -> u32 {
 }
 
 fn save(kind: u8) -> i32 {
-    save_surface(&TestHost, &mut TestHost, kind)
+    save_surface(&mut TestHost, &mut TestHost, kind)
 }
 
 fn load(kind: u8) -> i32 {
-    load_surface(&TestHost, &mut TestHost, kind)
+    load_surface(&mut TestHost, &mut TestHost, kind)
 }
 
 fn attrs(kind: u8, out: &mut [u32; 3]) -> i32 {

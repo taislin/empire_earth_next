@@ -7,14 +7,16 @@ use std::ffi::c_void;
 use std::sync::{Mutex, MutexGuard, Once};
 
 use super::*;
-use crate::gfx::effect_reads::tests::{register, FGeffect, FGobj};
+use crate::gfx::effect_reads::tests::{register, FGobj};
+use crate::gfx::geffect_table::TestEffect;
+use std::sync::atomic::AtomicUsize;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static TILES: Mutex<i32> = Mutex::new(1);
 static REGIONS: AtomicPtr<EeGfxEffectRegions> = AtomicPtr::new(std::ptr::null_mut());
 static MEDIA: AtomicPtr<FGobj> = AtomicPtr::new(std::ptr::null_mut());
-static GRAPHIC: AtomicPtr<FGeffect> = AtomicPtr::new(std::ptr::null_mut());
+static GRAPHIC: AtomicUsize = AtomicUsize::new(0);
 
 fn log(s: String) {
     LOG.lock().unwrap().push(s);
@@ -199,7 +201,7 @@ fn world_once() {
 }
 
 /// The lock, a fresh log, regions of 4 x 4 regions of 10 tiles, one graphic effect (id 42) and its graphic object.
-pub(crate) fn setup() -> (MutexGuard<'static, ()>, Box<FGeffect>, Box<FGobj>) {
+pub(crate) fn setup() -> (MutexGuard<'static, ()>, TestEffect, Box<FGobj>) {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     world_once();
     take();
@@ -207,11 +209,9 @@ pub(crate) fn setup() -> (MutexGuard<'static, ()>, Box<FGeffect>, Box<FGobj>) {
     let old = REGIONS.swap(ee_gfx_effect_regions_new(4, 10), Ordering::Relaxed);
     // SAFETY: the last test's regions
     unsafe { ee_gfx_effect_regions_free(old) };
-    let mut g = Box::<FGeffect>::default();
-    g.fields.mID = 42;
-    g.fields.mKind = 4;
+    let g = TestEffect::new(ee_data::tables::EeDataGraphicEffectFields { mID: 42, mKind: 4, ..Default::default() }, 0);
     let o = Box::<FGobj>::default();
-    GRAPHIC.store(&*g as *const FGeffect as *mut FGeffect, Ordering::Relaxed);
+    GRAPHIC.store(g.0, Ordering::Relaxed);
     MEDIA.store(&*o as *const FGobj as *mut FGobj, Ordering::Relaxed);
     (guard, g, o)
 }
@@ -229,8 +229,8 @@ fn an_effect_is_made_attached_and_destroyed_on_its_last_reference() {
     let (_l, g, _o) = setup();
     let e = ee_gfx_effect_new();
     assert_eq!((head(e).references, rec(e).kind, rec(e).tile_x), (1, 0, -1));
-    ee_gfx_effect_attach(e, 0x77, addr(&*g), 0x24, true);
-    let ge = addr(&*g);
+    ee_gfx_effect_attach(e, 0x77, g.0 as u64, 0x24, true);
+    let ge = g.0 as u64;
     assert_eq!(take(), vec!["unit+ 77".to_string(), format!("ge+ {ge:x}"), format!("ge load {ge:x} true")]);
     assert_eq!((rec(e).kind, rec(e).keeps_unit, head(e).is_2d), (0x24, true, false));
     ee_gfx_effect_reference(e);
@@ -404,28 +404,24 @@ fn read<const N: usize>(c: *mut c_void) -> Option<[u8; N]> {
 fn is_open(_: *mut c_void) -> bool {
     true
 }
-fn ru(c: *mut c_void, v: *mut u32) -> i32 {
+fn ru(c: *mut c_void, v: &mut u32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
-    // SAFETY: the reader's value
-    unsafe { *v = u32::from_le_bytes(b) };
+    *v = u32::from_le_bytes(b);
     0
 }
-fn ri(c: *mut c_void, v: *mut i32) -> i32 {
+fn ri(c: *mut c_void, v: &mut i32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
-    // SAFETY: as above
-    unsafe { *v = i32::from_le_bytes(b) };
+    *v = i32::from_le_bytes(b);
     0
 }
-fn rf(c: *mut c_void, v: *mut f32) -> i32 {
+fn rf(c: *mut c_void, v: &mut f32) -> i32 {
     let Some(b) = read::<4>(c) else { return 0xe };
-    // SAFETY: as above
-    unsafe { *v = f32::from_le_bytes(b) };
+    *v = f32::from_le_bytes(b);
     0
 }
-fn rb(c: *mut c_void, v: *mut bool) -> i32 {
+fn rb(c: *mut c_void, v: &mut bool) -> i32 {
     let Some(b) = read::<1>(c) else { return 0xe };
-    // SAFETY: as above
-    unsafe { *v = b[0] != 0 };
+    *v = b[0] != 0;
     0
 }
 fn wu(c: *mut c_void, v: u32) -> i32 {
@@ -464,7 +460,7 @@ fn file(b: &mut Bytes) -> EeGfxEffectFile {
 fn a_2d_effect_saves_and_loads_its_parts() {
     let (_l, g, o) = setup();
     let e = ee_gfx_effect_new();
-    ee_gfx_effect_attach(e, 0, addr(&*g), kind::EXPLOSION, false);
+    ee_gfx_effect_attach(e, 0, g.0 as u64, kind::EXPLOSION, false);
     assert!(head(e).is_2d);
     obj(e).parts.push(Part {
         position: Ge3DPoint { x: 1.0, y: 2.0, z: 3.0 },
@@ -487,7 +483,7 @@ fn a_2d_effect_saves_and_loads_its_parts() {
     assert!(!bytes.data.is_empty() && bytes.at == bytes.data.len(), "every byte read back");
     assert_eq!(rec(copy).handle, 12);
     assert!(head(copy).unit_is_saved_id);
-    assert_eq!(head(copy).graphic_effect, addr(&*g));
+    assert_eq!(head(copy).graphic_effect, g.0 as u64);
     let p = obj(copy).parts[0];
     assert_eq!(
         (p.position, p.object, p.tag, p.frame, p.draw_frame, p.time, p.done),
@@ -541,7 +537,7 @@ fn the_render_queues_keep_queue_order_not_texture_address_order_and_release_thei
 fn queued_effects_snapshot_record_and_parts_so_post_queue_mutations_do_not_race_draw() {
     let (_l, g, o) = setup();
     let e = ee_gfx_effect_new();
-    ee_gfx_effect_attach(e, 0, addr(&*g), kind::EXPLOSION, false);
+    ee_gfx_effect_attach(e, 0, g.0 as u64, kind::EXPLOSION, false);
     rec(e).position = Ge3DPoint { x: 10.0, y: 20.0, z: 30.0 };
     obj(e).parts.push(Part {
         position: Ge3DPoint { x: 1.0, y: 2.0, z: 3.0 },

@@ -64,11 +64,10 @@ pub mod cu_inline;
 pub mod cu_life;
 pub mod cu_misc;
 pub mod cu_more;
+mod cu_records;
 pub mod cu_small;
 #[cfg(not(test))]
 pub(crate) mod cu_view;
-#[cfg(not(test))]
-pub use cu_view::{set_scratch_orbital, set_scratch_wheel};
 pub mod cu_wheel;
 pub mod cu_world;
 pub mod dm_body;
@@ -80,6 +79,7 @@ pub mod dop_file;
 mod dop_fwd_view;
 pub mod dop_load;
 pub mod dop_more;
+mod dop_records;
 pub mod dop_repair;
 pub mod dop_save;
 pub mod dry;

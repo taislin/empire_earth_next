@@ -11,7 +11,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::combat::decide::{can_convert as decide_can_convert, EeCombatCanConvertIn, EeCombatCanConvertOut};
-use crate::combat::{EeCombatConversionIn, EeCombatConversionOut};
+use crate::combat::EeCombatConversionIn;
 use crate::units::uc_anim::*;
 use crate::units::uc_body::*;
 use crate::units::uc_create::*;
@@ -108,8 +108,6 @@ pub const EE_UNITS_UCP_TYPE_OF: i32 = 1441;
 pub const EE_UNITS_UCP_CONVERSION_RATE: i32 = 1442;
 /// `f[0] = ` complex unit `a`'s `mPlayer->mConversionFactor`
 pub const EE_UNITS_UCP_CONVERSION_FACTOR: i32 = 1443;
-/// the conversion at `b` = `EECombatConversion(the record at a)` (its CB record)
-pub const EE_UNITS_UCP_CONVERSION: i32 = 1444;
 /// `f[0] = gPhysics->mRandom.Generate()`
 pub const EE_UNITS_UCP_RANDOM: i32 = 1445;
 /// complex unit `a`'s `GetComplexUnit()->mIsDisabled`
@@ -175,14 +173,6 @@ pub const EE_UNITS_UCP_CLEAR_GROW_TIME: i32 = 1474;
 pub const EE_UNITS_UCP_CAN_CONVERT_READ: i32 = 1475;
 /// `EECombatCapture(EE_COMBAT_TAG('C', 'B', 'C', 'N'), the record at a, the outcome at b)`
 pub const EE_UNITS_UCP_CAN_CONVERT_CAPTURE: i32 = 1476;
-/// `unit->mReloadTimer`, `mTargetSearchTimer`, `mRottingAwayTime`, `mResourceAmount` by `b` (0..3); `f[0] =
-/// mHealSearchTimer` for 4
-pub const EE_UNITS_UCP_TIMER: i32 = 1477;
-/// `SetReloadTimer(c)`, `SetTargetSearchTimer(c)`, `SetRottingAwayTime(c)`, `SetResourceAmount(c)` by `b`;
-/// `SetHealSearchTimer(f[0])` for 4
-pub const EE_UNITS_UCP_SET_TIMER: i32 = 1478;
-/// `EESimCaptureRecord::Active()`
-pub const EE_UNITS_UCP_CAPTURE_ACTIVE: i32 = 1479;
 /// `f[0] = gPhysics->mTickTime`
 pub const EE_UNITS_UCP_TICK_TIME: i32 = 1480;
 /// the units list's `clear()`
@@ -224,8 +214,6 @@ pub const EE_UNITS_UCP_DO_CONVERT_TARGET: i32 = 4;
 pub const EE_UNITS_UCP_DO_CAN_CONVERT: i32 = 5;
 pub const EE_UNITS_UCP_DO_SHOW_CONVERSION: i32 = 6;
 pub const EE_UNITS_UCP_DO_HIDE_CONVERSION: i32 = 7;
-pub const EE_UNITS_UCP_DO_RELOAD_TIMER: i32 = 8;
-pub const EE_UNITS_UCP_DO_TARGET_SEARCH_TIMER: i32 = 9;
 pub const EE_UNITS_UCP_DO_HEAL_SEARCH_TIMER: i32 = 10;
 pub const EE_UNITS_UCP_DO_ROTTING_TIME: i32 = 11;
 pub const EE_UNITS_UCP_DO_RESOURCES_ROTTING: i32 = 12;
@@ -250,20 +238,13 @@ const STEP_KIND_TARGET_SEARCH: u32 = 2;
 const STEP_KIND_HEAL_SEARCH: u32 = 3;
 const STEP_KIND_ROTTING: u32 = 5;
 const STEP_KIND_RESOURCES_ROTTING: u32 = 6;
-/// the timers by `EE_UNITS_UCP_TIMER`'s `b`
-const TIMER_RELOAD: i64 = 0;
-const TIMER_TARGET_SEARCH: i64 = 1;
-const TIMER_ROTTING: i64 = 2;
-const TIMER_RESOURCE_AMOUNT: i64 = 3;
-const TIMER_HEAL_SEARCH: i64 = 4;
-
-/// The step countdowns and notes these bodies call (step.rs's and notes.rs's FFI functions, as the C++ called them).
-pub trait UcpRust {
-    fn countdown(&mut self, id: u32, object: u64, which: u32, member: i64, tick_ms: i64) -> Option<i64>;
-    fn heal_step(&mut self, id: u32, object: u64, member: f32, tick_time: f32) -> Option<f32>;
-    fn rotting(&mut self, id: u32, object: u64, member: i64, tick_ms: i64) -> i64;
-    fn resources_rotting(&mut self, id: u32, object: u64, time: i64, amount: i64, tick_ms: i64) -> (i64, Option<i64>);
-    fn note_step(&mut self, kind: u32, id: u32, words: &[u32]);
+/// The caller holds the unit and its goals in the same read. A stale goal
+/// has kind zero, so the caller stops the unit as it would for a null goal.
+pub(super) fn queued_kind(world: &crate::World, unit: &crate::world::Unit, index: usize) -> u8 {
+    let Some(&goal) = unit.owned_goal_queue(0).and_then(|q| q.goals.get(index)) else {
+        return 0;
+    };
+    crate::units::goal_obj::goal_kind_at_in(world, goal as usize)
 }
 
 /// `EEPlayUnitEffect(unit, technology)`: the technology researched on the unit (idling it unless only attack, load
@@ -289,7 +270,7 @@ pub fn play_unit_effect<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, te
         s.s(EE_UNITS_UC_ACTION_CHANGED_SELF);
     }
     s.s(EE_UNITS_UC_PLAY_NO_EFFECT);
-    s.b(EE_UNITS_UC_SET_PRODUCTION_TIME, 0);
+    s.h.edit_unit(s.unit, UnitEdit::ProductionTime(0));
     s.b(EE_UNITS_UCP_RESEARCH, technology);
     if s.s(EE_UNITS_UC_HIT_POINTS) > 0 {
         return;
@@ -329,7 +310,7 @@ pub fn play_unit_effect<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, te
 /// research finished (at once under instant build); a Bundeswehr technology goes through `EEPlayUnitEffect`.
 pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h: &mut *h, class, unit };
-    let mut timer = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
+    let timer = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
     let mut step: i32 = 0;
     if timer > 0 {
         step = s.s(EE_UNITS_UC_TICK_MS) as i32;
@@ -339,15 +320,15 @@ pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         step = timer.wrapping_sub(step);
         s.b(EE_UNITS_UCP_SET_WORK_TIMER, if step > 0 { step as i64 } else { 0 });
     }
-    if s.s(EE_UNITS_UCP_WORK_TIMER) == 0 {
+    if timer == 0 || (timer > 0 && step <= 0) {
         let action = s.s(EE_UNITS_UC_COMMAND_KIND);
         if action == ACTION_REPAIR_BUILDING || action == ACTION_GATHER_RESOURCE {
             if s.s(EE_UNITS_UC_GOAL_STATE_SELF) != 0 {
                 s.s(EE_UNITS_UCP_GOAL_WORK);
             }
-            timer = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
-            if timer > 0 {
-                let work = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
+            // Goal work may have restarted the timer.
+            let work = s.s(EE_UNITS_UCP_WORK_TIMER) as i32;
+            if work > 0 {
                 let value = if work > step.wrapping_neg() { work.wrapping_add(step) } else { 1 };
                 s.b(EE_UNITS_UCP_SET_WORK_TIMER, value as i64);
             }
@@ -366,7 +347,7 @@ pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     if s.s(EE_UNITS_UC_INSTANT_BUILD) == 0 && left > 0 {
         return;
     }
-    s.b(EE_UNITS_UC_SET_PRODUCTION_TIME, 0);
+    s.h.edit_unit(s.unit, UnitEdit::ProductionTime(0));
     let node = s.s(EE_UNITS_UCP_RESEARCH_NODE) as u64;
     if node != 0 && s.a(EE_UNITS_UCP_NODE_MAKES_UNIT, node) == 0 {
         let technology = s.s(EE_UNITS_UCP_CURRENT_RESEARCH);
@@ -379,7 +360,7 @@ pub fn update_citizen<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             research = false;
         }
         s.s(EE_UNITS_UC_PLAY_NO_EFFECT);
-        s.b(EE_UNITS_UC_SET_PRODUCTION_TIME, 0);
+        s.h.edit_unit(s.unit, UnitEdit::ProductionTime(0));
         if research {
             s.b(EE_UNITS_UCP_RESEARCH, technology);
         }
@@ -433,8 +414,7 @@ pub fn update_conversion<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     );
     i.rate = s.float(EE_UNITS_UCP_CONVERSION_RATE, 0, 0);
     i.factor = s.float(EE_UNITS_UCP_CONVERSION_FACTOR, target, 0);
-    let mut o = EeCombatConversionOut::default();
-    s.ab(EE_UNITS_UCP_CONVERSION, addr(&mut i), addr(&mut o) as i64);
+    let o = crate::combat::captured::ee_combat_conversion_captured(&i);
     let time = o.timer;
     if o.due != 0 {
         if s.float(EE_UNITS_UCP_RANDOM, 0, 0) <= o.threshold
@@ -533,9 +513,9 @@ pub fn can_convert<H: UcHost + ?Sized>(h: &mut H, priest: u64, target: u64) -> (
     i.priest_cyber = r(&mut s, EE_UNITS_UCP_CC_PRIEST_CYBER) as i32;
     i.target_cyber = r(&mut s, EE_UNITS_UCP_CC_TARGET_CYBER) as i32;
     i.shielded = r(&mut s, EE_UNITS_UCP_CC_SHIELDED) as i32;
-    let mut o: EeCombatCanConvertOut = decide_can_convert(&i);
+    let o: EeCombatCanConvertOut = decide_can_convert(&i);
     let flag = (o.flag_written != 0).then_some(o.flag != 0);
-    s.ab(EE_UNITS_UCP_CAN_CONVERT_CAPTURE, addr(&mut i), addr(&mut o) as i64);
+    s.h.capture_formula(crate::combat::captured::UnitCapture::CanConvert { input: &i, output: &o });
     (o.result != 0, flag)
 }
 
@@ -577,101 +557,124 @@ pub fn hide_conversion<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     s.s(EE_UNITS_UCP_CLEAR_GROW_TIME);
 }
 
-/// A step's USTM note when the capture runs (`words`' last the member after the step, read here)
-fn note<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64, kind: u32, id: u32, words: &mut Vec<u32>, last: i64) {
-    let mut s = S { h: &mut *h, class: 0, unit };
-    if s.s(EE_UNITS_UCP_CAPTURE_ACTIVE) == 0 {
-        return;
-    }
-    words.push(if last == TIMER_HEAL_SEARCH {
-        s.float(EE_UNITS_UCP_TIMER, 0, TIMER_HEAL_SEARCH).to_bits()
-    } else {
-        s.b(EE_UNITS_UCP_TIMER, last) as u32
-    });
-    h.note_step(kind, id, words);
+/// Tick values are fetched from the host before borrowing the World. Both
+/// the store mirror and the USTM digest belong to that same World.
+#[derive(Clone, Copy)]
+pub(super) enum TimerStep {
+    Combat(i32),
+    HealSearch(f32),
+    Rotting(i32),
+    ResourcesRotting(i32),
 }
 
-/// `UpdateReloadTimer()` (`target_search`: `UpdateTargetSearchTimer()`): the timer counted down by the tick, not
-/// below 0 (step.rs over the store), written through the holder; noted as USTM while the capture runs.
-pub fn countdown_timer<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64, target_search: bool) {
-    let mut s = S { h: &mut *h, class: 0, unit };
-    let (which, timer, kind) = if target_search {
-        (crate::units::step::EE_UNITS_STEP_TARGET_SEARCH, TIMER_TARGET_SEARCH, STEP_KIND_TARGET_SEARCH)
-    } else {
-        (crate::units::step::EE_UNITS_STEP_RELOAD, TIMER_RELOAD, STEP_KIND_RELOAD)
-    };
-    let before = s.b(EE_UNITS_UCP_TIMER, timer) as i32;
-    let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
-    let written = h.countdown(id, unit, which, i64::from(before), i64::from(tick));
-    let mut s = S { h: &mut *h, class: 0, unit };
-    if let Some(time) = written {
-        s.abc(EE_UNITS_UCP_SET_TIMER, 0, timer, time as i32 as i64);
+impl TimerStep {
+    fn apply_in(self, w: &mut crate::World, handle: u64, capture: bool) -> Option<i32> {
+        use crate::units::step;
+        let key = w.units().id_of_handle(handle)?;
+        let unit = w.units().get(key)?;
+        let id = unit.rts.mUnitID;
+        match self {
+            Self::Combat(tick) => {
+                // Both timers use the same physics tick. Resolve the unit once, then preserve
+                // the individual store checks, conditional writes and USTM records in order.
+                let timers = [
+                    (step::EE_UNITS_STEP_RELOAD, STEP_KIND_RELOAD, unit.complex.mReloadTimer),
+                    (step::EE_UNITS_STEP_TARGET_SEARCH, STEP_KIND_TARGET_SEARCH, unit.complex.mTargetSearchTimer),
+                ];
+                for (which, kind, before) in timers {
+                    let written = w.with_unit_store_ctx(|s, d| {
+                        step::step_countdown(s, &mut d.reads, id, handle, which, i64::from(before), i64::from(tick))
+                    });
+                    if let Some(time) = written {
+                        let c = &mut w.units_mut().get_mut(key)?.complex;
+                        if which == step::EE_UNITS_STEP_RELOAD {
+                            c.mReloadTimer = time as i32;
+                        } else {
+                            c.mTargetSearchTimer = time as i32;
+                        }
+                    }
+                    if capture {
+                        let after = written.map_or(before, |n| n as i32);
+                        w.unit_diagnostics.notes.step(
+                            kind,
+                            id,
+                            &[before as u32, tick as u32, u32::from(written.is_some()), after as u32],
+                        );
+                    }
+                }
+            }
+            Self::HealSearch(tick) => {
+                let before = unit.complex.mHealSearchTimer;
+                let written = w.with_unit_store_ctx(|s, d| step::step_heal(s, &mut d.reads, id, handle, before, tick));
+                if let Some(time) = written {
+                    w.units_mut().get_mut(key)?.complex.mHealSearchTimer = time;
+                }
+                if capture {
+                    w.unit_diagnostics.notes.step(
+                        STEP_KIND_HEAL_SEARCH,
+                        id,
+                        &[
+                            before.to_bits(),
+                            tick.to_bits(),
+                            u32::from(written.is_some()),
+                            written.unwrap_or(before).to_bits(),
+                        ],
+                    );
+                }
+            }
+            Self::Rotting(tick) => {
+                let before = unit.complex.mRottingAwayTime;
+                let time = w.with_unit_store_ctx(|s, d| {
+                    step::step_rotting(s, &mut d.reads, id, handle, i64::from(before), i64::from(tick))
+                }) as i32;
+                w.units_mut().get_mut(key)?.complex.mRottingAwayTime = time;
+                if capture {
+                    w.unit_diagnostics.notes.step(STEP_KIND_ROTTING, id, &[before as u32, tick as u32, time as u32]);
+                }
+                return Some(time);
+            }
+            Self::ResourcesRotting(tick) => {
+                let before = unit.complex.mRottingAwayTime;
+                let amount_before = unit.unit.mResourceAmount;
+                let (time, amount) = w.with_unit_store_ctx(|s, d| {
+                    step::step_resources_rotting(
+                        s,
+                        &mut d.reads,
+                        id,
+                        handle,
+                        i64::from(before),
+                        i64::from(amount_before),
+                        i64::from(tick),
+                    )
+                });
+                let dest = w.units_mut().get_mut(key)?;
+                if let Some(amount) = amount {
+                    dest.unit.mResourceAmount = amount as i32;
+                }
+                dest.complex.mRottingAwayTime = time as i32;
+                if capture {
+                    let after = dest.unit.mResourceAmount;
+                    w.unit_diagnostics.notes.step(
+                        STEP_KIND_RESOURCES_ROTTING,
+                        id,
+                        &[before as u32, amount_before as u32, tick as u32, time as u32, after as u32],
+                    );
+                }
+            }
+        }
+        Some(0)
     }
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as u32;
-    let mut words = vec![before as u32, tick, u32::from(written.is_some())];
-    note(h, unit, kind, id, &mut words, timer);
-}
 
-/// `UpdateHealSearchTimer()`: the heal search timer (seconds) counted down by the tick, not below 0 (step.rs);
-/// noted as USTM while the capture runs.
-pub fn heal_search_timer<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) {
-    let mut s = S { h: &mut *h, class: 0, unit };
-    let before = s.float(EE_UNITS_UCP_TIMER, 0, TIMER_HEAL_SEARCH);
-    let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.float(EE_UNITS_UCP_TICK_TIME, 0, 0);
-    let written = h.heal_step(id, unit, before, tick);
-    let mut s = S { h: &mut *h, class: 0, unit };
-    if let Some(time) = written {
-        let mut f = [time, 0.0, 0.0, 0.0];
-        s.f(EE_UNITS_UCP_SET_TIMER, 0, TIMER_HEAL_SEARCH, 0, &mut f);
+    pub(super) fn apply(self, handle: u64) -> i64 {
+        crate::world::game_hooks::with_world_mut(|w| {
+            let capture = w.recording.active();
+            i64::from(self.apply_in(w, handle, capture).unwrap_or(0))
+        })
     }
-    let tick = s.float(EE_UNITS_UCP_TICK_TIME, 0, 0);
-    let mut words = vec![before.to_bits(), tick.to_bits(), u32::from(written.is_some())];
-    note(h, unit, STEP_KIND_HEAL_SEARCH, id, &mut words, TIMER_HEAL_SEARCH);
-}
-
-/// `UpdateRottingAwayTime()`: the time left minus the tick, not below 0 (step.rs), written through the holder; the
-/// time.
-pub fn rotting_time<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) -> i64 {
-    let mut s = S { h: &mut *h, class: 0, unit };
-    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as i32;
-    let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
-    let time = h.rotting(id, unit, i64::from(before), i64::from(tick)) as i32;
-    let mut s = S { h: &mut *h, class: 0, unit };
-    s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_ROTTING, i64::from(time));
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as u32;
-    let mut words = vec![before as u32, tick];
-    note(h, unit, STEP_KIND_ROTTING, id, &mut words, TIMER_ROTTING);
-    i64::from(time)
-}
-
-/// `UpdateResourcesRotting()`: the time plus the tick; past 4 s the resource amount loses one per whole 4 s
-/// (step.rs); noted as USTM while the capture runs.
-pub fn resources_rotting<H: UcHost + UcpRust + ?Sized>(h: &mut H, unit: u64) {
-    let mut s = S { h: &mut *h, class: 0, unit };
-    let before = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as i32;
-    let amount_before = s.b(EE_UNITS_UCP_TIMER, TIMER_RESOURCE_AMOUNT) as i32;
-    let id = s.s(EE_UNITS_UC_UNIT_ID) as u32;
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as i32;
-    let (time, amount) = h.resources_rotting(id, unit, i64::from(before), i64::from(amount_before), i64::from(tick));
-    let mut s = S { h: &mut *h, class: 0, unit };
-    if let Some(amount) = amount {
-        s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_RESOURCE_AMOUNT, amount as i32 as i64);
-    }
-    s.abc(EE_UNITS_UCP_SET_TIMER, 0, TIMER_ROTTING, time as i32 as i64);
-    if s.s(EE_UNITS_UCP_CAPTURE_ACTIVE) == 0 {
-        return;
-    }
-    let tick = s.s(EE_UNITS_UC_TICK_MS) as u32;
-    let after = s.b(EE_UNITS_UCP_TIMER, TIMER_ROTTING) as u32;
-    let amount_after = s.b(EE_UNITS_UCP_TIMER, TIMER_RESOURCE_AMOUNT) as u32;
-    h.note_step(STEP_KIND_RESOURCES_ROTTING, id, &[before as u32, amount_before as u32, tick, after, amount_after]);
 }
 
 /// Runs body `what` of `class` on `unit` (`a` an object, `b` a value); the body's answer, or 0.
-pub fn run<H: UcHost + UcpRust + ?Sized>(h: &mut H, what: i32, class: u64, unit: u64, a: u64, b: i64) -> i64 {
+pub fn run<H: UcHost + ?Sized>(h: &mut H, what: i32, class: u64, unit: u64, a: u64, b: i64) -> i64 {
     match what {
         EE_UNITS_UCP_DO_PLAY_UNIT_EFFECT => play_unit_effect(h, class, unit, b),
         EE_UNITS_UCP_DO_UPDATE_CITIZEN => update_citizen(h, class, unit),
@@ -684,11 +687,18 @@ pub fn run<H: UcHost + UcpRust + ?Sized>(h: &mut H, what: i32, class: u64, unit:
         }
         EE_UNITS_UCP_DO_SHOW_CONVERSION => show_conversion(h, class, unit),
         EE_UNITS_UCP_DO_HIDE_CONVERSION => hide_conversion(h, class, unit),
-        EE_UNITS_UCP_DO_RELOAD_TIMER => countdown_timer(h, unit, false),
-        EE_UNITS_UCP_DO_TARGET_SEARCH_TIMER => countdown_timer(h, unit, true),
-        EE_UNITS_UCP_DO_HEAL_SEARCH_TIMER => heal_search_timer(h, unit),
-        EE_UNITS_UCP_DO_ROTTING_TIME => return rotting_time(h, unit),
-        EE_UNITS_UCP_DO_RESOURCES_ROTTING => resources_rotting(h, unit),
+        EE_UNITS_UCP_DO_HEAL_SEARCH_TIMER => {
+            let tick = S { h, class: 0, unit }.float(EE_UNITS_UCP_TICK_TIME, 0, 0);
+            return TimerStep::HealSearch(tick).apply(unit);
+        }
+        EE_UNITS_UCP_DO_ROTTING_TIME | EE_UNITS_UCP_DO_RESOURCES_ROTTING => {
+            let tick = S { h, class: 0, unit }.s(EE_UNITS_UC_TICK_MS) as i32;
+            let step = match what {
+                EE_UNITS_UCP_DO_ROTTING_TIME => TimerStep::Rotting(tick),
+                _ => TimerStep::ResourcesRotting(tick),
+            };
+            return step.apply(unit);
+        }
         _ => {}
     }
     0
@@ -702,7 +712,10 @@ pub mod game {
     use crate::units::uc_body::game::uc_host;
 
     /// The people's host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
-    struct GameP;
+    #[derive(Default)]
+    struct GameP {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
 
     impl UcHost for GameP {
         #[allow(clippy::too_many_arguments)]
@@ -710,38 +723,21 @@ pub mod game {
             if let Some(v) = crate::units::tech_cases::ucp(op, unit, a, b) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::People, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::People,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
-        }
-    }
-
-    impl UcpRust for GameP {
-        fn countdown(&mut self, id: u32, object: u64, which: u32, member: i64, tick_ms: i64) -> Option<i64> {
-            crate::units::step::store_step_countdown(id, object, which, member, tick_ms)
-        }
-        fn heal_step(&mut self, id: u32, object: u64, member: f32, tick_time: f32) -> Option<f32> {
-            crate::units::step::store_step_heal(id, object, member, tick_time)
-        }
-        fn rotting(&mut self, id: u32, object: u64, member: i64, tick_ms: i64) -> i64 {
-            crate::units::step::ee_units_step_rotting(id, object, member, tick_ms)
-        }
-        fn resources_rotting(
-            &mut self,
-            id: u32,
-            object: u64,
-            time: i64,
-            amount: i64,
-            tick_ms: i64,
-        ) -> (i64, Option<i64>) {
-            crate::units::step::store_step_resources_rotting(id, object, time, amount, tick_ms)
-        }
-        fn note_step(&mut self, kind: u32, id: u32, words: &[u32]) {
-            crate::units::notes::step(kind, id, words);
         }
     }
 
@@ -751,13 +747,25 @@ pub mod game {
     /// # Safety
     /// `class` NULL or a live `EEUnitClass`, `unit` a live `EEComplexUnit`, on the simulation thread.
     pub fn ee_units_ucp_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64) -> i64 {
-        run(&mut GameP, what, class as usize as u64, unit as usize as u64, a, b)
+        run(&mut GameP::default(), what, class as usize as u64, unit as usize as u64, a, b)
+    }
+
+    /// The clock is sampled before the mutable borrow. No host statement can
+    /// intervene between a unit's reload and target-search countdowns.
+    pub(crate) fn combat_timers(unit: u64) {
+        let tick = S { h: &mut GameP::default(), class: 0, unit }.s(EE_UNITS_UC_TICK_MS) as i32;
+        TimerStep::Combat(tick).apply(unit);
+    }
+
+    /// The shield status belongs to this query. Cyber units skip the shield check.
+    pub(crate) fn conversion(priest: u64, target: u64) -> (bool, Option<bool>) {
+        can_convert(&mut GameP::default(), priest, target)
     }
 
     /// `EECanConvert(priest, target, flag)`: whether the priest can convert the target now; `flag` written when the
     /// decision writes it.
     pub fn ee_units_ucp_can_convert(priest: *mut c_void, target: *mut c_void, flag: &mut bool) -> bool {
-        let (result, written) = can_convert(&mut GameP, priest as usize as u64, target as usize as u64);
+        let (result, written) = conversion(priest as usize as u64, target as usize as u64);
         if let Some(value) = written {
             *flag = value;
         }

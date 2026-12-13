@@ -171,3 +171,11 @@ fn the_manager_releases_both_pools_after_their_statistics() {
         ]
     );
 }
+
+#[test]
+fn failed_file_binding_propagates_without_touching_the_record() {
+    let mut r = rec(&[(EE_UNITS_DM_SET_FILE, 9)]);
+    assert_eq!(load(&mut r, D, 0), 9);
+    assert_eq!(save(&mut r, D, 0), 9);
+    assert_eq!(ops(&r), [EE_UNITS_DM_SET_FILE, EE_UNITS_DM_SET_FILE]);
+}

@@ -115,11 +115,11 @@ fn media_unload(o: u64) {
     super::media_load(o as P, false);
 }
 fn unit_damaged(u: u64) {
-    let (cid, cx) = super::records::with_units(|units| {
-        let unit = units.get_by_handle(u).expect("live unit");
-        (unit.unit.mUnitClass, units.handle_of_opt(unit.unit.mComplexUnit))
-    });
-    let cls = crate::gamecpp::records::class_handle(cid) as u64;
+    let (cls, cx) = super::records::read_unit(super::records::UnitKey::Handle(u as P), |world, unit| {
+        let cls = unit.unit.mUnitClass.and_then(|id| world.class(id)).map_or(0, |class| class.as_handle());
+        Some((cls, world.units().handle_of_opt(unit.unit.mComplexUnit)))
+    })
+    .expect("live effect unit");
     ee_sim::units::cls_status_host::ee_units_st_unit_damaged(cls, cx);
 }
 fn loading_saved_game() -> bool {
@@ -192,23 +192,15 @@ fn ask_effect_unit(ask: P) -> u64 {
     super::records::ref_of(effect).unit
 }
 
-/// The complex unit of an effect's unit handle within an already-held `Units` borrow.
-fn unit_complex_in(units: &ee_sim::world::unit::Units, unit: u64) -> u64 {
-    let uid = super::records::unit_id_in(units, unit).expect("live effect unit");
-    units.handle_of_opt(units.get(uid).expect("live effect unit").unit.mComplexUnit)
-}
-
 /// The complex unit of an answer's effect's unit.
 fn ask_complex(ask: *mut c_void) -> P {
-    let unit = ask_effect_unit(ask as P);
-    super::records::with_units(|units| unit_complex_in(units, unit) as P)
+    super::records::complex_of(ask_effect_unit(ask as P) as P)
 }
 
 fn farm_set_variant(ask: *mut c_void, variant: i32) {
     let unit = ask_effect_unit(ask as P);
     super::records::with_units_mut(|units| {
-        let cx = unit_complex_in(units, unit);
-        let cx_id = super::records::unit_id_in(units, cx).expect("live complex unit");
+        let cx_id = units.get_by_handle(unit).and_then(|u| u.unit.mComplexUnit).expect("live complex unit");
         units.get_mut(cx_id).expect("live complex unit").complex.mCloaked = variant as u32;
     });
 }
@@ -243,11 +235,10 @@ fn area_effect(ask: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool
 }
 fn area_effects(ask: *mut c_void) -> i32 {
     let unit = ask_effect_unit(ask as P);
-    super::records::with_units(|units| {
-        let cx = unit_complex_in(units, unit);
-        let cx_id = super::records::unit_id_in(units, cx).expect("live complex unit");
-        units.get(cx_id).expect("live complex unit").complex.mNumAreaEffects as i32
+    super::records::read_unit(super::records::UnitKey::Handle(unit as P), |world, u| {
+        Some(world.units().get(u.unit.mComplexUnit?)?.complex.mNumAreaEffects as i32)
     })
+    .expect("live complex unit")
 }
 fn glow_rows(_: *mut c_void) -> u32 {
     super::gfxops_direct::glow_rows()
@@ -340,7 +331,7 @@ fn goal_player_count(_: *mut c_void) -> u32 {
     super::records::g_rts().mNumPlayers as u32
 }
 fn memory_file() -> EeGfxEffectFile {
-    file(ee_base::fs::path_obj::new_memory_file(Box::into_raw(Box::new(ee_base::fs::EeFsMemFile::new(1000, true, 1)))))
+    file(ee_base::fs::path_obj::new_memory_file(ee_base::fs::EeFsMemFile::new(1000, true, 1)))
 }
 fn memory_file_rewind(context: *mut c_void) {
     super::cpp_file_rewind(context as P);
@@ -392,9 +383,7 @@ fn manager_world() -> EeGfxManagerWorld {
 /// Registers the effects' layout, world and manager world (was EEGraphics.cpp's `EEGfxObjectLayoutRegister`).
 /// Called once from `ee_gamecpp_world_init` right after `EEWorldLayoutRegister`.
 pub(crate) fn register_gfx_layout() {
-    use crate::preload_media::{
-        EeGameGraphicEffect as Ge, EeGameGraphicObject as Go, EeOrbital as Or, EeTurretPart as Tp,
-    };
+    use crate::preload_media::{EeGameGraphicObject as Go, EeOrbital as Or, EeTurretPart as Tp};
     use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeLinks as UpLinks;
     use ee_sim::world::unit::Unit;
     use ee_sim::world::unit_fields::EeUnitsComplexUnitFields as CuF;
@@ -406,7 +395,6 @@ pub(crate) fn register_gfx_layout() {
         gobj_fields: offset_of!(Go, fields) as u64,
         gobj_models: offset_of!(Go, mModels) as u64,
         gobj_textures: offset_of!(Go, mTextures) as u64,
-        gobj_tag_points: offset_of!(Go, mTagPoints) as u64,
         gobj_tags: offset_of!(Go, mTags) as u64,
         gobj_model: offset_of!(Go, mModel) as u64,
         gobj_default_point: offset_of!(Go, mDefaultPoint) as u64,
@@ -417,25 +405,13 @@ pub(crate) fn register_gfx_layout() {
         orbital_model: offset_of!(Or, mModel) as u64,
         orbital_speed: offset_of!(Or, mSpeed) as u64,
         orbital_angle: offset_of!(Or, mAngle) as u64,
-        geffect_fields: offset_of!(Ge, fields) as u64,
-        geffect_object: offset_of!(Ge, mGraphicObject) as u64,
         complex_turret_angles: (offset_of!(Unit, complex) + offset_of!(CuF, mTurretAngles)) as u64,
         stats_model: (offset_of!(Up, links) + offset_of!(UpLinks, mModel)) as u64,
-        geffect_linked: offset_of!(Ge, mLinkedEffect1) as u64,
-        gobj_file_name: offset_of!(Go, mFileName) as u64,
-        gobj_texture_name: offset_of!(Go, mTextureName) as u64,
-        gobj_shadow_model_name: offset_of!(Go, mShadowModelName) as u64,
-        gobj_shadow_texture_name: offset_of!(Go, mShadowTextureName) as u64,
-        gobj_model_names: offset_of!(Go, mModelNames) as u64,
-        gobj_texture_names: offset_of!(Go, mTextureNames) as u64,
+        gobj_file_name_hash: offset_of!(Go, file_name_hash) as u64,
         gobj_texture: offset_of!(Go, mTexture) as u64,
         gobj_shadow_model: offset_of!(Go, mShadowModel) as u64,
         gobj_shadow_texture: offset_of!(Go, mShadowTexture) as u64,
-        gobj_sounds1: offset_of!(Go, mSounds1) as u64,
-        gobj_sounds2: offset_of!(Go, mSounds2) as u64,
         gobj_bar: offset_of!(Go, mBar) as u64,
-        gobj_media_use: offset_of!(Go, usage) as u64,
-        geffect_num_loads: offset_of!(Ge, mNumLoads) as u64,
     };
     exec_fw(FwCmd::Init(&layout));
 }
@@ -447,22 +423,22 @@ fn file_is_open(context: *mut c_void) -> bool {
 }
 // `FSFile::Read(v, 4)`: the bytes read land in `*v` itself, so a failed or short read leaves the rest of the old value
 // in place (as the C++ and the host op these replaced did).
-fn file_read_u32(context: *mut c_void, v: *mut u32) -> i32 {
-    let mut buf = super::read_unaligned(v).to_ne_bytes();
+fn file_read_u32(context: *mut c_void, v: &mut u32) -> i32 {
+    let mut buf = v.to_ne_bytes();
     let r = super::cpp_file_read_bytes(context as P, &mut buf);
-    super::write_unaligned(v, u32::from_ne_bytes(buf));
+    *v = u32::from_ne_bytes(buf);
     r
 }
-fn file_read_i32(context: *mut c_void, v: *mut i32) -> i32 {
-    let mut buf = super::read_unaligned(v).to_ne_bytes();
+fn file_read_i32(context: *mut c_void, v: &mut i32) -> i32 {
+    let mut buf = v.to_ne_bytes();
     let r = super::cpp_file_read_bytes(context as P, &mut buf);
-    super::write_unaligned(v, i32::from_ne_bytes(buf));
+    *v = i32::from_ne_bytes(buf);
     r
 }
-fn file_read_f32(context: *mut c_void, v: *mut f32) -> i32 {
+fn file_read_f32(context: *mut c_void, v: &mut f32) -> i32 {
     Pf(context as P).read_f32(v) as i32
 }
-fn file_read_bool(context: *mut c_void, v: *mut bool) -> i32 {
+fn file_read_bool(context: *mut c_void, v: &mut bool) -> i32 {
     Pf(context as P).read_bool(v) as i32
 }
 fn file_write_u32(context: *mut c_void, v: u32) -> i32 {
@@ -616,31 +592,22 @@ pub fn ee_gamecpp_fw_between(
     create(m, &a, handle)
 }
 
-/// The tiles' coordinates as x, y pairs of 32 bits.
-fn tile_pairs(tiles: &[i32]) -> Vec<i32> {
-    tiles.iter().map(|&v| v as i32).collect()
-}
-
-/// CreateWeatherEffect: rain or snow over a set of tiles (`tiles`: `count` x, y pairs of `long`).
+/// Weather creation copies the tile pairs synchronously.
 pub fn ee_gamecpp_fw_weather(
     m: *mut EeGfxEffectManager,
-    tiles: *const i32,
-    count: usize,
+    tiles: &[[i32; 2]],
     effect: *mut c_void,
     handle: *mut u32,
 ) -> i32 {
-    let pairs = if count == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: the caller's count of coordinate pairs
-        tile_pairs(super::slice_from_raw(tiles, 2 * count))
-    };
-    let a = EeGfxEffectArgs {
-        tiles: if pairs.is_empty() { std::ptr::null() } else { pairs.as_ptr() },
-        tile_count: count as u32,
+    create(m, &weather_args(tiles, effect), handle)
+}
+
+fn weather_args(tiles: &[[i32; 2]], effect: *mut c_void) -> EeGfxEffectArgs {
+    EeGfxEffectArgs {
+        tiles: if tiles.is_empty() { std::ptr::null() } else { tiles.as_flattened().as_ptr() },
+        tile_count: tiles.len() as u32,
         ..args(EeGfxEffectEntry::Weather, effect)
-    };
-    create(m, &a, handle)
+    }
 }
 
 /// EEEffect::SetLocalTo: shown only to `player`, not saved.
@@ -665,11 +632,14 @@ mod tests {
 
     #[test]
     fn the_tiles_are_pairs_of_32_bits_and_the_arguments_start_at_zero() {
-        assert_eq!(tile_pairs(&[1, 2, -3, 4]), vec![1, 2, -3, 4]);
-        let a = args(EeGfxEffectEntry::Weather, 0x10 as *mut c_void);
+        let tiles = [[1, 2], [-3, 4]];
+        let a = weather_args(&tiles, 0x10 as *mut c_void);
+        assert_eq!(a.tile_count, 2);
+        assert_eq!(a.tiles, tiles.as_flattened().as_ptr());
+        assert!(weather_args(&[], std::ptr::null_mut()).tiles.is_null());
         assert_eq!(a.graphic_effect, 0x10);
         assert_eq!(a.transformation.m, [[0.0; 4]; 4]);
-        assert!(a.tiles.is_null() && a.unit == 0 && !a.keeps_unit);
+        assert!(a.unit == 0 && !a.keeps_unit);
     }
 
     #[test]
@@ -685,9 +655,8 @@ mod tests {
 
     #[test]
     fn set_local_hides_the_effect_from_the_save() {
-        // SAFETY: a zeroed record is a valid plain record
-        let mut r: EeGfxEffectRecord = unsafe { super::super::mem_zeroed() };
-        r.saved = true;
+        let mut r = EeGfxEffectRecord::new(0);
+        assert!(r.saved);
         ee_gamecpp_fw_set_local(&mut r, 3);
         assert!(!r.saved && r.local_only);
         assert_eq!(r.player, 3);

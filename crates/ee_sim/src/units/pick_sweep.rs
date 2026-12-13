@@ -111,7 +111,9 @@ pub mod game {
     /// The ids of the units of the player at `index` (its list's order; complex units only when `complex`).
     fn list_ids(w: &WorldView<'_>, index: usize, complex: bool) -> Option<Vec<u32>> {
         let p = w.player(index)?;
-        Some(p.units().filter(|u| !complex || u.is_complex()).map(|u| u.id()).collect())
+        Some(crate::world::game_hooks::with_world(|world| {
+            p.units_in(world).filter(|u| !complex || u.is_complex()).map(|u| u.id()).collect()
+        }))
     }
 
     /// TEST ONLY: the pick sweep (`EESelectPickSweep`).

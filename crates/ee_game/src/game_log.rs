@@ -14,7 +14,6 @@
 //! `ee_game_log_host`, game core lane round 11, lane B).
 
 use crate::gamecpp::pobj;
-use std::os::raw::c_char;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 
@@ -61,8 +60,7 @@ fn wanted() -> Option<String> {
         return None;
     }
     let mut root = [0u8; 1024];
-    // SAFETY: the buffer and its size
-    if unsafe { ee_base::plat_core::path::PlatPathGetDataRoot(root.as_mut_ptr().cast(), root.len() as u32) } == 0 {
+    if ee_base::plat_core::path::data_root_into(&mut root) == 0 {
         return None;
     }
     let text = std::ffi::CStr::from_bytes_until_nul(&root).ok()?;
@@ -190,8 +188,7 @@ fn epoch_of(p: &PlayerView) -> i64 {
 
 /// The player's civilization's name (`mCivilization.GetName()`).
 fn civ_name(pl: P) -> String {
-    let civ = ee_sim::units::player_objects::civilization_of(pl as u64) as P;
-    String::from_utf8_lossy(crate::civilization::fields(civ).mName.bytes()).into_owned()
+    String::from_utf8_lossy(&ee_sim::units::player_objects::civilization_name(pl as u64)).into_owned()
 }
 
 fn civilization(p: &PlayerView) -> String {
@@ -292,7 +289,6 @@ fn open(l: &mut Log) {
             l.civ[i] = narrow(&civ);
         }
     }
-    ee_sim::ai::personality::set_trace_on();
 }
 
 /// A player's sample's counts (the units in its list).
@@ -425,16 +421,7 @@ fn player_id(pl: P) -> u32 {
 
 /// A gather goal's resource's type (0: none).
 fn gather_type(goal: P) -> u64 {
-    // SAFETY: a live gather goal (`GetGatherResource()`: its fields' call)
-    let r = {
-        ee_sim::units::goal_obj::call(
-            ee_sim::units::rust_goal::EE_UNITS_GOAL_GATHER_FIELDS,
-            goal as u64,
-            0,
-            0,
-            std::ptr::null_mut(),
-        )
-    } as P;
+    let r = ee_sim::units::goal_obj::gather_units(goal as u64).0 as P;
     if r == 0 {
         return 0;
     }
@@ -516,30 +503,6 @@ pub fn log_line_bytes(text: &[u8]) {
     write(&String::from_utf8_lossy(text));
 }
 
-/// `EEGameLogLine`: a whole line, its new line included (the AI trace).
-///
-/// # Safety
-/// `text` is NUL ended or NULL.
-pub unsafe fn ee_game_log_line(text: *const c_char) {
-    if text.is_null() {
-        return;
-    }
-    log_line_bytes(std::ffi::CStr::from_ptr(text).to_bytes());
-}
-
-/// The game log's human orders and selections' host (TEST ONLY; ee_sim units order_log.rs; was EEPhysics.cpp's): a
-/// class's (`op` 0) or a technology's (1) name copied into `text` -> its length (ee_sim names_db.rs), or the line
-/// written (2).
-pub fn ee_units_order_log_host(op: u8, key: i64, text: &mut [u8]) -> usize {
-    if op == 2 {
-        if let Some(end) = text.iter().position(|&b| b == 0) {
-            log_line_bytes(&text[..end]);
-        }
-        return 0;
-    }
-    ee_sim::ai::names_db::name_copy(op, key, text)
-}
-
 /// `EEGameLogIncome`: EEPlayer::AddResource's amount for `player` (NULL: none).
 pub fn ee_game_log_income(player: u64, resource: i32, amount: i32) {
     if !OPEN.load(Ordering::SeqCst) || player == 0 || amount <= 0 || !(0..=6).contains(&resource) {
@@ -582,22 +545,33 @@ pub fn ee_game_log_unit_lost(player: u64, unit: u64) {
     LOST_BY[id][killer].fetch_add(1, Ordering::SeqCst);
 }
 
-/// `EEGameLogChat`: a chat line (EEMInGameChat::Execute).
-///
-/// # Safety
-/// `text` is NUL ended or NULL.
-pub unsafe fn ee_game_log_chat(player: u32, text: *const c_char) {
+fn chat_text(bytes: &[u8]) -> String {
+    // CString::new used to reject the whole message on an interior NUL.
+    if bytes.contains(&0) {
+        return String::new();
+    }
+    String::from_utf8_lossy(bytes).replace(['\n', '\r'], " ")
+}
+
+/// Record an in-game chat message as a single line.
+pub fn ee_game_log_chat(player: u32, bytes: &[u8]) {
     let _l = log();
-    if !OPEN.load(Ordering::SeqCst) || text.is_null() {
+    if !OPEN.load(Ordering::SeqCst) {
         return;
     }
-    let text = std::ffi::CStr::from_ptr(text).to_string_lossy().replace(['\n', '\r'], " ");
+    let text = chat_text(bytes);
     write(&format!("EE-GAME {} p{player} chat text={text}\n", physics().0));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_stays_on_one_line_and_preserves_the_legacy_text_rules() {
+        assert_eq!(chat_text(b"hi\r\nthere\xff"), "hi  there�");
+        assert_eq!(chat_text(b"bad\0input"), "");
+    }
 
     #[test]
     fn the_file_name_and_text_mode() {

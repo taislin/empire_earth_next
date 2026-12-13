@@ -222,7 +222,7 @@ pub struct EeGfxEffectAnswers3D {
     pub animation_sound: fn(context: *mut c_void, frame: u32, changed: bool),
     pub wall_gate_posts: fn(context: *mut c_void, first: *mut Ge3DPoint, second: *mut Ge3DPoint) -> bool,
     pub wall_piece: fn(context: *mut c_void, x: i32, y: i32, z: *mut f32) -> bool,
-    pub volcano_build: fn(context: *mut c_void, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32,
+    pub volcano_build: fn(context: *mut c_void, points: &mut [Ge3DPoint], heights: &mut [f32]) -> i32,
     pub farm_terrain: fn(context: *mut c_void) -> crate::gfx::ffi_mesh::EeGfxFarmTerrain,
     pub farm_drop_site: fn(context: *mut c_void, x: *mut i32, y: *mut i32) -> bool,
     pub farm_set_variant: fn(context: *mut c_void, variant: i32),

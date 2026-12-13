@@ -8,7 +8,6 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
 
 use crate::astar::cm::EeAStarCmRecord;
 use crate::astar::cm_io::{self, EeAStarCmIo};
@@ -19,17 +18,13 @@ pub const EE_ASTAR_CM_CLEAR_MAP: i32 = 42;
 pub const EE_ASTAR_CM_BUILD_MAP: i32 = 43;
 /// player `i[0]`'s `RegisterHerds()` (`i[1]` 0) or `RegisterTowns()` (1)
 pub const EE_ASTAR_CM_REGISTER: i32 = 44;
-/// `ESDebugOut("%s", (const char*)h[0])`
-pub const EE_ASTAR_CM_DEBUG_OUT: i32 = 45;
-
 fn host(op: i32, h: u64, i: [i64; 4]) -> i64 {
     let mut io = EeAStarCmIo { h: [h, 0], i };
     cm_io::call_host(op, &mut io)
 }
 
 fn debug(text: &str) {
-    let c = CString::new(text).unwrap_or_default();
-    host(EE_ASTAR_CM_DEBUG_OUT, c.as_ptr() as u64, [0; 4]);
+    ee_base::error::debug_out_str(text);
 }
 
 /// Every player's towns (`k` 0) or herds (1), in the players' order: (player index, its list).

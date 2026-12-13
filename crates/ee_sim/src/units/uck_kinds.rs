@@ -174,6 +174,39 @@ pub fn action_changed<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     };
 }
 
+/// The AI can change the class and animation. Capture the live unit's
+/// identity, initial frame and update body together after the AI returns.
+struct ClassUpdate {
+    target: crate::units::upd_entry::UpdateTarget,
+    class: u64,
+    body: usize,
+}
+
+impl ClassUpdate {
+    fn read(unit: &crate::world::Unit, class: &crate::world::UnitClass) -> Self {
+        let category = class.fields.mCategory as usize;
+        let body = EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_UPDATE].get(category).copied().unwrap_or(0);
+        Self {
+            target: crate::units::upd_entry::UpdateTarget::from_unit(unit),
+            class: class.as_handle(),
+            body: usize::from(body),
+        }
+    }
+
+    fn run<H: UcHost + ?Sized>(
+        self,
+        host: &mut H,
+        sequence: impl FnOnce(i32, u64, crate::units::upd_entry::UpdateTarget),
+    ) {
+        let kind = UPDATES[self.body];
+        if kind >= 0 {
+            sequence(kind, self.class, self.target);
+        } else {
+            update_member(&mut S { h: host, class: self.class, unit: self.target.unit }, self.body);
+        }
+    }
+}
+
 /// `Update(unit)`: the sequence or member of the class's kind.
 pub fn update<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h, class, unit };
@@ -182,6 +215,10 @@ pub fn update<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         s.b(EE_UNITS_UCK_UPDATE, i64::from(UPDATES[b]));
         return;
     }
+    update_member(&mut s, b);
+}
+
+fn update_member<H: UcHost + ?Sized>(s: &mut S<'_, H>, b: usize) {
     match b {
         3 => {
             s.s(EE_UNITS_UCK_BOMB_UPDATE);
@@ -357,7 +394,18 @@ pub mod game {
 
     use crate::units::uc_body::game::uc_host;
 
-    pub(crate) struct GameK;
+    #[derive(Default)]
+    pub(crate) struct GameK {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
+
+    /// Give the body the caller's tile buffer, preserving append order across nested calls.
+    pub(crate) fn collect_surrounding(objects: (u64, u64), corners: i64, append: bool, tiles: &mut Vec<[i32; 2]>) {
+        let mut host = GameK::default();
+        host.scratch.surrounding = std::mem::take(tiles);
+        surrounding_tiles(&mut host, objects.0, objects.1, 1, corners, i64::from(append));
+        *tiles = host.scratch.surrounding;
+    }
 
     impl UcHost for GameK {
         #[allow(clippy::too_many_arguments)]
@@ -365,9 +413,17 @@ pub mod game {
             if let Some(v) = crate::units::tech_cases::uc(op, unit, a) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Kinds, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Kinds,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the dispatcher runs inside the C++ member that handed over its live class and unit
@@ -375,15 +431,27 @@ pub mod game {
         }
     }
 
+    /// Run the class update for a stepped unit, including AI-disabled units.
+    /// No world borrow survives into an action, effect, or class callback.
+    pub fn update_after_ai(unit: u64) {
+        let update = crate::units::host_fwd::with_unit_and_class(unit, |_, u, class| {
+            class.map(|class| ClassUpdate::read(u, class))
+        })
+        .flatten();
+        if let Some(update) = update {
+            update.run(&mut GameK::default(), crate::units::upd_entry::ee_units_class_update);
+        }
+    }
+
     /// Safe handle-based entry point for Rust callers.
     pub(crate) fn call(stmt: i32, objs: [u64; 3], args: [i64; 2], f: f32) -> i64 {
-        run(&mut GameK, stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
+        run(&mut GameK::default(), stmt, objs[0], objs[1], objs[2], args[0], args[1], f)
     }
 
     /// `FindBoardingLocation` with typed `at` and `out` points (`objs = [class, unit, transport]`).
     pub(crate) fn boarding_location_at(objs: [u64; 3], at: [f32; 3], out: &mut [f32; 3]) -> bool {
         let [class, unit, transport] = objs;
-        let mut s = S { h: &mut GameK, class, unit };
+        let mut s = S { h: &mut GameK::default(), class, unit };
         if kinds(&mut s) & EE_CLASS_KIND_TRANSPORT != 0 {
             return crate::units::ucx_transports::game::ee_units_ucx_boarding([class, unit, transport], at, out);
         }

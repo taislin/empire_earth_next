@@ -7,7 +7,7 @@
 
 use core::ffi::c_void;
 use core::mem::offset_of;
-use core::ptr::{addr_of_mut, null_mut};
+use core::ptr::null_mut;
 
 use ee_sim::world::unit::Unit;
 
@@ -18,7 +18,7 @@ mod runtime {
 
     use crate::gamecpp::unit_complex_host::cu_leaked_push as ee_units_cu_leaked_push;
     use crate::rts::units::ffi::ee_rts_unit_construct;
-    use crate::screens::area_effect_ffi::ee_screens_ael_clear;
+    use crate::screens::ae_direct::effect_dereference;
     use ee_sim::units::eu_more::game::ee_units_eu_more;
     use ee_sim::units::goals::{clear_unit_goal_queues, resize_unit_goal_queues};
     use ee_sim::units::unit_calls::game::ee_units_unit_call;
@@ -65,8 +65,14 @@ mod runtime {
     fn exec_uo(cmd: UoCmd<'_>) -> usize {
         match cmd {
             UoCmd::DropComplex(u) => {
-                ee_screens_ael_clear(addr_of_mut!(u.complex.mAffectingAreaEffects).cast());
-                ee_screens_ael_clear(addr_of_mut!(u.complex.mAreaEffects).cast());
+                // This unit is being detached from the arena. Release its
+                // references directly without looking up the dying unit.
+                for effect in core::mem::take(&mut u.complex.mAffectingAreaEffects.items) {
+                    effect_dereference(effect.raw());
+                }
+                for effect in core::mem::take(&mut u.complex.mAreaEffects.items) {
+                    effect_dereference(effect.raw());
+                }
                 ee_units_cu_arrays_free(&mut u.complex);
                 u.waypoints = None;
                 ee_render::model_cache::set_placed_model(&mut u.physical_model.model, None);
@@ -129,11 +135,9 @@ mod runtime {
         }
     }
 
-    pub(crate) fn complex_pool_op(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
-        use ee_sim::units::cu_cargo::EE_UNITS_CU_CONTACT_ADD_HEAD;
+    pub(crate) fn complex_pool_op(op: i32, unit: *mut c_void, b: i64, c: i64) -> i64 {
         use ee_sim::units::cu_life::*;
         use ee_sim::units::cu_small::*;
-        use ee_sim::units::cu_world::*;
         use ee_sim::units::u12a_small::*;
         let handle = unit as usize as u64;
         match op {
@@ -146,22 +150,6 @@ mod runtime {
             EE_UNITS_CU_T_POOL_SET_SIZE => crate::gamecpp::records::with_units_mut(|units| {
                 i64::from(units.set_pool_size(b.max(0) as u32, c.max(0) as u32))
             }),
-            EE_UNITS_CU_CONTACT_ADD_HEAD | EE_UNITS_CU_CONTACTS_CLEAR | EE_UNITS_CU_CONTACTS_REMOVE => {
-                crate::gamecpp::records::with_units_mut(|units| {
-                    if let Some(u) = crate::gamecpp::records::unit_id_in(units, handle).and_then(|id| units.get_mut(id))
-                    {
-                        match op {
-                            EE_UNITS_CU_CONTACT_ADD_HEAD => u.add_contact_head(a),
-                            EE_UNITS_CU_CONTACTS_CLEAR => u.clear_contacts(),
-                            EE_UNITS_CU_CONTACTS_REMOVE => {
-                                u.remove_contact(a);
-                            }
-                            _ => {}
-                        }
-                    }
-                    0
-                })
-            }
             EE_UNITS_CU_T_POOL_RELEASE => {
                 let mut entries = crate::gamecpp::records::with_units_mut(|u| u.drain_all());
                 for entry in entries.iter_mut().rev() {

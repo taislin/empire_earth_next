@@ -23,7 +23,7 @@ pub const EE_SCENARIO_RX_NODE_SET_RESEARCHED: u32 = 773;
 pub const EE_SCENARIO_RX_NODE_AVAILABLE: u32 = 774;
 /// The manager's `GetScenarioObject(a0)`, `FindObjectByID(a0)`; object a0's `Evaluate(0)`, `mHasAttributeCheck`,
 /// `mUnits.size()`, `GetUnitAt(a1)`, `GetAttribute()`, `GetIsAttributePercent()`, `GetUnitAttribute(a1, a2 != 0,
-/// unit a3, 0, 0)`, `GetUnits(the id list)`.
+/// unit a3, 0, 0)`.
 pub const EE_SCENARIO_RX_OBJECT: u32 = 775;
 pub const EE_SCENARIO_RX_FIND_OBJECT: u32 = 776;
 pub const EE_SCENARIO_RX_OBJECT_EVALUATE: u32 = 777;
@@ -33,11 +33,8 @@ pub const EE_SCENARIO_RX_OBJECT_UNIT_AT: u32 = 780;
 pub const EE_SCENARIO_RX_OBJECT_ATTRIBUTE: u32 = 781;
 pub const EE_SCENARIO_RX_OBJECT_ATTRIBUTE_PERCENT: u32 = 782;
 pub const EE_SCENARIO_RX_OBJECT_UNIT_ATTRIBUTE: u32 = 783;
-pub const EE_SCENARIO_RX_OBJECT_GET_UNITS: u32 = 784;
-/// The id list (the C++'s local vector) cleared, its size, its element a0.
-pub const EE_SCENARIO_RX_IDS_CLEAR: u32 = 785;
-pub const EE_SCENARIO_RX_IDS_COUNT: u32 = 786;
-pub const EE_SCENARIO_RX_IDS_AT: u32 = 787;
+/// First unit id as an unsigned value, or -1 for an empty object.
+pub const EE_SCENARIO_RX_OBJECT_FIRST_UNIT: u32 = 784;
 /// `gWorld.GetUnit(a0)`; unit a0's `mUnitClass->GetUnitType()`.
 pub const EE_SCENARIO_RX_UNIT: u32 = 788;
 pub const EE_SCENARIO_RX_UNIT_TYPE: u32 = 789;
@@ -115,15 +112,9 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32)
             }
         }
         EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE => {
-            x(EE_SCENARIO_RX_IDS_CLEAR, &[]);
             let object = x(EE_SCENARIO_RX_OBJECT, &[a]);
-            x(EE_SCENARIO_RX_OBJECT_GET_UNITS, &[object]);
-            let unit = if x(EE_SCENARIO_RX_IDS_COUNT, &[]) > 0 {
-                let id = x(EE_SCENARIO_RX_IDS_AT, &[0]);
-                x(EE_SCENARIO_RX_UNIT, &[id])
-            } else {
-                0
-            };
+            let id = x(EE_SCENARIO_RX_OBJECT_FIRST_UNIT, &[object]);
+            let unit = if id < 0 { 0 } else { x(EE_SCENARIO_RX_UNIT, &[id]) };
             if unit != 0 {
                 x(EE_SCENARIO_RX_UNIT_TYPE, &[unit])
             } else {
@@ -263,17 +254,18 @@ mod tests {
     #[test]
     fn first_unit_type() {
         let (r, ops) = run(EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE, 2, 0, &|op, _| match op {
-            EE_SCENARIO_RX_IDS_COUNT => Some(2),
-            EE_SCENARIO_RX_IDS_AT => Some(55),
+            EE_SCENARIO_RX_OBJECT_FIRST_UNIT => Some(55),
             EE_SCENARIO_RX_UNIT_TYPE => Some(17),
             _ => None,
         });
         assert_eq!(r, Some(17));
         assert!(ops.contains(&(EE_SCENARIO_RX_UNIT, 55)));
-        assert_eq!(ops[0].0, EE_SCENARIO_RX_IDS_CLEAR);
-        let empty =
-            run(EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE, 2, 0, &|op, _| (op == EE_SCENARIO_RX_IDS_COUNT).then_some(0));
+        assert_eq!(ops[0], (EE_SCENARIO_RX_OBJECT, 2));
+        let empty = run(EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE, 2, 0, &|op, _| {
+            (op == EE_SCENARIO_RX_OBJECT_FIRST_UNIT).then_some(-1)
+        });
         assert_eq!(empty.0, Some(-1));
+        assert!(!empty.1.iter().any(|&(op, _)| op == EE_SCENARIO_RX_UNIT));
     }
 
     #[test]

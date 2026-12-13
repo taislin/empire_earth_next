@@ -80,6 +80,17 @@ pub(crate) fn cp_world_read<R>(f: impl FnOnce(&crate::world::WorldRead) -> R) ->
     crate::units::rec::with_read(f)
 }
 
+/// Towns and herds share the two runtime transition flags. Fetch the
+/// runtime record once, before changing patrol or herd membership.
+#[cfg(not(test))]
+fn transition_flags() -> i64 {
+    cp_world_read(|token| {
+        let Some(runtime) = crate::world::WorldView::global(token) else { return 0 };
+        let fields = runtime.fields().get();
+        i64::from(fields.mLoadingSavedGame) | (i64::from(fields.mClearing) << 1)
+    })
+}
+
 /// Single exclusive-write boundary into the simulation's owned [`crate::World`] for `cp`.
 #[cfg_attr(test, allow(dead_code))]
 #[track_caller]
@@ -94,10 +105,39 @@ pub(crate) fn unit_id_in(w: &crate::World, handle: u64) -> Option<crate::ids::Un
     w.units().id_of_handle(handle)
 }
 
-/// Resolves a transitional unit handle to a typed [`crate::ids::UnitId`] through the `cp` boundary.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn unit_id_of(handle: u64) -> Option<crate::ids::UnitId> {
-    cp_world(|w| unit_id_in(w, handle))
+/// A host argument is a handle. Across a callback retain the generational
+/// key instead, so a replacement at the same address cannot be mistaken for it.
+enum UnitKey {
+    Handle(u64),
+    Id(crate::ids::UnitId),
+}
+
+impl From<u64> for UnitKey {
+    fn from(handle: u64) -> Self {
+        Self::Handle(handle)
+    }
+}
+
+impl From<crate::ids::UnitId> for UnitKey {
+    fn from(id: crate::ids::UnitId) -> Self {
+        Self::Id(id)
+    }
+}
+
+/// Read a unit and its links together. Only owned facts may cross this
+/// boundary. Run script, placement and goal callbacks after the read ends.
+fn read_unit<R>(
+    key: impl Into<UnitKey>,
+    read: impl FnOnce(&crate::World, crate::world::UnitView<'_>) -> R,
+) -> Option<R> {
+    let key = key.into();
+    cp_world(|w| {
+        let u = match key {
+            UnitKey::Handle(h) => crate::world::UnitView::from_world_handle(w, h),
+            UnitKey::Id(id) => crate::world::UnitView::from_world_id(w, id),
+        }?;
+        Some(read(w, u))
+    })
 }
 
 /// Shared-read helper for a live player handle inside `cp`.
@@ -110,10 +150,4 @@ pub(crate) fn cp_player_view<'t>(t: &'t crate::world::WorldRead, handle: u64) ->
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn cp_class_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Option<crate::world::ClassView<'t>> {
     crate::units::rec::class_view(t, handle)
-}
-
-/// Shared-read helper for a live tile handle inside `cp`.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn cp_tile_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Option<crate::world::TileView<'t>> {
-    crate::units::rec::tile_view(t, handle)
 }

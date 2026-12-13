@@ -190,11 +190,23 @@ mod tests {
     fn rust_constants() -> Vec<(String, String, String)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("units");
         let mut out = Vec::new();
-        let mut files: Vec<_> = std::fs::read_dir(&dir).expect("src").flatten().map(|e| e.path()).collect();
+        let mut files = Vec::new();
+        let mut pending = vec![dir.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(folder).expect("unit sources") {
+                let entry = entry.expect("source entry");
+                let path = entry.path();
+                if entry.file_type().expect("entry type").is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
         files.sort();
         for path in files {
             let text = std::fs::read_to_string(&path).expect("source");
-            let file = path.file_name().unwrap().to_string_lossy().to_string();
+            let file = path.strip_prefix(&dir).unwrap().display().to_string();
             for line in text.lines() {
                 let l = line.trim_start();
                 let l = l.strip_prefix("pub(crate) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);

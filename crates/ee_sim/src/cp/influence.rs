@@ -17,7 +17,7 @@
 
 use ee_base::random::float_to_long;
 
-use crate::world::{PlayerView, UnitView, WorldView};
+use crate::world::{PlayerView, WorldView};
 
 /// The table (the C++ shim's `mTable`).
 pub struct EeCpInfluence {
@@ -203,12 +203,10 @@ pub fn world_enemies(world: u64, player: u32, players: u32, with_first: bool) ->
 
 /// A unit's owner id and class influence (`mPlayer->mPlayerID`, `mUnitClass->mInfluence`) through the views.
 pub fn unit_influence(unit: u64) -> Option<(u32, i32)> {
-    let id = crate::cp::unit_id_of(unit)?;
-    crate::cp::cp_world_read(|t| {
-        let u = UnitView::of_id(t, id)?;
-        let influence = u.class()?.unit_class().fields.mInfluence;
-        Some((u.player()?.id(), influence))
-    })
+    crate::cp::read_unit(unit, |w, u| {
+        let influence = u.class_in(w)?.unit_class().fields.mInfluence;
+        Some((u.player_in(w)?.id(), influence))
+    })?
 }
 
 #[cfg(test)]

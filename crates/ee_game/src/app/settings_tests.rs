@@ -1,7 +1,7 @@
 //! settings.rs over a mock config.yaml and string members: the reads, the defaults written back in the rows' order,
 //! the ranges and clamps, the percents, the writes.
 
-use crate::app::game_options::{self, EeAppOptionsFields, EeAppOptionsLimits};
+use crate::app::game_options::{self, EeAppOptionsLimits};
 use crate::app::settings::*;
 use std::collections::BTreeMap;
 
@@ -68,21 +68,40 @@ impl Strings for Text {
     }
 }
 
-struct Pair {
-    settings: EeAppSettingsFields,
-    options: EeAppOptionsFields,
+fn records() -> Records {
+    let limits = EeAppOptionsLimits { epochs: 15, ..Default::default() };
+    let mut options = game_options::options_default(&limits);
+    last_options_default(&mut options, 15);
+    Records { settings: EeAppSettingsFields::default(), options }
 }
 
-impl Pair {
-    fn new() -> Self {
-        let limits = EeAppOptionsLimits { epochs: 15, ..Default::default() };
-        let mut options = game_options::options_default(&limits);
-        last_options_default(&mut options, 15);
-        Pair { settings: EeAppSettingsFields::default(), options }
-    }
-    fn records(&mut self) -> Records {
-        Records { settings: &mut self.settings, options: &mut self.options }
-    }
+#[test]
+fn audio_device_decoding_stays_within_the_field_and_ignores_trailing_bytes() {
+    let mut settings = EeAppSettingsFields { mAudioDevice: [b'x' as _; 128], ..Default::default() };
+    assert_eq!(audio_device_name(&settings), "x".repeat(128));
+    settings.mAudioDevice[1] = 0;
+    settings.mAudioDevice[2] = 0xff_u8 as _;
+    assert_eq!(audio_device_name(&settings), "x");
+    settings.mAudioDevice[0] = 0xff_u8 as _;
+    assert_eq!(audio_device_name(&settings), "");
+}
+
+#[test]
+fn each_config_pass_updates_only_its_own_scalar_record() {
+    let mut file = File::default();
+    let mut strings = Text::default();
+    let defaults = records();
+    let mut current = defaults;
+    file.put("game_options", "unit_limit", "600");
+    file.put("display", "window_width", "1280");
+    read(&mut file, &mut strings, &mut current, &defaults, false);
+    assert_eq!(current.settings.mWindowWidth, 1280);
+    assert_eq!(current.options, defaults.options);
+    let settings = current.settings;
+    read(&mut file, &mut strings, &mut current, &defaults, true);
+    assert_eq!(current.settings, settings);
+    assert_eq!(current.options.mUnitLimit, 600);
+    assert_eq!(defaults.options.mUnitLimit, 500);
 }
 
 #[test]
@@ -90,11 +109,11 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     let mut f = File::default();
     let mut t = Text::default();
     t.defaults.insert(EE_APP_SETTINGS_PLAYER_NAME, b"Unknown".to_vec());
-    let mut s = Pair::new();
-    let mut d = Pair::new();
+    let mut s = records();
+    let d = records();
     s.settings.mModelDetail = 0;
-    read(&mut f, &mut t, s.records(), d.records(), false);
-    read(&mut f, &mut t, s.records(), d.records(), true);
+    read(&mut f, &mut t, &mut s, &d, false);
+    read(&mut f, &mut t, &mut s, &d, true);
     assert_eq!(s.settings, EeAppSettingsFields::default());
     assert_eq!(f.writes.len(), 61 + 17);
     assert_eq!(&f.writes[..3], &["player.name", "player.computer_difficulty", "display.screen"]);
@@ -119,8 +138,8 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
 #[test]
 fn stale_screen_flags_are_ignored_and_omitted_on_save() {
     let mut t = Text::default();
-    let mut d = Pair::new();
-    let mut s = Pair::new();
+    let d = records();
+    let mut s = records();
     let mut f = File::default();
     let retired = [
         "hud",
@@ -136,9 +155,9 @@ fn stale_screen_flags_are_ignored_and_omitted_on_save() {
     for key in retired {
         f.put("ui_iced", key, "false");
     }
-    read(&mut f, &mut t, s.records(), d.records(), false);
+    read(&mut f, &mut t, &mut s, &d, false);
     let mut saved = File::default();
-    assert_eq!(write(&mut saved, &mut t, s.records(), false), 0);
+    assert_eq!(write(&mut saved, &mut t, &s, false), 0);
     for key in retired {
         assert!(saved.get("ui_iced", key).is_none());
     }
@@ -147,20 +166,20 @@ fn stale_screen_flags_are_ignored_and_omitted_on_save() {
 #[test]
 fn legacy_render_engine_key_is_accepted_ignored_and_never_written_back() {
     let mut t = Text::default();
-    let mut d = Pair::new();
+    let d = records();
     for word in ["wgpu", " Classic ", "WGPU", "dx7"] {
         let mut f = File::default();
         f.put("render", "engine", word);
-        let mut s = Pair::new();
-        read(&mut f, &mut t, s.records(), d.records(), false);
+        let mut s = records();
+        read(&mut f, &mut t, &mut s, &d, false);
         assert!(
             !f.writes.contains(&"render.engine".to_string()),
             "legacy render.engine={word:?} must be accepted without writing back"
         );
     }
     let mut f = File::default();
-    let mut s = Pair::new();
-    assert_eq!(write(&mut f, &mut t, s.records(), false), 0);
+    let s = records();
+    assert_eq!(write(&mut f, &mut t, &s, false), 0);
     assert!(f.get("render", "engine").is_none(), "write must not emit legacy render.engine");
 }
 
@@ -179,9 +198,9 @@ fn values_out_of_range_are_defaults_and_clamped_ones_the_limit() {
     f.put("audio", "device", "Speakers (Foo)");
     f.put("graphics", "shadows", "0");
     let mut t = Text::default();
-    let mut s = Pair::new();
-    let mut d = Pair::new();
-    read(&mut f, &mut t, s.records(), d.records(), false);
+    let mut s = records();
+    let d = records();
+    read(&mut f, &mut t, &mut s, &d, false);
     assert_eq!(s.settings.mWindowMode, 0);
     assert_eq!((s.settings.mMIPLevelsToDrop, s.settings.mTerrainMIPLevelsToDrop), (8, 0));
     // a clamp's minimum "any" keeps a low value; the maximum clamps a high one
@@ -204,12 +223,12 @@ fn writes_take_whole_percents_and_flags() {
     let mut f = File::default();
     let mut t = Text::default();
     t.values.insert(EE_APP_SETTINGS_LAST_GAME_FILE, b"x.ees".to_vec());
-    let mut s = Pair::new();
+    let mut s = records();
     s.settings.mMouseSensitivity = 0.3125;
     s.settings.mSideScrollSpeed = 3.33;
     s.settings.mGameLog = 5;
     s.settings.mSoundVolume = 2.5;
-    assert_eq!(write(&mut f, &mut t, s.records(), false), 0);
+    assert_eq!(write(&mut f, &mut t, &s, false), 0);
     assert_eq!(f.get("input", "mouse_sensitivity").unwrap(), "31");
     assert_eq!(f.get("input.scroll", "side_speed").unwrap(), "333");
     assert_eq!(f.get("debug", "game_log").unwrap(), "true");
@@ -241,9 +260,9 @@ fn pinned_window_size_respects_fullscreen_and_explicit_dimensions() {
     f.put("display", "window_width", "1024");
     f.put("display", "window_height", "768");
     let mut t = Text::default();
-    let mut s = Pair::new();
-    let mut d = Pair::new();
-    read(&mut f, &mut t, s.records(), d.records(), false);
+    let mut s = records();
+    let d = records();
+    read(&mut f, &mut t, &mut s, &d, false);
     assert_eq!((s.settings.mWindowWidth, s.settings.mWindowHeight), (1024, 768));
 
     // Fullscreen ignores the windowed pin

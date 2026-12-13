@@ -211,3 +211,17 @@ fn ignored_results_do_not_stop_the_save() {
     // without the live state the save ends after the unsigned long mU32C
     assert_eq!(full.log.last().map(|e| (e.0, e.2)), Some((EE_UNITS_UNIT_SAVE_WRITE_ULONG, 77)));
 }
+
+#[test]
+fn load_cursor_belongs_to_a_single_callback_host() {
+    let mut outer_callback = |_, _, _: &mut EeUnitsUnitSaveIo| 0;
+    let mut inner_callback = |_, _, _: &mut EeUnitsUnitSaveIo| 0;
+    let mut outer = CallbackHost::new(&mut outer_callback, 1);
+    outer.cursor.build_flag = u32::MAX;
+    outer.cursor.slot = 7;
+    let inner = CallbackHost::new(&mut inner_callback, 2);
+    assert_eq!(inner.cursor.slot, 0);
+    assert_eq!(inner.cursor.entry(33).mFlag, 0);
+    let entry = outer.cursor.entry(44);
+    assert_eq!((outer.cursor.slot, entry.mTechnology, entry.mFlag), (7, 44, -1));
+}

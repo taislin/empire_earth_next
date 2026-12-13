@@ -2,7 +2,7 @@
 
 pub(crate) mod database;
 
-use crate::screens::game_cpp::Cpp;
+use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText};
 use crate::screens::ui_ids::EEFormID;
 use crate::screens::ui_manager::*;
 
@@ -42,66 +42,72 @@ pub const EE_SCREENS_UMC_WON_ROOMS_BOX: u32 = 0x3fa;
 #[cfg(test)]
 pub const EE_SCREENS_UMC_WON_GAMES_BOX: u32 = 0x3fb;
 
-/// `EEUIManager::HostOp`'s cases of more than one call on the call record `call`; `None` for the others.
-pub(crate) fn call(c: &mut impl Cpp, call: usize, op: u32, a: i64, cc: i64) -> Option<i64> {
-    match op {
-        EE_SCREENS_UM_OP_LOAD_DATABASE => {
-            let m = c.um_call_manager(call);
-            c.um_load_database(m);
-        }
-        EE_SCREENS_UM_OP_LOBBY_LOCK => {
-            if a != 0 {
-                c.lobby_options_write_lock()
-            } else {
-                c.lobby_options_write_unlock()
-            }
-        }
-        EE_SCREENS_UM_OP_EDITOR_ON => {
-            let m = c.um_call_manager(call);
-            c.um_set_in_editor(m);
-            c.um_clear_multiplayer();
-        }
-        EE_SCREENS_UM_OP_NEW_SERVER => {
-            if c.comms_present() {
-                c.comms_delete();
-            }
-            c.um_new_server();
-            c.server_start_threads();
-            c.server_clear_load_responses();
-        }
-        EE_SCREENS_UM_OP_LOBBY_DEFAULTS => {
-            c.lobby_set_map_size(1);
-            c.lobby_set_load_type(3);
-            c.lobby_set_epoch_prehistoric();
-            c.lobby_set_variant(0);
-        }
-        EE_SCREENS_UM_OP_NAME => {
-            if a == 0 {
-                c.um_name_human(call)
-            } else {
-                c.um_name_computer(call)
-            }
-        }
-        EE_SCREENS_UM_OP_SET_PLAYER => {
-            // SAFETY: the record ui_manager.rs hands with the op (a live local)
-            let p = unsafe { *(cc as *const EeScreensManagerPlayer) };
-            c.lobby_player_reset(p.slot);
-            c.lobby_player_set_type(p.slot, p.kind);
-            c.um_lobby_player_set_name(call, p.slot, p.name as u32);
-            c.lobby_player_set_slot(p.slot, p.slot);
-            c.lobby_player_set_color(p.slot, p.color);
-            c.lobby_player_set_citizens(p.slot, p.starting_citizens);
-            c.lobby_player_set_local(p.slot, p.is_local != 0);
-            c.lobby_player_set_ready(p.slot, p.is_ready != 0);
-        }
-        EE_SCREENS_UM_OP_SERVER_LOAD => {
-            c.server_stop_ping();
-            c.server_set_load_state(true);
-            c.comms_start_loading();
-        }
-        _ => return None,
+/// One synchronous manager operation owns both localized editor player names.
+pub(crate) struct ManagerCall {
+    manager: usize,
+    names: [Vec<u8>; 2],
+}
+
+impl ManagerCall {
+    pub(crate) fn new(manager: usize) -> Self {
+        Self { manager, names: Default::default() }
     }
-    Some(0)
+
+    pub(crate) fn dispatch(&mut self, c: &mut impl Cpp, op: u32, a: i64) -> Option<i64> {
+        match op {
+            EE_SCREENS_UM_OP_LOAD_DATABASE => c.um_load_database(self.manager),
+            EE_SCREENS_UM_OP_LOBBY_LOCK => {
+                if a != 0 {
+                    c.lobby_options_write_lock()
+                } else {
+                    c.lobby_options_write_unlock()
+                }
+            }
+            EE_SCREENS_UM_OP_EDITOR_ON => {
+                c.um_set_in_editor(self.manager);
+                c.um_clear_multiplayer();
+            }
+            EE_SCREENS_UM_OP_NEW_SERVER => {
+                if c.comms_present() {
+                    c.comms_delete();
+                }
+                c.um_new_server();
+                c.server_start_threads();
+                c.server_clear_load_responses();
+            }
+            EE_SCREENS_UM_OP_LOBBY_DEFAULTS => {
+                c.lobby_set_map_size(1);
+                c.lobby_set_load_type(3);
+                c.lobby_set_epoch_prehistoric();
+                c.lobby_set_variant(0);
+            }
+            EE_SCREENS_UM_OP_NAME => {
+                let index = usize::from(a != 0);
+                let id = [20552, 30241][index];
+                let name = &mut self.names[index];
+                name.clear();
+                c.um_player_name(id, EeScreensShimOut::of(name));
+            }
+            EE_SCREENS_UM_OP_SERVER_LOAD => {
+                c.server_stop_ping();
+                c.server_set_load_state(true);
+                c.comms_start_loading();
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+
+    pub(crate) fn install_player(&self, c: &mut impl Cpp, p: EditorPlayer) {
+        c.lobby_player_reset(p.slot);
+        c.lobby_player_set_type(p.slot, p.kind);
+        c.lobby_player_set_name(p.slot, EeScreensShimText::of(&self.names[p.name]));
+        c.lobby_player_set_slot(p.slot, p.slot);
+        c.lobby_player_set_color(p.slot, p.color);
+        c.lobby_player_set_citizens(p.slot, p.starting_citizens);
+        c.lobby_player_set_local(p.slot, p.is_local);
+        c.lobby_player_set_ready(p.slot, p.is_ready);
+    }
 }
 
 /// `EEUIManager::CreateScenarioEditor`: the editor form on first use.

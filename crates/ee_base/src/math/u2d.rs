@@ -4,8 +4,6 @@
 //! `GetClosestPointOnSegment` and `ProjectOnSegment`), in the C++'s float operations and order. The C++ templates
 //! forward their one instantiation each here.
 
-use std::ffi::c_void;
-
 use crate::fs::cppfile::CppFile;
 
 use crate::math::types::{Ge3DLine, Ge3DPoint, GeVector};
@@ -164,18 +162,13 @@ fn rect_io(file: &mut CppFile, open: bool, mut fields: RectFields<'_>, write: bo
     0
 }
 
-/// `U2DRectangle<T>::Load` (`write` false) and `Save` over a C++ `FSFile*` whose `GetIsOpen()` is `open`; `rect`
-/// is the rectangle (four `long`s, or with `float` four floats).
-///
-/// # Safety
-/// `file` is a live C++ `FSFile*`; `rect` points at the four members.
-pub unsafe fn ee_u2d_rect_io(file: *mut c_void, open: bool, rect: *mut c_void, float: bool, write: bool) -> i32 {
-    let fields = if float {
-        RectFields::Float(&mut *rect.cast::<[f32; 4]>())
-    } else {
-        RectFields::Long(&mut *rect.cast::<[i32; 4]>())
-    };
-    rect_io(&mut CppFile(file), open, fields, write)
+/// Rectangle storage is bottom, left, right, top. The stream uses left, top, right, bottom.
+pub fn rect_io_long(file: &mut CppFile, open: bool, rect: &mut [i32; 4], write: bool) -> i32 {
+    rect_io(file, open, RectFields::Long(rect), write)
+}
+
+pub fn rect_io_float(file: &mut CppFile, open: bool, rect: &mut [f32; 4], write: bool) -> i32 {
+    rect_io(file, open, RectFields::Float(rect), write)
 }
 
 enum PointFields<'a> {
@@ -209,21 +202,6 @@ pub fn point_io_long(file: &mut CppFile, point: &mut [i32; 2], write: bool) -> i
 /// Safe `U2DPoint<float>::Load` (`write` false) and `Save` over a `CppFile`.
 pub fn point_io_float(file: &mut CppFile, point: &mut [f32; 2], write: bool) -> i32 {
     point_io(file, PointFields::Float(point), write)
-}
-
-/// `U2DPoint<T>::Load` (`write` false) and `Save` over a C++ `FSFile*`: x, then y (when x went), through the file's
-/// typed calls (`Read(long&)`'s 32-bit copy and `Write(int32_t)`, or the float calls); `kErrorNotOpen` (and no
-/// access) when the file's `GetIsOpen()` is false. `point` is the point's two `long`s, or with `float` two floats.
-///
-/// # Safety
-/// `file` is a live C++ `FSFile*`; `point` points at the two members.
-pub unsafe fn ee_u2d_point_io(file: *mut c_void, point: *mut c_void, float: bool, write: bool) -> i32 {
-    let fields = if float {
-        PointFields::Float(&mut *point.cast::<[f32; 2]>())
-    } else {
-        PointFields::Long(&mut *point.cast::<[i32; 2]>())
-    };
-    point_io(&mut CppFile(file), fields, write)
 }
 
 #[cfg(test)]
@@ -296,19 +274,19 @@ mod tests {
         // bottom, left, right, top in memory; left, top, right, bottom in the file
         let mut longs: [i32; 4] = [4, 1, 3, -2];
         let ((), m) = with_file(&[], |mut f| {
-            assert_eq!(rect_io(&mut f, true, RectFields::Long(&mut longs), true), 0);
+            assert_eq!(rect_io_long(&mut f, true, &mut longs, true), 0);
         });
         assert_eq!(m.log, ["write_i32 1", "write_i32 -2", "write_i32 3", "write_i32 4"]);
         let mut back: [i32; 4] = [0; 4];
         let ((), m) = with_file(&m.data, |mut f| {
-            assert_eq!(rect_io(&mut f, true, RectFields::Long(&mut back), false), 0);
+            assert_eq!(rect_io_long(&mut f, true, &mut back, false), 0);
         });
         assert_eq!((back, m.log.len()), (longs, 4));
         // a short file: the first error, the fields after it untouched; not open: 4 and nothing read
         let mut floats: [f32; 4] = [9.0; 4];
         let ((), m) = with_file(&1.5f32.to_bits().to_le_bytes(), |mut f| {
-            assert_eq!(rect_io(&mut f, true, RectFields::Float(&mut floats), false), 0x12);
-            assert_eq!(rect_io(&mut f, false, RectFields::Float(&mut floats), false), 4);
+            assert_eq!(rect_io_float(&mut f, true, &mut floats, false), 0x12);
+            assert_eq!(rect_io_float(&mut f, false, &mut floats, false), 4);
         });
         assert_eq!(floats, [9.0, 1.5, 9.0, 9.0]);
         assert_eq!(m.log, ["read_f32", "read_f32"]);

@@ -134,6 +134,19 @@ impl Goals {
         self.arena.get(GoalId::from_raw(raw)?)
     }
 
+    pub(crate) fn kind_id(&self, raw: u64) -> (u8, u32) {
+        self.get_raw(raw).map_or((0, 0), |g| (g.kind, g.id))
+    }
+
+    /// Loading a goal should not consume a new ID. Its saved record supplies
+    /// the real ID after the empty goal has been initialized.
+    pub(crate) fn return_load_id(&mut self, raw: u64) {
+        let previous = self.counter_back();
+        if let Some(goal) = self.get_raw_mut(raw) {
+            goal.id = previous;
+        }
+    }
+
     /// Mutably looks up a live goal by its transitional `u64` handle.
     pub fn get_raw_mut(&mut self, raw: u64) -> Option<&mut Goal> {
         self.arena.get_mut(GoalId::from_raw(raw)?)

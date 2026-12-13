@@ -30,6 +30,6 @@ impl GroupHost for Host {
 }
 
 /// Refresh the selected group in the main game HUD.
-pub fn ee_screens_group_call(_rec: usize, kind: u32, call: u32) {
+pub fn ee_screens_group_call(_rec: &crate::screens::hud_direct::FormCallHead, kind: u32, call: u32) {
     group_call(kind, call, &mut Host);
 }

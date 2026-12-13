@@ -4,30 +4,103 @@
 //! the media dump's), and the effects' `Load` / `Unload` (a use counted, the graphic or every graphic of the kind
 //! loaded, then the three follow-on effects).
 //!
-//! The effects and graphic objects stay C++ objects (their members read through the registered layout,
-//! effect_reads.rs); their media loads are the `EEMedia` virtuals, asked of [`EeGfxGeffectHost`]. No lock is held
-//! across a call into C++: each walk copies its list first.
+//! Active table rows are distinct from the lifetime of a graphic effect.
+//! Units and running effects retain references after an unload. Their final
+//! release removes the record. Never hold the table lock over a media call.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, RwLock};
 
-use ee_data::media::EeDataMediaUse;
-use ee_data::tables::{EeDataGraphicEffectFields, EeDataGraphicObjectFields};
-
-use crate::gfx::effect_reads::layout;
+use ee_data::tables::EeDataGraphicEffectFields;
 
 /// The kinds a graphic object is filed under (`sMediaByKind[0x48]`).
 pub const EE_GFX_GEFFECT_KINDS: usize = 0x48;
 
-/// The C++ calls of the loads: an `EEMedia*`'s virtual `LoadMedia` and `UnloadMedia`.
-#[derive(Clone, Copy)]
+/// Graphic objects are owned by the game. A missing count denotes a stale object.
 pub struct EeGfxGeffectHost {
-    pub media_load: fn(media: *mut c_void),
-    pub media_unload: fn(media: *mut c_void),
+    pub media_count: fn(usize) -> Option<u32>,
+    pub media_load: fn(usize),
+    pub media_unload: fn(usize),
 }
 
-static EFFECTS: RwLock<Vec<usize>> = RwLock::new(Vec::new());
+/// An effect stays at one address from table publication to last release.
+/// Integer links are non-owning. Readers resolve them against the live records.
+#[repr(C)]
+pub struct GraphicEffectRecord {
+    // UReferenceCounter prefix, shared with the game and simulation.
+    ref_kind: usize,
+    references: AtomicU32,
+    pub media_kind: usize,
+    pub fields: EeDataGraphicEffectFields,
+    pub object: usize,
+    pub linked: [usize; 3],
+    loads: AtomicI32,
+}
+
+/// A decoded row, before resolving forward references.
+pub struct EffectRow {
+    pub fields: EeDataGraphicEffectFields,
+    pub object: usize,
+    pub linked: [u32; 3],
+}
+
+impl GraphicEffectRecord {
+    fn new(row: &EffectRow, ref_kind: usize, media_kind: usize) -> Self {
+        Self {
+            ref_kind,
+            references: AtomicU32::new(1),
+            media_kind,
+            fields: row.fields,
+            object: row.object,
+            linked: [0; 3],
+            loads: AtomicI32::new(0),
+        }
+    }
+}
+
+/// A record can outlive its database row. Always copy the requested fields
+/// while the registry holds the record alive.
+pub(super) fn read_effect<T>(handle: usize, read: impl FnOnce(&GraphicEffectRecord) -> T) -> Option<T> {
+    let effects = EFFECTS.read().unwrap();
+    effects.records.get(&handle).map(|record| read(record))
+}
+
+pub(super) fn set_kind(handle: usize, kind: i32) {
+    if let Some(record) = EFFECTS.write().unwrap().records.get_mut(&handle) {
+        record.fields.mKind = kind;
+    }
+}
+
+/// Test records share the production lookup path without taking over the
+/// process-wide database rows used by other tests.
+#[cfg(test)]
+pub(crate) struct TestEffect(pub usize);
+
+#[cfg(test)]
+impl TestEffect {
+    pub(crate) fn new(fields: EeDataGraphicEffectFields, object: usize) -> Self {
+        let mut owner = Box::new(GraphicEffectRecord::new(&EffectRow { fields, object, linked: [0; 3] }, 11, 3));
+        let handle = std::ptr::from_mut(owner.as_mut()) as usize;
+        EFFECTS.write().unwrap().records.insert(handle, owner);
+        Self(handle)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestEffect {
+    fn drop(&mut self) {
+        release_effect(self.0);
+    }
+}
+
+struct Effects {
+    rows: Vec<usize>,
+    records: BTreeMap<usize, Box<GraphicEffectRecord>>,
+}
+
+static EFFECTS: RwLock<Effects> = RwLock::new(Effects { rows: Vec::new(), records: BTreeMap::new() });
 static BY_KIND: RwLock<Vec<Vec<usize>>> = RwLock::new(Vec::new());
 static IDS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
@@ -50,154 +123,109 @@ fn kind_list(kind: i32) -> Vec<usize> {
     usize::try_from(kind).ok().and_then(|k| by_kind.get(k)).cloned().unwrap_or_default()
 }
 
-// ---- the C++ objects
-
-#[derive(Clone, Copy)]
-struct Effect(usize);
-
-impl Effect {
-    fn fields(self) -> EeDataGraphicEffectFields {
-        // SAFETY: a live effect's record base (the layout's)
-        unsafe {
-            std::ptr::read_unaligned(std::ptr::with_exposed_provenance::<EeDataGraphicEffectFields>(
-                self.0 + layout().geffect_fields as usize,
-            ))
+/// Resolve links before publishing the table. Release each table-owned
+/// reference exactly once, outside the lock so its finalizer can re-enter.
+pub fn replace_effects(rows: Vec<Option<EffectRow>>, ref_kind: usize, media_kind: usize, release: impl FnMut(usize)) {
+    let mut records: Vec<_> = rows
+        .iter()
+        .map(|row| row.as_ref().map(|row| Box::new(GraphicEffectRecord::new(row, ref_kind, media_kind))))
+        .collect();
+    let handles: Vec<_> =
+        records.iter_mut().map(|record| record.as_deref_mut().map_or(0, |r| std::ptr::from_mut(r) as usize)).collect();
+    for (record, row) in records.iter_mut().zip(rows) {
+        if let (Some(record), Some(row)) = (record, row) {
+            record.linked = row.linked.map(|index| handles.get(index as usize).copied().unwrap_or(0));
         }
     }
-    fn word(self, off: u64, i: usize) -> usize {
-        // SAFETY: a live effect's pointer member
-        unsafe {
-            std::ptr::read_unaligned(std::ptr::with_exposed_provenance::<usize>(
-                self.0 + off as usize + i * std::mem::size_of::<usize>(),
-            ))
+    let mut effects = EFFECTS.write().unwrap();
+    for (&handle, record) in handles.iter().zip(records) {
+        if let Some(record) = record {
+            effects.records.insert(handle, record);
         }
     }
-    fn object(self) -> usize {
-        self.word(layout().geffect_object, 0)
-    }
-    fn linked(self) -> [usize; 3] {
-        let l = layout();
-        [self.word(l.geffect_linked, 0), self.word(l.geffect_linked, 1), self.word(l.geffect_linked, 2)]
-    }
-    fn count_load(self, delta: i32) {
-        let at: *mut i32 = std::ptr::with_exposed_provenance_mut(self.0 + layout().geffect_num_loads as usize);
-        // SAFETY: the effect's `mNumLoads`
-        unsafe { std::ptr::write_unaligned(at, std::ptr::read_unaligned(at).wrapping_add(delta)) }
-    }
+    let old = std::mem::replace(&mut effects.rows, handles);
+    drop(effects);
+    retire(old, release);
 }
 
-/// A graphic object's `mMediaCount` (its `EeDataMediaUse` base).
-pub fn media_count(object: usize) -> u32 {
-    // SAFETY: a live graphic object's use count base
-    unsafe {
-        (&*std::ptr::with_exposed_provenance::<EeDataMediaUse>(object + layout().gobj_media_use as usize)).count()
-    }
+/// Detach the current rows before releasing their table references.
+pub fn clear_effects(release: impl FnMut(usize)) {
+    let old = std::mem::take(&mut EFFECTS.write().unwrap().rows);
+    retire(old, release);
 }
 
-/// `RecordNotPreloaded` (0xd723c): the effect's id, when its graphic is not loaded yet.
-fn record_not_preloaded(effect: Effect) {
-    let object = effect.object();
-    if object != 0 && media_count(object) == 0 {
-        IDS.lock().unwrap().insert(effect.fields().mID);
-    }
+fn retire(rows: Vec<usize>, release: impl FnMut(usize)) {
+    rows.into_iter().filter(|&handle| handle != 0).for_each(release);
 }
 
-fn load(effect: Effect, on_demand: bool, host: &EeGfxGeffectHost) {
-    effect.count_load(1);
-    let object = effect.object();
+/// The final UReferenceCounter release owns removal, including records
+/// retained by a unit after the original table was detached.
+pub fn release_effect(handle: usize) {
+    EFFECTS.write().unwrap().records.remove(&handle);
+}
+
+/// Process one record at a time. Copy the three links before entering the
+/// loader, which may itself access the table.
+fn visit(handle: usize, loading: bool, on_demand: bool, host: &EeGfxGeffectHost) {
+    let (object, kind, id, linked) = {
+        let effects = EFFECTS.read().unwrap();
+        let Some(record) = effects.records.get(&handle) else { return };
+        record.loads.fetch_add(if loading { 1 } else { -1 }, Ordering::Relaxed);
+        (record.object, record.fields.mKind, record.fields.mID, record.linked)
+    };
+    let apply = if loading { host.media_load } else { host.media_unload };
     if object != 0 {
-        if on_demand {
-            record_not_preloaded(effect);
+        if on_demand && (host.media_count)(object) == Some(0) {
+            IDS.lock().unwrap().insert(id);
         }
-        (host.media_load)(std::ptr::with_exposed_provenance_mut(object));
+        apply(object);
     } else {
-        for m in kind_list(effect.fields().mKind) {
-            (host.media_load)(std::ptr::with_exposed_provenance_mut(m));
+        for object in kind_list(kind) {
+            apply(object);
         }
     }
-    for linked in effect.linked() {
-        if linked != 0 {
-            load(Effect(linked), on_demand, host);
+    for next in linked {
+        if next != 0 {
+            visit(next, loading, on_demand, host);
         }
     }
-}
-
-fn unload(effect: Effect, host: &EeGfxGeffectHost) {
-    effect.count_load(-1);
-    let object = effect.object();
-    if object != 0 {
-        (host.media_unload)(std::ptr::with_exposed_provenance_mut(object));
-    } else {
-        for m in kind_list(effect.fields().mKind) {
-            (host.media_unload)(std::ptr::with_exposed_provenance_mut(m));
-        }
-    }
-    for linked in effect.linked() {
-        if linked != 0 {
-            unload(Effect(linked), host);
-        }
-    }
-}
-
-// ---- the C interface (EEGraphicEffect.cpp, ee/EEGraphicEffect.h)
-
-/// The table replaced by `effects` (`LoadTable`, after its links; empty: `UnloadTable`'s clear).
-pub fn ee_gfx_geffect_table_set(effects: &[usize]) {
-    *EFFECTS.write().unwrap() = effects.to_vec();
 }
 
 /// `EEGraphicEffect::Get(index)`: NULL past the end.
 pub fn ee_gfx_geffect_get(index: u32) -> *mut c_void {
-    std::ptr::with_exposed_provenance_mut(EFFECTS.read().unwrap().get(index as usize).copied().unwrap_or(0))
+    std::ptr::with_exposed_provenance_mut(EFFECTS.read().unwrap().rows.get(index as usize).copied().unwrap_or(0))
 }
 
-/// Copy of `EEGraphicEffect::Get(index)`'s fields record, or `None` past the end / null.
 pub fn geffect_fields(index: u32) -> Option<EeDataGraphicEffectFields> {
-    let ptr = EFFECTS.read().unwrap().get(index as usize).copied().unwrap_or(0);
-    (ptr != 0).then(|| Effect(ptr).fields())
+    let effects = EFFECTS.read().unwrap();
+    effects.records.get(effects.rows.get(index as usize)?).map(|record| record.fields)
 }
 
-/// Copies the `EeDataGraphicEffectFields` of `handle` if `handle` is registered in the effects table.
+/// Simulation lookups are limited to active rows, even if a caller retains a reference.
 pub fn geffect_fields_by_handle(handle: u64) -> Option<EeDataGraphicEffectFields> {
-    let ptr = handle as usize;
-    (ptr != 0 && EFFECTS.read().unwrap().contains(&ptr)).then(|| Effect(ptr).fields())
+    let effects = EFFECTS.read().unwrap();
+    let handle = handle as usize;
+    if !effects.rows.contains(&handle) {
+        return None;
+    }
+    effects.records.get(&handle).map(|record| record.fields)
 }
 
 /// `EEGraphicEffect::GetCount()`.
 pub fn ee_gfx_geffect_count() -> u32 {
-    EFFECTS.read().unwrap().len() as u32
+    EFFECTS.read().unwrap().rows.len() as u32
 }
 
 /// The effect's table index (the captures' `std::find`): the count when it is not in the table.
 pub fn ee_gfx_geffect_index_of(effect: *const c_void) -> u32 {
     let effects = EFFECTS.read().unwrap();
-    effects.iter().position(|&e| e == effect as usize).unwrap_or(effects.len()) as u32
+    effects.rows.iter().position(|&e| e == effect as usize).unwrap_or(effects.rows.len()) as u32
 }
 
 /// `SortMediaByKind`: every graphic object of the media table (`EEGraphicObject*`s, NULL for none) filed
 /// under its kind, after those filed before.
-///
-/// # Safety
-/// Each non-null entry in `media` is a live graphic object of the registered layout.
-pub unsafe fn ee_gfx_geffect_sort_media(media: &[*mut c_void]) {
-    let l = layout();
-    let entries: Vec<(usize, Option<u32>)> = media
-        .iter()
-        .map(|&m| {
-            let m = m as usize;
-            let kind = (m != 0).then(|| {
-                // SAFETY: a live graphic object's record base
-                unsafe {
-                    std::ptr::read_unaligned(std::ptr::with_exposed_provenance::<EeDataGraphicObjectFields>(
-                        m + l.gobj_fields as usize,
-                    ))
-                    .mKind
-                }
-            });
-            (m, kind)
-        })
-        .collect();
-    let filed = file_by_kind(&entries);
+pub fn ee_gfx_geffect_sort_media(media: &[(usize, Option<u32>)]) {
+    let filed = file_by_kind(media);
     let mut by_kind = BY_KIND.write().unwrap();
     by_kind.resize(EE_GFX_GEFFECT_KINDS, Vec::new());
     for (k, list) in filed.into_iter().enumerate() {
@@ -218,19 +246,13 @@ pub fn ee_gfx_geffect_kind_at(kind: i32, index: i32) -> *mut c_void {
 
 /// `Load(on_demand)` (0xd7100): a use counted (`mNumLoads`), the graphic loaded (recording the effect when used on
 /// demand before its graphic was) or every graphic of its kind, then the three follow-on effects.
-///
-/// # Safety
-/// `effect` is a live effect of the registered layout (its graphics and links live).
-pub unsafe fn ee_gfx_geffect_load(effect: *mut c_void, on_demand: bool, host: &EeGfxGeffectHost) {
-    load(Effect(effect as usize), on_demand, host);
+pub fn ee_gfx_geffect_load(effect: usize, on_demand: bool, host: &EeGfxGeffectHost) {
+    visit(effect, true, on_demand, host);
 }
 
-/// `Unload()`: a use counted down, the graphic (or every graphic of the kind) unloaded, then the follow-on effects.
-///
-/// # Safety
-/// As [`ee_gfx_geffect_load`].
-pub unsafe fn ee_gfx_geffect_unload(effect: *mut c_void, host: &EeGfxGeffectHost) {
-    unload(Effect(effect as usize), host);
+/// Unload the same objects in the same order as load.
+pub fn ee_gfx_geffect_unload(effect: usize, host: &EeGfxGeffectHost) {
+    visit(effect, false, false, host);
 }
 
 /// The recorded ids in order (`DumpIDs`).

@@ -4,32 +4,52 @@
 use super::teams::{self, Teams};
 use crate::world::game_hooks::{with_world, with_world_mut};
 
-fn with_teams_read<R>(f: impl FnOnce(&Teams) -> R) -> R {
-    with_world(|w| f(&w.teams))
+fn with_teams_read<R>(f: impl FnOnce(&crate::World) -> R) -> R {
+    with_world(f)
 }
 
-fn with_teams_mut<R>(f: impl FnOnce(&mut Teams) -> R) -> R {
-    with_world_mut(|w| f(&mut w.teams))
+fn with_teams_mut<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
+    with_world_mut(f)
+}
+
+/// [`count`] operating directly on `world`.
+pub fn count_in(world: &crate::World) -> usize {
+    world.teams.len()
 }
 
 /// The team count (`mTeams.size()`).
 pub fn count() -> usize {
-    with_teams_read(|t| t.len())
+    with_teams_read(count_in)
+}
+
+/// [`players`] operating directly on `world`.
+pub fn players_in(world: &crate::World, team: usize) -> &[u32] {
+    world.teams.get(team).map_or(&[], Vec::as_slice)
 }
 
 /// Team `team`'s players (none past the end).
 pub fn players(team: usize) -> Vec<u32> {
-    with_teams_read(|t| t.get(team).cloned().unwrap_or_default())
+    with_teams_read(|w| players_in(w, team).to_vec())
+}
+
+/// [`all`] operating directly on `world`.
+pub fn all_in(world: &crate::World) -> &Teams {
+    &world.teams
 }
 
 /// The teams, copied.
 pub fn all() -> Teams {
-    with_teams_read(|t| t.clone())
+    with_teams_read(|w| all_in(w).clone())
+}
+
+/// [`ee_app_teams_contains`] operating directly on `world`.
+pub fn contains_in(world: &crate::World, team: usize, player: u32) -> bool {
+    world.teams.get(team).is_some_and(|p| p.contains(&player))
 }
 
 /// `mTeams[team].ContainsPlayer(player)` (false past the end).
 pub fn ee_app_teams_contains(team: usize, player: u32) -> bool {
-    with_teams_read(|t| t.get(team).is_some_and(|p| p.contains(&player)))
+    with_teams_read(|w| contains_in(w, team, player))
 }
 
 /// The world's players as the teams read them.
@@ -69,6 +89,23 @@ impl Stances {
         }
         s
     }
+
+    /// Reads stances directly from `world`'s player slots (`0..17`).
+    fn from_world(world: &crate::World) -> Self {
+        let mut s = Stances { present: [false; PLAYERS], enemy: [[false; PLAYERS]; PLAYERS] };
+        for (pid, pl) in world.players() {
+            let i = pid.index();
+            if i >= PLAYERS {
+                continue;
+            }
+            s.present[i] = true;
+            for j in 0..PLAYERS {
+                s.enemy[i][j] = pl.saved.mEnemies.get(j).is_some_and(|&e| e != 0);
+            }
+        }
+        s
+    }
+
     fn present(&self, p: u32) -> bool {
         self.present.get(p as usize).copied().unwrap_or(false)
     }
@@ -77,57 +114,102 @@ impl Stances {
     }
 }
 
+/// [`ee_app_teams_ally`] operating directly on `world` using its owned player stances.
+pub fn ally_in(world: &mut crate::World, pair: (u32, u32)) {
+    let s = Stances::from_world(world);
+    teams::add_alliance(&mut world.teams, pair.0, pair.1, &|x, y| s.enemy(x, y));
+}
+
 /// `EEWorld::AddAlliance`.
 pub fn ee_app_teams_ally(a: u32, b: u32, w: &EeAppTeamsWorld) {
     let s = Stances::read(w);
-    with_teams_mut(|t| teams::add_alliance(t, a, b, &|x, y| s.enemy(x, y)));
+    with_teams_mut(|world| teams::add_alliance(&mut world.teams, a, b, &|x, y| s.enemy(x, y)));
+}
+
+/// [`ee_app_teams_break`] operating directly on `world` using its owned player stances.
+pub fn break_alliance_in(world: &mut crate::World, pair: (u32, u32)) {
+    let s = Stances::from_world(world);
+    teams::break_alliance(&mut world.teams, pair.0, pair.1, &|p| s.present(p), &|x, y| s.enemy(x, y));
 }
 
 /// `EEWorld::BreakAlliance`.
 pub fn ee_app_teams_break(a: u32, b: u32, w: &EeAppTeamsWorld) {
     let s = Stances::read(w);
-    with_teams_mut(|t| teams::break_alliance(t, a, b, &|p| s.present(p), &|x, y| s.enemy(x, y)));
+    with_teams_mut(|world| {
+        teams::break_alliance(&mut world.teams, a, b, &|p| s.present(p), &|x, y| s.enemy(x, y));
+    });
+}
+
+/// [`ee_app_teams_remove`] operating directly on `world` using its owned player stances.
+pub fn remove_player_in(world: &mut crate::World, player: u32) {
+    let s = Stances::from_world(world);
+    teams::remove_player(&mut world.teams, player, &|p| s.present(p), &|x, y| s.enemy(x, y));
 }
 
 /// `EEWorld::RemovePlayerFromTeams`.
 pub fn ee_app_teams_remove(player: u32, w: &EeAppTeamsWorld) {
     let s = Stances::read(w);
-    with_teams_mut(|t| teams::remove_player(t, player, &|p| s.present(p), &|x, y| s.enemy(x, y)));
+    with_teams_mut(|world| teams::remove_player(&mut world.teams, player, &|p| s.present(p), &|x, y| s.enemy(x, y)));
+}
+
+/// [`ee_app_teams_rebuild`] operating directly on `world` using its owned player records.
+pub fn rebuild_in(world: &mut crate::World, player_count: u32) {
+    let mut observer = [false; PLAYERS];
+    let s = Stances::from_world(world);
+    for (pid, pl) in world.players() {
+        let i = pid.index();
+        if i < PLAYERS {
+            observer[i] = pl.rts.mObserverMode;
+        }
+    }
+    world.teams =
+        teams::rebuild(player_count, &|i| observer.get(i as usize).copied().unwrap_or(false), &|a, b| s.enemy(a, b));
 }
 
 /// `EEWorld::RebuildTeams`' teams over `count` players.
 pub fn ee_app_teams_rebuild(count: u32, w: &EeAppTeamsWorld) {
     let rebuilt = teams::rebuild(count, &w.observer, &w.enemy);
-    with_teams_mut(|t| *t = rebuilt);
+    with_teams_mut(|world| world.teams = rebuilt);
+}
+
+/// [`ee_app_teams_clear`] operating directly on `world`.
+pub fn clear_in(world: &mut crate::World) {
+    world.teams.clear();
 }
 
 /// The teams emptied (a new game, a world cleared).
 pub fn ee_app_teams_clear() {
-    with_teams_mut(|t| t.clear());
+    with_teams_mut(clear_in);
+}
+
+/// [`set_team`] operating directly on `world`.
+pub fn set_team_in(world: &mut crate::World, team: usize, players: &[u32]) {
+    if team >= world.teams.len() {
+        world.teams.resize(team + 1, Vec::new());
+    }
+    world.teams[team] = players.to_vec();
 }
 
 /// Team `team` (`team` = its count: a new team at the end) set to `players` (a load's teams, in order).
 pub fn set_team(team: usize, players: &[u32]) {
-    with_teams_mut(|t| {
-        if team >= t.len() {
-            t.resize(team + 1, Vec::new());
-        }
-        t[team] = players.to_vec();
-    });
+    with_teams_mut(|w| set_team_in(w, team, players));
+}
+
+/// [`ee_app_teams_get`] operating directly on `world`.
+pub fn get_in(world: &crate::World, team: usize, out: &mut [u32]) -> usize {
+    if team == usize::MAX {
+        return world.teams.len();
+    }
+    let Some(players) = world.teams.get(team) else { return 0 };
+    for (dst, &p) in out.iter_mut().zip(players.iter()) {
+        *dst = p;
+    }
+    players.len()
 }
 
 /// The team count (`team` = -1 as usize) or team `team`'s players into `out` -> the length.
 pub fn ee_app_teams_get(team: usize, out: &mut [u32]) -> usize {
-    with_teams_read(|t| {
-        if team == usize::MAX {
-            return t.len();
-        }
-        let Some(players) = t.get(team) else { return 0 };
-        for (dst, &p) in out.iter_mut().zip(players.iter()) {
-            *dst = p;
-        }
-        players.len()
-    })
+    with_teams_read(|w| get_in(w, team, out))
 }
 
 #[cfg(test)]

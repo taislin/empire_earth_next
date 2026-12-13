@@ -52,15 +52,6 @@ impl EeUnitsGhostFields {
         let Some(cid) = self.mUnitClass else { return 0 };
         crate::world::game_hooks::with_world(|w| w.class(cid).map_or(0, crate::world::unit_class::UnitClass::as_handle))
     }
-
-    /// Sets `mUnitClass` from a transitional `UnitClass` handle (0 clears it).
-    pub fn set_class_handle(&mut self, handle: u64) {
-        self.mUnitClass = if handle == 0 {
-            None
-        } else {
-            crate::world::game_hooks::with_world(|w| w.unit_classes().id_of_handle(handle))
-        };
-    }
 }
 
 impl EeUnitsDopFields {
@@ -70,15 +61,6 @@ impl EeUnitsDopFields {
         crate::world::game_hooks::with_world(|w| {
             w.map().and_then(|m| m.tile_by_array_index(idx as usize)).map_or(0, crate::world::map::Tile::as_handle)
         })
-    }
-
-    /// Sets `mTile` from a transitional tile handle (0 clears it).
-    pub fn set_tile_handle(&mut self, handle: u64) {
-        self.mTile = if handle == 0 {
-            None
-        } else {
-            crate::world::game_hooks::with_world(|w| w.map().and_then(|m| m.array_index_of_handle(handle)))
-        };
     }
 }
 

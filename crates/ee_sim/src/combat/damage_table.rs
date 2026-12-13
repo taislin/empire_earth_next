@@ -83,6 +83,21 @@ fn capture(t: &DamageTables, rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: 
     }
 }
 
+/// [`load_damage_table`] operating directly on `w`.
+pub fn load_damage_table_in(
+    w: &mut crate::World,
+    rows: &[[i32; DAMAGE_COLUMNS]],
+    scale: f32,
+    twin1: f32,
+    twin2: f32,
+) -> u32 {
+    let tables = DamageTables::build(rows, scale, twin1, twin2);
+    capture(&tables, rows, scale, twin1, twin2);
+    let n = tables.rows() as u32;
+    w.damage_tables = Some(tables);
+    n
+}
+
 /// Loads the tables from `rows` of percentages (replacing any loaded ones); returns the row count.
 pub fn load_damage_table(rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: f32, twin2: f32) -> u32 {
     let tables = DamageTables::build(rows, scale, twin1, twin2);
@@ -94,11 +109,19 @@ pub fn load_damage_table(rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: f32,
     n
 }
 
+/// [`ee_combat_damage_table_clear`] operating directly on `w`.
+pub fn clear_in(w: &mut crate::World) {
+    w.damage_tables = None;
+}
+
 /// Frees the tables (`ClearDamageTables`). Every row pointer handed out before is invalid afterwards.
 pub fn ee_combat_damage_table_clear() {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.damage_tables = None;
-    });
+    crate::world::game_hooks::with_world_mut(clear_in);
+}
+
+/// [`ee_combat_damage_table_rows`] operating directly on `w`.
+pub fn rows_in(w: &crate::World) -> u32 {
+    w.damage_tables.as_ref().map_or(0, |t| t.rows() as u32)
 }
 
 /// The loaded row count (0 when none).
@@ -106,9 +129,19 @@ pub fn ee_combat_damage_table_rows() -> u32 {
     with(|t| t.rows() as u32, 0)
 }
 
+/// [`damage_table_row`] operating directly on `w`.
+pub fn damage_table_row_in(w: &crate::World, table: u32, row: u32) -> Option<[f32; DAMAGE_COLUMNS]> {
+    w.damage_tables.as_ref()?.row(table, row as usize).copied()
+}
+
 /// Row `row` of table `table` (`EE_COMBAT_DAMAGE_*`): `DAMAGE_COLUMNS` floats, `None` out of range.
 pub fn damage_table_row(table: u32, row: u32) -> Option<[f32; DAMAGE_COLUMNS]> {
     with(|t| t.row(table, row as usize).copied(), None)
+}
+
+/// [`ee_combat_damage_factor`] operating directly on `w`.
+pub fn damage_factor_in(w: &crate::World, row: i32, column: i32) -> f32 {
+    w.damage_tables.as_ref().map_or(0.0, |t| t.factor(row, column))
 }
 
 /// `gDamageTable[row][column]` (the base table): 0 out of range or before a load.

@@ -10,6 +10,7 @@ static WIDTH: AtomicIsize = AtomicIsize::new(0);
 static HEIGHT: AtomicIsize = AtomicIsize::new(0);
 
 /// The drivers' reset of the remembered sizes.
+#[cfg(test)]
 pub(crate) fn reset() {
     WIDTH.store(0, Ordering::Relaxed);
     HEIGHT.store(0, Ordering::Relaxed);
@@ -39,16 +40,18 @@ impl EeWonEeGlue {
             return;
         }
         let window = self.op1(Op::GameOsWindow, 0);
+        let input = self.host().window;
         let mut cursor = [0.0f32; 2];
         let mouse = self.op1(Op::MouseExists, 0) != 0;
         if mouse {
-            self.op1(Op::MousePosition, cursor.as_mut_ptr() as isize);
+            if let Some(input) = input {
+                cursor = (input.position)();
+            }
             self.op1(Op::MouseSetPointer, 6);
         }
-        let secondary = self.op1(Op::SecondarySurface, 0);
-        if secondary != 0 {
-            WIDTH.store(self.op1(Op::SurfaceWidth, secondary), Ordering::Relaxed);
-            HEIGHT.store(self.op1(Op::SurfaceHeight, secondary), Ordering::Relaxed);
+        if let Some([width, height]) = input.and_then(|input| (input.back_buffer_size)()) {
+            WIDTH.store(width as isize, Ordering::Relaxed);
+            HEIGHT.store(height as isize, Ordering::Relaxed);
         }
         self.op1(Op::LobbyLock, 0);
         self.op1(Op::SetShown, 1);
@@ -65,8 +68,7 @@ impl EeWonEeGlue {
         if self.op1(Op::MouseExists, 0) != 0 && window != 0 && w > 0 && h > 0 {
             // the game's pointer is in back buffer pixels, the window's in client pixels: `(int32_t)(x * width /
             // sEELobbyWidth)`, float arithmetic
-            let mut size = [0i32; 2];
-            self.op2(Op::ClientSize, window, size.as_mut_ptr() as isize);
+            let size = input.map_or([0; 2], |input| (input.client_size)(window));
             let x = (cursor[0] * size[0] as f32 / w as f32) as i32;
             let y = (cursor[1] * size[1] as f32 / h as f32) as i32;
             self.op(Op::MouseWarp, window, x as isize, y as isize, 0, 0, 0);
@@ -79,12 +81,11 @@ impl EeWonEeGlue {
             return;
         }
         let window = self.op1(Op::GameOsWindow, 0);
-        let mut pointer = [0i32; 2];
-        let mut size = [0i32; 2];
-        if window != 0 {
-            self.op2(Op::MouseGetState, window, pointer.as_mut_ptr() as isize);
-            self.op2(Op::ClientSize, window, size.as_mut_ptr() as isize);
-        }
+        let input = self.host().window;
+        let (pointer, size) = match input {
+            Some(input) if window != 0 => ((input.pointer)(window), (input.client_size)(window)),
+            _ => ([0; 2], [0; 2]),
+        };
         self.op1(Op::LobbyLock, 0);
         self.op1(Op::SetShown, 0);
         self.op1(Op::LobbyUnlock, 0);
@@ -104,7 +105,9 @@ impl EeWonEeGlue {
                 at[0] = pointer[0] as f32 * WIDTH.load(Ordering::Relaxed) as f32 / size[0] as f32;
                 at[1] = pointer[1] as f32 * HEIGHT.load(Ordering::Relaxed) as f32 / size[1] as f32;
             }
-            self.op1(Op::MouseSetPosition, at.as_ptr() as isize);
+            if let Some(input) = input {
+                (input.set_position)(at);
+            }
             self.op1(Op::MouseSetPointer, 0);
         }
     }
@@ -135,7 +138,6 @@ impl EeWonEeGlue {
 mod tests {
     use super::super::{EeWonEeGlue, EeWonEeGlueOp as Op};
     use std::cell::RefCell;
-    use std::sync::atomic::Ordering;
 
     thread_local! {
         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -144,7 +146,7 @@ mod tests {
 
     // a game with a window, a mouse at (100, 50), an 800 x 600 back buffer and a 1600 x 1200 client, the pointer at
     // (300, 150)
-    unsafe extern "C" fn host(op: Op, a: isize, b: isize, c: isize, _: isize, _: isize, _: isize) -> isize {
+    fn host(op: Op, a: isize, b: isize, c: isize, _: isize, _: isize, _: isize) -> isize {
         LOG.with(|l| l.borrow_mut().push(format!("{op:?} {a} {b} {c}")));
         match op {
             Op::IsShown => SHOWN.with(|s| *s.borrow()) as isize,
@@ -154,30 +156,6 @@ mod tests {
             }
             Op::MouseExists | Op::KeyboardExists | Op::MouseInputExists => 1,
             Op::GameOsWindow => 0x77,
-            Op::SecondarySurface => 0x55,
-            Op::SurfaceWidth => 800,
-            Op::SurfaceHeight => 600,
-            Op::MousePosition => {
-                // SAFETY: the op's two floats
-                unsafe { *(a as *mut [f32; 2]) = [100.0, 50.0] };
-                0
-            }
-            Op::ClientSize => {
-                // SAFETY: the op's two ints
-                unsafe { *(b as *mut [i32; 2]) = [1600, 1200] };
-                0
-            }
-            Op::MouseGetState => {
-                // SAFETY: the op's two ints
-                unsafe { *(b as *mut [i32; 2]) = [300, 150] };
-                0
-            }
-            Op::MouseSetPosition => {
-                // SAFETY: the op's two floats
-                let p = unsafe { *(a as *const [f32; 2]) };
-                LOG.with(|l| l.borrow_mut().push(format!("at {} {}", p[0], p[1])));
-                0
-            }
             _ => 0,
         }
     }
@@ -189,8 +167,23 @@ mod tests {
         let _l = crate::eegame::testgame::lock();
         super::reset();
         let g = EeWonEeGlue::new();
-        let f: unsafe extern "C" fn(Op, isize, isize, isize, isize, isize, isize) -> isize = host;
-        g.host.store(f as usize, Ordering::Relaxed);
+        let f = host;
+        g.set_host(
+            Some(f),
+            Some(super::super::WindowInput {
+                back_buffer_size: || Some([800, 600]),
+                position: || [100.0, 50.0],
+                client_size: |window| {
+                    assert_eq!(window, 0x77);
+                    [1600, 1200]
+                },
+                pointer: |window| {
+                    assert_eq!(window, 0x77);
+                    [300, 150]
+                },
+                set_position: |[x, y]| LOG.with(|l| l.borrow_mut().push(format!("at {x} {y}"))),
+            }),
+        );
         assert!(!crate::lobbyqueue::is_open());
         g.window_show();
         assert_eq!(LOG.with(|l| std::mem::take(&mut *l.borrow_mut())), ["IsShown 0 0 0"]);
@@ -207,6 +200,22 @@ mod tests {
         let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
         assert!(log.contains(&"at 150 75".to_string()), "{log:?}");
         assert!(log.contains(&"KeyboardResume 0 0 0".to_string()));
+        // Preserve signed pointer coordinates and fractions until the game clamps them.
+        let mut window = g.host().window.unwrap();
+        window.pointer = |_| [-3, 7];
+        g.set_host(Some(f), Some(window));
+        g.window_show();
+        g.window_hide();
+        let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        assert!(log.contains(&"at -1.5 3.5".to_string()), "{log:?}");
+
+        // A minimized client has no useful coordinate scale.
+        window.client_size = |_| [0, 1200];
+        g.set_host(Some(f), Some(window));
+        g.window_show();
+        g.window_hide();
+        let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        assert!(log.contains(&"at 0 0".to_string()), "{log:?}");
         crate::lobbyqueue::close();
         super::reset();
     }

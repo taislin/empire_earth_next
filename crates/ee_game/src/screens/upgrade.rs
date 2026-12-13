@@ -53,7 +53,8 @@ pub const EE_SCREENS_UP_OP_TEXT_COST: u32 = 18;
 pub const EE_SCREENS_UP_OP_OUT_APPEND: u32 = 19;
 /// The out text = the held text.
 pub const EE_SCREENS_UP_OP_OUT_SET: u32 = 20;
-/// (bytes, length) the out text += the bytes.
+/// Recorded operation for appended help text.
+#[cfg(test)]
 pub const EE_SCREENS_UP_OP_OUT_BYTES: u32 = 21;
 /// (0 the out text, 1 the held text) the control's own tooltip into it.
 pub const EE_SCREENS_UP_OP_BASE_HELP: u32 = 22;
@@ -129,9 +130,7 @@ pub trait UpgradeHost {
     /// `EE_SCREENS_UP_OP_*` with up to three arguments; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64;
 
-    fn help_buffer(&mut self) -> Option<&mut String> {
-        None
-    }
+    fn append_help(&mut self, text: &str);
 }
 
 fn op<H: UpgradeHost + ?Sized>(h: &mut H, op: u32, a: i64) -> i64 {
@@ -189,14 +188,6 @@ pub fn disabled<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
     }
 }
 
-fn out_bytes<H: UpgradeHost + ?Sized>(h: &mut H, text: &str) {
-    if let Some(help) = h.help_buffer() {
-        help.push_str(text);
-    } else {
-        h.op(EE_SCREENS_UP_OP_OUT_BYTES, text.as_ptr() as i64, text.len() as i64, 0);
-    }
-}
-
 /// `GetHelpString` (appending to the out text): the improvement's name, then its next gain and cost (": " between)
 /// or " At Maximum"; the control's own tooltip for the help-only button; "not allowed" (replacing the text) when
 /// improvements are off; false with no selection. In the scenario editor: the name and " " gain, or " At Maximum";
@@ -223,17 +214,17 @@ pub fn help<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
             let level = op(h, EE_SCREENS_UP_OP_LEVEL, unit) as i32;
             h.op(EE_SCREENS_UP_OP_TEXT_GAIN, unit, level as i64, 0);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
-            out_bytes(h, ": ");
+            h.append_help(": ");
             let node = op(h, EE_SCREENS_UP_OP_NODE, unit);
             if node != 0 {
                 let scale = f32::from_bits(op(h, EE_SCREENS_UP_OP_COST_FACTOR, unit) as u32) * level as f32;
                 h.op(EE_SCREENS_UP_OP_TEXT_COST, node, unit, scale.to_bits() as i64);
                 op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
             } else {
-                out_bytes(h, NO_TECHNOLOGY_NODE);
+                h.append_help(NO_TECHNOLOGY_NODE);
             }
         } else {
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_TEXT_STRING, IDS_AT_MAXIMUM);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         }
@@ -248,10 +239,10 @@ pub fn help<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
             op(h, EE_SCREENS_UP_OP_TEXT_NAME, unit);
             op(h, EE_SCREENS_UP_OP_OUT_SET, 0);
             h.op(EE_SCREENS_UP_OP_TEXT_GAIN, unit, level as i64, 0);
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         } else {
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_TEXT_STRING, IDS_AT_MAXIMUM);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         }

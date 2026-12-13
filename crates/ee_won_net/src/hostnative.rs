@@ -235,14 +235,9 @@ pub fn file_directory() -> Vec<u8> {
     root.clone()
 }
 
-/// `WONAPICoreEx::SetDefaultFileDirectory` (a separator appended when missing), or the core's directory cleared
-/// (a new or deleted core: NULL).
-///
-/// # Safety
-/// `dir` holds `len` bytes, or is NULL.
-pub unsafe fn ee_won_api_set_file_directory(dir: *const u8, len: usize) {
-    // SAFETY: the caller's bytes
-    let mut d = unsafe { crate::ffi::bytes(dir, len) }.to_vec();
+/// Set the WON file directory, or clear it on creation and teardown.
+pub fn ee_won_api_set_file_directory(dir: &[u8]) {
+    let mut d = dir.to_vec();
     if let Some(&last) = d.last() {
         if last != b'\\' && last != b'/' {
             d.push(b'/');

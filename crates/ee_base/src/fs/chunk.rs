@@ -8,7 +8,7 @@ use crate::fs::status;
 const SAVE_COMPRESS_LEVEL: u32 = 0x1000;
 const MAX_CHUNK_SIZE: u32 = 0x8000_0000;
 
-/// `FSChunk`'s state. `data` is the payload; freed through `free` / `ee_fs_chunk_free`.
+/// `FSChunk`'s state. `data` is the payload; dropped with the chunk.
 pub struct EeFsChunk {
     pub data: Option<Box<EeFsMemFile>>,
     pub tag: i32,
@@ -84,10 +84,13 @@ impl EeFsChunk {
         if !self.header_loaded {
             result = self.load_header(file);
         }
+        if result == status::OK && self.chunk_size >= MAX_CHUNK_SIZE {
+            return status::FAILED;
+        }
         if result != status::OK || self.data.is_some() {
             return result;
         }
-        self.data = Some(Box::new(EeFsMemFile::new(self.chunk_size as usize, false, 1)));
+        self.data = Some(Box::new(EeFsMemFile::new(self.chunk_size as usize, false, 0)));
         let chunk_size = self.chunk_size as usize;
         let data = self.data().expect("just allocated");
         result = data.load(file, chunk_size);
@@ -131,17 +134,11 @@ impl EeFsChunk {
 
     /// `SavePersistentToChunk`, part one: a fresh payload for the persistent's `Save`; `None` when one exists
     /// already (the C++ returned `kErrorOK` without saving).
-    pub fn begin_save(&mut self) -> Option<*mut EeFsMemFile> {
+    pub fn begin_save_mut(&mut self) -> Option<&mut EeFsMemFile> {
         if self.data.is_some() {
             return None;
         }
         self.data = Some(Box::new(EeFsMemFile::new(1000, true, 1)));
-        self.data.as_deref_mut().map(|p| p as *mut EeFsMemFile)
-    }
-
-    /// Safe variant of [`Self::begin_save`], returning a mutable reference to the fresh payload.
-    pub fn begin_save_mut(&mut self) -> Option<&mut EeFsMemFile> {
-        self.begin_save()?;
         self.data()
     }
 
@@ -162,20 +159,27 @@ impl EeFsChunk {
         if !self.header_loaded {
             result = self.load_header(file);
         }
+        if result == status::OK && self.chunk_size >= MAX_CHUNK_SIZE {
+            return status::FAILED;
+        }
         if result == status::OK && !self.data_loaded {
-            let mut buffer = vec![0u8; self.chunk_size as usize];
-            result = file.read_bytes(&mut buffer).0;
+            let mut left = self.chunk_size as usize;
+            let mut buffer = vec![0; left.min(64 * 1024)];
+            loop {
+                let size = left.min(buffer.len());
+                let (status_code, read) = file.read_bytes(&mut buffer[..size]);
+                if status_code != status::OK || read as usize != size {
+                    result = if status_code == status::OK { status::END_OF_FILE } else { status_code };
+                    break;
+                }
+                left -= size;
+                if left == 0 {
+                    break;
+                }
+            }
             self.data_loaded = true;
         }
         result
-    }
-
-    /// Frees the payload (`~FSChunk`).
-    ///
-    /// # Safety
-    /// Kept as an entry point for legacy callers; drops the owned payload if present.
-    pub unsafe fn free(&mut self) {
-        self.data = None;
     }
 }
 

@@ -1,6 +1,5 @@
-//! The game's actions whole in Rust: one C++ action class (`EEARust`, `ee/EEARust.h`) holds an
-//! [`EeScreensGaFields`] record (its base: the members keep the original names, so the forms that set them compile
-//! unchanged) and runs every kind here over one host (`ee_screenscpp_ga`, `Actions/EEARust.cpp`). The kinds are the
+//! The game's actions run over one borrowed [`EeScreensGaFields`] record per dispatch.
+//! The names of the plain members match the original action fields. The kinds are the
 //! original `Actions` classes and the quick save/load of `Scenario Editor Actions`: the lobby's chat line
 //! (`EEAAddChatMessage`), the cancelled game (`EEABootClientFromCanceledGame`), the build, gate and wall placements
 //! (`EEABuild`), the calamity cast and its check (`EEACalamity`), the camera's centring (`EEACenterCamera`), the
@@ -11,13 +10,13 @@
 //! (`EEAServerMigration`), the improvement raise and lower (`EEAUpgradeImprovement`), the pause (`EEAUserPauseGame`)
 //! and the quick save/load (`EEAQuickSaveLoad`, `EESEAQuickSaveLoad`).
 //!
-//! The C++ objects (the strings, the poll, the mini map's point and the scroll's edges) stay members of the C++
-//! class, read by the host. Every world read and call is a host op, in the original's order; the decisions are here.
-//! A host op never calls back into an action, so the record is read afresh around each op and never borrowed across
-//! one.
+//! The action also owns the strings, poll, minimap point and scroll edges used by the host.
+//! Only the plain state is cloned across host operations.
+//! An action owns an exclusive borrow of its record for one dispatch. Each host op receives a reborrow
+//! for that call, and the next operation sees any changes the host made.
 #![allow(non_snake_case)]
 
-use core::ffi::c_void;
+use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use ee_base::math::hull::trunc_long;
@@ -67,15 +66,15 @@ pub const EE_SCREENS_GA_EDITOR_REDO: u32 = 28;
 
 /// An action's plain members (the C++ class's second base; the names are the original members').
 #[derive(Debug, Clone)]
-pub struct EeScreensGaFields {
+pub struct GaState {
     /// The kind (`EE_SCREENS_GA_*`).
     pub mKind: u32,
     /// The message built and not sent yet (`EEMessage*`: the click, lasso, build and calamity).
-    pub mMessage: *mut c_void,
+    pub mMessage: Option<NonZeroUsize>,
     /// The calamity's class (`EECalamityClass*`).
-    pub mCalamityClass: *mut c_void,
+    pub mCalamityClass: Option<NonZeroUsize>,
     /// The quick save's memory file (`FSMemoryFile*`, the host's).
-    pub mFile: *mut c_void,
+    pub mFile: Option<NonZeroUsize>,
     /// The editor paint's record (`EESEAPaintRust`'s: `editor_actions.rs`).
     pub mPaint: Option<crate::screens::editor_actions::PaintRef>,
     /// The editor's whole action (`EESEARust`'s: `editor_whole.rs`).
@@ -127,14 +126,42 @@ pub struct EeScreensGaFields {
     pub mWriteToFile: bool,
 }
 
+/// Only the plain state is snapshotted across callbacks. Strings, polling state
+/// and the identity of the queue entry stay with their owning action.
+#[derive(Debug)]
+pub struct EeScreensGaFields {
+    state: GaState,
+    pub(crate) data: crate::gamecpp::game_actions_cpp_host::ActionData,
+}
+
 impl EeScreensGaFields {
+    pub fn zeroed(kind: u32) -> Self {
+        Self { state: GaState::zeroed(kind), data: Default::default() }
+    }
+}
+
+impl core::ops::Deref for EeScreensGaFields {
+    type Target = GaState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl core::ops::DerefMut for EeScreensGaFields {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
+}
+
+impl GaState {
     /// The C++ constructor's value-initialised record (every member zero, `mKind` set).
     pub fn zeroed(kind: u32) -> Self {
-        EeScreensGaFields {
+        Self {
             mKind: kind,
-            mMessage: core::ptr::null_mut(),
-            mCalamityClass: core::ptr::null_mut(),
-            mFile: core::ptr::null_mut(),
+            mMessage: None,
+            mCalamityClass: None,
+            mFile: None,
             mPaint: None,
             mAction: None,
             mTechnology: 0,
@@ -206,6 +233,7 @@ pub const EE_SCREENS_GA_OP_SEND: u32 = 2;
 pub const EE_SCREENS_GA_OP_MESSAGE_RELEASE: u32 = 3;
 /// A selection message (`EENewSelectUnits`) over the rectangle `p` (`GERectangle*`): i0 its type (0x4e select,
 /// 0x4f add, 0x50 add and remove), i1 the unit type; answers the message.
+#[cfg(test)]
 pub const EE_SCREENS_GA_OP_SELECT_UNITS: u32 = 4;
 /// `EEUnitClassCount()`.
 pub const EE_SCREENS_GA_OP_CLASS_COUNT: u32 = 5;
@@ -595,8 +623,17 @@ const CONTROL: u32 = 2;
 
 /// The host (`ee_screenscpp_ga`, `action_record`).
 pub trait GaHost {
+    /// The lasso rectangle is copied into a new selection message.
+    fn select_units(
+        &mut self,
+        r: &mut EeScreensGaFields,
+        rect: ee_base::math::types::GeRectangle,
+        ty: i32,
+        kind: u8,
+    ) -> usize;
+
     /// One op on the action `r` (`EE_SCREENS_GA_OP_*`): `p` an object, `i` and `f` its arguments and answers.
-    fn op(&mut self, op: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64;
+    fn op(&mut self, op: u32, r: &mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64;
     /// A record message (`new EEMRecord(kind, {values})`).
     fn record(&mut self, kind: u32, values: &[EeScreensGaValue]) -> usize;
     /// The editor kinds' calls into the editor's actions (`editor_actions.rs`, `editor_whole.rs`, over their own
@@ -612,17 +649,16 @@ pub trait GaHost {
 pub enum GaEditorCall {
     /// `apply_click` of the message (an `EEMessage*`; released by it).
     Click(usize),
-    /// `click_execute` for the action (an `EEAction*`), while rotating or not.
+    /// Return the selection message to the action which owns it.
     ClickExecute {
-        action: usize,
         rotating: bool,
     },
     /// `apply_lasso` of the message (an `EEMSelectUnits*`) over its rectangle.
     Lasso(usize),
-    /// `lasso_in_rectangle` for the action (an `EEAction*`) over the rectangle (a `GERectangle*`).
+    /// `lasso_in_rectangle` for the action (an `EEAction*`) over the screen rectangle.
     LassoInRectangle {
         action: usize,
-        rectangle: usize,
+        rectangle: ee_base::math::types::GeRectangle,
     },
     /// The paint's run, its area (left, top, right, bottom: 1 when queued) and its release.
     PaintRun(crate::screens::editor_actions::PaintRef),
@@ -647,23 +683,19 @@ fn is_editor_lasso(kind: u32) -> bool {
 
 /// An action's record and the host.
 pub struct Ga<'a, H: GaHost> {
-    r: *mut EeScreensGaFields,
+    r: &'a mut EeScreensGaFields,
     h: &'a mut H,
 }
 
 impl<'a, H: GaHost> Ga<'a, H> {
-    /// # Safety
-    /// `r` is a live record (the C++ action's base) while the value is used.
-    pub unsafe fn new(r: *mut EeScreensGaFields, h: &'a mut H) -> Self {
+    pub fn new(r: &'a mut EeScreensGaFields, h: &'a mut H) -> Self {
         Ga { r, h }
     }
-    fn get(&self) -> EeScreensGaFields {
-        // SAFETY: live (the constructor's contract); cloned out, no borrow kept
-        unsafe { (*self.r).clone() }
+    fn get(&self) -> GaState {
+        self.r.state.clone()
     }
-    fn set(&self, f: impl FnOnce(&mut EeScreensGaFields)) {
-        // SAFETY: as get; the borrow ends here, before any op
-        f(unsafe { &mut *self.r })
+    fn set(&mut self, f: impl FnOnce(&mut EeScreensGaFields)) {
+        f(self.r)
     }
     fn call(&mut self, op: u32, p: usize, args: &[i64], fl: &[f32]) -> (i64, [i64; 8], [f32; 8]) {
         let mut i = [0i64; 8];
@@ -819,21 +851,21 @@ impl<'a, H: GaHost> Ga<'a, H> {
     /// The destructor: the message not sent released, the improvement's unit released, the quick save's file deleted.
     pub fn free(&mut self) {
         let r = self.get();
-        if !r.mMessage.is_null() {
-            self.op(EE_SCREENS_GA_OP_MESSAGE_RELEASE, r.mMessage as usize, &[]);
+        if let Some(message) = r.mMessage {
+            self.op(EE_SCREENS_GA_OP_MESSAGE_RELEASE, message.get(), &[]);
         }
         if r.mKind == EE_SCREENS_GA_UPGRADE {
             let unit = self.upgrade_unit();
             self.release(unit);
         }
-        if !r.mFile.is_null() {
-            self.editor(EE_SCREENS_GA_E_DELETE_FILE, r.mFile as usize, 0);
-            self.set(|r| r.mFile = core::ptr::null_mut());
+        if let Some(file) = r.mFile {
+            self.editor(EE_SCREENS_GA_E_DELETE_FILE, file.get(), 0);
+            self.set(|r| r.mFile = None);
         }
-        if let Some(paint) = unsafe { (*self.r).mPaint.take() } {
+        if let Some(paint) = self.r.mPaint.take() {
             self.h.editor_call(GaEditorCall::PaintFree(paint));
         }
-        if let Some(action) = unsafe { (*self.r).mAction.take() } {
+        if let Some(action) = self.r.mAction.take() {
             self.h.editor_call(GaEditorCall::WholeFree(action));
         }
     }
@@ -843,20 +875,16 @@ impl<'a, H: GaHost> Ga<'a, H> {
         match self.get().mKind {
             EE_SCREENS_GA_BOOT => self.boot(),
             EE_SCREENS_GA_BUILD | EE_SCREENS_GA_LASSO | EE_SCREENS_GA_CALAMITY => {
-                let message = self.get().mMessage;
-                if !message.is_null() {
-                    self.send(message as usize);
-                    self.set(|r| r.mMessage = core::ptr::null_mut());
+                if let Some(message) = self.get().mMessage {
+                    self.send(message.get());
+                    self.set(|r| r.mMessage = None);
                 }
             }
             EE_SCREENS_GA_MOUSE_CLICK => {
-                let message = self.get().mMessage;
-                if message.is_null() {
-                    return;
-                }
+                let Some(message) = self.get().mMessage else { return };
                 self.op(EE_SCREENS_GA_OP_SAVED_GROUP_RESET, 0, &[]);
-                self.send(message as usize);
-                self.set(|r| r.mMessage = core::ptr::null_mut());
+                self.send(message.get());
+                self.set(|r| r.mMessage = None);
             }
             EE_SCREENS_GA_CENTER_CAMERA => self.center_camera(),
             EE_SCREENS_GA_JOIN => self.join(),
@@ -912,12 +940,11 @@ impl<'a, H: GaHost> Ga<'a, H> {
     /// message applied to the editor's selection and dropped; the trigger tab's then refresh its object screen (with
     /// or without a message).
     fn editor_selection(&mut self, kind: u32) {
-        let message = self.get().mMessage;
-        if !message.is_null() {
-            let message = message as usize;
+        if let Some(message) = self.get().mMessage {
+            let message = message.get();
             let call = if is_editor_click(kind) { GaEditorCall::Click(message) } else { GaEditorCall::Lasso(message) };
             self.h.editor_call(call);
-            self.set(|r| r.mMessage = core::ptr::null_mut());
+            self.set(|r| r.mMessage = None);
         }
         if kind == EE_SCREENS_GA_TRIGGER_CLICK || kind == EE_SCREENS_GA_TRIGGER_LASSO {
             self.editor(EE_SCREENS_GA_E_OBJECT_SELECTION, 0, 0);
@@ -926,7 +953,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
 
     /// The lasso's `SelectInRectangle` (a `GERectangle*`): the editor's deselects the selected units in it and posts
     /// itself; the game's does nothing.
-    pub fn select_in_rectangle(&mut self, rectangle: usize) {
+    pub fn select_in_rectangle(&mut self, rectangle: ee_base::math::types::GeRectangle) {
         if is_editor_lasso(self.get().mKind) {
             let action = self.op(EE_SCREENS_GA_OP_ACTION, 0, &[]) as usize;
             self.h.editor_call(GaEditorCall::LassoInRectangle { action, rectangle });
@@ -996,7 +1023,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             message = self.record(EE_SCREENS_GA_MSG_UNSELECT_ALL, &[]);
         }
         if message != 0 {
-            self.set(|r| r.mMessage = message as *mut c_void);
+            self.set(|r| r.mMessage = NonZeroUsize::new(message));
             self.post();
         }
     }
@@ -1118,8 +1145,11 @@ impl<'a, H: GaHost> Ga<'a, H> {
     ) {
         if is_editor_click(self.get().mKind) {
             // the editor's: a selected unit under the mouse toggled off, empty ground clears the selection
-            let action = self.op(EE_SCREENS_GA_OP_ACTION, 0, &[]) as usize;
-            self.h.editor_call(GaEditorCall::ClickExecute { action, rotating });
+            let message = self.h.editor_call(GaEditorCall::ClickExecute { rotating }) as usize;
+            if message != 0 {
+                self.set(|r| r.mMessage = NonZeroUsize::new(message));
+                self.post();
+            }
             return;
         }
         let player = self.player(EE_SCREENS_GA_P_PTR, 0) as usize;
@@ -1258,7 +1288,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             self.release(target);
         }
         if message != 0 {
-            self.set(|r| r.mMessage = message as *mut c_void);
+            self.set(|r| r.mMessage = NonZeroUsize::new(message));
             self.post();
         }
     }
@@ -1426,7 +1456,13 @@ impl<'a, H: GaHost> Ga<'a, H> {
 
     /// `SelectUnits`: the selection message for a lasso over `rect` (flags 0 select, Control add and remove, Shift
     /// add; a known unit type selects that type, the path point type the patrol group) and the action posted.
-    pub fn lasso_select(&mut self, rect: usize, flags: i32, unit_type: u32, patrol_group: i32) {
+    pub fn lasso_select(
+        &mut self,
+        rect: ee_base::math::types::GeRectangle,
+        flags: i32,
+        unit_type: u32,
+        patrol_group: i32,
+    ) {
         let known = (unit_type as i64) < self.op(EE_SCREENS_GA_OP_CLASS_COUNT, 0, &[]);
         let message = if known && unit_type as i64 == EE_SCREENS_GA_TYPE_PATH_POINT {
             self.record(EE_SCREENS_GA_MSG_PATROL_GROUP, &[vi(patrol_group as i64)])
@@ -1441,9 +1477,9 @@ impl<'a, H: GaHost> Ga<'a, H> {
             } else {
                 EE_SCREENS_GA_MSG_SELECT_UNITS
             };
-            self.op(EE_SCREENS_GA_OP_SELECT_UNITS, rect, &[kind as i64, ty]) as usize
+            self.h.select_units(self.r, rect, ty as i32, kind as u8)
         };
-        self.set(|r| r.mMessage = message as *mut c_void);
+        self.set(|r| r.mMessage = NonZeroUsize::new(message));
         self.post();
     }
 
@@ -1462,7 +1498,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
         }
         let queued = self.get().mIsQueued as i64;
         let message = self.record(EE_SCREENS_GA_MSG_BUILD_UNIT, &[vp(x - offset, y - offset), vi(tech), vi(queued)]);
-        self.set(|r| r.mMessage = message as *mut c_void);
+        self.set(|r| r.mMessage = NonZeroUsize::new(message));
         self.post();
     }
 
@@ -1473,7 +1509,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             let player = self.player(EE_SCREENS_GA_P_CURRENT_ID, 0);
             let values = [vp(x, y), vi(tech), vi(side as i64), vi(player)];
             let message = self.record(EE_SCREENS_GA_MSG_BUILD_GATE, &values);
-            self.set(|r| r.mMessage = message as *mut c_void);
+            self.set(|r| r.mMessage = NonZeroUsize::new(message));
             self.post();
         }
     }
@@ -1485,7 +1521,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             let player = self.player(EE_SCREENS_GA_P_CURRENT_ID, 0);
             let values = [vp(x0, y0), vp(x1, y1), vi(tech), vi(player)];
             let message = self.record(EE_SCREENS_GA_MSG_BUILD_WALL, &values);
-            self.set(|r| r.mMessage = message as *mut c_void);
+            self.set(|r| r.mMessage = NonZeroUsize::new(message));
             self.post();
         }
     }
@@ -1501,7 +1537,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             r.mX = x as i32;
             r.mY = y as i32;
         });
-        let class = self.get().mCalamityClass as usize;
+        let class = self.get().mCalamityClass.map_or(0, NonZeroUsize::get);
         let (_, _, f) = self.call(EE_SCREENS_GA_OP_CALAMITY, class, &[EE_SCREENS_GA_A_WORLD_POINT], &[at.0, at.1]);
         (on_unit, [f[0], f[1], f[2]])
     }
@@ -1509,7 +1545,8 @@ impl<'a, H: GaHost> Ga<'a, H> {
     fn default_target(&mut self, point: &mut [f32; 3], on_unit: bool) -> i64 {
         let r = self.get();
         let args = [EE_SCREENS_GA_A_DEFAULT_TARGET, r.mX as i64, r.mY as i64, on_unit as i64];
-        let (id, _, f) = self.call(EE_SCREENS_GA_OP_CALAMITY, r.mCalamityClass as usize, &args, &point[..]);
+        let (id, _, f) =
+            self.call(EE_SCREENS_GA_OP_CALAMITY, r.mCalamityClass.map_or(0, NonZeroUsize::get), &args, &point[..]);
         point.copy_from_slice(&f[..3]);
         id
     }
@@ -1542,7 +1579,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
         let r = self.get();
         let values = [vi(r.mCasterID as i64), vi(r.mTargetID as i64), vi(x), vi(y), vi(tech as i64)];
         let message = self.record(EE_SCREENS_GA_MSG_CAST_CALAMITY, &values);
-        self.set(|r| r.mMessage = message as *mut c_void);
+        self.set(|r| r.mMessage = NonZeroUsize::new(message));
         if tech != EE_SCREENS_GA_TECH_CONQUISTADORS_SPELL {
             self.call(EE_SCREENS_GA_OP_CALAMITY, 0, &[EE_SCREENS_GA_A_ORDER_AT_CURSOR, unit as i64], &[at.0, at.1]);
         }
@@ -1571,7 +1608,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
                 let unit = self.group(EE_SCREENS_GA_G_ACTIVE_UNIT, k, 0) as usize;
                 let ty = self.cplx_class(unit, EE_SCREENS_GA_C_TYPE);
                 if self.op(EE_SCREENS_GA_OP_TECH, 0, &[EE_SCREENS_GA_K_NODE_CONTAINS, tech, ty]) != 0 {
-                    let class = self.get().mCalamityClass as usize;
+                    let class = self.get().mCalamityClass.map_or(0, NonZeroUsize::get);
                     let args = [EE_SCREENS_GA_A_CAN_CAST, unit as i64, x, y, on_unit as i64, target as i64];
                     // (the point is the class's to change: written back)
                     let (valid, _, f) = self.call(EE_SCREENS_GA_OP_CALAMITY, class, &args, &point);
@@ -1666,7 +1703,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
 
     /// Execute a HUD click under the same locks as other queued game actions. The point comes
     /// from the event itself, so these paths never query an EEAMiniMap object's point.
-    pub(crate) fn hud_minimap(h: &'a mut H, action: crate::screens::actions::MinimapAction, matrix: [f32; 6]) {
+    pub(crate) fn hud_minimap(h: &mut H, action: crate::screens::actions::MinimapAction, matrix: [f32; 6]) {
         use crate::screens::actions::MinimapAction;
         let mut fields = EeScreensGaFields::zeroed(EE_SCREENS_GA_MINI_MAP);
         let (point, order) = match action {
@@ -1678,7 +1715,7 @@ impl<'a, H: GaHost> Ga<'a, H> {
             }
         };
         let [x, y] = crate::screens::mini_map::apply(&matrix, [point.x, point.y]);
-        let mut ga = Ga { r: &mut fields, h };
+        let mut ga = Ga::new(&mut fields, h);
         if order {
             ga.mini_map_send(Some((x, y)));
         } else {
@@ -1904,13 +1941,12 @@ impl<'a, H: GaHost> Ga<'a, H> {
         if self.get().mIsLoad {
             self.editor(EE_SCREENS_GA_E_QUICK_LOAD, 0, 0);
         } else {
-            let old = self.get().mFile;
-            if !old.is_null() {
-                self.editor(EE_SCREENS_GA_E_DELETE_FILE, old as usize, 0);
-                self.set(|r| r.mFile = core::ptr::null_mut());
+            if let Some(old) = self.get().mFile {
+                self.editor(EE_SCREENS_GA_E_DELETE_FILE, old.get(), 0);
+                self.set(|r| r.mFile = None);
             }
             let file = self.editor(EE_SCREENS_GA_E_QUICK_SAVE, 0, 0) as usize;
-            self.set(|r| r.mFile = file as *mut c_void);
+            self.set(|r| r.mFile = NonZeroUsize::new(file));
             if self.get().mWriteToFile {
                 self.editor(EE_SCREENS_GA_E_QUICK_WRITE, file, 0);
             }

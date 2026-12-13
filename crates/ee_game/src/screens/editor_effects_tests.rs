@@ -1,6 +1,7 @@
 //! Unit tests of the effect types (`editor_effects*.rs`) over a recording host: no game, data or window.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 use ee_sim::scenario::fields::EeScenarioEffectFields;
 
@@ -19,43 +20,41 @@ struct Mock {
     behaviors: Vec<[i32; 8]>,
 }
 
-fn write(p: usize, cap: i32, text: &[u8]) -> i32 {
-    let n = text.len().min(cap as usize);
-    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), p as *mut u8, n) };
-    text.len() as i32
-}
-
-fn bytes(p: usize, n: i32) -> Vec<u8> {
-    unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec()
-}
-
 impl SeplHost for Mock {
-    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+    fn op(&mut self, op: u32, args: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+        self.trigger(op, &mut crate::screens::editor_trigx::Statement { args, ..Default::default() }, i, f)
+    }
+
+    fn trigger(
+        &mut self,
+        op: u32,
+        call: &mut crate::screens::editor_trigx::Statement<'_>,
+        i: &mut [i32; 4],
+        _f: &mut [f32; 4],
+    ) -> i32 {
         let mut text = Vec::new();
         let r = match op {
-            EE_SCREENS_SEET_OP_STRING => write(p[2], i[1], format!("S{}", i[2]).as_bytes()),
-            EE_SCREENS_SEET_OP_FORMAT_NUMBER => write(p[2], i[1], format!("F{}:{}", i[2], i[3]).as_bytes()),
-            EE_SCREENS_SEET_OP_FORMAT_FLOAT => write(p[2], i[1], format!("{}", f[0]).as_bytes()),
+            EE_SCREENS_SEET_OP_STRING => call.write(format!("S{}", i[2]).as_bytes()),
+            EE_SCREENS_SEET_OP_FORMAT_NUMBER => call.write(format!("F{}:{}", i[2], i[3]).as_bytes()),
             EE_SCREENS_SEET_OP_EFFECT_TEXT => {
                 let t = self.effect_texts.get(&i[2]).cloned().unwrap_or_default();
-                write(p[2], i[1], &t)
+                call.write(&t)
             }
             EE_SCREENS_SEET_OP_SET_EFFECT_TEXT => {
-                text = bytes(p[2], i[3]);
+                text = call.input.to_vec();
                 self.effect_texts.insert(i[2], text.clone());
                 0
             }
             EE_SCREENS_SEET_OP_SET_NAME_BOX => {
-                text = bytes(p[2], i[2]);
+                text = call.input.to_vec();
                 0
             }
             EE_SCREENS_SEET_OP_NAMES => 4,
-            EE_SCREENS_SEET_OP_NAME => write(p[2], i[1], format!("Target {}", i[2]).as_bytes()),
+            EE_SCREENS_SEET_OP_NAME => call.write(format!("Target {}", i[2]).as_bytes()),
             EE_SCREENS_SEET_OP_OBJECT_COUNT => self.objects.len() as i32,
             EE_SCREENS_SEET_OP_OBJECT => self.objects[i[2] as usize] as i32,
             EE_SCREENS_SEET_OP_SET_OBJECTS => {
-                // SAFETY: Fx::set_objects borrows the live slice for this call.
-                self.objects = unsafe { core::slice::from_raw_parts(p[2] as *const u32, i[2] as usize) }.to_vec();
+                self.objects = call.ids.to_vec();
                 0
             }
             EE_SCREENS_SEET_OP_CALAMITY_COUNT => 2,
@@ -79,8 +78,10 @@ impl SeplHost for Mock {
 }
 
 fn run<R>(m: &mut Mock, e: &mut EeScenarioEffectFields, f: impl FnOnce(&mut Fx<Mock>) -> R) -> R {
-    let mut c = Fx { model: m.model.clone(), h: m, effect: 2, fields: e as *mut _ };
-    f(&mut c)
+    let mut c = Fx { model: m.model.clone(), h: m, effect: 2, fields: *e };
+    let r = f(&mut c);
+    *e = c.fields;
+    r
 }
 
 fn ops(m: &Mock, op: u32) -> Vec<[i32; 4]> {
@@ -130,7 +131,7 @@ fn player_diplomacy_names_both_players_and_the_stance() {
         c.set_player(1, 8);
         c.show_choice(5, [435.0, 713.0], 100, vec![b"Allied".to_vec(), b"Enemy".to_vec()]);
     });
-    types.player.family.current.set(3);
+    types.player.family.current.store(3, Ordering::Relaxed);
     run(&mut m, &mut e, |c| types.call(c, 2, EE_SCREENS_SEET_UPDATE_NAME));
     let first = IDS_TRIGGER_PLAYER_EFFECT_FIRST + 3;
     let want = format!("<S{first} S{} F{}:2 Allied>", 2 + IDS_TRIGGER_PLAYER_FIRST, IDS_TRIGGER_PLAYER);
@@ -159,7 +160,7 @@ fn task_area_lists_the_actions_then_the_calamities() {
     run(&mut m, &mut e, |c| types.call(c, 1, EE_SCREENS_SEET_LOAD));
     let mut want: Vec<i32> = (IDS_NORMAL..=IDS_TRIGGER_GARRISON).map(|id| (id - 0x72bf) as i32).collect();
     want.extend([16, 18]);
-    assert_eq!(*types.object.to_area.borrow(), want);
+    assert_eq!(types.object.to_area.snapshot(), want);
     // the stored action 18 (the calamity class 2, id 12) is the last line
     assert_eq!(m.model.lock().trigger_draft.effect_choices[4].selected, Some(want.len() as u32 - 1));
     m.model.lock().trigger_draft.effect_choices[4].select(0);
@@ -172,7 +173,7 @@ fn attribute_ranges_hide_an_empty_range_and_scale_the_float() {
     let (mut m, mut e) = (Mock::default(), EeScenarioEffectFields::default());
     m.behaviors = vec![[1, 0, 10, 5, 5, 0, 50, 0]];
     let ai = AiTypes::default();
-    *ai.attributes.borrow_mut() = vec![0];
+    ai.attributes.replace(vec![0]);
     for field in &mut m.model.lock().trigger_draft.effect_captions {
         field.visible = true;
     }
@@ -200,7 +201,7 @@ fn attribute_ranges_hide_an_empty_range_and_scale_the_float() {
     let n = m.log.len();
     run(&mut m, &mut e, |c| ai.show_ranges(c, u32::MAX));
     assert_eq!(m.log.len(), n);
-    ai.family.current.set(5);
+    ai.family.current.store(5, Ordering::Relaxed);
     run(&mut m, &mut e, |c| ai.call(c, EE_SCREENS_SEET_HIDE));
     assert_eq!(m.model.lock().trigger_draft.effect_help, Default::default());
 }
@@ -223,11 +224,11 @@ fn the_action_menu_loads_and_stores_the_selected_family_action() {
     let types = run(&mut m, &mut e, EffectTypes::new);
     run(&mut m, &mut e, |c| types.call(c, 5, EE_SCREENS_SEET_SHOW));
     run(&mut m, &mut e, |c| types.call(c, 5, EE_SCREENS_SEET_LOAD));
-    assert_eq!(types.game.family.current.get(), 6);
+    assert_eq!(types.game.family.current.load(Ordering::Relaxed), 6);
     assert_eq!(m.model.lock().trigger_draft.effect_choices[0].selected, Some(6));
     m.model.lock().trigger_draft.effect_choices[0].select(1);
     run(&mut m, &mut e, |c| types.call(c, 5, EE_SCREENS_SEET_STORE));
-    assert_eq!((e.mGameAction, types.game.family.current.get()), (1, 1));
+    assert_eq!((e.mGameAction, types.game.family.current.load(Ordering::Relaxed)), (1, 1));
 }
 
 #[test]

@@ -1,15 +1,15 @@
 //! TEST ONLY (docs/RUST_PLAN.md R5b.1, tools/sim_capture.py): CNTQ, one record per outermost call of the continent
 //! manager's queries and changes (a u32 kind, the inputs, the result: an area as its serial and type, 0xffffffff
 //! and -1 for none; a change ends with the FNV-1a 64 of the whole state CNTR records), and CNTN, every
-//! `GetTilesNextTo`'s inputs and outputs. Was EEAIContinentManager.cpp's `EEContinentQueryCapture`; the scope's
-//! depth is one per thread for the Rust queries and the C++ ones that are left (`ee_astar_cntq_*`), so a query a
-//! query makes is not recorded, whichever side either is.
+//! `GetTilesNextTo`'s inputs and outputs. Was EEAIContinentManager.cpp's `EEContinentQueryCapture`; only the outermost
+//! query of each simulation world owns a record.
 
 #![allow(clippy::unnecessary_cast)]
 
-use std::cell::{Cell, RefCell};
+use crate::astar::world_view::write_world;
+use std::cell::RefCell;
 
-use crate::app::capture_record::{self, Record};
+use crate::app::capture_record::Record;
 use crate::astar::cm::EeAStarCmRecord;
 use crate::astar::cm_io;
 
@@ -41,27 +41,32 @@ pub(crate) const Q_NEXT_TO_AREA: u32 = 21;
 pub(crate) const Q_REPAIR_PATH_AREA: u32 = 22;
 pub(crate) const Q_REMOVE_FOREST_TILE: u32 = 23;
 
-thread_local! {
-    static DEPTH: Cell<i32> = const { Cell::new(0) };
-    static OPEN: RefCell<Vec<Record>> = const { RefCell::new(Vec::new()) };
-}
-
-/// One query's scope (`EEContinentQueryCapture`): `on` when it is its thread's outermost and the capture is on.
+/// The outermost active query owns the record through nested calls.
 pub struct Query {
-    on: bool,
+    record: Option<RefCell<Record>>,
 }
 
 impl Query {
     pub fn new(kind: u32) -> Query {
-        Query { on: enter(kind) }
+        let Some(record) = Record::begin(CNTQ) else { return Query { record: None } };
+        Self::begin(kind, record)
+    }
+
+    fn begin(kind: u32, mut r: Record) -> Query {
+        let nested = write_world(|world| std::mem::replace(&mut world.cm_capturing, true));
+        let record = (!nested).then(|| {
+            r.u32(kind);
+            RefCell::new(r)
+        });
+        Query { record }
     }
     /// Whether it records (the outermost query, the capture on).
     pub fn on(&self) -> bool {
-        self.on
+        self.record.is_some()
     }
     pub fn i(&self, v: i64) {
-        if self.on {
-            push(v as i32);
+        if let Some(record) = &self.record {
+            record.borrow_mut().i32(v as i32);
         }
     }
     pub fn tile(&self, x: i64, y: i64) {
@@ -70,7 +75,7 @@ impl Query {
     }
     /// An area as its serial and type, -1 -1 for none.
     pub fn area(&self, h: u64) {
-        if !self.on {
+        if !self.on() {
             return;
         }
         if h == 0 {
@@ -101,58 +106,26 @@ impl Query {
     }
     /// A change's end: the state's digest (CNTR's).
     pub fn state(&self, r: &EeAStarCmRecord) {
-        if self.on {
+        if self.on() {
             let d = cm_io::capture_digest(r);
-            push(d as u32 as i32);
-            push((d >> 32) as u32 as i32);
+            self.i(d as i64);
+            self.i((d >> 32) as i64);
         }
     }
 }
 
 impl Drop for Query {
     fn drop(&mut self) {
-        leave(self.on);
-    }
-}
-
-fn enter(kind: u32) -> bool {
-    let depth = DEPTH.with(|d| {
-        let v = d.get();
-        d.set(v + 1);
-        v
-    });
-    let on = depth == 0 && capture_record::active();
-    if on {
-        let mut r = Record::new(CNTQ);
-        r.u32(kind);
-        OPEN.with(|o| o.borrow_mut().push(r));
-    }
-    on
-}
-
-fn push(v: i32) {
-    OPEN.with(|o| {
-        if let Some(r) = o.borrow_mut().last_mut() {
-            r.i32(v);
-        }
-    });
-}
-
-fn leave(on: bool) {
-    DEPTH.with(|d| d.set(d.get() - 1));
-    if on {
-        if let Some(r) = OPEN.with(|o| o.borrow_mut().pop()) {
-            r.commit();
+        if let Some(record) = self.record.take() {
+            write_world(|world| world.cm_capturing = false);
+            record.into_inner().commit();
         }
     }
 }
 
 /// CNTN: a `GetTilesNextTo` call's inputs and outputs.
 pub fn next_to(x: i32, y: i32, id: u16, result: bool, tiles: &[(i32, i32)]) {
-    if !capture_record::active() {
-        return;
-    }
-    let mut r = Record::new(CNTN);
+    let Some(mut r) = Record::begin(CNTN) else { return };
     r.i32(x as i32);
     r.i32(y as i32);
     r.u32(id as u32);
@@ -165,29 +138,29 @@ pub fn next_to(x: i32, y: i32, id: u16, result: bool, tiles: &[(i32, i32)]) {
     r.commit();
 }
 
-/// A value of the open record (only a scope that records calls it).
-pub fn ee_astar_cntq_i(v: i32) {
-    push(v)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_the_outermost_scope_counts_and_the_depth_returns() {
-        // the capture is off in the tests: no scope records, the depth still nests
+    fn only_the_outermost_query_owns_a_record() {
         {
-            let q = Query::new(Q_CONTINENT);
-            assert!(!q.on);
+            let q = Query::begin(Q_CONTINENT, Record::new(CNTQ));
             q.tile(1, 2);
             {
-                let inner = Query::new(Q_PATH_AREA_AT);
-                assert!(!inner.on);
+                let inner = Query::begin(Q_PATH_AREA_AT, Record::new(CNTQ));
+                assert!(!inner.on());
+                inner.i(7);
             }
-            assert_eq!(DEPTH.with(|d| d.get()), 1);
+            assert!(!Query::begin(Q_PATH_AREA_AT, Record::new(CNTQ)).on());
+            q.i(-1);
+            let mut expected = Record::new(CNTQ);
+            expected.u32(Q_CONTINENT);
+            expected.i32(1);
+            expected.i32(2);
+            expected.i32(-1);
+            assert_eq!(q.record.as_ref().unwrap().borrow().data, expected.data);
         }
-        assert_eq!(DEPTH.with(|d| d.get()), 0);
-        assert!(OPEN.with(|o| o.borrow().is_empty()));
+        assert!(!crate::astar::world_view::read_world(|world| world.cm_capturing));
     }
 }

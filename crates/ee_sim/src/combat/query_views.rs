@@ -17,7 +17,7 @@ use crate::combat::reads::{
 use crate::combat::world::{
     EE_COMBAT_Q_CLASS_MAX_VELOCITY, EE_COMBAT_Q_GAME_TIME, EE_COMBAT_Q_MAP_SIZE, EE_COMBAT_Q_TILE_SIZE,
 };
-use crate::world::view::{WorldRead, WorldView};
+use crate::world::view::{UnitView, WorldView};
 
 /// `kGoalAttackUnit` (`EEAttackUnitCast`: a goal of that kind)
 const GOAL_ATTACK_UNIT: u8 = 2;
@@ -26,22 +26,21 @@ use crate::combat::world::EE_COMBAT_Q_AMMUNITION;
 
 /// The read `code` of `object` (an `EEUnit*`; the complex members' only from a complex unit), None for one the C++
 /// host answers.
-pub fn query_read(t: &WorldRead, code: i32, object: u64) -> Option<u32> {
+pub fn query_read(w: &crate::World, code: i32, object: u64) -> Option<u32> {
     if !crate::world::game_hooks::is_installed() {
         return None;
     }
-    let world = || WorldView::global(t);
     // the reads of the world alone
     match code {
-        EE_COMBAT_Q_GAME_TIME => return Some(world()?.game_time() as u32),
-        EE_COMBAT_Q_MAP_SIZE => return Some(world()?.map()?.size() as u32),
+        EE_COMBAT_Q_GAME_TIME => return Some(WorldView::from_world(w)?.game_time() as u32),
+        EE_COMBAT_Q_MAP_SIZE => return Some(w.map()?.size() as u32),
         _ => {}
     }
-    let u = crate::combat::world_views::unit_view(t, object)?;
+    let u = UnitView::from_world_handle(w, object)?;
     if !u.is_unit() {
         return None;
     }
-    let class = u.class()?;
+    let class = u.class_in(w)?;
     let cf = &class.unit_class().fields;
     let b = u32::from;
     if !u.is_complex() {
@@ -64,7 +63,7 @@ pub fn query_read(t: &WorldRead, code: i32, object: u64) -> Option<u32> {
         EE_COMBAT_Q_HEAL_RANGE => cf.mHealRange.to_bits(),
         EE_COMBAT_Q_COLLISION_RADIUS => c.mCollisionRadius.to_bits(),
         EE_COMBAT_Q_WEAPON_TAG => c.mWeaponTagPoint as u32,
-        EE_COMBAT_Q_ATTACK_GOAL => b(u.goal().is_some_and(|g| g.0 == GOAL_ATTACK_UNIT)),
+        EE_COMBAT_Q_ATTACK_GOAL => b(u.goal_in(w).is_some_and(|g| g.0 == GOAL_ATTACK_UNIT)),
         EE_COMBAT_Q_TILE_SIZE => class.tile_size() as u32,
         EE_COMBAT_Q_CLASS_MAX_VELOCITY => cf.mMaxVelocity.to_bits(),
         EE_COMBAT_Q_AMMUNITION => c.mAmmunition as u32,
@@ -72,7 +71,7 @@ pub fn query_read(t: &WorldRead, code: i32, object: u64) -> Option<u32> {
         EE_COMBAT_Q_INNER_SPHERE => cf.mInnerCollisionSphere.to_bits(),
         EE_COMBAT_Q_SHOOTS_HIGH => b(cf.mShootsHigh),
         EE_COMBAT_Q_TOWER => b(cf.mIsTower),
-        EE_COMBAT_Q_ACTIVE_GOAL_KIND => u.active_goal().map_or(EE_COMBAT_Q_NONE, |g| u32::from(g.0)),
+        EE_COMBAT_Q_ACTIVE_GOAL_KIND => u.active_goal_in(w).map_or(EE_COMBAT_Q_NONE, |g| u32::from(g.0)),
         _ => return None,
     })
 }
@@ -83,8 +82,8 @@ mod tests {
 
     #[test]
     fn without_a_layout_every_read_is_the_hosts() {
-        let t = crate::combat::world_views::token();
-        assert_eq!(query_read(&t, EE_COMBAT_Q_GAME_TIME, 0), None);
-        assert_eq!(query_read(&t, EE_COMBAT_Q_FIRING_HIGH, 0x1000), None);
+        let w = crate::World::new();
+        assert_eq!(query_read(&w, EE_COMBAT_Q_GAME_TIME, 0), None);
+        assert_eq!(query_read(&w, EE_COMBAT_Q_FIRING_HIGH, 0x1000), None);
     }
 }

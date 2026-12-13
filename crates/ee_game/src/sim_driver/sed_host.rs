@@ -10,14 +10,9 @@ use std::ffi::{c_void, CStr, CString};
 pub enum EeSimDriverSed {
     // Preserve fixture operation numbers after retiring form, selection and load thread queries.
     TriggerStoring = 10,
-    /// `&mBuildWall`, `&mBuildGate` (an EESEUnit)
-    UnitBuildWall = 98,
-    UnitBuildGate,
-    // the actions and messages
-    SeaNew,
-    PaintNew,
-    PaintSetArea,
-    PostAction,
+    // The editor owns the placement records directly. Keep the remaining op numbers stable.
+    SeaNew = 100,
+    PostAction = 103,
     ClickNew,
     TsClickNew,
     ClickSetMessage,
@@ -48,8 +43,7 @@ pub enum EeSimDriverSed {
     GhostTileSize,
     GhostSetFarmSlot,
     GhostSetPosition,
-    GhostSetTransformation,
-    GhostFillSquare,
+    GhostFillSquare = Self::GhostSetPosition as u32 + 2,
     GhostLocationToTile,
     // the scenario manager
     SmTimedCount,
@@ -130,20 +124,6 @@ pub enum EeSimDriverSed {
     SpecOpenWrite,
     /// the spec's FOpen(s): its open mode ("r", "w") -> 0 opened
     SpecFOpen,
-    SpecWrite,
-    SpecGets,
-    SpecPuts,
-    MemNew,
-    MemFree,
-    MemLoad,
-    MemLength,
-    ChunkNew,
-    ChunkFree,
-    ChunkSavePersistent,
-    ChunkSaveToFile,
-    ChunkLoadFromFile,
-    // The civilization builder uses its own model. Keep the step operation IDs stable.
-    C12ActionNew = Self::ChunkLoadFromFile as u32 + 27,
 }
 
 use EeSimDriverSed as O;
@@ -153,7 +133,7 @@ pub(crate) const CONDITION_HOUR_INDEX: u32 = 173;
 
 /// cbindgen:ignore
 mod sys {
-    pub(crate) use ee_sim::units::ghost_body::game::ee_units_ghost_body;
+    pub(crate) use ee_sim::units::ghost_body::game::fill_ghost_square;
 }
 
 // the editor's Rust objects (ee_screens; their declarations with plain pointers)
@@ -162,8 +142,7 @@ pub use screens_sys::*;
 /// Direct Rust wrappers into `crate::screens::*` and `crate::rts::world` (replaces the old `extern "C"` block).
 #[allow(clippy::too_many_arguments, clippy::missing_safety_doc)]
 mod screens_sys {
-    #[cfg(not(test))]
-    use crate::screens::hud_ctl::Rec;
+    use crate::screens::mouse_modes::{EeScreensBuildGateFields, EeScreensBuildWallFields, Placement};
     #[cfg(not(test))]
     use core::ffi::c_void;
 
@@ -178,12 +157,6 @@ mod screens_sys {
                 unreachable!("screens_sys is not called in unit tests")
             }
         }};
-    }
-
-    macro_rules! fwd_unsafe {
-        ($body:expr) => {
-            fwd!(unsafe { $body })
-        };
     }
 
     pub fn ee_screens_segr_tab(g: usize) -> usize {
@@ -206,18 +179,12 @@ mod screens_sys {
             }
         })
     }
-    pub fn ee_screens_sets_sub(tab: usize, k: u32, selection: Option<&mut i32>, has: Option<&mut bool>) -> usize {
+    pub fn ee_screens_sets_sub(tab: usize, k: u32, selection: &mut i32, has: &mut bool) {
         let _ = (tab, k, &selection, &has);
         fwd!({
-            let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(tab) else { return 0 };
-            let Some((object, index, selected)) = tab.sub(k) else { return 0 };
-            if let Some(out) = selection {
-                *out = index;
+            if let Some(state) = crate::screens::editor_groups_ffi::trigger_tab(tab).and_then(|tab| tab.sub(k)) {
+                (*selection, *has) = state;
             }
-            if let Some(out) = has {
-                *out = selected;
-            }
-            object
         })
     }
     pub fn ee_screens_sets_sub_op(tab: usize, k: u32, what: u32, a: u32, b: u32) -> u32 {
@@ -268,9 +235,7 @@ mod screens_sys {
         if action == 0 {
             return None;
         }
-        let f: &crate::screens::game_actions::EeScreensGaFields =
-            crate::gamecpp::records::at_head_mut(crate::screens::editor_seax::ga_fields(action) as usize, 0);
-        f.mAction.clone()
+        crate::gamecpp::game_actions_cpp_host::with_fields(action, |fields| fields.mAction.clone()).flatten()
     }
     pub fn ee_screens_sew_area_corner(action: usize, x: i32, y: i32) {
         let _ = (action, x, y);
@@ -280,14 +245,8 @@ mod screens_sys {
     }
     pub fn ee_screens_sew_place_push(action: usize, player: i32, unit_type: i32, t: &[[f32; 4]; 4], animation: i32) {
         let _ = (action, player, unit_type, t, animation);
-        fwd_unsafe!(if let Some(a) = sew_ref(action) {
-            crate::screens::editor_whole_ffi::ee_screens_sew_place_push(
-                &a,
-                player,
-                unit_type,
-                t.as_ptr().cast(),
-                animation,
-            );
+        fwd!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_place_push(&a, player, unit_type, t, animation);
         })
     }
     pub fn ee_screens_sew_rotate(action: usize, yaw: f32) {
@@ -336,17 +295,11 @@ mod screens_sys {
     }
     pub fn ee_screens_cb_civilization_name(out: &mut [u8]) -> usize {
         let _ = &out;
-        fwd_unsafe!({
-            let ptr = if out.is_empty() { std::ptr::null_mut() } else { out.as_mut_ptr() };
-            crate::screens::civ_whole_ffi::ee_screens_cb_civilization_name(ptr, out.len())
-        })
+        fwd!(crate::screens::civ_whole_ffi::ee_screens_cb_civilization_name(out))
     }
     pub fn ee_screens_cb_last_file(out: &mut [u8]) -> usize {
         let _ = &out;
-        fwd_unsafe!({
-            let ptr = if out.is_empty() { std::ptr::null_mut() } else { out.as_mut_ptr() };
-            crate::screens::civ_whole_ffi::ee_screens_cb_last_file(ptr, out.len())
-        })
+        fwd!(crate::screens::civ_whole_ffi::ee_screens_cb_last_file(out))
     }
     pub(crate) fn terrain_tab() -> Option<std::sync::Arc<crate::screens::editor_terrain::TerrainTab>> {
         fwd!(crate::screens::editor_terrain_ffi::active_tab())
@@ -489,21 +442,21 @@ mod screens_sys {
         let _ = (what, a, p, r);
         fwd!(crate::screens::editor_form_ffi::sefm_call(what, a, p, r))
     }
-    pub fn ee_screens_wall_build(wall: usize) {
+    pub fn ee_screens_wall_build(wall: &Placement<EeScreensBuildWallFields>) {
         let _ = wall;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_build(&Rec::new(wall as *mut _)))
+        fwd!(crate::screens::placement_ffi::ee_screens_wall_build(wall))
     }
-    pub fn ee_screens_wall_cancel(wall: usize) {
+    pub fn ee_screens_wall_cancel(wall: &Placement<EeScreensBuildWallFields>) {
         let _ = wall;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_cancel(&Rec::new(wall as *mut _)))
+        fwd!(crate::screens::placement_ffi::ee_screens_wall_cancel(wall))
     }
-    pub fn ee_screens_gate_build(gate: usize, x: f32, y: f32, direction: i32) {
+    pub fn ee_screens_gate_build(gate: &Placement<EeScreensBuildGateFields>, x: f32, y: f32, direction: i32) {
         let _ = (gate, x, y, direction);
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_build(&Rec::new(gate as *mut _), x, y, direction))
+        fwd!(crate::screens::placement_ffi::ee_screens_gate_build(gate, x, y, direction))
     }
-    pub fn ee_screens_gate_cancel(gate: usize) {
+    pub fn ee_screens_gate_cancel(gate: &Placement<EeScreensBuildGateFields>) {
         let _ = gate;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_cancel(&Rec::new(gate as *mut _)))
+        fwd!(crate::screens::placement_ffi::ee_screens_gate_cancel(gate))
     }
     pub fn ee_rts_world_flush_queued_placements(world: usize) {
         let _ = world;
@@ -542,7 +495,7 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
         // the ghost crosses the answer as its id (`to_raw`, 0 past the end)
         O::GhostAt => ee_sim::app::ghosts::at(a[0] as usize).map_or(0, |g| g.to_raw() as i64),
         O::GhostFillSquare => {
-            sys::ee_units_ghost_body(GHOST_DO_FILL_SQUARE, (cpp as usize as u64, 0), None);
+            sys::fill_ghost_square(cpp as usize as u64);
             0
         }
         // the scenario manager's lists and texts (ee_sim scenario entry.rs)
@@ -565,7 +518,6 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_MOVE, list, from, up, null);
             0
         }
-        O::C12ActionNew => crate::won_glue::new_rust_simple_action(2, p) as i64,
         _ => return crate::test_fixture::sed_direct(op, p, a, f, s),
     };
     Some(r)
@@ -748,9 +700,6 @@ fn scenario_text(op: O, p: usize, a: i64) -> Option<Vec<u8>> {
     }
 }
 
-/// ee_sim ghost_body.rs' `EE_UNITS_GHOST_DO_FILL_SQUARE`.
-const GHOST_DO_FILL_SQUARE: i32 = 1;
-
 /// An operation with integer arguments.
 pub fn h(op: O, p: usize, a: &[i64]) -> i64 {
     call(op, p, a, &[], None)
@@ -769,11 +718,6 @@ pub fn hs(op: O, p: usize, s: &str) -> i64 {
 /// An operation with integer arguments and a text.
 pub fn hsa(op: O, p: usize, a: &[i64], s: &str) -> i64 {
     call(op, p, a, &[], Some(s.as_bytes()))
-}
-
-/// An operation with a text of bytes.
-pub fn hsb(op: O, p: usize, s: &[u8]) -> i64 {
-    call(op, p, &[], &[], Some(s))
 }
 
 /// A text the object holds (its bytes).
@@ -1016,11 +960,6 @@ pub(crate) fn brush_row(word: &str) -> Option<crate::screens::editor_brush::Brus
     }
 }
 
-/// A trigger tab sub-screen's Rust object (`GetTriggerSub`).
-pub fn trigger_sub(k: u32) -> usize {
-    ee_screens_sets_sub(trigger_tab(), k, None, None)
-}
-
 /// `TriggerCall`.
 pub fn trigger_call(what: u32, a: u32) {
     ee_screens_sets_call(trigger_tab(), what, a, 0.0, 0.0, 0)
@@ -1064,7 +1003,7 @@ pub fn post_action(action: usize) {
 
 /// An action's `Dereference`.
 pub fn deref(action: usize) {
-    gc::release_counted(action);
+    gc::game_actions_cpp_host::release(action);
 }
 
 /// `new EEMRecord(kind, {id})` (or without a value).
@@ -1121,27 +1060,29 @@ pub fn text_spec(index: i64) -> usize {
     scenario_spec(&format!("smtext{index}.lcl"))
 }
 
-/// `fgets` of an FOpen'ed spec (at most `size` - 1 bytes): the line, or None at the end.
-pub fn spec_gets(spec: usize, size: usize) -> Option<Vec<u8>> {
-    let mut buffer = vec![0u8; size];
-    if h(O::SpecGets, spec, &[buffer.as_mut_ptr() as i64, size as i64]) == 0 {
-        return None;
+/// Read the text-mode stream through the file object that owns it.
+pub fn spec_text(spec: usize) -> Vec<u8> {
+    if spec == 0 {
+        return Vec::new();
     }
-    let n = buffer.iter().position(|&b| b == 0).unwrap_or(size);
-    buffer.truncate(n);
-    Some(buffer)
+    let mut file = ee_base::fs::CppFile(spec as *mut _);
+    match file.as_file_mut() {
+        ee_base::fs::spec::FsFileMut::Spec(s) => s.read_stream(),
+        ee_base::fs::spec::FsFileMut::Mem(_) => Vec::new(),
+    }
 }
 
 /// `fputs` to an FOpen'ed spec.
 pub fn spec_puts(spec: usize, text: &[u8]) {
-    hsb(O::SpecPuts, spec, text);
-}
-
-/// A memory file's written length.
-pub fn mem_length(file: usize) -> u32 {
-    let mut n: u32 = 0;
-    h(O::MemLength, file, &[&mut n as *mut u32 as i64]);
-    n
+    if spec == 0 {
+        return;
+    }
+    let file = ee_base::fs::CppFile(spec as *mut _);
+    let stream = file.as_file().as_spec().stream;
+    if !stream.is_null() {
+        let first = text.split(|&b| b == 0).next().unwrap_or_default();
+        gc::fwrite_bytes(stream as usize, first);
+    }
 }
 
 /// A memory file's position.
@@ -1151,45 +1092,13 @@ pub fn mem_position(file: usize) -> i32 {
     n
 }
 
-/// `length` bytes of a memory file's data from `start`.
-pub fn mem_bytes(file: usize, start: usize, length: u32) -> Vec<u8> {
-    let data = gc::h(gc::O::FxMemoryData, file, &[]) as usize;
-    if data == 0 || length == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the memory file's buffer holds the written bytes
-    unsafe { std::slice::from_raw_parts((data + start) as *const u8, length as usize) }.to_vec()
-}
-
-// ------------------------------------------------------------------------------------------------ the step
-
-/// A step's code: its output lines pushed.
-pub type StepCode<'a> = Box<dyn FnMut(&mut Vec<String>) + 'a>;
-
-struct StepContext<'a, 'b> {
-    code: &'a mut (dyn FnMut(&mut Vec<String>) + 'b),
-    out: &'a mut Vec<String>,
-}
-
-fn run_code(ctx: *mut c_void) {
-    // SAFETY: the context run_step passed; the driver waits for the step
-    let c = gc::records::at_head_mut::<StepContext>(ctx as usize, 0);
-    (c.code)(c.out);
-}
-
-/// `code` run as a step on the UI thread (its output into `out`); false when it did not finish within a minute.
-pub fn run_step(mut code: StepCode<'_>, out: &mut Vec<String>) -> bool {
-    let mut ctx = StepContext { code: &mut *code, out };
-    // SAFETY: the host runs `run_code` on the UI thread while this thread waits for it
-    super::sed_run::run(run_code, core::ptr::from_mut(&mut ctx).cast())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn layouts() {
+        assert!(spec_text(0).is_empty());
         let r = ee_base::math::types::GeRectangle { bottom: 4.0, left: 1.0, right: 3.0, top: 2.0 };
         assert_eq!(rect(r), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(num(u32::MAX), "-1");

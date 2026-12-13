@@ -6,48 +6,8 @@ use core::ffi::c_void;
 use crate::screens::editor_trigx::{self as trgx, *};
 use crate::screens::hud_direct::resource_string;
 
-/// The `n` bytes at `p`.
-///
-/// # Safety
-/// `p` holds `n` bytes (or `n` is not positive).
-unsafe fn bytes(p: usize, n: i32) -> Vec<u8> {
-    if n <= 0 || p == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the contract
-    unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec()
-}
-
-/// A text into the statement's buffer (p2, capacity i3): its whole length.
-///
-/// # Safety
-/// p2 holds i3 bytes.
-unsafe fn out(p: [usize; 3], i: &[i32; 4], t: &[u8]) -> i32 {
-    let n = t.len().min(i[3].max(0) as usize);
-    if n > 0 {
-        // SAFETY: the contract
-        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), p[2] as *mut u8, n) };
-    }
-    t.len() as i32
-}
-
-/// The found object into the word p2 points at.
-///
-/// # Safety
-/// p2 is an out word.
-unsafe fn found(p: [usize; 3], v: usize) -> i32 {
-    // SAFETY: the contract
-    unsafe { *(p[2] as *mut usize) = v };
-    0
-}
-
-/// A statement that only reads a member of a Rust record (were the statement hosts' cases): a unit class's, a tech
-/// node's data's, a trigger's entries' and values; None for the C++'s.
-///
-/// # Safety
-/// p0 is the live object the statement names.
-unsafe fn record(op: u32, p: [usize; 3]) -> Option<i32> {
-    use crate::gamecpp::records::uc_fields;
+/// Look up trigger metadata from the handles produced by this editor request.
+fn record(op: u32, p: [usize; 3]) -> Option<i32> {
     use crate::screens::editor_trigger::*;
     use ee_sim::ids::{ScenarioCondEntryId, ScenarioEffEntryId, ScenarioElementId};
     use ee_sim::scenario::store;
@@ -55,44 +15,41 @@ unsafe fn record(op: u32, p: [usize; 3]) -> Option<i32> {
     const DURATION: u32 = EE_SCREENS_SETRX_GET + EE_SCREENS_SETR_V_DURATION as u32;
     const LOOPING: u32 = EE_SCREENS_SETRX_GET + EE_SCREENS_SETR_V_LOOPING as u32;
     const CINEMATIC: u32 = EE_SCREENS_SETRX_GET + EE_SCREENS_SETR_V_CINEMATIC as u32;
-    // SAFETY: (every read) the live object's record, as the C++ statements read it
-    unsafe {
-        let class = || &*uc_fields(p[0]);
-        // the node's `mData` (a copy)
-        let node = || crate::tech_tree::objects::nd(crate::tech_tree::objects::live(p[0]));
-        let trigger = || {
-            ScenarioElementId::from_raw(p[0] as u64)
-                .and_then(|id| store::with_trigger(id, |t| t.mFields))
-                .unwrap_or_default()
-        };
-        let calamity = || &*crate::gamecpp::records::kl_fields(p[0]);
-        let graphic = || ee_render::gfx::effect_reads::GraphicEffect(p[0]).fields();
-        Some(match op {
-            EE_SCREENS_SEETX_CLASS_SELECTABLE => class().mIsScenarioSelectable as i32,
-            EE_SCREENS_SEETX_CLASS_TYPE => class().mUnitType as i32,
-            EE_SCREENS_SEETX_CLASS_DOMAINS => class().mDomains as i32,
-            EE_SCREENS_SEETX_NODE_UNIT_CLASS => node().mUnitClass as i32,
-            EE_SCREENS_SEETX_NODE_NAME_ID => node().mNameID as i32,
-            EE_SCREENS_SEETX_NODE_ID => node().mID as i32,
-            EE_SCREENS_SETRX_CONDITION_NOT => {
-                ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).is_some_and(|c| c.mIsNot) as i32
-            }
-            EE_SCREENS_SETRX_EFFECT_DELAY => {
-                ScenarioEffEntryId::from_raw(p[0] as u64).and_then(store::eff_entry).map_or(0, |e| e.mDelay as i32)
-            }
-            ON => trigger().mIsOn as i32,
-            DURATION => trigger().mConditionDuration as i32,
-            LOOPING => trigger().mIsLooping as i32,
-            CINEMATIC => trigger().mIsInCinematic as i32,
-            // a calamity class's and a graphic effect's records (their casts)
-            EE_SCREENS_SEETX_CALAMITY_ID => calamity().mID as i32,
-            EE_SCREENS_SEETX_CALAMITY_NAME => calamity().mNameID as i32,
-            EE_SCREENS_SEETX_GRAPHIC_LISTED => graphic().mIsScenarioListed as i32,
-            EE_SCREENS_SEETX_GRAPHIC_ID => graphic().mID as i32,
-            EE_SCREENS_SEETX_GRAPHIC_NAME => graphic().mNameStringId as i32,
-            _ => return None,
-        })
-    }
+    let class = || (p[0] != 0).then(|| crate::gamecpp::records::uc(p[0]));
+    // the node's `mData` (a copy)
+    let node = || crate::tech_tree::objects::nd(crate::tech_tree::objects::live(p[0]));
+    let trigger = || {
+        ScenarioElementId::from_raw(p[0] as u64)
+            .and_then(|id| store::with_trigger(id, |t| t.mFields))
+            .unwrap_or_default()
+    };
+    let calamity = || crate::gamecpp::calamity_objects::calamity_class_fields(p[0] as u64);
+    let graphic = || ee_render::gfx::effect_reads::GraphicEffect(p[0]).fields();
+    Some(match op {
+        EE_SCREENS_SEETX_CLASS_SELECTABLE => class().is_some_and(|c| c.mIsScenarioSelectable) as i32,
+        EE_SCREENS_SEETX_CLASS_TYPE => class().map_or(0, |c| c.mUnitType as i32),
+        EE_SCREENS_SEETX_CLASS_DOMAINS => class().map_or(0, |c| c.mDomains as i32),
+        EE_SCREENS_SEETX_NODE_UNIT_CLASS => node().mUnitClass as i32,
+        EE_SCREENS_SEETX_NODE_NAME_ID => node().mNameID as i32,
+        EE_SCREENS_SEETX_NODE_ID => node().mID as i32,
+        EE_SCREENS_SETRX_CONDITION_NOT => {
+            ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).is_some_and(|c| c.mIsNot) as i32
+        }
+        EE_SCREENS_SETRX_EFFECT_DELAY => {
+            ScenarioEffEntryId::from_raw(p[0] as u64).and_then(store::eff_entry).map_or(0, |e| e.mDelay as i32)
+        }
+        ON => trigger().mIsOn as i32,
+        DURATION => trigger().mConditionDuration as i32,
+        LOOPING => trigger().mIsLooping as i32,
+        CINEMATIC => trigger().mIsInCinematic as i32,
+        // a calamity class's and a graphic effect's records (their casts)
+        EE_SCREENS_SEETX_CALAMITY_ID => calamity().map_or(0, |c| c.mID),
+        EE_SCREENS_SEETX_CALAMITY_NAME => calamity().map_or(0, |c| c.mNameID),
+        EE_SCREENS_SEETX_GRAPHIC_LISTED => graphic().mIsScenarioListed as i32,
+        EE_SCREENS_SEETX_GRAPHIC_ID => graphic().mID as i32,
+        EE_SCREENS_SEETX_GRAPHIC_NAME => graphic().mNameStringId as i32,
+        _ => return None,
+    })
 }
 
 /// `gWorld.mScenarioManager`.
@@ -111,24 +68,8 @@ pub(crate) fn scenario_element(list: u32, index: u32) -> Option<ee_sim::ids::Sce
     ee_sim::scenario::store::with_manager(manager, |m| m.lists.list(list).get(index as usize).copied())?
 }
 
-/// The ids `p` holds (`n` `uint32_t`s) as the C++ widened them (`std::vector<unsigned long>(p, p + n)`).
-///
-/// # Safety
-/// `p` holds `n` ids (or `n` is not positive).
-unsafe fn ids_in(p: usize, n: i32) -> Vec<u32> {
-    if n <= 0 {
-        return Vec::new();
-    }
-    // SAFETY: the contract
-    unsafe { core::slice::from_raw_parts(p as *const u32, n as usize) }.iter().map(|&v| v as u32).collect()
-}
-
-/// The statements on the scenario's records (were the statement hosts' cases: the elements' texts, numbers and
-/// lists, the manager's lists), answered on the records; None for the C++'s.
-///
-/// # Safety
-/// p0 is the live element the statement names; p1 i0 bytes of a text; p2 the out word or a buffer of i3 bytes.
-unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
+/// Resolve scenario elements by id and borrow the caller's text and object lists.
+fn scenario(op: u32, call: &mut Statement<'_>, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     use crate::screens::editor_trigger::*;
     use ee_sim::ids::{ScenarioCondEntryId, ScenarioEffEntryId, ScenarioElementId};
     use ee_sim::scenario::entry::*;
@@ -148,323 +89,312 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
     const CONDITION_TEXT_END: u32 = EE_SCREENS_SEETX_CONDITION_TEXT + 2;
     const SET_CONDITION_TEXT_END: u32 = EE_SCREENS_SEETX_SET_CONDITION_TEXT + 2;
     const RECT_END: u32 = EE_SCREENS_SEARX_RECT + 3;
+    let p = call.args;
     let e = p[0] as *mut c_void;
     let eid = || ScenarioElementId::from_raw(p[0] as u64).expect("live scenario element id");
-    // a text passed in (p1's i0 bytes), an index as the C++'s `(unsigned long)(uint32_t)i[k]`, and the C++'s
-    // `(int64_t)(unsigned long)i[k]` as the trigger's members take it
-    // SAFETY: the statement's contract
-    let text_in = || unsafe { bytes(p[1], i[0]) };
+    let input = call.input;
     let index = |v: i32| v as u32 as u32;
     let ul = |v: i32| v as u32 as i64;
     let none = core::ptr::null_mut();
-    // SAFETY: (every read and write) the live element or manager the statement names, as the C++ statements did
-    unsafe {
-        let with_effect_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
-            store::with_effect_mut(eid(), |r| {
-                let s = match k {
-                    0 => &mut r.mNewName,
-                    1 => &mut r.mMessage,
-                    2 => &mut r.mFileName,
-                    3 => &mut r.mDescription,
-                    4 => &mut r.mText,
-                    _ => &mut r.mName,
-                };
-                f(s);
-            });
-        };
-        let with_condition_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
-            store::with_condition_mut(eid(), |r| {
-                let s = match k {
-                    0 => &mut r.mChatText,
-                    1 => &mut r.mText,
-                    _ => &mut r.mName,
-                };
-                f(s);
-            });
-        };
-        let member = |m: u32, k: i64, a: i64, b: i64, c: i64| ee_scenario_trigger_member(e, m, k, a, b, c);
-        let manager = scenario_manager;
-        use crate::tech_tree::objects::{get, global_tree, handle_of, nd};
-        let tech = |id: i32| get(global_tree(), id);
-        let class = |k: i32| &*crate::gamecpp::records::uc_fields(crate::gamecpp::records::uc_at(k as usize));
-        Some(match op {
-            // ee_screenscpp_seetx: the elements and their texts
-            EE_SCREENS_SEETX_OBJECT => found(p, scenario_entry(EE_SCENARIO_LIST_OBJECTS, index(i[0]))),
-            EE_SCREENS_SEETX_OBJECT_NAME => {
-                let b = store::with_object(eid(), |o| o.mName.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEETX_TRIGGER => found(p, scenario_entry(EE_SCENARIO_LIST_TRIGGERS, index(i[0]))),
-            EE_SCREENS_SEETX_TRIGGER_NAME => {
-                let b = store::with_trigger(eid(), |t| t.mName.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEETX_EFFECT_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_EFFECTS, index(i[0]))),
-            EE_SCREENS_SEETX_CONDITION_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]))),
-            EE_SCREENS_SEETX_EFFECT_TEXT..=EFFECT_TEXT_END => {
-                let mut b = Vec::new();
-                with_effect_text(op - EE_SCREENS_SEETX_EFFECT_TEXT, &mut |s| b.extend_from_slice(&s.bytes_vec()));
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEETX_SET_EFFECT_TEXT..=SET_EFFECT_TEXT_END => {
-                let t = text_in();
-                with_effect_text(op - EE_SCREENS_SEETX_SET_EFFECT_TEXT, &mut |s| s.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SEETX_CONDITION_TEXT..=CONDITION_TEXT_END => {
-                let mut b = Vec::new();
-                with_condition_text(op - EE_SCREENS_SEETX_CONDITION_TEXT, &mut |s| b.extend_from_slice(&s.bytes_vec()));
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEETX_SET_CONDITION_TEXT..=SET_CONDITION_TEXT_END => {
-                let t = text_in();
-                with_condition_text(op - EE_SCREENS_SEETX_SET_CONDITION_TEXT, &mut |s| s.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SEETX_SET_OBJECTS => {
-                let ids = ids_in(p[1], i[0]);
-                store::with_effect_mut(eid(), |ef| ef.mObjects.assign(&ids));
-                0
-            }
-            // the manager's lists
-            EE_SCREENS_SEETX_SM_SORT => {
-                ee_scenario_en_list(manager(), EE_SCENARIO_LS_SORT, i[0] as u32, 0, 0, none);
-                0
-            }
-            EE_SCREENS_SEETX_SM_MOVE => {
-                let (a, b) = (index(i[1]) as i64, (i[2] != 0) as i64);
-                ee_scenario_en_list(manager(), EE_SCENARIO_LS_MOVE, i[0] as u32, a, b, none);
-                0
-            }
-            EE_SCREENS_SEETX_SM_DELETE => {
-                ee_scenario_en_list(manager(), EE_SCENARIO_LS_DELETE, i[0] as u32, index(i[1]) as i64, 0, none);
-                0
-            }
-            EE_SCREENS_SEETX_SM_DUPLICATE => {
-                ee_scenario_en_list(manager(), EE_SCENARIO_LS_DUPLICATE, i[0] as u32, index(i[1]) as i64, 0, none);
-                0
-            }
-            EE_SCREENS_SEETX_SM_NEW => {
-                ee_scenario_en_list(manager(), EE_SCENARIO_LS_NEW, i[0] as u32, 0, 0, none);
-                0
-            }
-            // the unit class table (`gUnitClassTable[i0]`'s presence and record)
-            EE_SCREENS_SEETX_CLASS_EXISTS => (crate::gamecpp::records::uc_at(i[0] as usize) != 0) as i32,
-            EE_SCREENS_SEETX_CLASS_NAME_ID => class(i[0]).mNameStringID as i32,
-            EE_SCREENS_SEETX_CLASS_CATEGORY => class(i[0]).mCategory as i32,
-            EE_SCREENS_SEETX_CLASS_SELECTABLE_AT => class(i[0]).mIsScenarioSelectable as i32,
-            // the database tree (`gTechTree`, Rust's): node i0, its data's editor flags; the epochs
-            EE_SCREENS_SEETX_TECH_NODE => found(p, handle_of(tech(i[0]))),
-            EE_SCREENS_SEETX_TECH_SHOWN => nd(tech(i[0]).expect("the database tree's node")).mShowInEditor as i32,
-            EE_SCREENS_SEETX_TECH_NO_UNIT => !nd(tech(i[0]).expect("the database tree's node")).mMakesUnit as i32,
-            EE_SCREENS_SEETX_EPOCH_COUNT => ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32 as i32,
-            // ee_screenscpp_seobx: the object
-            EE_SCREENS_SEOBX_SET_PARENT => {
-                ee_scenario_en_object_set_parent(e, i[1] as i32);
-                0
-            }
-            EE_SCREENS_SEOBX_SET_NAME => {
-                ee_scenario_en_object_set_name(e, &text_in());
-                0
-            }
-            // ee_screenscpp_setrx: the trigger and its entries
-            EE_SCREENS_SETRX_SET_NAME => {
-                let t = text_in();
-                store::with_trigger_mut(eid(), |tr| tr.mName.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SETRX_SET_TEXT => {
-                let t = text_in();
-                store::with_trigger_mut(eid(), |tr| tr.mText.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SETRX_NAME => {
-                let b = store::with_trigger(eid(), |t| t.mName.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SETRX_TEXT => {
-                let b = store::with_trigger(eid(), |t| t.mText.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SETRX_CONDITION => found(p, member(EE_SCENARIO_TRM_GET, 0, ul(i[0]), 0, 0) as usize),
-            EE_SCREENS_SETRX_EFFECT => found(p, member(EE_SCENARIO_TRM_GET, 1, ul(i[0]), 0, 0) as usize),
-            EE_SCREENS_SETRX_CONDITION_VALUE => {
-                ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).map_or(0, |c| c.mValue as i32)
-            }
-            EE_SCREENS_SETRX_CONDITION_OPERATOR => {
-                ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).map_or(0, |c| c.mOperator as i32)
-            }
-            EE_SCREENS_SETRX_EFFECT_INDEX => ScenarioEffEntryId::from_raw(p[0] as u64)
-                .and_then(store::eff_entry)
-                .map_or(0, |e| e.mEffectIndex as i32),
-            EE_SCREENS_SETRX_EFFECT_OPERATOR => {
-                ScenarioEffEntryId::from_raw(p[0] as u64).and_then(store::eff_entry).map_or(0, |e| e.mOperator as i32)
-            }
-            EE_SCREENS_SETRX_SET_CONDITION_OPERATOR | EE_SCREENS_SETRX_SET_EFFECT_OPERATOR => {
-                let k = (op == EE_SCREENS_SETRX_SET_EFFECT_OPERATOR) as i64;
-                member(EE_SCENARIO_TRM_SET_OPERATOR, k, ul(i[0]), i[1] as i32 as i64, 0);
-                0
-            }
-            EE_SCREENS_SETRX_DELETE_CONDITION | EE_SCREENS_SETRX_DELETE_EFFECT => {
-                let k = (op == EE_SCREENS_SETRX_DELETE_EFFECT) as i64;
-                member(EE_SCENARIO_TRM_DELETE, k, ul(i[0]), 0, 0);
-                0
-            }
-            EE_SCREENS_SETRX_CONDITION_IS_OBJECT => {
-                let c = scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]));
-                ScenarioElementId::from_raw(c as u64)
-                    .and_then(|id| {
-                        store::with_condition(id, |cond| cond.mFields.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32)
-                    })
-                    .unwrap_or(false) as i32
-            }
-            EE_SCREENS_SETRX_CONDITION_COUNT => {
-                ee_sim::ids::ScenarioManagerId::from_raw(scenario_manager() as usize as u64)
-                    .and_then(|mid| {
-                        store::with_manager(mid, |mgr| mgr.lists.list(EE_SCENARIO_LIST_CONDITIONS).len() as u32 as i32)
-                    })
-                    .unwrap_or(0)
-            }
-            GET_CONDITIONS => store::with_trigger(eid(), |t| t.mConditions.items.len() as i32).unwrap_or(0),
-            GET_EFFECTS => store::with_trigger(eid(), |t| t.mEffects.items.len() as i32).unwrap_or(0),
-            SET_ON => {
-                store::with_trigger_mut(eid(), |t| t.mFields.mIsOn = i[0] != 0);
-                0
-            }
-            SET_DURATION => {
-                store::with_trigger_mut(eid(), |t| t.mFields.mConditionDuration = i[0] as i32 as u32);
-                0
-            }
-            SET_LOOPING => {
-                store::with_trigger_mut(eid(), |t| t.mFields.mIsLooping = i[0] != 0);
-                0
-            }
-            SET_CINEMATIC => {
-                store::with_trigger_mut(eid(), |t| t.mFields.mIsInCinematic = i[0] != 0);
-                0
-            }
-            EE_SCREENS_SETRX_SET_CONDITION => {
-                member(EE_SCENARIO_TRM_SET, 0, ul(i[0]), (i[1] != 0) as i64, ul(i[2]));
-                0
-            }
-            EE_SCREENS_SETRX_SET_EFFECT => {
-                member(EE_SCENARIO_TRM_SET, 1, ul(i[0]), i[1] as i32 as u32 as i64, ul(i[2]));
-                0
-            }
-            // ee_screenscpp_searx: the area
-            EE_SCREENS_SEARX_AREA => found(p, scenario_entry(EE_SCENARIO_LIST_AREAS, i[0] as u32)),
-            EE_SCREENS_SEARX_NAME => {
-                let b = store::with_area(eid(), |a| a.mName.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEARX_TEXT => {
-                let b = store::with_area(eid(), |a| a.mText.bytes_vec()).unwrap_or_default();
-                out(p, i, &b)
-            }
-            EE_SCREENS_SEARX_RECT..=RECT_END => {
-                let r = store::with_area(eid(), |a| a.mFields.mRect).unwrap_or_default();
-                f[0] = [r.mLeft, r.mTop, r.mRight, r.mBottom][(op - EE_SCREENS_SEARX_RECT) as usize];
-                0
-            }
-            EE_SCREENS_SEARX_ANCHOR_X => store::with_area(eid(), |a| a.mFields.mAnchor.mX as i32).unwrap_or(0),
-            EE_SCREENS_SEARX_ANCHOR_Y => store::with_area(eid(), |a| a.mFields.mAnchor.mY as i32).unwrap_or(0),
-            EE_SCREENS_SEARX_HAS => {
-                store::with_area(eid(), |a| (a.mFields.mHasRectangle as i32) | ((a.mFields.mHasAnchor as i32) << 1))
-                    .unwrap_or(0)
-            }
-            EE_SCREENS_SEARX_SELECT_MODE => store::with_area(eid(), |a| a.mFields.mSelectMode as i32).unwrap_or(0),
-            EE_SCREENS_SEARX_SET_NAME => {
-                let t = text_in();
-                store::with_area_mut(eid(), |a| a.mName.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SEARX_SET_TEXT => {
-                let t = text_in();
-                store::with_area_mut(eid(), |a| a.mText.assign_bytes(&t));
-                0
-            }
-            EE_SCREENS_SEARX_SET_SELECT_MODE => {
-                store::with_area_mut(eid(), |a| a.mFields.mSelectMode = i[0] as _);
-                0
-            }
-            EE_SCREENS_SEARX_SET_RECT => {
-                ee_scenario_en_area_set_rectangle(e, f[0], f[1], f[2], f[3]);
-                0
-            }
-            EE_SCREENS_SEARX_SET_ANCHOR => {
-                ee_scenario_en_area_set_anchor(e, i[0] as i32, i[1] as i32);
-                0
-            }
-            _ => return None,
-        })
-    }
+    let with_effect_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
+        store::with_effect_mut(eid(), |r| {
+            let s = match k {
+                0 => &mut r.mNewName,
+                1 => &mut r.mMessage,
+                2 => &mut r.mFileName,
+                3 => &mut r.mDescription,
+                4 => &mut r.mText,
+                _ => &mut r.mName,
+            };
+            f(s);
+        });
+    };
+    let with_condition_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
+        store::with_condition_mut(eid(), |r| {
+            let s = match k {
+                0 => &mut r.mChatText,
+                1 => &mut r.mText,
+                _ => &mut r.mName,
+            };
+            f(s);
+        });
+    };
+    let member = |m: u32, k: i64, a: i64, b: i64, c: i64| ee_scenario_trigger_member(e, m, k, a, b, c);
+    let manager = scenario_manager;
+    use crate::tech_tree::objects::{get, global_tree, handle_of, nd};
+    let tech = |id: i32| get(global_tree(), id);
+    let class = |k: i32| {
+        let handle = crate::gamecpp::records::uc_at(k as usize);
+        (handle != 0).then(|| crate::gamecpp::records::uc(handle))
+    };
+    Some(match op {
+        // ee_screenscpp_seetx: the elements and their texts
+        EE_SCREENS_SEETX_OBJECT => call.found(scenario_entry(EE_SCENARIO_LIST_OBJECTS, index(i[0]))),
+        EE_SCREENS_SEETX_OBJECT_NAME => {
+            let b = store::with_object(eid(), |o| o.mName.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SEETX_TRIGGER => call.found(scenario_entry(EE_SCENARIO_LIST_TRIGGERS, index(i[0]))),
+        EE_SCREENS_SEETX_TRIGGER_NAME => {
+            let b = store::with_trigger(eid(), |t| t.mName.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SEETX_EFFECT_ENTRY => call.found(scenario_entry(EE_SCENARIO_LIST_EFFECTS, index(i[0]))),
+        EE_SCREENS_SEETX_CONDITION_ENTRY => call.found(scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]))),
+        EE_SCREENS_SEETX_EFFECT_TEXT..=EFFECT_TEXT_END => {
+            let mut b = Vec::new();
+            with_effect_text(op - EE_SCREENS_SEETX_EFFECT_TEXT, &mut |s| b.extend_from_slice(&s.bytes_vec()));
+            call.write(&b)
+        }
+        EE_SCREENS_SEETX_SET_EFFECT_TEXT..=SET_EFFECT_TEXT_END => {
+            with_effect_text(op - EE_SCREENS_SEETX_SET_EFFECT_TEXT, &mut |s| s.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SEETX_CONDITION_TEXT..=CONDITION_TEXT_END => {
+            let mut b = Vec::new();
+            with_condition_text(op - EE_SCREENS_SEETX_CONDITION_TEXT, &mut |s| b.extend_from_slice(&s.bytes_vec()));
+            call.write(&b)
+        }
+        EE_SCREENS_SEETX_SET_CONDITION_TEXT..=SET_CONDITION_TEXT_END => {
+            with_condition_text(op - EE_SCREENS_SEETX_SET_CONDITION_TEXT, &mut |s| s.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SEETX_SET_OBJECTS => {
+            store::with_effect_mut(eid(), |ef| ef.mObjects.assign(call.ids));
+            0
+        }
+        // the manager's lists
+        EE_SCREENS_SEETX_SM_SORT => {
+            ee_scenario_en_list(manager(), EE_SCENARIO_LS_SORT, i[0] as u32, 0, 0, none);
+            0
+        }
+        EE_SCREENS_SEETX_SM_MOVE => {
+            let (a, b) = (index(i[1]) as i64, (i[2] != 0) as i64);
+            ee_scenario_en_list(manager(), EE_SCENARIO_LS_MOVE, i[0] as u32, a, b, none);
+            0
+        }
+        EE_SCREENS_SEETX_SM_DELETE => {
+            ee_scenario_en_list(manager(), EE_SCENARIO_LS_DELETE, i[0] as u32, index(i[1]) as i64, 0, none);
+            0
+        }
+        EE_SCREENS_SEETX_SM_DUPLICATE => {
+            ee_scenario_en_list(manager(), EE_SCENARIO_LS_DUPLICATE, i[0] as u32, index(i[1]) as i64, 0, none);
+            0
+        }
+        EE_SCREENS_SEETX_SM_NEW => {
+            ee_scenario_en_list(manager(), EE_SCENARIO_LS_NEW, i[0] as u32, 0, 0, none);
+            0
+        }
+        // the unit class table (`gUnitClassTable[i0]`'s presence and record)
+        EE_SCREENS_SEETX_CLASS_EXISTS => (crate::gamecpp::records::uc_at(i[0] as usize) != 0) as i32,
+        EE_SCREENS_SEETX_CLASS_NAME_ID => class(i[0]).map_or(0, |c| c.mNameStringID as i32),
+        EE_SCREENS_SEETX_CLASS_CATEGORY => class(i[0]).map_or(0, |c| c.mCategory as i32),
+        EE_SCREENS_SEETX_CLASS_SELECTABLE_AT => class(i[0]).map_or(0, |c| c.mIsScenarioSelectable as i32),
+        // the database tree (`gTechTree`, Rust's): node i0, its data's editor flags; the epochs
+        EE_SCREENS_SEETX_TECH_NODE => call.found(handle_of(tech(i[0]))),
+        EE_SCREENS_SEETX_TECH_SHOWN => nd(tech(i[0]).expect("the database tree's node")).mShowInEditor as i32,
+        EE_SCREENS_SEETX_TECH_NO_UNIT => !nd(tech(i[0]).expect("the database tree's node")).mMakesUnit as i32,
+        EE_SCREENS_SEETX_EPOCH_COUNT => ee_sim::tech::tech_ids::ee_tech_epoch_count() as i32 as i32,
+        // ee_screenscpp_seobx: the object
+        EE_SCREENS_SEOBX_SET_PARENT => {
+            ee_scenario_en_object_set_parent(e, i[1] as i32);
+            0
+        }
+        EE_SCREENS_SEOBX_SET_NAME => {
+            ee_scenario_en_object_set_name(e, input);
+            0
+        }
+        // ee_screenscpp_setrx: the trigger and its entries
+        EE_SCREENS_SETRX_SET_NAME => {
+            store::with_trigger_mut(eid(), |tr| tr.mName.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SETRX_SET_TEXT => {
+            store::with_trigger_mut(eid(), |tr| tr.mText.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SETRX_NAME => {
+            let b = store::with_trigger(eid(), |t| t.mName.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SETRX_TEXT => {
+            let b = store::with_trigger(eid(), |t| t.mText.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SETRX_CONDITION => call.found(member(EE_SCENARIO_TRM_GET, 0, ul(i[0]), 0, 0) as usize),
+        EE_SCREENS_SETRX_EFFECT => call.found(member(EE_SCENARIO_TRM_GET, 1, ul(i[0]), 0, 0) as usize),
+        EE_SCREENS_SETRX_CONDITION_VALUE => {
+            ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).map_or(0, |c| c.mValue as i32)
+        }
+        EE_SCREENS_SETRX_CONDITION_OPERATOR => {
+            ScenarioCondEntryId::from_raw(p[0] as u64).and_then(store::cond_entry).map_or(0, |c| c.mOperator as i32)
+        }
+        EE_SCREENS_SETRX_EFFECT_INDEX => {
+            ScenarioEffEntryId::from_raw(p[0] as u64).and_then(store::eff_entry).map_or(0, |e| e.mEffectIndex as i32)
+        }
+        EE_SCREENS_SETRX_EFFECT_OPERATOR => {
+            ScenarioEffEntryId::from_raw(p[0] as u64).and_then(store::eff_entry).map_or(0, |e| e.mOperator as i32)
+        }
+        EE_SCREENS_SETRX_SET_CONDITION_OPERATOR | EE_SCREENS_SETRX_SET_EFFECT_OPERATOR => {
+            let k = (op == EE_SCREENS_SETRX_SET_EFFECT_OPERATOR) as i64;
+            member(EE_SCENARIO_TRM_SET_OPERATOR, k, ul(i[0]), i[1] as i32 as i64, 0);
+            0
+        }
+        EE_SCREENS_SETRX_DELETE_CONDITION | EE_SCREENS_SETRX_DELETE_EFFECT => {
+            let k = (op == EE_SCREENS_SETRX_DELETE_EFFECT) as i64;
+            member(EE_SCENARIO_TRM_DELETE, k, ul(i[0]), 0, 0);
+            0
+        }
+        EE_SCREENS_SETRX_CONDITION_IS_OBJECT => {
+            let c = scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]));
+            ScenarioElementId::from_raw(c as u64)
+                .and_then(|id| {
+                    store::with_condition(id, |cond| cond.mFields.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32)
+                })
+                .unwrap_or(false) as i32
+        }
+        EE_SCREENS_SETRX_CONDITION_COUNT => {
+            ee_sim::ids::ScenarioManagerId::from_raw(scenario_manager() as usize as u64)
+                .and_then(|mid| {
+                    store::with_manager(mid, |mgr| mgr.lists.list(EE_SCENARIO_LIST_CONDITIONS).len() as u32 as i32)
+                })
+                .unwrap_or(0)
+        }
+        GET_CONDITIONS => store::with_trigger(eid(), |t| t.mConditions.items.len() as i32).unwrap_or(0),
+        GET_EFFECTS => store::with_trigger(eid(), |t| t.mEffects.items.len() as i32).unwrap_or(0),
+        SET_ON => {
+            store::with_trigger_mut(eid(), |t| t.mFields.mIsOn = i[0] != 0);
+            0
+        }
+        SET_DURATION => {
+            store::with_trigger_mut(eid(), |t| t.mFields.mConditionDuration = i[0] as i32 as u32);
+            0
+        }
+        SET_LOOPING => {
+            store::with_trigger_mut(eid(), |t| t.mFields.mIsLooping = i[0] != 0);
+            0
+        }
+        SET_CINEMATIC => {
+            store::with_trigger_mut(eid(), |t| t.mFields.mIsInCinematic = i[0] != 0);
+            0
+        }
+        EE_SCREENS_SETRX_SET_CONDITION => {
+            member(EE_SCENARIO_TRM_SET, 0, ul(i[0]), (i[1] != 0) as i64, ul(i[2]));
+            0
+        }
+        EE_SCREENS_SETRX_SET_EFFECT => {
+            member(EE_SCENARIO_TRM_SET, 1, ul(i[0]), i[1] as i32 as u32 as i64, ul(i[2]));
+            0
+        }
+        // ee_screenscpp_searx: the area
+        EE_SCREENS_SEARX_AREA => call.found(scenario_entry(EE_SCENARIO_LIST_AREAS, i[0] as u32)),
+        EE_SCREENS_SEARX_NAME => {
+            let b = store::with_area(eid(), |a| a.mName.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SEARX_TEXT => {
+            let b = store::with_area(eid(), |a| a.mText.bytes_vec()).unwrap_or_default();
+            call.write(&b)
+        }
+        EE_SCREENS_SEARX_RECT..=RECT_END => {
+            let r = store::with_area(eid(), |a| a.mFields.mRect).unwrap_or_default();
+            f[0] = [r.mLeft, r.mTop, r.mRight, r.mBottom][(op - EE_SCREENS_SEARX_RECT) as usize];
+            0
+        }
+        EE_SCREENS_SEARX_ANCHOR_X => store::with_area(eid(), |a| a.mFields.mAnchor.mX as i32).unwrap_or(0),
+        EE_SCREENS_SEARX_ANCHOR_Y => store::with_area(eid(), |a| a.mFields.mAnchor.mY as i32).unwrap_or(0),
+        EE_SCREENS_SEARX_HAS => {
+            store::with_area(eid(), |a| (a.mFields.mHasRectangle as i32) | ((a.mFields.mHasAnchor as i32) << 1))
+                .unwrap_or(0)
+        }
+        EE_SCREENS_SEARX_SELECT_MODE => store::with_area(eid(), |a| a.mFields.mSelectMode as i32).unwrap_or(0),
+        EE_SCREENS_SEARX_SET_NAME => {
+            store::with_area_mut(eid(), |a| a.mName.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SEARX_SET_TEXT => {
+            store::with_area_mut(eid(), |a| a.mText.assign_bytes(input));
+            0
+        }
+        EE_SCREENS_SEARX_SET_SELECT_MODE => {
+            store::with_area_mut(eid(), |a| a.mFields.mSelectMode = i[0] as _);
+            0
+        }
+        EE_SCREENS_SEARX_SET_RECT => {
+            ee_scenario_en_area_set_rectangle(e, f[0], f[1], f[2], f[3]);
+            0
+        }
+        EE_SCREENS_SEARX_SET_ANCHOR => {
+            ee_scenario_en_area_set_anchor(e, i[0] as i32, i[1] as i32);
+            0
+        }
+        _ => return None,
+    })
 }
 
 /// One statement of the family: a toolkit call answered here, else its file's C++ statement host.
-fn statement(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-    // SAFETY: the statements' contract (editor_trigx.rs): live controls and objects, p1 i0 bytes of a text, p2 the
-    // out word or a buffer of i3 bytes
-    unsafe {
-        match op {
-            EE_SCREENS_TRGX_R_SET_TRIGGER_TEXT => {
-                crate::screens::editor_form_ffi::set_trigger_text(i[1] != 0, &bytes(p[1], i[0]));
-                0
+fn statement(op: u32, call: &mut Statement<'_>, i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+    let p = call.args;
+    match op {
+        EE_SCREENS_TRGX_R_SET_TRIGGER_TEXT => {
+            crate::screens::editor_form_ffi::set_trigger_text(i[1] != 0, call.input);
+            0
+        }
+        EE_SCREENS_TRGX_R_TRIGGER_NAME => {
+            call.write(&crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.name)
+        }
+        EE_SCREENS_TRGX_R_TRIGGER_DESCRIPTION => {
+            call.write(&crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.description)
+        }
+        EE_SCREENS_TRGX_R_STRING => match resource_string(i[0] as u32 as i64) {
+            Some(t) => call.write(t),
+            None => -1,
+        },
+        EE_SCREENS_TRGX_R_SETS_SUB_SELECT => {
+            if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(p[0]) {
+                tab.select(i[0] as u32, i[1]);
             }
-            EE_SCREENS_TRGX_R_TRIGGER_NAME => {
-                out(p, i, &crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.name)
+            0
+        }
+        EE_SCREENS_TRGX_R_SETS_CALL => {
+            crate::screens::editor_calls::sets_call(p[0], i[0] as u32, i[1] as u32);
+            0
+        }
+        _ => {
+            if let Some(r) = scenario(op, call, i, f) {
+                return r;
             }
-            EE_SCREENS_TRGX_R_TRIGGER_DESCRIPTION => {
-                out(p, i, &crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.description)
+            if let Some(r) = record(op, p) {
+                return r;
             }
-            EE_SCREENS_TRGX_R_STRING => match resource_string(i[0] as u32 as i64) {
-                Some(t) => out(p, i, t),
-                None => -1,
-            },
-            EE_SCREENS_TRGX_R_SETS_SUB_SELECT => {
-                if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(p[0]) {
-                    tab.select(i[0] as u32, i[1]);
-                }
-                0
-            }
-            EE_SCREENS_TRGX_R_SETS_CALL => {
-                crate::screens::editor_calls::sets_call(p[0], i[0] as u32, i[1] as u32);
-                0
-            }
-            _ => {
-                if let Some(r) = scenario(op, p, i, f) {
-                    return r;
-                }
-                if let Some(r) = record(op, p) {
-                    return r;
-                }
-                use crate::screens::editor_hosts as hosts;
-                match op {
-                    0..=199 => hosts::seetx(op, p, i, f),
-                    200..=299 => hosts::seobx(op, p, i, f),
-                    300..=399 => hosts::setrx(op, p, i, f),
-                    400..=499 => hosts::setsx(op, f),
-                    500..=599 => hosts::searx(op, p, i, f),
-                    _ => 0,
-                }
+            use crate::screens::editor_hosts as hosts;
+            match op {
+                0..=199 => hosts::seetx(op, call, i),
+                200..=299 => hosts::seobx(op, p, i, f),
+                300..=399 => hosts::setrx(op, call),
+                400..=499 => hosts::setsx(op, f),
+                EE_SCREENS_SEARX_TILE_AT => call.found(hosts::area_tile_at()),
+                500..=599 => hosts::searx(op, p, i, f),
+                _ => 0,
             }
         }
     }
 }
 
 /// The live statements as the compositions take them.
-fn live() -> impl FnMut(u32, [usize; 3], &mut [i32; 4], &mut [f32; 4]) -> i32 {
+fn live() -> impl FnMut(u32, &mut Statement<'_>, &mut [i32; 4], &mut [f32; 4]) -> i32 {
     statement
 }
 
 // ---- the hosts' entries (after editor_direct's toolkit answers; `None`: the C++ host's)
 
 /// The effect (`condition` false) or condition screen's generic host.
-pub(crate) fn seet(condition: bool, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
+pub(crate) fn seet(condition: bool, op: u32, p: &mut Statement<'_>, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     trgx::seet(&mut live(), condition, op, p, i, f)
 }
 
 /// The object screen's host.
-pub(crate) fn seob(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
+pub(crate) fn seob(op: u32, p: &mut Statement<'_>, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     trgx::seob(&mut live(), op, p, i, f)
 }
 

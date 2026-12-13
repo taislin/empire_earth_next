@@ -1,16 +1,11 @@
-//! The saved games' texts (were EESaveLoad.cpp's `GetSaveTextName` and `GetDateText`): a save file's name with its
-//! last three characters replaced by "txt", or the name kept; the date and time of a save's header (the C runtime's
-//! asctime of now). The C++ forwarders make their UStrings of the answers. Also EEGameStateLoader.cpp's
-//! `EEIsScenarioFile` (a file name's lowered ending against the scenario extension, over ee_base's UString records).
+//! Save-game filenames and local timestamps in the original header format.
 
-use std::cell::RefCell;
-use std::ffi::{c_char, c_void, CStr};
-
+use ee_base::plat_core::time::{local_time, PlatDateTime};
 use ee_base::ustring::EeUString;
 
-thread_local! {
-    /// The last answer (valid until the thread's next call).
-    static TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+/// Quick saves keep their original scenario extension for the companion text lookup.
+pub(crate) fn quick_save_name(extension: &[u8]) -> Vec<u8> {
+    [b"EEQuickSave".as_slice(), extension].concat()
 }
 
 /// The name (`length` its UString length, `text` its bytes up to the terminator) with its last three characters
@@ -26,59 +21,22 @@ pub fn save_text_name(text: &[u8], length: u32, keep: bool) -> Vec<u8> {
     out
 }
 
-/// GetSaveTextName: the answer as a C string (the thread's buffer, valid until its next call).
-///
-/// # Safety
-/// `name` is a C string.
-pub unsafe fn ee_gamecpp_save_text_name(name: *const c_char, length: u32, keep: bool) -> *const c_char {
-    let text = CStr::from_ptr(name).to_bytes();
-    let mut out = save_text_name(text, length, keep);
-    out.push(0);
-    TEXT.with(|t| {
-        *t.borrow_mut() = out;
-        t.borrow().as_ptr().cast::<c_char>()
-    })
-}
-
-/// The C runtime's clock and calendar (time_t is 64-bit on every target; UCRT's `time` and `localtime` are inline
-/// wrappers of `_time64` and `_localtime64`).
-/// cbindgen:ignore
-mod crt {
-    use std::ffi::{c_char, c_void};
-
-    extern "C" {
-        #[cfg_attr(windows, link_name = "_time64")]
-        pub fn time(t: *mut i64) -> i64;
-        #[cfg_attr(windows, link_name = "_localtime64")]
-        pub fn localtime(t: *const i64) -> *mut c_void;
-        pub fn asctime(tm: *const c_void) -> *const c_char;
+/// Match the English asctime format, including a space-padded day and final newline.
+/// The platform clock returns a value, so concurrent saves never share a calendar buffer.
+fn format_date(t: PlatDateTime) -> Vec<u8> {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let failed = || b"Date/time failed.".to_vec();
+    let Some(day) = DAYS.get(usize::from(t.day_of_week)) else { return failed() };
+    let Some(month) = MONTHS.get(usize::from(t.month).wrapping_sub(1)) else { return failed() };
+    if !(1..=31).contains(&t.day) || t.hour > 23 || t.minute > 59 || t.second > 60 {
+        return failed();
     }
+    format!("{day} {month} {:2} {:02}:{:02}:{:02} {:04}\n", t.day, t.hour, t.minute, t.second, t.year).into_bytes()
 }
 
-/// The text of a save's date: asctime of now (its trailing newline kept), or "Date/time failed." when the clock
-/// fails (or the calendar cannot convert it).
 pub fn date_text() -> Vec<u8> {
-    let mut now: i64 = 0;
-    // SAFETY: the C runtime's calls on a local; asctime's static buffer copied at once
-    unsafe {
-        if crt::time(&mut now) != -1 {
-            let tm: *mut c_void = crt::localtime(&now);
-            if !tm.is_null() {
-                return CStr::from_ptr(crt::asctime(tm)).to_bytes().to_vec();
-            }
-        }
-    }
-    b"Date/time failed.".to_vec()
-}
-
-/// GetDateText: the answer as a C string (the thread's buffer, valid until its next call).
-pub fn ee_gamecpp_date_text() -> *const c_char {
-    let mut out = date_text();
-    out.push(0);
-    TEXT.with(|t| {
-        *t.borrow_mut() = out;
-        t.borrow().as_ptr().cast::<c_char>()
-    })
+    format_date(local_time())
 }
 
 /// Whether a file name, lowered, ends in the scenario extension (as the original: the name copied and lowered, its
@@ -98,16 +56,11 @@ pub fn ends_in_extension(file: &EeUString, extension: &EeUString) -> bool {
     same
 }
 
-/// EEIsScenarioFile: whether a file name ends in the scenario extension (gScenarioExtension), case-insensitively.
-///
-/// # Safety
-/// `file` is a C string.
-pub fn ee_gamecpp_is_scenario_file(file: *const c_char) -> bool {
-    let file_bytes = super::cstr_bytes(file);
+/// Check the configured extension against the live file's name.
+pub fn is_scenario_file(file_bytes: &[u8]) -> bool {
     let mut f = EeUString::from_bytes(file_bytes);
-    let ext_bytes =
-        super::wstr::narrow::obj(std::ptr::addr_of!(super::global_objects::gScenarioExtension) as usize).bytes();
-    let mut e = EeUString::from_bytes(ext_bytes);
+    let ext_bytes = super::wstr::narrow::bytes(std::ptr::addr_of!(super::global_objects::gScenarioExtension) as usize);
+    let mut e = EeUString::from_bytes(&ext_bytes);
     let same = ends_in_extension(&f, &e);
     f.free_buffer();
     e.free_buffer();
@@ -119,14 +72,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_save_retains_the_scenario_extension_verbatim() {
+        assert_eq!(quick_save_name(b".scn"), b"EEQuickSave.scn");
+        assert_eq!(quick_save_name(b""), b"EEQuickSave");
+    }
+
+    #[test]
     fn the_extension_becomes_txt() {
         assert_eq!(save_text_name(b"game.sav", 8, false), b"game.txt");
         assert_eq!(save_text_name(b"EEQuickSave.sav", 15, true), b"EEQuickSave.sav");
         // a name under three characters: the copy's count wraps and is clamped to the text
         assert_eq!(save_text_name(b"ab", 2, false), b"abtxt");
         assert_eq!(save_text_name(b"", 0, false), b"txt");
-        let p = unsafe { ee_gamecpp_save_text_name(c"x.scn".as_ptr(), 5, false) };
-        assert_eq!(unsafe { CStr::from_ptr(p) }.to_bytes(), b"x.txt");
+        assert_eq!(save_text_name(b"x.scn", 5, false), b"x.txt");
+    }
+
+    #[test]
+    fn save_date_uses_english_names_space_padded_day_and_twenty_four_hour_time() {
+        let t = PlatDateTime {
+            year: 2026,
+            month: 12,
+            day: 6,
+            day_of_week: 0,
+            hour: 23,
+            minute: 5,
+            second: 9,
+            milliseconds: 999,
+        };
+        assert_eq!(format_date(t), b"Sun Dec  6 23:05:09 2026\n");
+        assert_eq!(format_date(PlatDateTime { day: 12, day_of_week: 6, ..t }), b"Sat Dec 12 23:05:09 2026\n");
+        assert_eq!(format_date(PlatDateTime::default()), b"Date/time failed.");
     }
 
     #[test]

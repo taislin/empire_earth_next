@@ -3,13 +3,20 @@
 //! the floats it writes from `floats`.
 
 use crate::units::uc_anim::UcRegions;
-use crate::units::uc_body::UcHost;
+use crate::units::uc_body::{UcHost, UnitEdit};
 use crate::units::uc_create::UcCreateRust;
 use crate::units::uc_produce::{FindPlacement, UcRust};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub struct Mock {
+    /// Number of host calls completed at each edit, target handle and value.
+    pub edits: Vec<(usize, u64, UnitEdit)>,
+    pub class_media: Vec<(u64, u64)>,
+    pub class_effects: [u32; crate::world::unit_class_fields::EE_UNIT_CLASS_EFFECTS],
+    pub classified: Vec<u64>,
+    pub tile_units: BTreeMap<u64, Vec<u64>>,
+    pub launch_tag: Option<crate::units::uc_create::TagChain>,
     pub log: Vec<(i32, u64, i64, i64)>,
     /// answers by op (any a)
     pub by_op: BTreeMap<i32, i64>,
@@ -29,6 +36,18 @@ pub struct Mock {
 }
 
 impl Mock {
+    pub fn edited(&self, unit: u64, change: UnitEdit) -> bool {
+        self.edits.iter().any(|&(_, target, edit)| target == unit && edit == change)
+    }
+    pub fn edit_at(&self, change: UnitEdit) -> usize {
+        self.edits.iter().find(|e| e.2 == change).expect("unit edit").0
+    }
+
+    pub fn units_at(mut self, tile: u64, units: &[u64]) -> Self {
+        self.tile_units.insert(tile, units.to_vec());
+        self
+    }
+
     pub fn answer(mut self, op: i32, value: i64) -> Self {
         self.by_op.insert(op, value);
         self
@@ -63,6 +82,26 @@ impl Mock {
 }
 
 impl UcHost for Mock {
+    fn edit_unit(&mut self, unit: u64, edit: UnitEdit) {
+        self.edits.push((self.log.len(), unit, edit));
+    }
+
+    fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+        self.tile_units.get(&tile).cloned().unwrap_or_default()
+    }
+
+    fn capture_formula(&mut self, record: crate::combat::captured::UnitCapture<'_>) {
+        use crate::combat::captured::UnitCapture;
+        let (op, a, b) = match record {
+            UnitCapture::Launch { tag, .. } => (crate::units::uc_create::EE_UNITS_UC_CHAIN_CAPTURE, u64::from(tag), 0),
+            UnitCapture::Impact { water, .. } => {
+                (crate::units::ucs_impact::EE_UNITS_UCS_CAPTURE_IMPACT, 0, i64::from(water))
+            }
+            UnitCapture::CanConvert { .. } => (crate::units::ucp_people::EE_UNITS_UCP_CAN_CONVERT_CAPTURE, 0, 0),
+        };
+        self.uc(op, 0, 0, a, b, 0, &mut [0.0; 4]);
+    }
+
     fn uc(&mut self, op: i32, _class: u64, _unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
         self.log.push((op, a, b, c));
         self.floats_in.push((op, *f));
@@ -110,13 +149,8 @@ impl UcCreateRust for Mock {
     fn escape_point(&mut self, _unit: u64) -> Option<[f32; 2]> {
         self.escape
     }
-    fn chain(&mut self, _class: u64, _unit: u64, count: i32) -> Vec<[f32; 16]> {
-        let mut identity = [0.0f32; 16];
-        identity[0] = 1.0;
-        identity[5] = 1.0;
-        identity[10] = 1.0;
-        identity[15] = 1.0;
-        vec![identity; count.max(0) as usize]
+    fn tag_chain(&mut self, _unit: u64, _index: usize) -> Option<crate::units::uc_create::TagChain> {
+        self.launch_tag.take()
     }
 }
 

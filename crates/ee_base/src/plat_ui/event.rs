@@ -1,5 +1,5 @@
 //! Input records shared by the platform queue, game and lobby.
-//! The event tag selects the active member of the fixed-size payload.
+//! The event tag selects the interpretation of the fixed-size payload.
 
 use std::ffi::c_void;
 
@@ -74,13 +74,83 @@ pub struct PlatSizeData {
     pub height: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub union PlatEventData {
-    pub key: PlatKeyData,
-    pub mouse: PlatMouseData,
-    pub text: PlatTextData,
-    pub size: PlatSizeData,
+/// The historical event union is 18 native-endian words. Keep all of them
+/// initialized even on short events: the log reads the first two words of
+/// every event, and the game and lobby receive all three views together.
+#[repr(transparent)]
+#[derive(Clone, Copy, Default)]
+pub struct PlatEventData([u32; 18]);
+
+impl From<PlatKeyData> for PlatEventData {
+    fn from(key: PlatKeyData) -> Self {
+        let mut data = Self::default();
+        data.0[..4].copy_from_slice(&[key.scan_code, key.virtual_key, key.modifiers, key.repeat as u32]);
+        data
+    }
+}
+
+impl From<PlatMouseData> for PlatEventData {
+    fn from(mouse: PlatMouseData) -> Self {
+        let mut data = Self::default();
+        data.0[..8].copy_from_slice(&[
+            mouse.x as u32,
+            mouse.y as u32,
+            mouse.delta_x as u32,
+            mouse.delta_y as u32,
+            mouse.button,
+            mouse.clicks,
+            mouse.wheel.to_bits(),
+            mouse.modifiers,
+        ]);
+        data
+    }
+}
+
+impl From<PlatSizeData> for PlatEventData {
+    fn from(size: PlatSizeData) -> Self {
+        let mut data = Self::default();
+        data.0[..2].copy_from_slice(&[size.width as u32, size.height as u32]);
+        data
+    }
+}
+
+impl From<PlatTextData> for PlatEventData {
+    fn from(text: PlatTextData) -> Self {
+        let mut data = Self::default();
+        for (word, chunk) in data.0[..16].iter_mut().zip(text.text.as_chunks::<4>().0) {
+            *word = u32::from_ne_bytes(*chunk);
+        }
+        data.0[16] = text.cursor as u32;
+        data.0[17] = text.length as u32;
+        data
+    }
+}
+
+impl PlatEventData {
+    pub fn key(&self) -> PlatKeyData {
+        PlatKeyData { scan_code: self.0[0], virtual_key: self.0[1], modifiers: self.0[2], repeat: self.0[3] as i32 }
+    }
+
+    pub fn mouse(&self) -> PlatMouseData {
+        PlatMouseData {
+            x: self.0[0] as i32,
+            y: self.0[1] as i32,
+            delta_x: self.0[2] as i32,
+            delta_y: self.0[3] as i32,
+            button: self.0[4],
+            clicks: self.0[5],
+            wheel: f32::from_bits(self.0[6]),
+            modifiers: self.0[7],
+        }
+    }
+
+    pub fn text(&self) -> PlatTextData {
+        let mut text = [0; 64];
+        for (chunk, word) in text.as_chunks_mut::<4>().0.iter_mut().zip(&self.0[..16]) {
+            *chunk = word.to_ne_bytes();
+        }
+        PlatTextData { text, cursor: self.0[16] as i32, length: self.0[17] as i32 }
+    }
 }
 
 /// One input event. The window owner stamps the time and window on delivery.
@@ -96,12 +166,7 @@ pub struct PlatInputEvent {
 impl PlatInputEvent {
     /// An empty event with the entire payload initialized to zero.
     pub fn zeroed() -> Self {
-        Self {
-            event_type: PLAT_EVENT_NONE,
-            time: 0,
-            window: std::ptr::null_mut(),
-            data: PlatEventData { text: PlatTextData { text: [0; 64], cursor: 0, length: 0 } },
-        }
+        Self { event_type: PLAT_EVENT_NONE, time: 0, window: std::ptr::null_mut(), data: PlatEventData::default() }
     }
 }
 

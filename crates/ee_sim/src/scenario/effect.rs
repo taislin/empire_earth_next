@@ -152,8 +152,8 @@ pub const EE_SCENARIO_WORLD_CAL_GLOBAL: u32 = 67;
 pub const EE_SCENARIO_WORLD_CAL_LOCATION: u32 = 68;
 /// `CreateUnitCalamity(a, -1, b, 0)`.
 pub const EE_SCENARIO_WORLD_CAL_UNIT: u32 = 69;
-/// The units on map tile (b, c), each once a run, that the kept class can cast at: `CreateUnitCalamity(a, ...)`.
-pub const EE_SCENARIO_WORLD_CAL_TILE_UNITS: u32 = 70;
+/// Try casting calamity a on unit handle b, returning whether the attempt was allowed.
+pub const EE_SCENARIO_WORLD_CAL_TRY_UNIT: u32 = 70;
 /// `EEGraphicEffect::Get(a)` kept and loaded: -1 for none, else `EE_SCENARIO_GFX_*` bits of its kind.
 pub const EE_SCENARIO_WORLD_GFX_BEGIN: u32 = 71;
 /// The kept effect as weather over tiles (a: a pointer to x, y `i32` pairs, b their count).
@@ -675,8 +675,16 @@ fn calamity<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
             }
             if e.mUsesPlaceArea && area_usable(h, e.mPlaceArea) {
                 let tiles = h.tiles(EE_SCENARIO_TILES_AREA, e.mPlaceArea as i32, 0, 0);
-                for &(x, y) in &tiles {
-                    w(h, EE_SCENARIO_WORLD_CAL_TILE_UNITS, &[kind, x as i64, y as i64]);
+                let mut seen = std::collections::BTreeSet::new();
+                for (x, y) in tiles {
+                    for unit in h.tile_units(x, y) {
+                        if unit != 0
+                            && !seen.contains(&unit)
+                            && w(h, EE_SCENARIO_WORLD_CAL_TRY_UNIT, &[kind, unit as i64]) != 0
+                        {
+                            seen.insert(unit);
+                        }
+                    }
                 }
             }
         }

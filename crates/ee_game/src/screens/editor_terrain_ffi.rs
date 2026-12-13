@@ -12,60 +12,16 @@ struct Host;
 
 impl SeplHost for Host {
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        let p = p.map(|x| x as *mut c_void);
-        let (p, i, f) = (p.as_ptr(), i.as_mut_ptr(), f.as_mut_ptr());
-        unsafe {
-            match op {
-                // a terrain type's `mID` (its record at its address)
-                crate::screens::editor_terrain::EE_SCREENS_SETN_OP_COLOR_TYPE => {
-                    crate::gamecpp::records::terrain_type(*p as usize).mID as i32
-                }
-                1000.. => {
-                    // the statement sequences composed in Rust (editor_setnx.rs) over the C++'s single statements
-                    let mut x = statement;
-                    let q = [*p as usize, *p.add(1) as usize, *p.add(2) as usize];
-                    crate::screens::editor_setnx::compose(
-                        &mut x,
-                        op,
-                        q,
-                        &mut *(i as *mut [i32; 4]),
-                        &mut *(f as *mut [f32; 4]),
-                    )
-                    .unwrap_or_else(|| {
-                        let (i, f) = (&mut *(i as *mut [i32; 4]), &mut *(f as *mut [f32; 4]));
-                        crate::screens::editor_sefmx_direct::setnx(op, q, i, f).unwrap_or(0)
-                    })
-                }
-                900.. => crate::screens::editor_tabsx::seel_host(op, p, i, f),
-
-                _ => crate::screens::editor_world::host(
-                    op,
-                    &mut *(i as *mut [i32; 4]),
-                    &mut *(f as *mut [f32; 4]),
-                    |i, f| crate::screens::editor_direct::sepl(op, p, i, f),
-                ),
+        use super::editor_tabsx::{seel, seelx};
+        match op {
+            super::editor_terrain::EE_SCREENS_SETN_OP_POST => {
+                super::editor_selt_direct::post_editor(i[0] as u32, i[1] as isize as usize, 0);
+                0
             }
+            900.. => seel(&mut seelx, op, p, i, f),
+            _ => super::editor_world::host(op, i, f, |i, f| super::editor_direct::sepl(op, p, i, f)),
         }
     }
-}
-
-/// Terrain table reads and media requests.
-fn statement(op: u32, q: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-    if let Some(r) = crate::screens::editor_sefmx_direct::setnx(op, q, i, f) {
-        return r;
-    }
-    // a terrain's record (p1 the terrain)
-    use crate::screens::editor_setnx::{EE_SCREENS_SETNX_T_COLOR_TYPE, EE_SCREENS_SETNX_T_ID};
-    match op {
-        EE_SCREENS_SETNX_T_ID => crate::gamecpp::records::terrain(q[1]).mID as i32,
-        EE_SCREENS_SETNX_T_COLOR_TYPE => crate::gamecpp::records::terrain(q[1]).mColorType as i32,
-        _ => 0,
-    }
-}
-
-/// `EESETerrainNameLess` (std::sort's order of the editor's terrains): string `first` before string `second`.
-pub fn ee_screens_setnx_terrain_less(first: i32, second: i32) -> bool {
-    crate::screens::editor_setnx::terrain_less(&mut statement, first, second)
 }
 
 use std::sync::Arc;
@@ -73,7 +29,7 @@ use std::sync::Arc;
 /// Load the terrain palette.
 pub fn ee_screens_setn_new(form: *mut c_void, index: &mut u32) -> Arc<TerrainTab> {
     let model = crate::screens::editor_form_ffi::building_model(form as usize);
-    let mut t = TerrainTab::from_tables(&mut Host, form as usize, model);
+    let mut t = TerrainTab::from_tables(super::editor_setnx::load(), form as usize, model);
     t.mount(index);
     t.load_previews(|table| {
         let name = crate::gamecpp::db_media::terrain_preview_name(table)?;

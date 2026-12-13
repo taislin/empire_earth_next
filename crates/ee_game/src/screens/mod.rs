@@ -151,7 +151,6 @@ pub(crate) mod chat_ffi;
 #[cfg(test)]
 pub mod chat_line;
 pub mod chat_log;
-#[cfg(not(test))]
 pub(crate) mod chat_log_ffi;
 pub mod civ_builder;
 #[cfg(not(test))]
@@ -224,7 +223,7 @@ pub mod editor_map;
 #[cfg(not(test))]
 pub(crate) mod editor_map_ffi;
 #[cfg(not(test))]
-mod editor_more_direct;
+pub(crate) mod editor_more_direct;
 pub mod editor_object;
 #[cfg(not(test))]
 mod editor_object_ffi;
@@ -305,6 +304,8 @@ pub mod game_view;
 pub(crate) mod game_view_calls;
 #[cfg(not(test))]
 mod game_view_ffi;
+#[cfg(test)]
+mod golden_record;
 pub mod hot_keys;
 #[cfg(not(test))]
 mod hot_keys_ffi;
@@ -370,7 +371,6 @@ pub(crate) mod portrait_ffi;
 pub mod post_game;
 #[cfg(not(test))]
 pub(crate) mod post_game_ffi;
-#[cfg(not(test))]
 pub(crate) mod question_answers_ffi;
 pub mod save_load;
 #[cfg(not(test))]
@@ -429,6 +429,7 @@ pub(crate) mod area_effect_lists;
 pub(crate) mod area_effect_manager;
 pub(crate) mod area_effect_obj;
 pub(crate) mod area_effect_running;
+mod area_effect_store;
 pub(crate) mod civ_capture;
 #[cfg(not(test))]
 pub(crate) mod civ_direct;
@@ -452,6 +453,7 @@ pub(crate) mod cursor_calls;
 pub(crate) mod dialog_calls;
 #[cfg(not(test))]
 pub(crate) mod es_direct;
+pub(crate) mod file_archive;
 #[cfg(not(test))]
 pub(crate) mod fs_direct;
 #[cfg(not(test))]
@@ -487,15 +489,9 @@ pub(crate) mod tk_direct;
 mod toolkit;
 #[cfg(not(test))]
 pub(crate) mod ui14a_direct;
-#[cfg(test)]
-pub(crate) mod ui14a_direct {
-    #[allow(dead_code)]
-    pub(crate) fn sh_paint_area(_paint: usize, _left: i32, _top: i32, _right: i32, _bottom: i32) -> i64 {
-        0
-    }
-}
 #[cfg(not(test))]
 pub(crate) mod ui15a_direct;
+mod ui15a_values;
 pub(crate) mod ui_calls;
 #[cfg(not(test))]
 mod ui_calls_ffi;

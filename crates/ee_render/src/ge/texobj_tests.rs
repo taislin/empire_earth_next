@@ -499,7 +499,7 @@ impl Replay {
                 b"footprint" => ee_ge_texman_footprint(&*p).to_string().into_bytes(),
                 b"count" => ee_ge_texman_count(&*p).to_string().into_bytes(),
                 b"screen" => tok(ee_ge_texman_screen(&*p) as usize),
-                b"path" => tok(ee_ge_texman_path(p) as usize),
+                b"path" => tok((*p).texture_path() as usize),
                 b"at" => tok(ee_ge_texman_at(&*p, unum(t[2]) as u32) as usize),
                 b"set_screen" => {
                     ee_ge_texman_set_screen(p, id(t[2]) as *mut c_void);

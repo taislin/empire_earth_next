@@ -46,8 +46,8 @@ fn node_bytes(r: &mut TbRecord, node: TechNodeId) {
 
 /// Whether GetCost and SumCosts index gUnitClassTable and the upgrades in range for the node (the sweep calls them on
 /// every node; the game only on the ones it offers).
-fn node_indexes_safe(node: TechNodeId) -> bool {
-    let count = ob::class_count() as u32;
+fn node_indexes_safe(node: TechNodeId, count: usize) -> bool {
+    let count = count as u32;
     if ob::unit_class(node, 0) as i64 as u32 >= count {
         return false;
     }
@@ -56,7 +56,7 @@ fn node_indexes_safe(node: TechNodeId) -> bool {
 }
 
 /// Whether SumCosts can walk from the id without meeting a missing node (it dereferences every id in 0..99999).
-fn sum_costs_safe(tree: P, id: i32, visiting: &mut BTreeSet<i32>) -> bool {
+fn sum_costs_safe(tree: P, id: i32, visiting: &mut BTreeSet<i32>, classes: &[Option<i32>]) -> bool {
     if !(TC_FIRST_ID..TC_NONE).contains(&id) {
         return true;
     }
@@ -66,28 +66,41 @@ fn sum_costs_safe(tree: P, id: i32, visiting: &mut BTreeSet<i32>) -> bool {
     if visiting.contains(&id) {
         return true;
     }
-    if !node_indexes_safe(node) {
+    if !node_indexes_safe(node, classes.len()) {
         return false;
     }
     visiting.insert(id);
     let d = data_of(node);
-    let mut safe = sum_costs_safe(tree, d.mPrerequisite1, visiting)
-        && sum_costs_safe(tree, d.mPrerequisite2, visiting)
-        && sum_costs_safe(tree, d.mPrerequisite3, visiting)
-        && sum_costs_safe(tree, d.mPrerequisite4, visiting);
+    let mut safe = sum_costs_safe(tree, d.mPrerequisite1, visiting, classes)
+        && sum_costs_safe(tree, d.mPrerequisite2, visiting, classes)
+        && sum_costs_safe(tree, d.mPrerequisite3, visiting, classes)
+        && sum_costs_safe(tree, d.mPrerequisite4, visiting, classes);
     let class_index = ob::unit_class(node, 0) as i64;
-    if safe && ob::class_at(class_index) != 0 {
-        safe = sum_costs_safe(tree, ob::class_technology(class_index) as i32, visiting);
+    if safe {
+        if let Some(Some(tech)) = classes.get(class_index as usize) {
+            safe = sum_costs_safe(tree, *tech, visiting, classes);
+        }
     }
     visiting.remove(&id);
     safe
 }
 
+// Preserve holes in the class table. Only the prerequisite codes need to
+// survive across the sweep's tech callbacks.
+fn class_technologies(world: &ee_sim::World) -> Vec<Option<i32>> {
+    let mut classes = vec![None; world.class_count()];
+    for (id, class) in world.classes() {
+        classes[id.index()] = Some(class.fields.mTechnology as i32);
+    }
+    classes
+}
+
 /// TSWP (EETechCaptureSweep): per player (1 on) its tree's head record, then one record per node and epoch.
 pub fn ee_gamecpp_tech_capture_sweep() {
-    let players = ob::world_players() as u32;
-    for p in 1..players {
-        let player = ob::world_player(p as i64);
+    let players = crate::gamecpp::records::PlayerRoster::capture();
+    let classes = crate::sim_world::with_world(class_technologies);
+    for p in 1..players.count {
+        let player = players.at(p as i64);
         if player == 0 || ob::player_tree(player) == 0 {
             continue;
         }
@@ -119,7 +132,7 @@ pub fn ee_gamecpp_tech_capture_sweep() {
             r.u32(ob::ee_gamecpp_tech_obj_obsolete(node) as u32);
             let class = ob::unit_class(node, 0) as i64;
             r.i32(class as i32);
-            let safe = node_indexes_safe(node);
+            let safe = node_indexes_safe(node, classes.len());
             r.u32(safe as u32);
             if safe {
                 for resource in 0..7i64 {
@@ -129,9 +142,14 @@ pub fn ee_gamecpp_tech_capture_sweep() {
                 }
             }
             let mut visiting = BTreeSet::new();
-            if sum_costs_safe(tree, id, &mut visiting) {
+            if sum_costs_safe(tree, id, &mut visiting, &classes) {
                 let mut costs: [i32; 7] = [0; 7];
-                super::tech_sum_costs_captured(tree, id, class as i32, costs.as_mut_ptr());
+                crate::tech_tree::load::ee_gamecpp_tech_sum_costs_captured(
+                    tree as *mut _,
+                    id,
+                    class as i32,
+                    &mut costs,
+                );
                 r.u32(1);
                 for c in costs {
                     r.i32(c as i32);
@@ -217,10 +235,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sweep_keeps_empty_class_slots_and_owns_the_snapshot() {
+        let mut world = ee_sim::World::new();
+        let id = ee_sim::ids::ClassId::new(2);
+        let mut class = ee_sim::world::UnitClass::new();
+        class.fields.mTechnology = 42;
+        world.unit_classes_mut().insert(id, class);
+        let codes = class_technologies(&world);
+        drop(world);
+        assert_eq!(codes, [None, None, Some(42)]);
+    }
+
+    #[test]
     fn an_id_outside_the_tech_range_is_safe_without_a_lookup() {
         let mut visiting = BTreeSet::new();
-        assert!(sum_costs_safe(0, -1, &mut visiting));
-        assert!(sum_costs_safe(0, TC_NONE, &mut visiting));
+        assert!(sum_costs_safe(0, -1, &mut visiting, &[]));
+        assert!(sum_costs_safe(0, TC_NONE, &mut visiting, &[]));
     }
 
     #[test]

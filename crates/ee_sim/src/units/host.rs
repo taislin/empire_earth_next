@@ -212,13 +212,10 @@ pub trait Host {
     fn group_reset_paths(&mut self, group: HostRef);
     /// `EEActiveGroup::KeepCitizens` (its test is `group::keeps_citizen` over the store)
     fn group_keep_citizens(&mut self, group: HostRef);
-    /// `EEPlanWall(start, end, gUnitClassTable[the technology's unit class], player, true, false, pieces)`: the new
-    /// pieces (a list the host owns until `wall_release`) and their count
-    fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> (HostRef, usize);
+    /// Plan the foundations in build order. The resulting list belongs to the calling order.
+    fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> Vec<u64>;
     /// `EEBuildWall(group, pieces)`
-    fn wall_build(&mut self, group: HostRef, pieces: HostRef);
-    /// the pieces' list goes
-    fn wall_release(&mut self, pieces: HostRef);
+    fn wall_build(&mut self, group: HostRef, pieces: &[u64]);
     /// `EEActiveGroup::SpreadForUnload(x, y)`
     fn group_spread_for_unload(&mut self, group: HostRef, x: i64, y: i64);
     /// the unit carries cargo it can unload: `(mUnitClass->IsTransport() || mUnitClass->mIsParatrooperBomber) &&
@@ -415,7 +412,22 @@ pub const EE_UNITS_RESEARCH_BUNDESWEHR: u8 = 4;
 pub const EE_UNITS_RESEARCH_MAKES_UNIT: u8 = 8;
 pub const EE_UNITS_RESEARCH_EPOCH: u8 = 16;
 
-/// The game's host (C++). Absent from a test binary.
+/// The sweep records patrol decisions as part of USGC. Its town hull queries
+/// still run, but only the live host emits independent geometry records.
+pub(super) struct GameHost {
+    pub(super) town_capture: crate::astar::area_ops::GeometryCapture,
+}
+
+impl GameHost {
+    pub(super) fn live() -> Self {
+        Self { town_capture: crate::astar::area_ops::GeometryCapture::TopLevel }
+    }
+
+    pub(super) fn for_sweep() -> Self {
+        Self { town_capture: crate::astar::area_ops::GeometryCapture::Suppressed }
+    }
+}
+
 #[cfg(not(test))]
 pub mod game {
     use super::*;
@@ -490,8 +502,6 @@ pub mod game {
 
     use crate::units::uh_body::{self as uh, game::UhGame};
 
-    pub struct GameHost;
-
     impl Host for GameHost {
         fn unit(&mut self, id: u32) -> Option<EeUnitRecord> {
             crate::units::store::with_store(|s| s.get(id).copied())
@@ -554,7 +564,7 @@ pub mod game {
         // SAFETY (each call below): plain values, and objects the host handed out as above; a unit id the host
         // resolves through the registry (the units a body names are alive for its call)
         fn map_height(&mut self, x: f32, y: f32) -> f32 {
-            uh::map_height(&mut UhGame, x, y)
+            uh::map_height(&mut UhGame::default(), x, y)
         }
         fn group_keep_ground_attackers(&mut self, group: HostRef) {
             go::keep(&mut GameGroups, grp(group), 1)
@@ -572,7 +582,16 @@ pub mod game {
             crate::units::selection::play_acknowledgement(&mut GameGroups, player.0 as u64, by_id(unit) as u64)
         }
         fn town_patrol_point(&mut self, unit: u32) -> Option<u32> {
-            uh::town_patrol_point(&mut UhGame, unit)
+            let object = crate::units::goal_spec::resolve(unit);
+            if object == 0 {
+                return None;
+            }
+            let town = crate::units::cu_world::find_nearest_town_with_capture(
+                &mut crate::units::cu_body::game::Game::default(),
+                object,
+                self.town_capture,
+            );
+            uh::town_patrol_point(&mut UhGame::default(), unit, town)
         }
         fn patrol_add_unit_tile(&mut self, unit: u32, target: u32, player: HostRef) {
             let route = view_of(unit, |u| u.patrol_group_handle()).unwrap_or(0);
@@ -596,10 +615,10 @@ pub mod game {
             crate::units::ag::spread_around_tile(&mut AgGame, group.0 as u64, x as i32, y as i32, false)
         }
         fn unit_add_build_target(&mut self, unit: u32, target: u32) {
-            uh::unit_add_build_target(&mut UhGame, unit, target)
+            uh::unit_add_build_target(&mut UhGame::default(), unit, target)
         }
         fn unit_order_repair(&mut self, unit: u32, target: u32) {
-            uh::unit_order_repair(&mut UhGame, unit, target)
+            uh::unit_order_repair(&mut UhGame::default(), unit, target)
         }
         fn group_add_member(&mut self, group: HostRef, unit: u32) {
             // `UnitOf(unit)->mComplexUnit->mComplexUnit`
@@ -610,7 +629,7 @@ pub mod game {
             go::keep(&mut GameGroups, grp(group), 0)
         }
         fn patrol_new_lone(&mut self, player: HostRef, x: f32, y: f32) {
-            uh::patrol_new_lone(&mut UhGame, player.0 as usize as u64, x, y)
+            uh::patrol_new_lone(&mut UhGame::default(), player.0 as usize as u64, x, y)
         }
         fn patrol_insert_point_at(&mut self, unit: u32, x: f32, y: f32, player: HostRef) {
             let object = crate::units::ffi::ee_units_resolve(unit);
@@ -618,14 +637,20 @@ pub mod game {
             pg::game_insert_at(route, x, y, player_id(player), object as usize as u64)
         }
         fn unit_goal_patrol_route(&mut self, unit: u32) -> HostRef {
-            href(uh::unit_goal_patrol_route(&mut UhGame, unit))
+            href(uh::unit_goal_patrol_route(&mut UhGame::default(), unit))
         }
         fn patrol_add_point(&mut self, route: HostRef, x: f32, y: f32, player: HostRef) {
             pg::game_add_point(route.0 as usize as u64, x, y, player_id(player))
         }
         fn goal_patrol_add_point(&mut self, goal: &GoalHandle, x: f32, y: f32, player: HostRef) {
             // a goal the host created and nothing consumed yet
-            uh::goal_patrol_add_point(&mut UhGame, goal.as_ptr() as usize as u64, x, y, player.0 as usize as u64)
+            uh::goal_patrol_add_point(
+                &mut UhGame::default(),
+                goal.as_ptr() as usize as u64,
+                x,
+                y,
+                player.0 as usize as u64,
+            )
         }
         fn group_spread_around_unit(&mut self, group: HostRef, target: u32, x: i64, y: i64) {
             let target = crate::units::ffi::ee_units_resolve(target) as u64;
@@ -636,7 +661,7 @@ pub mod game {
             view_of(unit, |u| u.complex_unit().map_or(EE_UNIT_ID_NONE, |c| c.id())).unwrap_or(EE_UNIT_ID_NONE)
         }
         fn path_to_point(&mut self, first: u32, x: f32, y: f32) -> (f32, f32, f32) {
-            uh::path_to_point(&mut UhGame, first, x, y)
+            uh::path_to_point(&mut UhGame::default(), first, x, y)
         }
         fn group_reset_paths(&mut self, group: HostRef) {
             go::reset_units_paths(&mut GameGroups, grp(group))
@@ -644,22 +669,11 @@ pub mod game {
         fn group_keep_citizens(&mut self, group: HostRef) {
             go::keep(&mut GameGroups, grp(group), 2)
         }
-        fn wall_plan(
-            &mut self,
-            player: HostRef,
-            technology: i32,
-            start: (f32, f32),
-            end: (f32, f32),
-        ) -> (HostRef, usize) {
-            let (pieces, count) = uh::wall_plan(&mut UhGame, player.0 as usize as u64, technology, start, end);
-            (href(pieces), count)
+        fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> Vec<u64> {
+            uh::wall_plan(&mut UhGame::default(), player.0 as usize as u64, technology, start, end)
         }
-        fn wall_build(&mut self, group: HostRef, pieces: HostRef) {
-            // SAFETY: the group's live list of pieces (uu_world.rs build_wall)
-            crate::units::uu_ffi::ee_units_uu_build_wall(group.0 as u64, pieces.0)
-        }
-        fn wall_release(&mut self, pieces: HostRef) {
-            uh::UhHost::uh(&mut UhGame, uh::EE_UNITS_UH_DELETE_PIECES, 0, pieces.0 as u64, 0, 0, &mut [0.0; 4]);
+        fn wall_build(&mut self, group: HostRef, pieces: &[u64]) {
+            crate::units::uu_ffi::build_wall(group.0 as u64, pieces)
         }
         fn group_spread_for_unload(&mut self, group: HostRef, x: i64, y: i64) {
             crate::units::ag::spread_around_tile(&mut AgGame, group.0 as u64, x as i32, y as i32, true)
@@ -716,13 +730,13 @@ pub mod game {
             ) != 0
         }
         fn make_building(&mut self, player: HostRef, unit_type: i64, x: i64, y: i64) -> u32 {
-            uh::make_building(&mut UhGame, player.0 as usize as u64, unit_type, x, y)
+            uh::make_building(&mut UhGame::default(), player.0 as usize as u64, unit_type, x, y)
         }
         fn free_farms(&mut self, unit: u32, out: &mut Vec<u32>) {
-            uh::free_farms(&mut UhGame, unit, out)
+            uh::free_farms(&mut UhGame::default(), unit, out)
         }
         fn sort_farms(&mut self, farms: &mut [u32], x: i64, y: i64, greater: bool) {
-            uh::sort_farms(&mut UhGame, farms, x, y, greater)
+            uh::sort_farms(&mut UhGame::default(), farms, x, y, greater)
         }
         fn unit_add_farm_target(&mut self, unit: u32, target: u32) {
             cu_body(crate::units::cu_cargo::EE_UNITS_CU_DO_ADD_BUILD_TARGET, unit, by_id(target) as i64, 0)
@@ -731,17 +745,17 @@ pub mod game {
             cu_body(crate::units::cu_cargo::EE_UNITS_CU_DO_ORDER_REPAIR, unit, by_id(target) as i64, 0)
         }
         fn unit_start_action(&mut self, unit: u32, action: i32) {
-            uh::unit_start_action(&mut UhGame, unit, action)
+            uh::unit_start_action(&mut UhGame::default(), unit, action)
         }
         fn unit_load_farm(&mut self, unit: u32) -> u32 {
-            uh::unit_load_farm(&mut UhGame, unit)
+            uh::unit_load_farm(&mut UhGame::default(), unit)
         }
         fn farm_drop_sites(&mut self, farm: u32, out: &mut Vec<u32>) -> bool {
-            uh::farm_drop_sites(&mut UhGame, farm, out)
+            uh::farm_drop_sites(&mut UhGame::default(), farm, out)
         }
         fn can_take(&mut self, target: u32, unit: u32) -> bool {
             uh::UhHost::uh(
-                &mut UhGame,
+                &mut UhGame::default(),
                 uh::EE_UNITS_UH_CAN_TAKE,
                 u64::from(target),
                 u64::from(unit),
@@ -780,11 +794,12 @@ pub mod game {
             go::finish(&mut GameGroups, grp(group))
         }
         fn calamity_of(&mut self, player: HostRef, technology: i32) -> Option<(HostRef, i32, bool)> {
-            let (class, class_enum, all) = uh::calamity_of(&mut UhGame, player.0 as usize as u64, technology);
+            let (class, class_enum, all) =
+                uh::calamity_of(&mut UhGame::default(), player.0 as usize as u64, technology);
             (class != 0).then_some((href(class), class_enum, all))
         }
         fn calamity_can_cast_at(&mut self, class: HostRef, unit: u32, x: i32, y: i32, target: u32) -> i64 {
-            uh::calamity_can_cast_at(&mut UhGame, class.0 as usize as u64, unit, x, y, target)
+            uh::calamity_can_cast_at(&mut UhGame::default(), class.0 as usize as u64, unit, x, y, target)
         }
         fn technology_contains(&mut self, player: HostRef, technology: i32, unit_type: i64) -> bool {
             // `mTechnologies->Get(technology)->Contains(unit_type)` (nodes.rs)
@@ -815,7 +830,7 @@ pub mod game {
             target: u32,
         ) {
             uh::group_split_calamity_casters(
-                &mut UhGame,
+                &mut UhGame::default(),
                 group.0 as usize as u64,
                 class.0 as usize as u64,
                 player.0 as usize as u64,
@@ -853,11 +868,18 @@ pub mod game {
             crate::combat::cg_query::ee_units_cgq_is_seen_by(by_id(unit) as u64, player.0 as u64, true)
         }
         fn unit_ghost_seen(&mut self, unit: u32) -> bool {
-            uh::unit_ghost_seen(&mut UhGame, unit)
+            uh::unit_ghost_seen(&mut UhGame::default(), unit)
         }
         fn unit_attackable(&mut self, unit: u32, damage_index: i64) -> bool {
-            uh::UhHost::uh(&mut UhGame, uh::EE_UNITS_UH_ATTACKABLE, u64::from(unit), 0, damage_index, 0, &mut [0.0; 4])
-                != 0
+            uh::UhHost::uh(
+                &mut UhGame::default(),
+                uh::EE_UNITS_UH_ATTACKABLE,
+                u64::from(unit),
+                0,
+                damage_index,
+                0,
+                &mut [0.0; 4],
+            ) != 0
         }
         fn unit_class_targetable(&mut self, unit: u32) -> bool {
             // `EEUUGetIsUnitClassTargetable(NULL, unit->mUnitClass)`
@@ -922,7 +944,7 @@ pub mod game {
             goal_from_u64(crate::units::goal_spec::clone(goal))
         }
         fn garrison_rally_load(&mut self, garrison: u32) -> Option<GoalHandle> {
-            goal_from_u64(uh::garrison_rally_load(&mut UhGame, garrison))
+            goal_from_u64(uh::garrison_rally_load(&mut UhGame::default(), garrison))
         }
         fn object_record(&mut self, unit: u32) -> Option<EeUnitRecord> {
             // a unit the store does not hold, read on the object (rally.rs `selected`): the fields
@@ -952,7 +974,15 @@ pub mod game {
             crate::units::goals::clear_queue(crate::units::goal_spec::resolve(unit), queue as usize);
         }
         fn unit_clear_air_traffic(&mut self, unit: u32) {
-            uh::UhHost::uh(&mut UhGame, uh::EE_UNITS_UH_CLEAR_AIR_TRAFFIC, u64::from(unit), 0, 0, 0, &mut [0.0; 4]);
+            uh::UhHost::uh(
+                &mut UhGame::default(),
+                uh::EE_UNITS_UH_CLEAR_AIR_TRAFFIC,
+                u64::from(unit),
+                0,
+                0,
+                0,
+                &mut [0.0; 4],
+            );
         }
         fn unit_refresh_goals(&mut self, unit: u32) {
             // RefreshGoals, then RefreshActiveGoal (goals.rs)
@@ -983,19 +1013,19 @@ pub mod game {
             cu_body(crate::units::cu_misc::EE_UNITS_CU_DO_HALT, unit, 0, 0)
         }
         fn unit_load_traits(&mut self, unit: u32) -> u8 {
-            uh::unit_load_traits(&mut UhGame, unit)
+            uh::unit_load_traits(&mut UhGame::default(), unit)
         }
         fn unit_load_goal(&mut self, unit: u32, kind: u8) -> HostRef {
-            href(uh::unit_load_goal(&mut UhGame, unit, kind))
+            href(uh::unit_load_goal(&mut UhGame::default(), unit, kind))
         }
         fn load_goal_add_units(&mut self, goal: HostRef, units: &[u32]) {
-            uh::load_goal_add_units(&mut UhGame, goal.0 as usize as u64, units)
+            uh::load_goal_add_units(&mut UhGame::default(), goal.0 as usize as u64, units)
         }
         fn load_goal_new(&mut self, kind: u8, carrier: u32, units: &[u32], flag: bool) -> HostRef {
-            href(uh::load_goal_new(&mut UhGame, kind, carrier, units, flag))
+            href(uh::load_goal_new(&mut UhGame::default(), kind, carrier, units, flag))
         }
         fn load_goal_fields(&mut self, goal: HostRef) -> (bool, i64, i64) {
-            uh::load_goal_fields(&mut UhGame, goal.0 as usize as u64)
+            uh::load_goal_fields(&mut UhGame::default(), goal.0 as usize as u64)
         }
         fn load_goal_clone(&mut self, goal: HostRef) -> Option<GoalHandle> {
             // SAFETY: a live load goal the unit's queue holds
@@ -1007,7 +1037,7 @@ pub mod game {
         }
         fn player_event(&mut self, player: HostRef, x: i64, y: i64, code: i32) {
             uh::UhHost::uh(
-                &mut UhGame,
+                &mut UhGame::default(),
                 uh::EE_UNITS_UH_PLAYER_EVENT,
                 code as u64,
                 player.0 as u64,
@@ -1022,7 +1052,7 @@ pub mod game {
         }
         fn transport_filter(&mut self, transport: u32, units: &mut Vec<u32>, rejected: &mut Vec<u32>) {
             // the kept ids in place, the rejected as the first `gone` of a zeroed buffer as long as the units
-            let (kept, out) = uh::transport_filter(&mut UhGame, transport, units);
+            let (kept, out) = uh::transport_filter(&mut UhGame::default(), transport, units);
             let gone = units.len() - kept.len().min(units.len());
             let mut buffer = vec![0u32; units.len()];
             for (slot, id) in buffer.iter_mut().zip(out) {
@@ -1034,7 +1064,7 @@ pub mod game {
             rejected.extend_from_slice(&buffer[..gone]);
         }
         fn research_node(&mut self, player: HostRef, technology: i32) -> Option<crate::units::research::ResearchNode> {
-            let (bits, kind) = uh::research_node(&mut UhGame, player.0 as usize as u64, technology);
+            let (bits, kind) = uh::research_node(&mut UhGame::default(), player.0 as usize as u64, technology);
             (bits & EE_UNITS_RESEARCH_FOUND != 0).then_some(crate::units::research::ResearchNode {
                 kind,
                 hero: bits & EE_UNITS_RESEARCH_HERO != 0,
@@ -1095,10 +1125,10 @@ pub mod game {
             })
         }
         fn hack_create_unit(&mut self, unit_type: i32, x: f32, y: f32, player_id: i64) {
-            uh::hack_create_unit(&mut UhGame, unit_type, x, y, player_id)
+            uh::hack_create_unit(&mut UhGame::default(), unit_type, x, y, player_id)
         }
         fn hack_create_building(&mut self, unit_type: i32, x: i64, y: i64, player_id: i64) {
-            uh::hack_create_building(&mut UhGame, unit_type, x, y, player_id)
+            uh::hack_create_building(&mut UhGame::default(), unit_type, x, y, player_id)
         }
     }
 }
@@ -1150,8 +1180,7 @@ pub(crate) mod tests {
         KeepCitizens(HostRef),
         /// player, technology, the points' bits
         WallPlan(HostRef, i32, [u32; 4]),
-        WallBuild(HostRef, HostRef),
-        WallRelease(HostRef),
+        WallBuild(HostRef, Vec<u64>),
         SpreadUnload(HostRef, i64, i64),
         CanUnload(u32),
         SetTransport(u8, u32),
@@ -1258,7 +1287,7 @@ pub(crate) mod tests {
         pub path_point: Option<(f32, f32, f32)>,
         /// KeepCitizens keeps these; the wall's pieces (EEPlanWall's count)
         pub citizens: Vec<u32>,
-        pub wall_pieces: usize,
+        pub wall_pieces: Vec<u64>,
         /// the units that carry cargo; whether an unload goal can unload at its destination
         pub cargo: Vec<u32>,
         pub unload_there: bool,
@@ -1525,22 +1554,13 @@ pub(crate) mod tests {
             }
             self.calls.push(Call::KeepCitizens(group));
         }
-        fn wall_plan(
-            &mut self,
-            player: HostRef,
-            technology: i32,
-            start: (f32, f32),
-            end: (f32, f32),
-        ) -> (HostRef, usize) {
+        fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> Vec<u64> {
             let bits = [start.0.to_bits(), start.1.to_bits(), end.0.to_bits(), end.1.to_bits()];
             self.calls.push(Call::WallPlan(player, technology, bits));
-            (HostRef(0x7700 as *mut c_void), self.wall_pieces)
+            std::mem::take(&mut self.wall_pieces)
         }
-        fn wall_build(&mut self, group: HostRef, pieces: HostRef) {
-            self.calls.push(Call::WallBuild(group, pieces));
-        }
-        fn wall_release(&mut self, pieces: HostRef) {
-            self.calls.push(Call::WallRelease(pieces));
+        fn wall_build(&mut self, group: HostRef, pieces: &[u64]) {
+            self.calls.push(Call::WallBuild(group, pieces.to_vec()));
         }
         fn group_spread_for_unload(&mut self, group: HostRef, x: i64, y: i64) {
             self.calls.push(Call::SpreadUnload(group, x, y));

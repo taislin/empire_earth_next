@@ -1,56 +1,54 @@
 use super::*;
-use std::collections::HashMap;
 
-/// A recording host: the ops with p0 and i, the texts passed in, the answers by op (texts out by op).
 #[derive(Default)]
 struct Rec {
-    ops: Vec<(u32, usize, [i32; 4], [f32; 4])>,
-    answers: HashMap<u32, Vec<i32>>,
-    texts_out: HashMap<(u32, i32), Vec<u8>>,
-    texts: Vec<(u32, Vec<u8>)>,
+    premade: i32,
+    stems: Vec<Vec<u8>>,
+    file: Vec<u8>,
+    writes: Vec<(i32, Vec<u8>)>,
+    applied: Vec<(i32, Vec<u8>)>,
 }
 
-impl Rec {
-    fn answer(&mut self, op: u32, values: &[i32]) {
-        self.answers.insert(op, values.iter().rev().copied().collect());
+impl CivHost for Rec {
+    fn step(&mut self, op: u32, player: i32) -> i32 {
+        match op {
+            EE_SCREENS_SEPX_CIV_COUNT => self.premade,
+            EE_SCREENS_SEPX_FILES_COUNT => self.stems.len() as i32,
+            EE_SCREENS_SEPX_FILES_CLEAR | EE_SCREENS_SEPX_FILES_LIST => 0,
+            EE_SCREENS_SEPX_PLAYER_APPLY_CIV => {
+                self.applied.push((player, self.file.clone()));
+                0
+            }
+            _ => panic!("unexpected step {op}"),
+        }
     }
-    fn run<R>(&mut self, f: impl FnOnce(&mut Sepx) -> R) -> R {
-        let mut x = |op: u32, p: [usize; 3], i: &mut [i32; 4], g: &mut [f32; 4]| -> i32 {
-            self.ops.push((op, p[0], *i, *g));
-            if i[3] > 0 {
-                let t = self.texts_out.get(&(op, i[0])).cloned().unwrap_or_default();
-                let n = t.len().min(i[3] as usize);
-                // SAFETY: p1 holds i3 bytes
-                unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), p[1] as *mut u8, n) };
-                return t.len() as i32;
-            }
-            if i[2] > 0 || p[1] != 0 {
-                // SAFETY: p1 holds i2 bytes
-                let t = unsafe { core::slice::from_raw_parts(p[1] as *const u8, i[2].max(0) as usize) }.to_vec();
-                self.texts.push((op, t));
-            }
-            match self.answers.get_mut(&op) {
-                Some(v) if v.len() > 1 => v.pop().unwrap(),
-                Some(v) => v.first().copied().unwrap_or(0),
-                None => 0,
-            }
-        };
-        f(&mut x)
+
+    fn stem(&self, index: usize) -> Vec<u8> {
+        self.stems[index].clone()
     }
-    fn names(&self) -> Vec<u32> {
-        self.ops.iter().map(|o| o.0).collect()
+
+    fn file(&self, player: i32) -> Vec<u8> {
+        assert_eq!(player, 2);
+        self.file.clone()
+    }
+
+    fn set_file(&mut self, player: i32, file: &[u8]) {
+        self.file = file.to_vec();
+        self.writes.push((player, self.file.clone()));
     }
 }
 
 #[test]
 fn civ_catalog_keeps_built_in_and_custom_file_ids_separate_from_labels() {
-    let mut r = Rec::default();
-    r.answer(EE_SCREENS_SEPX_CIV_COUNT, &[2]);
-    r.answer(EE_SCREENS_SEPX_FILES_COUNT, &[1]);
-    r.texts_out.insert((EE_SCREENS_SEPX_CIV_FILE, 0), b"a.civ".to_vec());
-    r.texts_out.insert((EE_SCREENS_SEPX_CIV_FILE, 1), b"b.civ".to_vec());
-    r.texts_out.insert((EE_SCREENS_SEPX_FILE_STEM, 0), b"My Civilization".to_vec());
-    let catalog = r.run(|x| civ_catalog(x));
+    let mut r = Rec { premade: 2, stems: vec![b"My Civilization".to_vec()], ..Rec::default() };
+    let premade = |index: u32| {
+        let mut entry = ee_sim::tech::civ::EeTechCivEntry::default();
+        let name = [b"a.civ", b"b.civ"][index as usize];
+        entry.mFileName[..5].copy_from_slice(&name.map(|c| c as core::ffi::c_char));
+        entry.mFileName[6] = 1; // Bytes after the terminator are outside the filename.
+        Some(entry)
+    };
+    let catalog = civ_catalog(&mut r, premade);
     assert_eq!(catalog.entries.len(), 4);
     assert_eq!(catalog.entries[3].0, "My Civilization");
     let mut row = civs::Civilization::default();
@@ -83,23 +81,24 @@ fn civ_select_preserves_missing_files_until_an_explicit_choice() {
 
 #[test]
 fn civ_apply_sets_clears_or_keeps() {
-    let mut r = Rec::default();
-    r.texts_out.insert((EE_SCREENS_SEPX_PLAYER_CIV, 2), b"a.civ".to_vec());
-    assert!(!r.run(|x| civ_apply(x, 2, None)));
-    assert!(!r.run(|x| civ_apply(x, 2, Some(b"a.civ"))));
-    assert!(r.texts.is_empty());
-    assert!(r.run(|x| civ_apply(x, 2, Some(b"b.civ"))));
-    assert_eq!(r.texts, [(EE_SCREENS_SEPX_PLAYER_SET_CIV, b"b.civ".to_vec())]);
-    assert_eq!(r.names().last(), Some(&EE_SCREENS_SEPX_PLAYER_APPLY_CIV));
-    r.ops.clear();
-    assert!(r.run(|x| civ_apply(x, 2, Some(b""))));
-    assert_eq!(
-        r.names(),
-        [
-            EE_SCREENS_SEPX_PLAYER_CIV,
-            EE_SCREENS_SEPX_PLAYER_CIV_CLEAR,
-            EE_SCREENS_SEPX_PLAYER_CIV_POINTS,
-            EE_SCREENS_SEPX_PLAYER_SET_CIV
-        ]
-    );
+    let mut r = Rec { file: b"a.civ".to_vec(), ..Rec::default() };
+    assert!(!civ_apply(&mut r, 2, None));
+    assert!(!civ_apply(&mut r, 2, Some(b"a.civ")));
+    assert!(r.writes.is_empty());
+    assert!(civ_apply(&mut r, 2, Some(b"b.civ")));
+    assert_eq!(r.writes, [(2, b"b.civ".to_vec())]);
+    assert!(civ_apply(&mut r, 2, Some(b"")));
+    assert_eq!(r.writes.last(), Some(&(2, vec![])));
+    assert_eq!(r.applied, [(2, b"b.civ".to_vec())]);
+}
+
+#[test]
+fn long_non_utf8_file_stem_survives_catalog_and_apply() {
+    let name = vec![0xff; 777];
+    let mut r = Rec { stems: vec![name.clone()], ..Rec::default() };
+    let catalog = civ_catalog(&mut r, |_| None);
+    assert_eq!(catalog.entries[1].1, name);
+    assert!(civ_apply(&mut r, 2, Some(&catalog.entries[1].1)));
+    assert_eq!(r.applied, [(2, name)]);
+    assert!(!civ_apply(&mut r, 2, Some(&catalog.entries[1].1)));
 }

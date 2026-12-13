@@ -320,21 +320,9 @@ pub(crate) mod game {
                     // unit `a`'s player not at war with unit `b`'s
                     i64::from(crate::units::cu_view::units_enemy_state(a, b) == 0)
                 }
-                crate::units::uu_fill::EE_UNITS_LF_WONDER_SET => {
-                    crate::units::rec::with_unit_stats(a, |s| s.mWonderUnitSet as i64).unwrap_or(0)
-                }
-                _ => {
-                    if let Some(v) = crate::units::uu_cases::lf(op, a, f) {
-                        return v;
-                    }
-                    if let Some(v) = crate::units::uu_cases::views::lf(op, a, b) {
-                        return v;
-                    }
-                    if let Some(v) = crate::units::host_fwd::lf(op, a, b, c, d, f) {
-                        return v;
-                    }
-                    0
-                }
+                _ => crate::units::uu_cases::lf(op, a, c, f)
+                    .or_else(|| crate::units::host_fwd::lf(op, a, b, c, d, f))
+                    .unwrap_or(0),
             }
         }
         fn location_matrix(&mut self, complex: u64) -> [f32; 16] {

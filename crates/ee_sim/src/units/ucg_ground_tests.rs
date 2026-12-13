@@ -32,14 +32,14 @@ fn a_resource_queued_for_deletion_stays_off_its_tiles() {
 
 #[test]
 fn new_units_take_the_class_resource() {
-    let mut h = Mock::default().answer(EE_UNITS_UCG_RESOURCE_TYPE, 2);
+    let mut h = Mock::default();
     resource_created(&mut h, 1, 7);
-    assert_eq!(h.args(EE_UNITS_UCG_SET_RESOURCE_AMOUNT), [(7, 0, 0)]);
+    assert!(h.edited(7, UnitEdit::ResourceFrom(1)));
     let mut h = Mock::default().answer(EE_UNITS_UCG_UNIT_TYPE, UNIT_TYPE_RADIO_MAN);
     land_created(&mut h, 1, 2);
-    assert!(!h.has(EE_UNITS_UCG_SET_RESOURCE_AMOUNT));
-    assert!(h.has(EE_UNITS_UCG_SET_CLASS_POWER));
-    assert!(h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED) < h.at(EE_UNITS_UCG_SET_RESOURCE_TYPE));
+    assert!(h.edited(2, UnitEdit::ResourceFrom(1)));
+    assert!(h.edited(2, UnitEdit::PowerFromClass));
+    assert!(h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED) < h.edit_at(UnitEdit::ResourceFrom(1)));
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn the_paratroop_plane_comes_in_beyond_the_map() {
 fn a_new_ship_sits_at_sea_level() {
     let mut h = Mock::default();
     naval_created(&mut h, 1, 2);
-    assert!(h.at(EE_UNITS_UC_LOCATION_MATRIX) < h.at(EE_UNITS_UC_SET_HEAL_SEARCH_TIMER));
+    assert!(h.at(EE_UNITS_UC_LOCATION_MATRIX) < h.edit_at(UnitEdit::HealDelayFrom(1)));
     assert!(h.at(EE_UNITS_UCG_SET_TRANSFORMATION) > h.at(EE_UNITS_UC_CLASS_ACTION_CHANGED));
 }
 

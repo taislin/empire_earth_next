@@ -69,31 +69,25 @@ pub fn header(category: &[u8], cost: &[u8]) -> Vec<u8> {
     out
 }
 
+use ee_base::plat_core::utf8;
+
+fn before_nul(text: &[u8]) -> &[u8] {
+    &text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())]
+}
+
 fn lower(text: &[u8]) -> Vec<u8> {
     let mut b = text.to_vec();
-    b.push(0);
-    // SAFETY: a NUL-terminated buffer, lowered in place
-    unsafe { ee_base::plat_core::string::PlatMbsLwr(b.as_mut_ptr()) };
-    b.pop();
+    utf8::map_in_place(&mut b[..before_nul(text).len()], utf8::fold);
     b
 }
 
-/// The first `count` characters (`GetIndexedSubstring(0, count - 1)`; none for 0).
+/// The first `count` characters, stopping at the first NUL.
 fn prefix(text: &[u8], count: usize) -> &[u8] {
-    let mut b = text.to_vec();
-    b.push(0);
-    // SAFETY: a NUL-terminated buffer
-    let end = unsafe { ee_base::plat_core::string::PlatMbsNInc(b.as_ptr(), count).offset_from(b.as_ptr()) } as usize;
-    &text[..end.min(text.len())]
+    &text[..utf8::bytes_of_chars(before_nul(text), count)]
 }
 
 fn mbs_icmp(left: &[u8], right: &[u8]) -> i32 {
-    let mut l = left.to_vec();
-    l.push(0);
-    let mut r = right.to_vec();
-    r.push(0);
-    // SAFETY: NUL-terminated buffers
-    unsafe { ee_base::plat_core::string::PlatMbsICmp(l.as_ptr(), r.as_ptr()) }
+    utf8::compare_folded(before_nul(left), before_nul(right))
 }
 
 /// Two texts compared with the case folded (`PlatMbsICmp`: the list boxes' alphabetical order).
@@ -131,10 +125,7 @@ pub fn line_order(special: &[u8], left: &[u8], right: &[u8]) -> Ordering {
 
 /// The characters of a UTF-8 text (`UWideString::GetLength`).
 fn char_count(text: &[u8]) -> usize {
-    let mut b = text.to_vec();
-    b.push(0);
-    // SAFETY: a NUL-terminated buffer
-    unsafe { ee_base::plat_core::string::PlatMbsLen(b.as_ptr()) }
+    utf8::char_len(before_nul(text))
 }
 
 /// The lines sorted by [`line_order`] (no two lines of a list compare equal: their upgrades or categories differ,

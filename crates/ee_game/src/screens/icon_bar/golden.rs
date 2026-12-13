@@ -29,15 +29,15 @@ struct Replay<'a> {
 }
 
 impl IconBarHost for Replay<'_> {
+    fn select_these(&mut self, ids: &[i32]) {
+        let want = self.ops.next().expect("unexpected unit selection");
+        assert_eq!((want.op, want.a, want.b), (EE_SCREENS_IB_OP_SELECT_THESE, 0, ids.len() as i64), "{}", self.case);
+        assert_eq!(ids, want.list.as_slice(), "{}: the ids", self.case);
+        assert!(want.before.is_empty());
+    }
+
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
         let want = self.ops.next().unwrap_or_else(|| panic!("{}: an extra op {op} {a} {b}", self.case));
-        let a = if op == EE_SCREENS_IB_OP_SELECT_THESE {
-            let ids = unsafe { std::slice::from_raw_parts(a as *const i32, b as usize) };
-            assert_eq!(ids, &want.list[..], "{}: the ids", self.case);
-            0
-        } else {
-            a
-        };
         assert_eq!((op, a, b), (want.op, want.a, want.b), "{}", self.case);
         let bits: Vec<u32> = f.iter().map(|x| x.to_bits()).collect();
         assert_eq!(bits, want.before, "{}: op {op}'s floats", self.case);
@@ -139,6 +139,9 @@ fn an_icon_is_a_twenty_fifth_of_the_bar_less_24() {
 fn an_air_base_asks_the_family_s_queue() {
     struct Base(i64, Vec<(u32, i64, i64)>);
     impl IconBarHost for Base {
+        fn select_these(&mut self, _ids: &[i32]) {
+            panic!("unexpected unit selection");
+        }
         fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
             self.1.push((op, a, b));
             match op {
@@ -264,6 +267,9 @@ fn hud_click_uses_the_captured_slot_and_modifiers() {
 fn fresh_cargo_snapshot_resolves_only_the_visible_buttons() {
     struct Cargo(usize);
     impl IconBarHost for Cargo {
+        fn select_these(&mut self, _ids: &[i32]) {
+            panic!("unexpected unit selection");
+        }
         fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
             match op {
                 EE_SCREENS_IB_OP_GROUP_COUNT | EE_SCREENS_IB_OP_GROUP_UNIT => 1,

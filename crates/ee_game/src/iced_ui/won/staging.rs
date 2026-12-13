@@ -23,10 +23,8 @@ impl ws::WonStagingHost for LiveWonStagingHost {
     }
 
     fn map_types(&mut self) -> Vec<String> {
-        use ee_sim::rmap::object::{ee_rmap_generator_count, generator_display_name};
-        crate::gamecpp::with_world_read_lock(|| {
-            (0..ee_rmap_generator_count()).map(|i| generator_display_name(i).unwrap_or_default()).collect()
-        })
+        let catalog = crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::generator_catalog);
+        (0..catalog.count()).map(|i| catalog.display_name(i).unwrap_or_default()).collect()
     }
 
     fn colors(&mut self) -> Vec<[u8; 3]> {

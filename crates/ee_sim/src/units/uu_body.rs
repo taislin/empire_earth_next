@@ -4,7 +4,7 @@
 //! `EERetargetAttack`, `EEFindNewTargetNearOld`, `EEGetHelicopterPriestDestination`, `EEUpdateUnitTile`,
 //! `EEGetWaitingGatherer`, `EEUpgradeHitPoints` and its functor's `Apply`, `EEForEachUnitOf`,
 //! `EEForEachPlayersUnit`, `EEMovePassengers`, `EETakeOverLoad`, `EEGetPlayerClassGraphic`, `EEFindTargetNear`,
-//! `EEFindNearbyTarget`, `EECanBallisticHit`, `EECanPriestConvert`, `EEPreviewWall`, the space walls' energy walls,
+//! `EEFindNearbyTarget`, `EECanBallisticHit`, `EECanPriestConvert`, the space walls' energy walls,
 //! `EEHasCivilizationUpgrade`. Every C++ statement of the originals is one operation of [`UbHost::ub`] (the game's:
 //! `ee_units_ub_host`, EEFOFindNewTargetNearOldTarget.cpp, one statement a case), asked in the original's order; the
 //! choices, loops and arithmetic are here. `a`, `b` objects (a unit as its `EEUnit*`), `c`, `d`, `e` values, `f`
@@ -264,26 +264,8 @@ pub const EE_UNITS_UB_DIRECTION_SET: i32 = 122;
 pub const EE_UNITS_UB_DIRECTION_NORMALIZE: i32 = 123;
 /// the direction vector's `Scale(f[0], f)` (three floats out)
 pub const EE_UNITS_UB_DIRECTION_SCALE: i32 = 124;
-/// the point at `a` (a `GE3DPoint*`) set to `f`
-pub const EE_UNITS_UB_SET_POINT: i32 = 125;
-/// the point at `a` into `f`
-pub const EE_UNITS_UB_POINT: i32 = 126;
-/// transformation `a`'s position into `f`
-pub const EE_UNITS_UB_TRANSFORMATION_POSITION: i32 = 127;
-/// transformation `a`'s matrix into the matrix at `c`
-pub const EE_UNITS_UB_TRANSFORMATION_MATRIX: i32 = 128;
-/// complex unit `a`'s location's matrix into the matrix at `c`
-pub const EE_UNITS_UB_LOCATION_MATRIX: i32 = 129;
-/// `*(long*)a = c`
-pub const EE_UNITS_UB_SET_LONG: i32 = 130;
 /// `gWorld.mMap->GetTile(c, d) != NULL`
 pub const EE_UNITS_UB_TILE_EXISTS: i32 = 131;
-/// complex unit `a`'s `SetTransformation(transformation b, true)`
-pub const EE_UNITS_UB_SET_TRANSFORMATION: i32 = 132;
-/// `gWorld.mMap->GetClosestTile(the point at f, the longs at c, d)` (f a `GE3DPoint`)
-pub const EE_UNITS_UB_CLOSEST_TILE: i32 = 133;
-/// complex unit `a`'s `mPhysicalModel.SetLocation(transformation b)`
-pub const EE_UNITS_UB_SET_LOCATION: i32 = 134;
 /// complex unit `a`'s `MoveTo(c, d, true)`
 pub const EE_UNITS_UB_MOVE_TO: i32 = 135;
 /// complex unit `a`'s `mWaypoints.size()`
@@ -387,14 +369,6 @@ pub const EE_UNITS_UB_LINE_TO_UNIT_BLOCKED: i32 = 187;
 pub const EE_UNITS_UB_IS_PRIEST: i32 = 188;
 /// `EECanConvert(complex a, complex b, the bool at c)`
 pub const EE_UNITS_UB_CAN_CONVERT: i32 = 189;
-/// `ee_units_uu_drop_tiles(c, the tiles at a)`
-pub const EE_UNITS_UB_DROP_TILES: i32 = 190;
-/// `EEPickWallPieces(the tiles at a, the corner list, gWorld.mMap)`
-pub const EE_UNITS_UB_PICK_WALL_PIECES: i32 = 191;
-/// `EEBuildWallGhosts(the tiles at a, the corner list, c, player b, 0.0f)`
-pub const EE_UNITS_UB_BUILD_WALL_GHOSTS: i32 = 192;
-/// the corner list emptied
-pub const EE_UNITS_UB_CORNERS_CLEAR: i32 = 193;
 /// civilization `a`'s purchased upgrade count
 pub const EE_UNITS_UB_PURCHASED_COUNT: i32 = 194;
 /// civilization `a`'s purchased upgrade `c`
@@ -421,8 +395,6 @@ pub const EE_UNITS_UB_POWER_TEXT: i32 = 204;
 pub const EE_UNITS_UB_AREA_TOP: i32 = 206;
 /// the search area's `mBottom = c`
 pub const EE_UNITS_UB_AREA_BOTTOM: i32 = 207;
-/// `*(long*)a`
-pub const EE_UNITS_UB_READ_LONG: i32 = 208;
 /// the unit list and the tile list emptied (the original's were new locals: the searches append to them)
 pub const EE_UNITS_UB_LISTS_CLEAR: i32 = 211;
 /// the search area's `mLeft = c`
@@ -440,8 +412,6 @@ pub const EE_UNITS_UB_DO_REPLACE_QUEUED_TECHNOLOGY: i32 = 6;
 pub const EE_UNITS_UB_DO_WORK_FARM: i32 = 7;
 pub const EE_UNITS_UB_DO_RETARGET_ATTACK: i32 = 8;
 pub const EE_UNITS_UB_DO_FIND_NEW_TARGET_NEAR_OLD: i32 = 9;
-pub const EE_UNITS_UB_DO_HELICOPTER_PRIEST_DESTINATION: i32 = 10;
-pub const EE_UNITS_UB_DO_UPDATE_UNIT_TILE: i32 = 11;
 pub const EE_UNITS_UB_DO_WAITING_GATHERER: i32 = 12;
 pub const EE_UNITS_UB_DO_UPGRADE_HIT_POINTS: i32 = 13;
 pub const EE_UNITS_UB_DO_RECOMPUTE_AREA_EFFECTS: i32 = 15;
@@ -452,7 +422,6 @@ pub const EE_UNITS_UB_DO_FIND_TARGET_NEAR: i32 = 20;
 pub const EE_UNITS_UB_DO_FIND_NEARBY_TARGET: i32 = 21;
 pub const EE_UNITS_UB_DO_CAN_BALLISTIC_HIT: i32 = 22;
 pub const EE_UNITS_UB_DO_CAN_PRIEST_CONVERT: i32 = 23;
-pub const EE_UNITS_UB_DO_PREVIEW_WALL: i32 = 24;
 pub const EE_UNITS_UB_DO_SPACE_ENERGY_WALL: i32 = 25;
 pub const EE_UNITS_UB_DO_HAS_CIVILIZATION_UPGRADE: i32 = 26;
 
@@ -519,15 +488,18 @@ const FOUNDATION_3: i64 = 0x133;
 
 /// The C++ statements of the bodies.
 pub trait UbHost {
+    fn closest_tile(&mut self, point: [f32; 3]) -> [i32; 2];
+    fn set_transform(&mut self, unit: u64, matrix: &[[f32; 4]; 4], update_tiles: bool);
+
     /// one statement (`EE_UNITS_UB_*`)
     #[allow(clippy::too_many_arguments)]
     fn ub(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, e: i64, f: &mut [f32; 4]) -> i64;
-    /// `unit->mPhysicalModel.GetLocation()` (default forwards to `ub` for test mocks).
-    fn location_matrix(&mut self, unit: u64) -> [[f32; 4]; 4] {
-        let mut m = [[0.0f32; 4]; 4];
-        self.ub(EE_UNITS_UB_LOCATION_MATRIX, unit, 0, std::ptr::from_mut(&mut m) as usize as i64, 0, 0, &mut [0.0; 4]);
-        m
+    /// Read the next list link and its complex unit together. Only handles leave the read.
+    fn next_complex_link(&mut self, previous: u64) -> Option<(u64, u64)> {
+        let unit = obj(self, EE_UNITS_UB_NEXT_UNIT, previous);
+        (unit != 0).then(|| (unit, obj(self, EE_UNITS_UB_COMPLEX_OF, unit)))
     }
+    fn location_matrix(&mut self, unit: u64) -> [[f32; 4]; 4];
     /// `EEFindDropLocation(unit, target, out)` (default forwards to `ub` for test mocks).
     fn find_drop_location(&mut self, unit: u64, target: u64, out: &mut [f32; 3]) -> i64 {
         self.ub(
@@ -875,9 +847,21 @@ pub fn make_unit_copy<H: UbHost + ?Sized>(h: &mut H, unit: u64, player: i64, cla
     new
 }
 
+/// Parameters used to build the successor before releasing the original unit.
+pub struct Replacement {
+    pub unit: u64,
+    pub player: i64,
+    pub class: u64,
+}
+
 /// `EEReplaceUnit(unit, player, class)` (pack/unpack): a new unit of `class` with the hit point share, the groups and
 /// the effects; the new complex unit.
 pub fn replace_unit<H: UbHost + ?Sized>(h: &mut H, unit: u64, player: i64, class: u64) -> u64 {
+    replace(h, Replacement { unit, player, class }, true)
+}
+
+fn replace<H: UbHost + ?Sized>(h: &mut H, request: Replacement, replace_children: bool) -> u64 {
+    let Replacement { unit, player, class } = request;
     let note = Note::begin(85);
     note.u(unit).i(player).c(class);
     let new_unit = make_unit_copy(h, unit, player, class);
@@ -889,7 +873,7 @@ pub fn replace_unit<H: UbHost + ?Sized>(h: &mut H, unit: u64, player: i64, class
     sac(h, EE_UNITS_UB_SET_HIT_POINTS, new, i64::from(hit_points));
     let old = obj(h, EE_UNITS_UB_COMPLEX_OF, unit);
     sab(h, EE_UNITS_UB_QUEUE_SWAP, old, new);
-    if obj(h, EE_UNITS_UB_PREVIOUS_PART, old) == 0 {
+    if replace_children && obj(h, EE_UNITS_UB_PREVIOUS_PART, old) == 0 {
         sab(h, EE_UNITS_UB_GATE_REPLACED, unit, new);
     }
     let new_player = obj(h, EE_UNITS_UB_PLAYER_OF, new);
@@ -1098,11 +1082,11 @@ fn point<H: UbHost + ?Sized>(h: &mut H, op: i32, a: u64) -> [f32; 3] {
 
 /// `EEGetHelicopterPriestDestination(unit, out)`: where the unit casts its calamity from, 90% of the calamity's range
 /// from the target along the line to the unit (the point at `out` untouched without the technology).
-pub fn helicopter_priest_destination<H: UbHost + ?Sized>(h: &mut H, unit: u64, out: u64) {
+pub fn helicopter_priest_destination<H: UbHost + ?Sized>(h: &mut H, unit: u64, out: &mut [f32; 3]) {
     let note = Note::begin(64);
     note.u(unit);
     if note.on() {
-        note.p(point(h, EE_UNITS_UB_POINT, out));
+        note.p(*out);
     }
     let goal = obj(h, EE_UNITS_UB_CALAMITY_GOAL, unit);
     let target = point(h, EE_UNITS_UB_GOAL_LOCATION, goal);
@@ -1110,7 +1094,7 @@ pub fn helicopter_priest_destination<H: UbHost + ?Sized>(h: &mut H, unit: u64, o
     let technology = obj_ac(h, EE_UNITS_UB_UNIT_TECHNOLOGY, unit, calamity);
     if technology == 0 {
         if note.on() {
-            note.p(point(h, EE_UNITS_UB_POINT, out));
+            note.p(*out);
         }
         return;
     }
@@ -1121,41 +1105,29 @@ pub fn helicopter_priest_destination<H: UbHost + ?Sized>(h: &mut H, unit: u64, o
     s(h, EE_UNITS_UB_DIRECTION_NORMALIZE);
     let mut f = [(range as u32) as f32 * 0.9f32, 0.0, 0.0, 0.0];
     h.ub(EE_UNITS_UB_DIRECTION_SCALE, 0, 0, 0, 0, 0, &mut f);
-    let mut p = [target[0] + f[0], target[1] + f[1], target[2] + f[2], 0.0];
-    h.ub(EE_UNITS_UB_SET_POINT, out, 0, 0, 0, 0, &mut p);
+    *out = [target[0] + f[0], target[1] + f[1], target[2] + f[2]];
     if note.on() {
-        note.p(point(h, EE_UNITS_UB_POINT, out));
+        note.p(*out);
     }
 }
 
-fn matrix<H: UbHost + ?Sized>(h: &mut H, op: i32, a: u64) -> [[f32; 4]; 4] {
-    let mut m = [[0.0f32; 4]; 4];
-    h.ub(op, a, 0, &mut m as *mut _ as usize as i64, 0, 0, &mut [0.0; 4]);
-    m
-}
-
-/// `EEUpdateUnitTile(transformation, unit, out_x, out_y)`: the unit moved to the transformation; off the map it
-/// snaps to the closest tile (an aircraft's height follows its next waypoint). `out_x`, `out_y` are `long*`.
-pub fn update_unit_tile<H: UbHost + ?Sized>(h: &mut H, transformation: u64, unit: u64, out_x: u64, out_y: u64) {
+/// Move to the requested transform or snap an off-map position to its closest tile.
+/// The returned coordinates include the correction.
+pub fn update_unit_tile<H: UbHost + ?Sized>(h: &mut H, matrix: &[[f32; 4]; 4], unit: u64) -> [i32; 2] {
     let note = Note::begin(81);
     if note.on() {
-        note.m(&matrix(h, EE_UNITS_UB_TRANSFORMATION_MATRIX, transformation));
+        note.m(matrix);
     }
     note.u(unit);
-    let p = point(h, EE_UNITS_UB_TRANSFORMATION_POSITION, transformation);
-    let x = i64::from(ee_base::math::um::floor(p[0]));
-    sac(h, EE_UNITS_UB_SET_LONG, out_x, x);
-    let y = i64::from(ee_base::math::um::floor(p[1]));
-    sac(h, EE_UNITS_UB_SET_LONG, out_y, y);
-    let (mut x, mut y) = (x, y);
+    let point = [matrix[0][3], matrix[1][3], matrix[2][3]];
+    let mut x = i64::from(ee_base::math::um::floor(point[0]));
+    let mut y = i64::from(ee_base::math::um::floor(point[1]));
     if yes(h.ub(EE_UNITS_UB_TILE_EXISTS, 0, 0, x, y, 0, &mut [0.0; 4])) {
-        sab(h, EE_UNITS_UB_SET_TRANSFORMATION, unit, transformation);
+        h.set_transform(unit, matrix, true);
     } else {
-        let mut f = [p[0], p[1], p[2], 0.0];
-        h.ub(EE_UNITS_UB_CLOSEST_TILE, 0, 0, out_x as i64, out_y as i64, 0, &mut f);
-        sab(h, EE_UNITS_UB_SET_LOCATION, unit, transformation);
-        x = read_long(h, out_x);
-        y = read_long(h, out_y);
+        let tile = h.closest_tile(point);
+        h.set_transform(unit, matrix, false);
+        [x, y] = tile.map(i64::from);
         h.ub(EE_UNITS_UB_MOVE_TO, unit, 0, x, y, 0, &mut [0.0; 4]);
         let class = obj(h, EE_UNITS_UB_UNIT_CLASS, unit);
         if sa(h, EE_UNITS_UB_WAYPOINT_COUNT, unit) as i32 > 0 && sa(h, EE_UNITS_UB_DOMAINS, class) & MOVEMENT_AIR != 0 {
@@ -1169,10 +1141,7 @@ pub fn update_unit_tile<H: UbHost + ?Sized>(h: &mut H, transformation: u64, unit
     if note.on() {
         note.i(x).i(y).m(&h.location_matrix(unit));
     }
-}
-
-fn read_long<H: UbHost + ?Sized>(h: &mut H, at: u64) -> i64 {
-    sa(h, EE_UNITS_UB_READ_LONG, at)
+    [x as i32, y as i32]
 }
 
 /// `EEGetWaitingGatherer(unit)`: a unit around the given one (searched in a random rotation) whose gather goal
@@ -1231,10 +1200,8 @@ pub fn upgrade_hit_points<H: UbHost + ?Sized>(h: &mut H, upgrade: u64, unit_type
     sac(h, EE_UNITS_UB_SET_UPGRADE_MAX_HIT_POINTS, upgrade, i64::from(hit_points.max(1)));
     if !yes(s(h, EE_UNITS_UB_LOADING_SAVED_GAME)) {
         // EEForEachUnitOf with the EEHitPointUpgrader functor (its ApplyToUnit does nothing)
-        each_unit_of(h, player, true, &mut |h, unit, complex| {
-            if complex {
-                hit_point_apply(h, unit_type as u32, ratio, unit);
-            }
+        each_complex_of(h, player, true, &mut |h, unit| {
+            hit_point_apply(h, unit_type as u32, ratio, unit);
         });
     }
 }
@@ -1258,39 +1225,42 @@ pub fn hit_point_apply<H: UbHost + ?Sized>(h: &mut H, unit_type: u32, ratio: f32
 /// `EEPlayer::SuggestRecomputeAllAreaEffects()`'s walk (was `EEForEachUnitOf(player, EEPSuggestRecomputeAllAreaEffects,
 /// false)`; units round 19): every complex unit of the player has its area effects marked for recomputation.
 pub fn recompute_area_effects<H: UbHost + ?Sized>(h: &mut H, player: u64) {
-    each_unit_of(h, player, false, &mut |h, unit, complex| {
-        if complex {
-            sa(h, EE_UNITS_UB_MARK_AREA_EFFECTS, unit);
-        }
+    each_complex_of(h, player, false, &mut |h, unit| {
+        sa(h, EE_UNITS_UB_MARK_AREA_EFFECTS, unit);
     });
 }
 
-/// `EEForEachUnitOf`'s walk: `apply(h, unit, false)` for each of the player's units (the functor's `ApplyToUnit`),
-/// then `apply(h, its complex unit, true)` when it has one (`Apply`); the pending units likewise when asked.
-fn each_unit_of<H: UbHost + ?Sized>(h: &mut H, player: u64, pending: bool, apply: &mut dyn FnMut(&mut H, u64, bool)) {
+fn next_complex_link_in(units: &crate::world::unit::Units, previous: u64) -> Option<(u64, u64)> {
+    let id = units.get_by_handle(previous)?.rts.mNext?;
+    let unit = units.get(id)?;
+    Some((unit.as_handle(), units.handle_of_opt(unit.unit.mComplexUnit)))
+}
+
+/// Both functors' plain-unit operation is empty. Resolve the *following* link only
+/// after the current complex-unit callback, which may have changed the list.
+fn each_complex_of<H: UbHost + ?Sized>(h: &mut H, player: u64, pending: bool, apply: &mut dyn FnMut(&mut H, u64)) {
     if player == 0 {
         return;
     }
-    let mut unit = obj(h, EE_UNITS_UB_FIRST_UNIT, player);
-    while unit != 0 {
-        apply(h, unit, false);
-        let complex = obj(h, EE_UNITS_UB_COMPLEX_OF, unit);
+    let head = obj(h, EE_UNITS_UB_FIRST_UNIT, player);
+    let mut link = (head != 0).then(|| (head, obj(h, EE_UNITS_UB_COMPLEX_OF, head)));
+    while let Some((unit, complex)) = link {
         if complex != 0 {
-            apply(h, complex, true);
+            apply(h, complex);
         }
-        unit = obj(h, EE_UNITS_UB_NEXT_UNIT, unit);
+        link = h.next_complex_link(unit);
     }
     if !pending {
         return;
     }
     let mut i = 0u32;
     while i < sa(h, EE_UNITS_UB_NUM_PENDING, player) as u32 {
-        let u = obj_ac(h, EE_UNITS_UB_PENDING_UNIT, player, i64::from(i));
-        apply(h, u, false);
+        // The original pending walk fetched the entry for each functor method.
+        obj_ac(h, EE_UNITS_UB_PENDING_UNIT, player, i64::from(i));
         let u = obj_ac(h, EE_UNITS_UB_PENDING_UNIT, player, i64::from(i));
         let complex = obj(h, EE_UNITS_UB_COMPLEX_OF, u);
         if complex != 0 {
-            apply(h, complex, true);
+            apply(h, complex);
         }
         i += 1;
     }
@@ -1402,16 +1372,6 @@ pub fn can_priest_convert<H: UbHost + ?Sized>(h: &mut H, unit: u64, target: u64)
     target != 0 && yes(sa(h, EE_UNITS_UB_IS_PRIEST, class)) && h.can_convert(unit, target, &mut flag)
 }
 
-/// `EEPreviewWall(tiles, technology, player)`: the wall ghosts of a wall line.
-pub fn preview_wall<H: UbHost + ?Sized>(h: &mut H, tiles: u64, technology: i64, player_index: i64) {
-    let player = obj_c(h, EE_UNITS_UB_PLAYER_AT, player_index);
-    s(h, EE_UNITS_UB_CORNERS_CLEAR);
-    sac(h, EE_UNITS_UB_DROP_TILES, tiles, 1);
-    sac(h, EE_UNITS_UB_DROP_TILES, tiles, 0);
-    sa(h, EE_UNITS_UB_PICK_WALL_PIECES, tiles);
-    sabc(h, EE_UNITS_UB_BUILD_WALL_GHOSTS, tiles, player, technology);
-}
-
 /// `EETakeOverLoad(unit, other)`: the other's garrison into the unit (as much as its class allows), the other emptied.
 pub fn take_over_load<H: UbHost + ?Sized>(h: &mut H, unit: u64, other: u64) {
     sab(h, EE_UNITS_UB_TAKE_GARRISON, unit, other);
@@ -1442,14 +1402,6 @@ pub fn run<H: UbHost + ?Sized>(h: &mut H, what: i32, a: u64, b: u64, c: i64, d: 
             find_new_target_near_old(h, a, b);
             0
         }
-        EE_UNITS_UB_DO_HELICOPTER_PRIEST_DESTINATION => {
-            helicopter_priest_destination(h, a, b);
-            0
-        }
-        EE_UNITS_UB_DO_UPDATE_UNIT_TILE => {
-            update_unit_tile(h, a, b, c as u64, d as u64);
-            0
-        }
         EE_UNITS_UB_DO_WAITING_GATHERER => waiting_gatherer(h, a) as i64,
         EE_UNITS_UB_DO_UPGRADE_HIT_POINTS => {
             upgrade_hit_points(h, a, c, flt(d), b);
@@ -1472,10 +1424,6 @@ pub fn run<H: UbHost + ?Sized>(h: &mut H, what: i32, a: u64, b: u64, c: i64, d: 
         EE_UNITS_UB_DO_FIND_NEARBY_TARGET => find_nearby_target(h, a) as i64,
         EE_UNITS_UB_DO_CAN_BALLISTIC_HIT => i64::from(can_ballistic_hit(h, a, b)),
         EE_UNITS_UB_DO_CAN_PRIEST_CONVERT => i64::from(can_priest_convert(h, a, b)),
-        EE_UNITS_UB_DO_PREVIEW_WALL => {
-            preview_wall(h, a, c, d);
-            0
-        }
         EE_UNITS_UB_DO_SPACE_ENERGY_WALL => {
             space_energy_wall(h, a, c_bool(c));
             0
@@ -1493,17 +1441,43 @@ fn c_bool(v: i64) -> bool {
 pub mod game {
     use super::*;
 
-    struct Game;
+    #[derive(Default)]
+    pub(in crate::units) struct Game {
+        pub(in crate::units) direction: ee_base::math::types::GeVector,
+        pub(in crate::units) waypoint: [f32; 3],
+    }
+
+    pub(crate) fn priest_destination(unit: u64, out: &mut [f32; 3]) {
+        helicopter_priest_destination(&mut Game::default(), unit, out);
+    }
+
+    pub fn update_tile(unit: u64, matrix: &[[f32; 4]; 4]) -> [i32; 2] {
+        update_unit_tile(&mut Game::default(), matrix, unit)
+    }
 
     impl UbHost for Game {
+        fn next_complex_link(&mut self, previous: u64) -> Option<(u64, u64)> {
+            crate::units::rec::with_units(|units| next_complex_link_in(units, previous))
+        }
+
+        fn closest_tile(&mut self, point: [f32; 3]) -> [i32; 2] {
+            let (_, x, y) = (crate::host::game().ee_units_map_closest_tile)(0, point);
+            [x, y]
+        }
+        fn set_transform(&mut self, unit: u64, matrix: &[[f32; 4]; 4], update_tiles: bool) {
+            if update_tiles {
+                crate::units::u12a_small::game::set_transformation_of(unit, matrix, true);
+            } else {
+                crate::units::host_fwd::set_unit_transform(unit, *matrix);
+            }
+        }
+
         fn ub(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, e: i64, f: &mut [f32; 4]) -> i64 {
             if let Some(v) = crate::units::tech_cases::ub(op, a, c) {
                 return v;
             }
             use crate::units::rec;
             match op {
-                EE_UNITS_UB_MAX_HIT_POINTS => rec::with_unit_stats(a, |s| s.mMaxHitPoints as i64).unwrap_or(0),
-                EE_UNITS_UB_HIT_POINTS => rec::with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
                 EE_UNITS_UB_LOADING_SAVED_GAME => i64::from(rec::loading_saved_game()),
                 // units round 19 (was the C++ case over EEFOFindNewTargetNearOldTarget)
                 EE_UNITS_UB_FIND_NEW_TARGET => i64::from(
@@ -1518,13 +1492,8 @@ pub mod game {
                         0,
                     ) != 0,
                 ),
-                // units round 16 (fork C): `EEGetDropTiles` into the tile vector `a`
-                EE_UNITS_UB_DROP_TILES => {
-                    crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
-                    0
-                }
                 _ => {
-                    if let Some(v) = crate::units::uu_cases::ub(op, a, c, f) {
+                    if let Some(v) = crate::units::uu_cases::ub(op, a, c) {
                         return v;
                     }
                     if let Some(v) = crate::units::uu_cases::calls::ub(op, a, b, c, d, e) {
@@ -1533,16 +1502,8 @@ pub mod game {
                     if let Some(v) = crate::units::uu_cases::views::ub(op, a, c) {
                         return v;
                     }
-                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                    if let Some(v) = unsafe { crate::units::host_fwd::ub(op, a, b, c, d, e, f) } {
+                    if let Some(v) = crate::units::host_fwd::ub(self, op, a, b, c, d, f) {
                         return v;
-                    }
-                    // the world map's closest tile to the point f, into the longs at c and d
-                    if op == EE_UNITS_UB_CLOSEST_TILE {
-                        let (_, x, y) = (crate::host::game().ee_units_map_closest_tile)(0, [f[0], f[1], f[2]]);
-                        self.ub(EE_UNITS_UB_SET_LONG, c as u64, 0, i64::from(x), 0, 0, &mut [0.0; 4]);
-                        self.ub(EE_UNITS_UB_SET_LONG, d as u64, 0, i64::from(y), 0, 0, &mut [0.0; 4]);
-                        return 0;
                     }
                     crate::units::fo_fwd_view::ub_fwd(op, a, b, c, d, e)
                         .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, Some(f)))
@@ -1582,9 +1543,13 @@ pub mod game {
         }
     }
 
+    pub(crate) fn replace_gate_child(request: Replacement) -> u64 {
+        replace(&mut Game::default(), request, false)
+    }
+
     /// Safe handle-based entry point for Rust callers.
     pub(crate) fn call(stmt: i32, objs: [u64; 2], args: [i64; 3]) -> i64 {
-        run(&mut Game, stmt, objs[0], objs[1], args[0], args[1], args[2])
+        run(&mut Game::default(), stmt, objs[0], objs[1], args[0], args[1], args[2])
     }
 
     /// The unit utility `what` (`EE_UNITS_UB_DO_*`) over its arguments as the C++ function takes them.

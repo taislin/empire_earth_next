@@ -41,7 +41,8 @@ impl Default for DbUnitSet {
 }
 
 impl DbUnitSet {
-    fn from_le_bytes(bytes: &[u8]) -> Self {
+    pub fn from_le_bytes(bytes: &[u8]) -> Self {
+        assert!(bytes.len() >= std::mem::size_of::<Self>(), "a dbunitset record");
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let i32_at = |o: usize| i32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let mut r = Self::default();
@@ -178,58 +179,70 @@ pub fn ee_unit_sets_record_size() -> usize {
     std::mem::size_of::<DbUnitSet>()
 }
 
-/// Every set deleted (the manager's dtor; a load's start).
-pub fn ee_unit_sets_clear() {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.unit_sets.sets.clear();
-        w.unit_sets.links.clear();
-    });
+/// Clear all sets before loading a replacement table.
+pub fn clear_in(w: &mut crate::World) {
+    w.unit_sets.sets.clear();
+    w.unit_sets.links.clear();
 }
 
-fn load_db_record(r: &DbUnitSet) {
-    crate::world::game_hooks::with_world_mut(|w| {
-        let families = w.damage_tables.as_ref().map_or(0, |t| t.rows() as u32);
-        let t = &mut w.unit_sets;
-        if r.mID > 0 {
-            let mut set = EeUnitSet::from_record(r, families);
-            set.index = t.sets.len();
-            t.sets.push(Some(Box::new(set)));
-            t.links.push((r.mIncludedSet, r.mExcludedSet));
-        } else {
-            t.sets.push(None);
-            t.links.push((0, 0));
+fn load_db_record_in(w: &mut crate::World, r: &DbUnitSet) {
+    let families = w.damage_tables.as_ref().map_or(0, |t| t.rows() as u32);
+    let t = &mut w.unit_sets;
+    if r.mID > 0 {
+        let mut set = EeUnitSet::from_record(r, families);
+        set.index = t.sets.len();
+        t.sets.push(Some(Box::new(set)));
+        t.links.push((r.mIncludedSet, r.mExcludedSet));
+    } else {
+        t.sets.push(None);
+        t.links.push((0, 0));
+    }
+}
+
+/// Append one database row to an explicitly owned world.
+pub fn load_record_in(w: &mut crate::World, bytes: &[u8]) {
+    load_db_record_in(w, &DbUnitSet::from_le_bytes(bytes));
+}
+
+/// Resolve included and excluded sets only after all slots exist.
+pub fn link_in(w: &mut crate::World) {
+    let links = std::mem::take(&mut w.unit_sets.links);
+    link(&mut w.unit_sets.sets, &links);
+}
+
+/// Publish a complete table in a single borrow. File reads have already finished.
+pub fn replace_records(records: &[DbUnitSet]) {
+    crate::world::game_hooks::with_world_mut(|world| {
+        clear_in(world);
+        for record in records {
+            load_db_record_in(world, record);
         }
+        link_in(world);
     });
 }
 
-/// The next record's set (an empty slot for an unused record), appended; linked by [`ee_unit_sets_link`].
-/// `bytes` is a whole record (a shorter slice panics).
-pub fn load_record(bytes: &[u8]) {
-    assert!(bytes.len() >= std::mem::size_of::<DbUnitSet>(), "a dbunitset record");
-    let r = DbUnitSet::from_le_bytes(bytes);
-    load_db_record(&r);
-}
-
-/// `Load`'s end: the sets' included and excluded sets.
-pub fn ee_unit_sets_link() {
-    crate::world::game_hooks::with_world_mut(|w| {
-        let links = std::mem::take(&mut w.unit_sets.links);
-        link(&mut w.unit_sets.sets, &links);
-    });
+/// [`ee_unit_sets_count`] operating directly on `w`.
+pub fn count_in(w: &crate::World) -> usize {
+    w.unit_sets.sets.len()
 }
 
 /// The set count (`GetSize`).
 pub fn ee_unit_sets_count() -> usize {
-    crate::world::game_hooks::with_world(|w| w.unit_sets.sets.len())
+    crate::world::game_hooks::with_world(count_in)
+}
+
+/// [`set_handle`] operating directly on `w`.
+pub fn set_handle_in(w: &crate::World, index: usize) -> u64 {
+    match w.unit_sets.sets.get(index) {
+        Some(Some(_)) => index as u64 + 1,
+        _ => 0,
+    }
 }
 
 /// Set `index`'s handle (`GetSet(index)`, NULL past the end or for an unused record): an id, `index + 1` (0: none),
 /// never the set's address, so no reader outlives the World borrow.
 pub fn set_handle(index: usize) -> u64 {
-    crate::world::game_hooks::with_world(|w| match w.unit_sets.sets.get(index) {
-        Some(Some(_)) => index as u64 + 1,
-        _ => 0,
-    })
+    crate::world::game_hooks::with_world(|w| set_handle_in(w, index))
 }
 
 /// The table index of a [`set_handle`] (None for 0).
@@ -237,71 +250,96 @@ fn handle_index(handle: u64) -> Option<usize> {
     (handle as usize).checked_sub(1)
 }
 
+/// [`contains_handle`] operating directly on `w`.
+pub fn contains_handle_in(w: &crate::World, handle: u64, unit_type: u32) -> bool {
+    handle_index(handle).is_some_and(|index| contains_in(w, index, unit_type))
+}
+
 /// `EEUnitSet::Contains(type)` of a set [`set_handle`] (false for none).
 pub fn contains_handle(handle: u64, unit_type: u32) -> bool {
     handle_index(handle).is_some_and(|index| ee_unit_sets_contains(index, unit_type))
 }
 
-/// `ForEach`'s walk over a set [`set_handle`]: the first unit type above `after` the set holds, 0 when none.
-pub fn next_in_handle(handle: u64, after: u32) -> u32 {
-    handle_index(handle).map_or(0, |index| next_type(index, after))
+/// The next member of a live set in this world, or zero at the end.
+pub fn next_in_handle_in(w: &crate::World, handle: u64, after: u32) -> u32 {
+    handle_index(handle).map_or(0, |index| next_type_in(w, index, after))
 }
 
-/// `GetSet(index) != NULL && GetSet(index)->ShowInEditor()`.
-pub fn set_shown(index: usize) -> bool {
-    with_set(index, |s| s.show_in_editor).unwrap_or(false)
+/// Collect the members once so scenario callbacks can enter the world freely.
+pub(crate) fn members(handle: u64) -> impl Iterator<Item = u32> {
+    handle_index(handle).into_iter().flat_map(unit_types)
 }
 
-/// `GetSet(index)->GetName()`: its bytes and a NUL (None for no set at `index`).
-pub fn set_name(index: usize) -> Option<Vec<u8>> {
-    with_set(index, |s| s.name.clone())
+/// Whether the slot is visible in the editor.
+pub fn set_shown_in(w: &crate::World, index: usize) -> bool {
+    set_in(w, index).is_some_and(|s| s.show_in_editor)
 }
 
-/// `f` on set `index` (None for no set there).
-fn with_set<R>(index: usize, f: impl FnOnce(&EeUnitSet) -> R) -> Option<R> {
-    crate::world::game_hooks::with_world(|w| w.unit_sets.sets.get(index).and_then(|s| s.as_deref()).map(f))
+/// Name bytes including the terminating zero.
+pub fn set_name_in(w: &crate::World, index: usize) -> Option<Vec<u8>> {
+    set_in(w, index).map(|s| s.name.clone())
+}
+
+/// Display names and the original database slot numbers. Keep holes and
+/// hidden rows out of the editor without renumbering subsequent sets.
+pub fn editor_sets_in(w: &crate::World) -> Vec<(u32, Vec<u8>)> {
+    w.unit_sets
+        .sets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let set = row.as_ref()?;
+            if !set.show_in_editor {
+                return None;
+            }
+            let name = set.name.strip_suffix(&[0]).unwrap_or(&set.name);
+            Some((index as u32, name.to_vec()))
+        })
+        .collect()
+}
+
+pub fn editor_sets() -> Vec<(u32, Vec<u8>)> {
+    crate::world::game_hooks::with_world(editor_sets_in)
+}
+
+fn set_in(w: &crate::World, index: usize) -> Option<&EeUnitSet> {
+    w.unit_sets.sets.get(index).and_then(|s| s.as_deref())
+}
+
+/// [`ee_unit_sets_contains`] operating directly on `w`.
+pub fn contains_in(w: &crate::World, index: usize, unit_type: u32) -> bool {
+    contains(&w.unit_sets.sets, index, unit_type, &|t| family_of_in(w, t))
 }
 
 /// `EEUnitSetManager::Contains(type, set)`: false for no set at `index`.
 pub fn ee_unit_sets_contains(index: usize, unit_type: u32) -> bool {
-    crate::world::game_hooks::with_world(|w| contains(&w.unit_sets.sets, index, unit_type, &|t| family_of_in(w, t)))
+    crate::world::game_hooks::with_world(|w| contains_in(w, index, unit_type))
 }
 
-/// `EEUnitSetManager::GetSet(index)->IsEmpty()` (true when absent).
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn is_empty(index: usize) -> bool {
-    with_set(index, EeUnitSet::is_empty).unwrap_or(true)
+/// Whether the set has no families or types (also true for an unused slot).
+pub fn is_empty_in(w: &crate::World, index: usize) -> bool {
+    set_in(w, index).is_none_or(EeUnitSet::is_empty)
 }
 
-/// `ForEach`'s walk over set `index`: the first unit type above `after` (1 .. `EEUnitClassCount()` - 1) the set
-/// holds, 0 when none.
-fn next_type(index: usize, after: u32) -> u32 {
-    crate::world::game_hooks::with_world(|w| {
-        let count = class_count_in(w);
-        (after + 1..count).find(|&u| contains(&w.unit_sets.sets, index, u, &|t| family_of_in(w, t))).unwrap_or(0)
-    })
+/// Next member in ascending order, excluding unit type zero.
+pub fn next_type_in(w: &crate::World, index: usize, after: u32) -> u32 {
+    let count = class_count_in(w);
+    (after + 1..count).find(|&u| contains_in(w, index, u)).unwrap_or(0)
+}
+
+/// Collects all unit types held by set `index` in `w` in ascending order (empty when no set is at `index`).
+pub fn unit_types_in(w: &crate::World, index: usize) -> Vec<u32> {
+    if set_in(w, index).is_none() {
+        return Vec::new();
+    }
+    let count = class_count_in(w);
+    (1..count).filter(|&u| contains_in(w, index, u)).collect()
 }
 
 /// `EEUnitSetManager::ForEach(index, functor)`'s walk (units round 12; was the C++ loop): set `index`'s unit types
-/// in order, none when there is no set at `index`; the table is read at each step (its borrow not held between them).
+/// in order, none when there is no set at `index`.
 pub fn unit_types(index: usize) -> impl Iterator<Item = u32> {
-    let mut after = if crate::world::game_hooks::with_world(|w| matches!(w.unit_sets.sets.get(index), Some(Some(_)))) {
-        0
-    } else {
-        u32::MAX
-    };
-    std::iter::from_fn(move || {
-        if after == u32::MAX {
-            return None;
-        }
-        after = next_type(index, after);
-        if after == 0 {
-            after = u32::MAX;
-            None
-        } else {
-            Some(after)
-        }
-    })
+    crate::world::game_hooks::with_world(|w| unit_types_in(w, index)).into_iter()
 }
 
 #[cfg(test)]
@@ -346,22 +384,28 @@ mod tests {
 
     #[test]
     fn the_table_loads_links_and_walks() {
-        // (the only test of the table)
-        ee_unit_sets_clear();
-        for r in [record(1, &[], &[12, 14], 0, 0), record(0, &[], &[], 0, 0), record(3, &[], &[13], 0, 0)] {
-            load_db_record(&r);
-        }
-        ee_unit_sets_link();
+        replace_records(&[record(1, &[], &[12, 14], 0, 0), record(0, &[], &[], 0, 0), record(3, &[], &[13], 0, 0)]);
         assert_eq!(ee_unit_sets_count(), 3);
         assert_eq!((set_handle(1), set_handle(7)), (0, 0));
         let s = set_handle(0);
         assert_eq!(s, 1, "an id, not an address");
         assert!(contains_handle(s, 12) && !contains_handle(s, 13) && !contains_handle(0, 12));
-        assert_eq!(next_in_handle(s, 0), 12);
-        assert_eq!(next_in_handle(s, 12), 14);
-        assert_eq!(next_in_handle(s, 14), 0);
-        assert_eq!(set_name(0).as_deref(), Some(&b"set\0"[..]));
-        assert_eq!(set_name(1), None);
+        let snapshot: Vec<_> = members(s).collect();
+        assert_eq!(snapshot, [12, 14]);
+        assert_eq!(members(0).next(), None);
+        let mut w = crate::World::new();
+        load_db_record_in(&mut w, &record(1, &[], &[12, 14], 0, 0));
+        load_db_record_in(&mut w, &record(0, &[], &[], 0, 0));
+        let mut row = record(3, &[], &[13], 0, 0);
+        row.mShowInEditor = 1;
+        load_db_record_in(&mut w, &row);
+        link_in(&mut w);
+        assert_eq!(next_in_handle_in(&w, s, 0), 12);
+        assert_eq!(next_in_handle_in(&w, s, 12), 14);
+        assert_eq!(next_in_handle_in(&w, s, 14), 0);
+        assert_eq!(set_name_in(&w, 0).as_deref(), Some(&b"set\0"[..]));
+        assert_eq!(set_name_in(&w, 1), None);
+        assert_eq!(editor_sets_in(&w), vec![(2, b"set".to_vec())]);
         // the walks: every type in order; an unused slot or no set has none
         assert_eq!(unit_types(0).collect::<Vec<_>>(), [12, 14]);
         assert_eq!(unit_types(0).take(1).collect::<Vec<_>>(), [12]);
@@ -369,6 +413,7 @@ mod tests {
         assert_eq!(unit_types(7).count(), 0);
         assert!(!ee_unit_sets_contains(1, 12), "an unused slot holds nothing");
         assert_eq!(ee_unit_sets_record_size(), 184);
-        ee_unit_sets_clear();
+        replace_records(&[]);
+        assert_eq!(ee_unit_sets_count(), 0);
     }
 }

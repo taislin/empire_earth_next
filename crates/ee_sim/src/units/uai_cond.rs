@@ -1,9 +1,8 @@
 //! The trigger host's compound answers over their C++ statements (the units' lane, round 8; were EEUnitAI.cpp
 //! `ee_units_cls_cond_host`'s multi-statement cases and `EEUnitClass::AttackNearby`): the behaviour flags, the drop
 //! location, the response range, the owner, the off-map tests, the obstacle wait, the herd, `AttackNearby`, the ground
-//! height, the build queue, the attack goal's flags, the class members and the launch. Every C++ statement of the
-//! originals is one `EE_UNITS_UAI_*` case of `ee_units_cls_cond_host` (EEUnitAI.cpp), asked in the original's order;
-//! `a` is the unit, `b` another object, `c`, `d` values, `io` the floats.
+//! height, the build queue, the attack goal's flags, the class members and the launch. The host processes
+//! the queries in the original order. The point and height results are returned directly through `io`.
 //!
 //! Determinism: the obstacle wait's `UMFloatToLong` is `lrintf` over the original's `float` products; the random
 //! draw is the host's one `GetRandom(0.75f, 1.25f)`.
@@ -22,8 +21,6 @@ pub const EE_UNITS_UAI_GOAL_B1C: i32 = 102;
 pub const EE_UNITS_UAI_SEARCH_TIMER: i32 = 103;
 /// `io.f = mInitialContactHeading`
 pub const EE_UNITS_UAI_CONTACT_HEADING: i32 = 104;
-/// `mBehavior->mReturnsToInitialContactLocation`
-pub const EE_UNITS_UAI_RETURNS_TO_CONTACT: i32 = 105;
 /// `io.p = mInitialContactLocation`
 pub const EE_UNITS_UAI_CONTACT_LOCATION: i32 = 106;
 /// `EEFindTargetNear(unit, c, d, io.f)`
@@ -40,10 +37,6 @@ pub const EE_UNITS_UAI_ATTACK_OF: i32 = 111;
 pub const EE_UNITS_UAI_CATEGORY: i32 = 112;
 /// `EEUnitCast<EEComplexUnit>(unit b)`
 pub const EE_UNITS_UAI_AS_COMPLEX: i32 = 113;
-/// `EECanConvert(unit, complex unit b, the flag)`
-pub const EE_UNITS_UAI_CAN_CONVERT: i32 = 114;
-/// the flag the last `EE_UNITS_UAI_CAN_CONVERT` (or `EE_UNITS_COND_CAN_CONVERT`) wrote
-pub const EE_UNITS_UAI_CONVERT_FLAG: i32 = 115;
 /// `EEUGRust::NewAttackUnit(unit, unit b, false, false)`
 pub const EE_UNITS_UAI_NEW_ATTACK: i32 = 116;
 /// `SetGoal(goal b, c != 0, 0)`
@@ -52,18 +45,8 @@ pub const EE_UNITS_UAI_SET_GOAL: i32 = 117;
 pub const EE_UNITS_UAI_NOTICE_FOREIGN: i32 = 118;
 /// `SetTargetSearchTimer(mUnitClass->mTargetSearchInterval)`
 pub const EE_UNITS_UAI_RESTART_SEARCH: i32 = 119;
-/// `mBehavior->mCanTargetEnemies`
-pub const EE_UNITS_UAI_CAN_TARGET_ENEMIES: i32 = 120;
-/// `mBehavior->mCanFlee`
-pub const EE_UNITS_UAI_CAN_FLEE: i32 = 121;
-/// `mBehavior->mCanPursuePastInitialContactLOS`
-pub const EE_UNITS_UAI_CAN_PURSUE: i32 = 122;
-/// `EECombatFindDropLocation(unit, NULL, the point)`
+/// `EECombatFindDropLocation(unit, NULL, io.p)`
 pub const EE_UNITS_UAI_FIND_DROP: i32 = 123;
-/// `io.p = ` the point
-pub const EE_UNITS_UAI_POINT: i32 = 124;
-/// the point `= GE3DPoint(0, 0, 0)`
-pub const EE_UNITS_UAI_CLEAR_POINT: i32 = 125;
 /// `mPlayer->mComputerPlayer != NULL`
 pub const EE_UNITS_UAI_HAS_COMPUTER: i32 = 126;
 /// `io.f = mPlayer->mComputerPlayer->mMaxAttackResponseRange`
@@ -104,10 +87,8 @@ pub const EE_UNITS_UAI_HERD_GROUP_ATTACK: i32 = 143;
 pub const EE_UNITS_UAI_HERD_PARENTAL: i32 = 144;
 /// herd `b`'s `GetAnimal()->mHasGroupFlee`
 pub const EE_UNITS_UAI_HERD_GROUP_FLEE: i32 = 145;
-/// `gWorld.mMap->GetGroundPoint(io.p, the point)`
+/// `io.f = gWorld.mMap->GetGroundPoint(io.p).GetZ()`
 pub const EE_UNITS_UAI_GROUND_POINT: i32 = 146;
-/// `io.f = ` the point's z
-pub const EE_UNITS_UAI_POINT_Z: i32 = 147;
 /// `mCitizenBuildQueue.size()`
 pub const EE_UNITS_UAI_CITIZEN_QUEUE_SIZE: i32 = 148;
 /// `PopBuildTarget()`
@@ -176,6 +157,10 @@ const ACTION_MOVE_TO_REPAIR_SITE: i64 = 8017;
 
 /// The C++ statements and the unit's location.
 pub trait UaiHost {
+    /// Read the current behavior once per decision. No attached behavior means no permissions.
+    fn behavior(&mut self, unit: u64) -> ee_data::tables::EeDataUnitBehaviorFields;
+    /// Conversion result and shield status, if checked, for this target only.
+    fn conversion(&mut self, priest: u64, target: u64) -> (bool, Option<bool>);
     /// one statement (`EE_UNITS_UAI_*`) of unit `a`
     fn uai(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsCondIo) -> i64;
     /// unit `a`'s location (`mPhysicalModel.GetLocation()`'s x, y, z)
@@ -230,7 +215,7 @@ pub fn attack_nearby<H: UaiHost + ?Sized>(h: &mut H, unit: u64, goal: u64) -> bo
     }
     if s.q(EE_UNITS_UAI_SEARCH_TIMER) <= 0 || idle {
         let target = if s.f(EE_UNITS_UAI_CONTACT_HEADING) != NO_HEADING
-            && s.yes(EE_UNITS_UAI_RETURNS_TO_CONTACT)
+            && s.h.behavior(unit).mReturnsToInitialContactLocation
             && (goal == 0 || !s.yes_b(EE_UNITS_UAI_GOAL_B1C, goal))
         {
             s.q(EE_UNITS_UAI_CONTACT_LOCATION);
@@ -251,8 +236,9 @@ pub fn attack_nearby<H: UaiHost + ?Sized>(h: &mut H, unit: u64, goal: u64) -> bo
                 let mut attack = true;
                 if s.q(EE_UNITS_UAI_CATEGORY) == CATEGORY_BUILDING_PRIEST {
                     let other = s.qb(EE_UNITS_UAI_AS_COMPLEX, target) as u64;
-                    if other != 0 && (!s.yes_b(EE_UNITS_UAI_CAN_CONVERT, other) || s.yes(EE_UNITS_UAI_CONVERT_FLAG)) {
-                        attack = false;
+                    if other != 0 {
+                        let (allowed, shielded) = s.h.conversion(unit, other);
+                        attack = allowed && shielded != Some(true);
                     }
                 }
                 if attack {
@@ -338,16 +324,15 @@ pub fn compound<H: UaiHost + ?Sized>(
     let s = &mut S { h, unit: a, io: *io };
     let v = match op {
         EE_UNITS_COND_BEHAVIOR => {
-            i64::from(s.yes(EE_UNITS_UAI_CAN_TARGET_ENEMIES))
-                | i64::from(s.yes(EE_UNITS_UAI_CAN_FLEE)) << 1
-                | i64::from(s.yes(EE_UNITS_UAI_CAN_PURSUE)) << 2
-                | i64::from(s.yes(EE_UNITS_UAI_RETURNS_TO_CONTACT)) << 3
+            let behavior = s.h.behavior(a);
+            i64::from(behavior.mCanTargetEnemies)
+                | i64::from(behavior.mCanFlee) << 1
+                | i64::from(behavior.mCanPursuePastInitialContactLOS) << 2
+                | i64::from(behavior.mReturnsToInitialContactLocation) << 3
         }
         EE_UNITS_COND_DROP_LOCATION => {
-            s.q(EE_UNITS_UAI_CLEAR_POINT);
-            let target = s.q(EE_UNITS_UAI_FIND_DROP);
-            s.q(EE_UNITS_UAI_POINT);
-            target
+            s.io.p = [0.0; 3];
+            s.q(EE_UNITS_UAI_FIND_DROP)
         }
         EE_UNITS_COND_RESPONSE_RANGE => {
             if s.yes(EE_UNITS_UAI_HAS_COMPUTER) {
@@ -386,9 +371,7 @@ pub fn compound<H: UaiHost + ?Sized>(
         }
         EE_UNITS_COND_ATTACK_NEARBY => i64::from(attack_nearby(s.h, a, c as u64)),
         EE_UNITS_COND_GROUND_Z => {
-            s.q(EE_UNITS_UAI_CLEAR_POINT);
             s.q(EE_UNITS_UAI_GROUND_POINT);
-            s.q(EE_UNITS_UAI_POINT_Z);
             0
         }
         EE_UNITS_COND_BUILD_QUEUE => {

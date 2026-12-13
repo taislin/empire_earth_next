@@ -113,26 +113,44 @@ pub trait SaveHost {
     fn register_live_state(&mut self, _state: crate::units::dop_load::EeUnitsLiveState) {}
 }
 
+/// Paired load statements deliver the build flag before the technology,
+/// and the destination index before each held unit or variable.
+#[derive(Default)]
+pub(crate) struct LoadCursor {
+    pub(crate) build_flag: u32,
+    pub(crate) slot: usize,
+}
+
+impl LoadCursor {
+    pub(crate) fn entry(&self, technology: i32) -> crate::world::unit_fields::EeUnitsProductionEntry {
+        crate::world::unit_fields::EeUnitsProductionEntry { mTechnology: technology, mFlag: self.build_flag as i32 }
+    }
+}
+
 /// The game's host: the callback and unit handle.
 pub(crate) struct CallbackHost<'a> {
-    pub(crate) f: EeUnitsUnitSaveFn<'a>,
+    f: EeUnitsUnitSaveFn<'a>,
+    cursor: LoadCursor,
     /// the complex unit's handle when the layout is registered (its plain statements are cu_view.rs's), else 0
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) unit: u64,
+    unit: u64,
+}
+
+impl<'a> CallbackHost<'a> {
+    pub(crate) fn new(f: EeUnitsUnitSaveFn<'a>, unit: u64) -> Self {
+        Self { f, unit, cursor: LoadCursor::default() }
+    }
 }
 
 impl SaveHost for CallbackHost<'_> {
     fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
         #[cfg(not(test))]
         if self.unit != 0 {
-            // SAFETY: the live unit for this save or load
-            {
-                if let Some(r) = crate::units::cu_view::save_view(self.unit, op, index, io) {
-                    return r;
-                }
-                if let Some(r) = crate::units::dop_fwd_view::save_fwd(self.unit, op, io) {
-                    return r;
-                }
+            if let Some(r) = crate::units::cu_view::save_view(&mut self.cursor, self.unit, op, index, io) {
+                return r;
+            }
+            if let Some(r) = crate::units::dop_fwd_view::save_fwd(self.unit, op, io) {
+                return r;
             }
         }
         (self.f)(op, index, io)
@@ -575,7 +593,7 @@ fn save_to_final<H: SaveHost>(w: &mut W<'_, H>, cx: &EeUnitsComplexUnitFields) {
 pub fn ee_units_unit_save(f: EeUnitsUnitSaveFn<'_>, unit_handle: u64, depth: i32, inp: &EeUnitsUnitSaveIn) -> i32 {
     let complex_h =
         if crate::world::game_hooks::is_installed() && unit_handle != 0 && depth >= 2 { unit_handle } else { 0 };
-    let mut c_host = CallbackHost { f, unit: complex_h };
+    let mut c_host = CallbackHost::new(f, complex_h);
     // the C++ loops' parts in Rust over the callback's statements (dop_save.rs)
     let mut callback = crate::units::dop_save::DopSaveHost { inner: &mut c_host };
     // the views answer the plain reads once the layout is registered (unit_save_views.rs)

@@ -262,7 +262,7 @@ mod replay_input {
     pub const EE_SCREENS_MM_OP_CENTER: u32 = 4;
     /// `SetDirty(true)`.
     pub const EE_SCREENS_MM_OP_DIRTY: u32 = 5;
-    /// The [`EeScreensMiniMapMouse`] at c filled: the form's mouse location, the rectangle, gMiniMap's
+    /// Read [`EeScreensMiniMapMouse`] with the form's mouse location, the rectangle, gMiniMap's
     /// pixel-to-map matrix.
     pub const EE_SCREENS_MM_OP_READ_MOUSE: u32 = 6;
     /// `gWorld.mMap->GetTileAtLocation((a, b)) != NULL`.
@@ -284,18 +284,21 @@ mod replay_input {
         pub pixel_to_map: [f32; 6],
     }
 
+    pub trait MouseHost: UiHost {
+        fn read_mouse(&mut self) -> EeScreensMiniMapMouse;
+    }
+
     /// `EEUIMiniMap::MouseLButtonUp` (0x675f72): with the mouse captured, the camera centred, or with the flare
     /// cursor a flare sent at the tile under a mouse inside the control (the cursor and the form's mode reset); the
     /// mouse released. Its result is 0.
-    pub fn mouse_l_up(h: &mut impl UiHost) -> i64 {
+    pub fn mouse_l_up(h: &mut impl MouseHost) -> i64 {
         if h.op(EE_SCREENS_MM_OP_HAS_CAPTURE, 0, 0, 0) == 0 {
             return 0;
         }
         if h.op(EE_SCREENS_MM_OP_POINTER, 0, 0, 0) != FLARE_POINTER {
             h.op(EE_SCREENS_MM_OP_CENTER, 0, 0, 0);
         } else {
-            let mut m = EeScreensMiniMapMouse::default();
-            h.op(EE_SCREENS_MM_OP_READ_MOUSE, 0, 0, &mut m as *mut EeScreensMiniMapMouse as i64);
+            let m = h.read_mouse();
             if contains(&m.rect, m.mouse) {
                 let local = [m.mouse[0] - m.rect[0], m.mouse[1] - m.rect[1]];
                 let (x, y) = flare_tile(&m.pixel_to_map, local);

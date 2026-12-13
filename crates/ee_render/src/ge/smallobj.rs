@@ -128,21 +128,8 @@ unsafe fn platform_op(op: EeGeObjOp, obj: usize, a: isize, b: isize) -> Option<i
 
 // ---- GEFont
 
-/// A font's unsigned fields (`ee_ge_font_value`).
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeGeFontValue {
-    /// `GetFontQuality`.
-    Quality = 1,
-    /// `GetFontSize`.
-    Size,
-    /// `GetFontStyle`.
-    Style,
-    /// `GetHeight` (the platform font's cell, 0 without one).
-    Height,
-}
-
 /// The font.
+#[must_use = "release the font with ee_ge_font_destroy"]
 pub struct EeGeFont {
     host: Host,
     /// `mName` (a C++ `UString`).
@@ -155,7 +142,8 @@ pub struct EeGeFont {
     #[cfg(test)]
     bitmap: usize,
     size: u32,
-    height: i32,
+    /// Measured cell height, zero when the platform font is unavailable.
+    pub height: i32,
 }
 
 /// `GEFont(name, size, style, quality)`: the name copied, the platform font made (height `-size`; bold, italic and
@@ -170,7 +158,7 @@ pub unsafe fn ee_ge_font_new(
     size: u32,
     style: u32,
     quality: u32,
-) -> *mut EeGeFont {
+) -> EeGeFont {
     let host = Host { host, owner: owner as usize };
     let name = host.op(EeGeObjOp::StrCopy, 0, name as isize, 0) as usize;
     let face = cppobj::str_text(name) as usize;
@@ -181,7 +169,7 @@ pub unsafe fn ee_ge_font_new(
     if font != 0 {
         cell = host.op(EeGeObjOp::PlatFontHeight, font, 0, 0) as i32;
     }
-    Box::into_raw(Box::new(EeGeFont {
+    EeGeFont {
         host,
         name,
         font,
@@ -191,15 +179,14 @@ pub unsafe fn ee_ge_font_new(
         bitmap: 0,
         size,
         height: cell,
-    }))
+    }
 }
 
 /// `~GEFont`: the platform font destroyed, then the name.
 ///
 /// # Safety
-/// `p` is from `ee_ge_font_new`; it is not used again.
-pub unsafe fn ee_ge_font_destroy(p: *mut EeGeFont) {
-    let f = Box::from_raw(p);
+/// The host must be live and all users of this font released.
+pub unsafe fn ee_ge_font_destroy(f: EeGeFont) {
     f.host.op(EeGeObjOp::PlatFontDestroy, f.font, 0, 0);
     #[cfg(test)]
     if f.bitmap != 0 {
@@ -211,64 +198,25 @@ pub unsafe fn ee_ge_font_destroy(p: *mut EeGeFont) {
 /// `CompareFont(name, style, quality, size)`: the quality, style and size, then the name.
 ///
 /// # Safety
-/// `p` is live; `name` is a `UString`.
-pub unsafe fn ee_ge_font_compare(p: *const EeGeFont, name: *const c_void, style: u32, quality: u32, size: u32) -> bool {
-    let f = &*p;
+/// `f` has a live name and `name` is a `UString`.
+pub unsafe fn ee_ge_font_compare(f: &EeGeFont, name: *const c_void, style: u32, quality: u32, size: u32) -> bool {
     f.quality == quality && f.style == style && f.size == size && cppobj::str_equal(f.name, name as usize)
 }
 
 /// `SetFontBitmap(bitmap)`: stored and referenced (the old one is kept referenced, as the original did).
 ///
 /// # Safety
-/// `p` is live; `bitmap` is a font bitmap.
+/// `bitmap` is a font bitmap.
 #[cfg(test)]
-pub unsafe fn ee_ge_font_set_bitmap(p: *mut EeGeFont, bitmap: *mut c_void) {
-    (*p).bitmap = bitmap as usize;
+pub unsafe fn ee_ge_font_set_bitmap(f: &mut EeGeFont, bitmap: *mut c_void) {
+    f.bitmap = bitmap as usize;
     cppobj::reference(bitmap as usize);
-}
-
-/// `GetFontBitmap()`.
-///
-/// # Safety
-/// `p` is live.
-#[cfg(test)]
-pub unsafe fn ee_ge_font_bitmap(p: *const EeGeFont) -> *mut c_void {
-    (*p).bitmap as *mut c_void
-}
-
-/// `GetFontName()`: the C++ `UString`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_font_name(p: *const EeGeFont) -> *const c_void {
-    (*p).name as *const c_void
-}
-
-/// `GetOSFont()`: the `PlatFont*`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_font_os(p: *const EeGeFont) -> *mut c_void {
-    (*p).font as *mut c_void
-}
-
-/// One unsigned field.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_font_value(p: *const EeGeFont, value: EeGeFontValue) -> i32 {
-    let f = &*p;
-    match value {
-        EeGeFontValue::Quality => f.quality as i32,
-        EeGeFontValue::Size => f.size as i32,
-        EeGeFontValue::Style => f.style as i32,
-        EeGeFontValue::Height => f.height,
-    }
 }
 
 // ---- GEText
 
 /// The text.
+#[must_use = "release the text with ee_ge_text_destroy"]
 pub struct EeGeText {
     host: Host,
     location: Ge2DPoint,
@@ -288,11 +236,11 @@ pub struct EeGeText {
 ///
 /// # Safety
 /// `host` serves `owner` until `ee_ge_text_destroy`; `font` is a `GEFont`.
-pub unsafe fn ee_ge_text_new(host: EeGeObjHostFn, owner: *mut c_void, font: *mut c_void) -> *mut EeGeText {
+pub unsafe fn ee_ge_text_new(host: EeGeObjHostFn, owner: *mut c_void, font: *mut c_void) -> EeGeText {
     let host = Host { host, owner: owner as usize };
     let text = host.op(EeGeObjOp::WStrNew, 0, 0x100, 0) as usize;
     cppobj::reference(font as usize);
-    Box::into_raw(Box::new(EeGeText {
+    EeGeText {
         host,
         location: Ge2DPoint::default(),
         background: [1.0; 3],
@@ -302,15 +250,14 @@ pub unsafe fn ee_ge_text_new(host: EeGeObjHostFn, owner: *mut c_void, font: *mut
         font: font as usize,
         alignment: 0,
         transparent: false,
-    }))
+    }
 }
 
 /// `~GEText`: the font released, then the string.
 ///
 /// # Safety
-/// `p` is from `ee_ge_text_new`; it is not used again.
-pub unsafe fn ee_ge_text_destroy(p: *mut EeGeText) {
-    let t = Box::from_raw(p);
+/// The host and referenced font must still be live.
+pub unsafe fn ee_ge_text_destroy(t: EeGeText) {
     t.host.op(EeGeObjOp::RefDereference, t.font, 0, 0);
     t.host.op(EeGeObjOp::WStrDelete, t.text, 0, 0);
 }
@@ -333,8 +280,8 @@ unsafe fn compute_extent(t: &mut EeGeText) {
 ///
 /// # Safety
 /// `p` is live; `bytes` is NUL-terminated.
-pub unsafe fn text_measure(p: *const EeGeText, bytes: *const std::ffi::c_char, characters: u32) -> Option<GeRectangle> {
-    let (host, font) = ((*p).host, (*p).font);
+pub unsafe fn text_measure(p: &EeGeText, bytes: *const std::ffi::c_char, characters: u32) -> Option<GeRectangle> {
+    let (host, font) = (p.host, p.font);
     let os = (*cppobj::counted::<EeGeFont>(font)).font;
     if os == 0 {
         return None;
@@ -350,10 +297,8 @@ pub unsafe fn text_measure(p: *const EeGeText, bytes: *const std::ffi::c_char, c
 /// and the location.
 ///
 /// # Safety
-/// `p` and `from` are live and distinct.
-pub unsafe fn ee_ge_text_assign(p: *mut EeGeText, from: *const EeGeText) {
-    let dst = &mut *p;
-    let src = &*from;
+/// Both text objects have live hosts, fonts and strings.
+pub unsafe fn ee_ge_text_assign(dst: &mut EeGeText, src: &EeGeText) {
     dst.host.op(EeGeObjOp::RefDereference, dst.font, 0, 0);
     dst.font = src.font;
     cppobj::reference(dst.font);
@@ -369,9 +314,8 @@ pub unsafe fn ee_ge_text_assign(p: *mut EeGeText, from: *const EeGeText) {
 /// `SetFont(font)`: the old font released, the new one referenced, the extent measured again.
 ///
 /// # Safety
-/// `p` is live; `font` is a `GEFont`.
-pub unsafe fn ee_ge_text_set_font(p: *mut EeGeText, font: *mut c_void) {
-    let t = &mut *p;
+/// `t` has a live host and `font` is a `GEFont`.
+pub unsafe fn ee_ge_text_set_font(t: &mut EeGeText, font: *mut c_void) {
     t.host.op(EeGeObjOp::RefDereference, t.font, 0, 0);
     t.font = font as usize;
     cppobj::reference(font as usize);
@@ -381,104 +325,30 @@ pub unsafe fn ee_ge_text_set_font(p: *mut EeGeText, font: *mut c_void) {
 /// `SetText(text)`: the string assigned, the extent measured again.
 ///
 /// # Safety
-/// `p` is live; `text` is a `UWideString`.
-pub unsafe fn ee_ge_text_set_text(p: *mut EeGeText, text: *const c_void) {
-    let t = &mut *p;
+/// `t` has a live host and `text` is a `UWideString`.
+pub unsafe fn ee_ge_text_set_text(t: &mut EeGeText, text: *const c_void) {
     cppobj::wstr_assign(t.text, text as usize);
     compute_extent(t);
 }
 
-/// `SetText(UWideString(text))` of a C string (the `UWideString(const char*)` constructor's temporary assigned,
-/// then freed; the extent measured again): the game's Rust callers' `text->SetText(EEShimText(...))`.
-///
-/// # Safety
-/// `p` is live; `text` is NUL-terminated.
-pub unsafe fn text_set_c_string(p: *mut EeGeText, text: *const std::ffi::c_char) {
-    let t = &mut *p;
-    let bytes = std::ffi::CStr::from_ptr(text).to_bytes();
-    let mut temp = ee_base::ustring::EeUWideString::from_bytes(bytes);
-    cppobj::wstr(t.text).assign_from(&temp);
-    temp.free_buffer();
-    compute_extent(t);
+// ---- GEWindow
+
+// Diagnostic readers run on other threads. They only have the GEWindow owner
+// token, which can outlive its window across display reactivation. Publish each
+// size pair together and never hold this lock across a platform call.
+static CLIENT_SIZES: std::sync::Mutex<std::collections::BTreeMap<usize, (u32, u32)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Client dimensions in game pixels for the live GEWindow identified by `owner`.
+pub fn window_client_size(owner: usize) -> Option<(u32, u32)> {
+    CLIENT_SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(&owner).copied()
 }
 
-/// `GetText()`: the C++ `UWideString`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_string(p: *const EeGeText) -> *const c_void {
-    (*p).text as *const c_void
-}
-
-/// `GetFont()`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_font(p: *const EeGeText) -> *mut c_void {
-    (*p).font as *mut c_void
-}
-
-/// `GetFgColor()` (`foreground`) or `GetBgColor()`: the colour inside the object.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_color(p: *mut EeGeText, foreground: bool) -> *mut f32 {
-    if foreground {
-        (*p).foreground.as_mut_ptr()
-    } else {
-        (*p).background.as_mut_ptr()
+fn publish_size(host: Host, width: u32, height: u32) {
+    if host.owner != 0 {
+        CLIENT_SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(host.owner, (width, height));
     }
 }
-
-/// `GetLocation()`: the point inside the object (`SetLocation` writes it).
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_location(p: *mut EeGeText) -> *mut Ge2DPoint {
-    &mut (*p).location
-}
-
-/// `GetTextExtent()`: the rectangle inside the object.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_extent_of(p: *const EeGeText) -> *const GeRectangle {
-    &(*p).extent
-}
-
-/// `GetAlignment()`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_alignment(p: *const EeGeText) -> u32 {
-    (*p).alignment
-}
-
-/// `SetAlignment(alignment)`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_set_alignment(p: *mut EeGeText, alignment: u32) {
-    (*p).alignment = alignment
-}
-
-/// `GetIsTransparent()`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_transparent(p: *const EeGeText) -> bool {
-    (*p).transparent
-}
-
-/// `SetIsTransparent(transparent)`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_text_set_transparent(p: *mut EeGeText, transparent: bool) {
-    (*p).transparent = transparent
-}
-
-// ---- GEWindow
 
 /// The window.
 pub struct EeGeWin {
@@ -506,6 +376,7 @@ pub fn ee_ge_win_new(
     full_screen: bool,
 ) -> *mut EeGeWin {
     let host = Host { host, owner: owner as usize };
+    publish_size(host, width, height);
     Box::into_raw(Box::new(EeGeWin {
         host,
         window: window as usize,
@@ -523,6 +394,7 @@ pub fn ee_ge_win_new(
 /// `p` is from `ee_ge_win_new`; it is not used again.
 pub unsafe fn ee_ge_win_destroy(p: *mut EeGeWin) {
     let w = Box::from_raw(p);
+    CLIENT_SIZES.lock().unwrap_or_else(|e| e.into_inner()).remove(&w.host.owner);
     let _ = w.depth;
     if w.full_screen {
         w.host.op(EeGeObjOp::PlatWindowDestroy, w.window, 0, 0);
@@ -580,6 +452,7 @@ pub unsafe fn ee_ge_win_resize(p: *mut EeGeWin, width: u32, height: u32) {
     host.op(EeGeObjOp::PlatWindowSetSize, window, width as i32 as isize, height as i32 as isize);
     (*p).width = width;
     (*p).height = height;
+    publish_size(host, width, height);
 }
 
 #[cfg(test)]

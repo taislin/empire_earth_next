@@ -142,8 +142,7 @@ fn a_long_is_read_through_a_32_bit_copy_kept_on_a_short_read() {
         assert_eq!(f.read_i32(&mut v), 0);
         assert_eq!(v, -2);
         let mut u: u32 = 9;
-        // SAFETY: a registered file and a valid value
-        assert_eq!(unsafe { ee_fs_read_ulong(f.0, &mut u) }, 0x12);
+        assert_eq!(f.read_u32(&mut u), 0x12);
         assert_eq!(u, 9);
     });
     assert_eq!(m.log, ["read_i32", "read_u32"]);
@@ -204,16 +203,8 @@ fn a_bool_is_read_as_any_non_zero_byte_and_kept_on_a_short_read() {
 #[test]
 fn a_memory_file_is_read_and_written_by_its_kind() {
     use crate::fs::memfile::EeFsMemFile;
-    use crate::fs::spec::{EeFsMemFileObj, EeFsString, TempSpec, EE_FS_KIND_MEMORY};
-    let mut spec = TempSpec::new().into_inner();
-    spec.kind = EE_FS_KIND_MEMORY;
-    let mut state = EeFsMemFile::new(16, true, 1);
-    let mut o = EeFsMemFileObj {
-        spec,
-        temporary_file_name: EeFsString::with_capacity(4),
-        state: &mut state,
-        owns_state: false,
-    };
+    use crate::fs::spec::EeFsMemFileObj;
+    let mut o = EeFsMemFileObj::new(EeFsMemFile::new(16, true, 1));
     let mut f = CppFile(&mut o as *mut EeFsMemFileObj as *mut c_void);
     assert!(f.is_open());
     assert_eq!(f.write_u32(0x0403_0201), 0);
@@ -226,4 +217,28 @@ fn a_memory_file_is_read_and_written_by_its_kind() {
     assert_eq!(CppFile::read_text(&mut f, &mut t), (0, 2));
     assert_eq!((v, b, &t), (0x0403_0201, true, b"ab"));
     assert_ne!(f.read_u8(&mut 0), 0);
+}
+
+#[test]
+fn dropping_an_open_memory_file_removes_its_temporary_copy() {
+    use crate::fs::spec::{EeFsMemFileObj, FsFileMut};
+    use crate::plat_sys::file::safe::file_exists;
+    let mut owner = EeFsMemFileObj::new(crate::fs::EeFsMemFile::new(16, true, 1));
+    assert_eq!(owner.state_mut().write(b"payload"), (0, 7));
+    assert_eq!(FsFileMut::Mem(&mut owner).fopen(c"rb"), 0);
+    let path = owner.temporary_file_name.bytes().to_vec();
+    assert!(file_exists(&path));
+    drop(owner);
+    assert!(!file_exists(&path));
+}
+
+#[test]
+fn transferred_spec_keeps_its_strings() {
+    use crate::fs::spec::TempSpec;
+    let mut spec = TempSpec::new();
+    spec.0.volume.assign_bytes(b"C:");
+    spec.0.directory.assign_bytes(br"\test\");
+    spec.0.file.assign_bytes(b"slot.sav");
+    let transferred = TempSpec(spec.into_inner());
+    assert_eq!(transferred.0.full_path_bytes(), br"C:\test\slot.sav");
 }

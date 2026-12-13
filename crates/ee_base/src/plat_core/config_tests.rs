@@ -170,7 +170,7 @@ fn strtoll_matches_the_c_runtime() {
         b"0xffffffffffffffff",
     ] {
         let c_text = terminated(text);
-        let mut end: *mut c_char = std::ptr::null_mut();
+        let mut end: *mut std::ffi::c_char = std::ptr::null_mut();
         // SAFETY: a NUL-terminated string; `end` receives a pointer into it.
         let expected = unsafe { libc::strtoll(c_text.as_ptr().cast(), &mut end, 0) };
         let used = (end as usize) - (c_text.as_ptr() as usize);
@@ -578,39 +578,42 @@ fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The exported functions' whole flow, through EE_CONFIG (tests/platform runs the same against the C API).
+/// Load, write and remove settings through the shared store and EE_CONFIG.
 #[test]
-fn c_api_uses_ee_config_and_get_path() {
+fn shared_store_uses_ee_config() {
     let _guard = test_globals();
     let dir = test_dir("config_api");
     let path = dir.join("api.yaml");
     std::fs::write(&path, b"a:\n  b: 7\n").unwrap();
     test_set_env("EE_CONFIG", path.to_str().unwrap());
-    // SAFETY: valid NUL-terminated strings and buffers below.
-    unsafe {
-        *STORE.lock().unwrap() = None;
-        let mut out = [0 as c_char; 260];
+    *STORE.lock().unwrap() = None;
+    assert!(set_string(b"prefs", b"label", b"abc\0ignored"));
+    assert_eq!(get_string(b"PREFS", b"Label", 4).as_deref(), Some(&b"abc"[..]));
+    assert_eq!(get_string(b"prefs", b"label", 3), None);
+    assert!(set_string(b"prefs", b"long", &[b'0'; 64]));
+    assert_eq!(get_int(b"prefs", b"long"), None);
+    assert!(set_int(b"prefs", b"count", -42));
+    assert_eq!(get_int(b"prefs", b"count"), Some(-42));
+    assert!(set_bool(b"prefs", b"flag", true));
+    assert_eq!(get_int(b"prefs", b"flag"), Some(1));
+    assert_eq!(get_int(b"A", b"B"), Some(7));
+    assert_eq!(get_string(b"a", b"b", 2).as_deref(), Some(b"7".as_slice()));
+    assert_eq!(get_string(b"a", b"b", 1), None);
+    assert_eq!(get_string(b"a", b"", 10), None);
+    assert_eq!(get_string(b"", b"a", 10), None); // a block
 
-        let mut number = 0;
-        assert_eq!(PlatConfigGetInt(c"A".as_ptr(), c"B".as_ptr(), &mut number), 1);
-        assert_eq!(number, 7);
-        assert_eq!(PlatConfigGetString(c"a".as_ptr(), c"b".as_ptr(), out.as_mut_ptr(), 2), 1);
-        assert_eq!(PlatConfigGetString(c"a".as_ptr(), c"b".as_ptr(), out.as_mut_ptr(), 1), 0); // too small
-        assert_eq!(PlatConfigGetString(c"a".as_ptr(), std::ptr::null(), out.as_mut_ptr(), 10), 0);
-        assert_eq!(PlatConfigGetString(std::ptr::null(), c"a".as_ptr(), out.as_mut_ptr(), 10), 0); // a block
-
-        assert_eq!(PlatConfigSetBool(c"x".as_ptr(), c"on".as_ptr(), 1), 1);
-        assert_eq!(PlatConfigGetInt(c"x".as_ptr(), c"on".as_ptr(), &mut number), 1);
-        assert_eq!(number, 1);
-        assert_eq!(PlatConfigSetInt(std::ptr::null(), c"n".as_ptr(), -3), 1);
-        assert_eq!(PlatConfigGetInt(c"".as_ptr(), c"N".as_ptr(), &mut number), 1);
-        assert_eq!(number, -3);
-        assert_eq!(PlatConfigSetString(c"x".as_ptr(), c"s".as_ptr(), c"".as_ptr()), 1);
-        assert_eq!(PlatConfigDelete(c"x".as_ptr(), std::ptr::null()), 1);
-        assert_eq!(PlatConfigDelete(c"x".as_ptr(), std::ptr::null()), 0);
-        assert_eq!(PlatConfigDelete(std::ptr::null(), std::ptr::null()), 0);
-        *STORE.lock().unwrap() = None;
-    }
+    assert!(set_bool(b"x", b"on", true));
+    assert_eq!(get_int(b"x", b"on"), Some(1));
+    assert!(set_int(b"", b"n", -3));
+    assert_eq!(get_int(b"", b"N"), Some(-3));
+    assert!(set_string(b"x", b"s", b""));
+    assert!(delete(b"x", Some(b"s")));
+    assert!(!delete(b"x", Some(b"s")));
+    assert_eq!(get_int(b"x", b"on"), Some(1));
+    assert!(delete(b"x", None));
+    assert!(!delete(b"x", None));
+    assert!(!delete(b"", None));
+    *STORE.lock().unwrap() = None;
     test_set_env("EE_CONFIG", "");
     crate::plat_core::test_remove_dir(dir);
 }

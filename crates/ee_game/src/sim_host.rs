@@ -7,6 +7,8 @@ use ee_sim::host::GameHost;
 /// The table (crates/ee_sim/src/host.rs).
 pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_ai_next_host: crate::ai_host::ee_ai_next_host,
+    ee_game_log_line: crate::game_log::log_line_bytes,
+    ee_ai_engine_log: crate::cp_engine::log,
     ee_ai_next_catalog: crate::ai_host::next_catalog,
     ee_ai_units_host_cpp: crate::ai_host::ee_ai_units_host_cpp,
     ee_astar_cm_unit_host: crate::continent_host::ee_astar_cm_unit_host,
@@ -14,6 +16,7 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_path_after_load_last: crate::path_host::ee_path_after_load_last,
     ee_cp_animal_host: crate::gamecpp::player_hosts::hosts::ee_cp_animal_host,
     ee_cp_animal_fields: crate::gamecpp::player_hosts::hosts::cp_animal_fields,
+    apply_computer_civilization: crate::gamecpp::player_hosts::hosts::apply_computer_civilization,
     ee_cp_player_host: crate::gamecpp::player_hosts::hosts::ee_cp_player_host,
     ee_cp_engine_sees_all: crate::ai_host::ee_cp_engine_sees_all,
     ee_cp_engine_fills_garrison: crate::ai_host::ee_cp_engine_fills_garrison,
@@ -50,19 +53,19 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_screenscpp_civl_open: crate::screens::civ_direct2::ee_screenscpp_civl_open,
     ee_screenscpp_civl_length: crate::screens::civ_direct2::ee_screenscpp_civl_length,
     ee_gamecpp_tech_node_set_button: crate::tech_tree::load::ee_gamecpp_tech_node_set_button,
-    ee_screens_ui_post: ui_post,
+    ui_post_saved_group: |group| crate::screens::ui_objects::UiSignal::SavedGroup(group).post(),
+    ui_post_background_media: || crate::screens::ui_objects::UiSignal::BackgroundMedia.post(),
     ee_units_upgrade_call: crate::gamecpp::unit_class_host::upgrade_call,
     ee_scenariocpp_capture: crate::gamecpp::scenario_host::capture,
     ee_scenario_cap_unit_name: crate::gamecpp::scenario_host::cap_unit_name,
     ee_scenariocpp_capture_f: crate::gamecpp::scenario_host::capture_f,
     ee_contagion_world: crate::gamecpp::calamity_io::world::ee_contagion_world,
-    ee_units_cls_cond_host: crate::gamecpp::unit_ai_host::cls_cond_host,
+    load_unit_script: crate::gamecpp::unit_ai_host::load_unit_script,
     ee_units_dm_host: crate::gamecpp::unit_complex_host::dm_host,
     ee_units_dop_host: crate::gamecpp::unit_ai_host::dop_host,
     ee_units_eu_host: crate::gamecpp::unit_complex_host::eu_host,
     ee_units_game_over_host: crate::gamecpp::app_direct_ops::ee_units_game_over_host,
     ee_units_ghost_host: crate::gamecpp::unit_ai_host::ghost_host,
-    ee_units_group_host: crate::gamecpp::unit_ai_host::group_host,
     ee_units_map_mesh_q: crate::gamecpp::unit_map::ee_units_map_mesh_q,
     ee_units_map_mesh_z: crate::gamecpp::unit_map::ee_units_map_mesh_z,
     ee_units_map_ground_point: crate::gamecpp::unit_map::ee_units_map_ground_point,
@@ -75,6 +78,7 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_gamecpp_calamity_class_place: crate::gamecpp::calamity_objects::ee_gamecpp_calamity_class_place,
     ee_gamecpp_play_for_local: crate::gamecpp::utilities::ee_gamecpp_play_for_local,
     ee_gamecpp_civ_add_upgrades: crate::civilization::ee_gamecpp_civ_add_upgrades,
+    ee_gamecpp_tech_resource_costs: crate::tech_tree::host::resource_costs,
     ee_gamecpp_tech_obj_cost: crate::tech_tree::objects::ee_gamecpp_tech_obj_cost,
     ee_rts_player_unit: crate::rts::units::ffi::ee_rts_player_unit,
     ee_units_g_in_storm: crate::gamecpp::unit_map::ee_units_g_in_storm,
@@ -93,9 +97,9 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_screens_ae_dereference: crate::screens::area_effect_ffi::ee_screens_ae_dereference,
     ee_screens_ael_add: crate::screens::area_effect_ffi::ee_screens_ael_add,
     ee_screens_ael_clear: crate::screens::area_effect_ffi::ee_screens_ael_clear,
-    ee_screens_ael_assign: crate::screens::area_effect_ffi::ee_screens_ael_assign,
     ee_screens_ae_checksum: crate::screens::area_effect_ffi::ee_screens_ae_checksum,
     ee_screens_ae_dump: crate::screens::area_effect_ffi::ee_screens_ae_dump,
+    goal_dump: crate::gamecpp::unit_ai_host::goal_dump,
     ee_screens_ae_removed_from: crate::screens::area_effect_ffi::ee_screens_ae_removed_from,
     ee_screens_ael_keep_strongest: crate::screens::area_effect_ffi::ee_screens_ael_keep_strongest,
     ee_gamecpp_world_activate: crate::gamecpp::world::ee_gamecpp_world_activate,
@@ -111,13 +115,13 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_rts_player_kill_unit: crate::rts::units::ffi::ee_rts_player_kill_unit,
     ee_gamecpp_world_resource_users: crate::gamecpp::world::ee_gamecpp_world_resource_users,
     ee_gamecpp_minimap_move_unit: crate::gamecpp::minimap::ee_gamecpp_minimap_move_unit,
-    ee_gamecpp_minimap_count_cell: crate::gamecpp::minimap::ee_gamecpp_minimap_count_cell,
+    ee_gamecpp_minimap_count_cell: crate::gamecpp::minimap::count_cell,
     ee_screens_ael_apply_modifiers: crate::screens::civ_whole_ffi::ee_screens_ael_apply_modifiers,
     ee_screens_aem_create: crate::screens::area_effect_ffi::ee_screens_aem_create,
     ee_screenscpp_camera_clear_unit_a: crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_a,
     ee_screenscpp_camera_clear_unit_b: crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_b,
     ee_gamecpp_minimap_doppelganger: crate::gamecpp::minimap::ee_gamecpp_minimap_doppelganger,
-    ee_screens_ui_post_icon_bar_once: ui_post_icon_bar_once,
+    ee_screens_ui_post_icon_bar_once: crate::screens::ui_objects::post_icon_bar_once,
     ee_screens_ael_mark_dirty: crate::screens::civ_whole_ffi::ee_screens_ael_mark_dirty,
     ee_rts_player_pending_unit: crate::rts::units::ffi::ee_rts_player_pending_unit,
     ee_physics_queue_unit_swap: crate::physics::ee_physics_queue_unit_swap,
@@ -139,7 +143,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_media_load: crate::gamecpp::unit_media::ee_units_media_load,
     ee_units_btn_get: crate::gamecpp::unit_media::ee_units_btn_get,
     ee_units_btn_acquire: crate::gamecpp::unit_media::ee_units_btn_acquire,
-    ee_gfx_orbital_update: ee_render::gfx::effect_orbit::ee_gfx_orbital_update,
     ee_units_gobj_model: crate::gamecpp::unit_gfx::ee_units_gobj_model,
     ee_units_gobj_fields: crate::preload_media::graphic_object_fields_by_handle,
     ee_units_gobj_main_model: crate::gamecpp::unit_gfx::ee_units_gobj_main_model,
@@ -151,11 +154,12 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_tag_chain: crate::gamecpp::unit_gfx::tag_chain,
     ee_units_gobj_vec_len: crate::gamecpp::unit_gfx::ee_units_gobj_vec_len,
     ee_units_gemod_frame_count: crate::gamecpp::unit_gfx::ee_units_gemod_frame_count,
-    ee_gfx_tag_point: tag_point,
-    ee_gfx_tag_offset: tag_offset,
+    ee_units_tag_at: crate::gamecpp::unit_gfx::tag_at,
+    ee_gfx_tag_offset: ee_render::gfx::tags::cached_offset,
     ee_gfx_tags_scale: ee_render::gfx::tags::ee_gfx_tags_scale,
     ee_preload_find_turret_part: crate::preload_media::ee_preload_find_turret_part,
-    ee_units_order_log_host: crate::game_log::ee_units_order_log_host,
+    player_chat_result: crate::gamecpp::player_hosts::hosts::player_chat_result,
+    player_dump_text: |file, text| crate::preload_media::print(file as usize, text),
     ee_units_player_body_host: crate::gamecpp::player_hosts::hosts::ee_units_player_body_host,
     ee_game_log_income: crate::game_log::ee_game_log_income,
     ee_gamecpp_civ_reapply: crate::civilization::ee_gamecpp_civ_reapply,
@@ -190,12 +194,10 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_uh_host: crate::gamecpp::unit_ai_host::uh_host,
     ee_units_upgrade_host: crate::gamecpp::unit_ai_host::upgrade_host,
     ee_screens_aem_template_media: crate::screens::area_effect_ffi::ee_screens_aem_template_media,
-    ee_units_uu_host_units_new: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_new,
-    ee_units_uu_host_units_delete: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_delete,
-    ee_units_uu_host_units_len: crate::gamecpp::unit_ai_host::uu_host_units_len,
-    ee_units_uu_host_units_get: crate::gamecpp::unit_ai_host::uu_host_units_get,
-    ee_units_uu_host_units_set: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_set,
     ee_units_uu_host_world: crate::gamecpp::unit_ai_host::uu_host_world,
+    insurance_notice: crate::gamecpp::unit_complex_host::insurance_notice,
+    graphic_orbital: crate::preload_media::graphic_orbital,
+    graphic_wheel: crate::preload_media::graphic_wheel,
     ee_units_cu_host: crate::gamecpp::unit_complex_host::cu_host,
     ee_gamecpp_calamity_class_can_cast: crate::gamecpp::calamity_objects::ee_gamecpp_calamity_class_can_cast,
     ee_gamecpp_calamity_class_random_location:
@@ -207,55 +209,28 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_gemod_box_transform_top_z: crate::gamecpp::unit_gfx::ee_units_gemod_box_transform_top_z,
     ee_units_gemod_internal_transform: crate::gamecpp::unit_gfx::ee_units_gemod_internal_transform,
     ee_units_gemod_tag_point: crate::gamecpp::unit_gfx::ee_units_gemod_tag_point,
+    tag_chain: crate::gamecpp::unit_class_host::tag_chain,
+    world_line: || crate::gamecpp::records::g_rts().mLine,
     ee_units_uc_host: crate::gamecpp::unit_class_host::uc_host,
     ee_units_ub_host: crate::gamecpp::unit_ai_host::ub_host,
     g_free_camera: || crate::gamecpp::globals::get!(gFreeCamera),
     g_sight_updates_enabled: || crate::gamecpp::globals::get!(gSightUpdatesEnabled),
     g_set_ghost_units_changed: |v| crate::gamecpp::globals::set!(gGhostUnitsChanged, v),
     g_ghost_lock: crate::gamecpp::ghost_lock,
-    g_camera_following: || crate::gamecpp::globals::gCameraFollowing.as_ptr(),
-    g_mini_map: || crate::gamecpp::globals::get!(gMiniMap),
+    stop_camera_following: || crate::gamecpp::globals::set!(gCameraFollowing, false),
     preload_post: crate::gamecpp::msg_direct::preload_post,
-    g_user_interface: || crate::gamecpp::globals::gUserInterface.as_ptr(),
+    ui_exists: || crate::gamecpp::globals::have!(gUserInterface),
     g_ae_manager: || crate::gamecpp::global_objects::gAEManager.as_mut_ptr().cast(),
-    g_ai_region_size: || crate::gamecpp::global_objects::gEEAIRegionSize.0.cast_const().cast(),
-};
-
-/// The unit store's bridges of the combat reads (ee_sim combat store.rs).
-static COMBAT_STORE: ee_sim::combat::store::StoreHost = ee_sim::combat::store::StoreHost {
-    unit_of: crate::ee_combat_store_unit_of,
-    player_of: crate::ee_combat_store_player_of,
-    stats_of: crate::ee_combat_store_stats_of,
 };
 
 /// Registers the tables with the simulation (before any simulation call).
 pub fn register() {
     ee_sim::host::register(&GAME_HOST);
-    ee_sim::combat::store::register(&COMBAT_STORE);
-}
-
-// The functions whose records the simulation cannot name (the user interface's, the minimap's, the renderer's tag
-// point): the same call with the pointers cast to them.
-
-fn ui_post(message: u32, p1: *mut c_void, p2: *mut c_void) -> i32 {
-    let rec = crate::gamecpp::globals::get!(gUserInterface);
-    // SAFETY: global `gUserInterface`
-    unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post(rec.cast(), message, p1, p2) }
-}
-
-fn ui_post_icon_bar_once() {
-    let rec = crate::gamecpp::globals::get!(gUserInterface);
-    // SAFETY: global `gUserInterface` (null-checked by callee)
-    unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post_icon_bar_once(rec.cast()) }
 }
 
 fn minimap_ping(point: &[f32; 2]) {
-    let map = crate::gamecpp::globals::get!(gMiniMap);
-    // SAFETY: global `gMiniMap`
-    crate::rts::minimap::ping(
-        crate::gamecpp::records::at_head_mut(map as usize, 0),
-        ee_base::math::types::Ge2DPoint { x: point[0], y: point[1] },
-    )
+    let at = ee_base::math::types::Ge2DPoint { x: point[0], y: point[1] };
+    crate::rts::minimap::with_map_mut(|map| crate::rts::minimap::ping(map, at));
 }
 
 fn world_flush_queued_placements() {
@@ -268,12 +243,4 @@ fn world_unit(id: u32) -> *mut c_void {
 
 fn world_add_unit_entry(unit: u64, after: u64) {
     crate::rts::world::add_unit_entry(&mut ee_base::shim::ShimFfi, 0, unit as usize, after as usize)
-}
-
-unsafe fn tag_point(tag: *const c_void, frame: u32, t: *const [[f32; 4]; 4], part: *const f32, out: *mut [f32; 3]) {
-    ee_render::gfx::tags::ee_gfx_tag_point(tag.cast(), frame, t.cast(), part.cast(), out.cast())
-}
-
-unsafe fn tag_offset(tag: *const c_void, frame: u32, part: *const f32, out: *mut [f32; 3]) {
-    ee_render::gfx::tags::ee_gfx_tag_offset(tag.cast(), frame, part.cast(), out.cast())
 }

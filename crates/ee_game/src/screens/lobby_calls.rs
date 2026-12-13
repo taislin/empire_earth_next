@@ -1,6 +1,6 @@
 //! The lobby's C++ reads and writes (`UI Events/EEScreens.cpp`: the original's `EEScreensLobbyOptions`,
 //! `EEScreensLobbySlot`, `EEScreensLobbyLoad`, `ee_screenscpp_lobby_player`, `_put_lobby_player`, `_lobby_options`,
-//! `_lobby_fill` and the `EE_SCREENS_GAME_LE_APPLY_SAVED` / `_BOOT_FREE` cases) in Rust over one-statement C++ shims
+//! `_lobby_fill` and the `EE_SCREENS_GAME_LE_APPLY_SAVED` cases) in Rust over one-statement C++ shims
 //! (UI lane round 9; the shims are `ee_screenscpp_lp_*`, `_lo_*`, `_ll_*` in `EEScreens.cpp`).
 
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the shims' `u64` stay
@@ -9,8 +9,8 @@
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText as Text};
 use crate::screens::lobby_form::{
     EeScreensLobbyOptionsRecord, EeScreensLobbyPlayerRecord, LobbyPlayer, EE_SCREENS_LE_LOAD_MISMATCH,
-    EE_SCREENS_LE_LOAD_NOT_FOUND, EE_SCREENS_LE_LOAD_OK, EE_SCREENS_LE_LOAD_READ_ERROR, EE_SCREENS_LE_SOURCE_BOOT,
-    EE_SCREENS_LE_SOURCE_COPY, EE_SCREENS_LE_SOURCE_HEADER,
+    EE_SCREENS_LE_LOAD_NOT_FOUND, EE_SCREENS_LE_LOAD_OK, EE_SCREENS_LE_LOAD_READ_ERROR, EE_SCREENS_LE_SOURCE_COPY,
+    EE_SCREENS_LE_SOURCE_HEADER,
 };
 use crate::screens::lobby_options::{
     EE_SCREENS_OPTION_CHEAT_CODES, EE_SCREENS_OPTION_CUSTOM_CIVS, EE_SCREENS_OPTION_DIFFICULTY,
@@ -42,12 +42,9 @@ pub(crate) fn options_of<C: Cpp + ?Sized>(c: &mut C, source: u32) -> usize {
     c.game_options_ptr()
 }
 
-/// The slot `index` of a source (the boot question's copy for `EE_SCREENS_LE_SOURCE_BOOT`); an
+/// The slot `index` of a source; an
 /// `EEGameOptionsPlayer*`, 0 for none.
 pub(crate) fn slot_of<C: Cpp + ?Sized>(c: &mut C, source: u32, index: u32) -> usize {
-    if source == EE_SCREENS_LE_SOURCE_BOOT {
-        return c.lobby_boot();
-    }
     if index >= 16 {
         return 0;
     }
@@ -80,15 +77,16 @@ pub(crate) fn player<C: Cpp + ?Sized>(c: &mut C, source: u32, index: u32) -> Lob
     LobbyPlayer { r, name }
 }
 
-/// A slot of `source` from a record and a name (the boot question's copy made when there is none).
+/// A slot of `source` from a record and a name.
 pub(crate) fn put_player<C: Cpp + ?Sized>(c: &mut C, source: u32, index: u32, player: &LobbyPlayer) {
-    if source == EE_SCREENS_LE_SOURCE_BOOT && c.lobby_boot() == 0 {
-        c.lobby_boot_new();
-    }
     let p = slot_of(c, source, index);
     if p == 0 {
         return;
     }
+    write_slot(c, p, player);
+}
+
+pub(crate) fn write_slot<C: Cpp + ?Sized>(c: &mut C, p: usize, player: &LobbyPlayer) {
     let r = &player.r;
     c.lp_set_kind(p, r.kind as u64);
     c.lp_set_loaded_type(p, r.loaded_type as i64);
@@ -161,12 +159,6 @@ pub(crate) fn apply_saved<C: Cpp + ?Sized>(c: &mut C) {
     }
     c.lobby_set_option(LC_OPTION_VICTORY, victory);
     c.send_full_options();
-}
-
-/// `EE_SCREENS_GAME_LE_BOOT_FREE`: the boot question's copy freed.
-pub(crate) fn boot_free<C: Cpp + ?Sized>(c: &mut C) {
-    c.lobby_boot_delete();
-    c.lobby_boot_clear();
 }
 
 /// The random map's and the single player's slots into the world's lobby options (a single player game; a closed
@@ -268,14 +260,18 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_past_sixteen_is_none_and_the_boot_copy_is_made_on_a_put() {
+    fn a_slot_past_sixteen_is_none_and_a_boot_copy_serializes_the_slot() {
         let mut f = Fake::default();
         assert_eq!(player(&mut f, 0, 16), LobbyPlayer::default());
         let p = LobbyPlayer { r: EeScreensLobbyPlayerRecord { kind: 2, ..Default::default() }, name: b"Bob".to_vec() };
-        f.answer("lobby_boot", &[0, 0x50]);
-        put_player(&mut f, EE_SCREENS_LE_SOURCE_BOOT, 0, &p);
+        f.answer("game_options_ptr", &[11]).answer("options_player", &[80]);
+        put_player(&mut f, 0, 3, &p);
+        let live = f.calls();
+        let mut f = Fake::default();
+        write_slot(&mut f, 80, &p);
+        assert!(live.ends_with(&f.calls()));
         let calls = f.calls();
-        assert!(calls.starts_with("lobby_boot()\nlobby_boot_new()\nlobby_boot()\nlp_set_kind(80, 2)"), "{calls}");
+        assert!(calls.starts_with("lp_set_kind(80, 2)"), "{calls}");
         assert!(calls.contains("lp_set_name(80, \"Bob\")"));
         assert!(calls.ends_with("lp_set_engine(80, 0)"));
     }
@@ -306,9 +302,6 @@ mod tests {
         assert!(calls.contains("lobby_set_option(1, 4)"));
         assert!(calls.contains("lobby_set_option(17, 0)\nsend_full_options()"));
         assert_eq!(calls.matches("lobby_set_option").count(), 16);
-        let mut f = Fake::default();
-        boot_free(&mut f);
-        assert_eq!(f.calls(), "lobby_boot_delete()\nlobby_boot_clear()");
     }
 
     #[test]

@@ -39,14 +39,8 @@ pub const EE_UNITS_GHOST_SET_OVERLAP_SET: i32 = 112;
 pub const EE_UNITS_GHOST_GATE_CLASS: i32 = 113;
 /// `gUnitClassTable[player a's mTechnologies->Get(b)->mData->mUnitClass]`
 pub const EE_UNITS_GHOST_TECH_CLASS: i32 = 114;
-/// the planned tiles' (the `std::vector<EETileCoordinate>` at a) `size()`
-pub const EE_UNITS_GHOST_TILES_SIZE: i32 = 115;
-/// the planned tiles' (at a) `[b]`'s x, y (c 0, 1)
-pub const EE_UNITS_GHOST_TILES_AT: i32 = 116;
 /// `gWorld.GetMap()->GetNumRaisedCorners(b, c)`
 pub const EE_UNITS_GHOST_RAISED_CORNERS: i32 = 117;
-/// the corners' (the `std::vector<long>` at a) `[b]`
-pub const EE_UNITS_GHOST_CORNER_AT: i32 = 118;
 /// `EEOrientWallGhost(ghost, b, c)`
 pub const EE_UNITS_GHOST_ORIENT_WALL: i32 = 119;
 /// `mTransformation.SetX(the float of the bits b)`
@@ -144,29 +138,26 @@ pub fn create_gate<H: GhostHost + ?Sized>(h: &mut H, rotation: f32, class: u64, 
 }
 
 /// `EEBuildWallGhosts(tiles, corners, technology, player, rotation)`: the placement ghosts replaced by one wall
-/// ghost per planned tile, shaped by its corner and set on the ground; `tiles` and `corners` the vectors' addresses.
+/// ghost per planned tile, shaped by its corner and set on the ground. Each tile has one corner code.
 pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
     h: &mut H,
-    tiles: u64,
-    corners: u64,
+    tiles: &[[i32; 2]],
+    corners: &[i32],
     technology: i64,
     player: u64,
     rotation: f32,
 ) {
+    assert_eq!(tiles.len(), corners.len());
     let class = h.ghost(EE_UNITS_GHOST_TECH_CLASS, 0, player, technology, 0) as u64;
     h.ghost(EE_UNITS_GHOST_LOCK_ENTER, 0, 0, 0, 0);
     h.ghost(EE_UNITS_GHOST_CLEAR_GHOSTS, 0, 0, 0, 0);
-    let mut i = 0;
-    while i < h.ghost(EE_UNITS_GHOST_TILES_SIZE, 0, tiles, 0, 0) {
-        let x = h.ghost(EE_UNITS_GHOST_TILES_AT, 0, tiles, i, 0);
-        let y = h.ghost(EE_UNITS_GHOST_TILES_AT, 0, tiles, i, 1);
+    for (&[x, y], &corner) in tiles.iter().zip(corners) {
+        let (x, y) = (i64::from(x), i64::from(y));
         let g = new_ghost(h, class, player, true, rotation);
         let on_map = h.ghost(EE_UNITS_GHOST_TILE_EXISTS, 0, 0, x, y) != 0;
         let raised = h.ghost(EE_UNITS_GHOST_RAISED_CORNERS, 0, 0, x, y);
-        let corner = h.ghost(EE_UNITS_GHOST_CORNER_AT, 0, corners, i, 0);
-        h.ghost(EE_UNITS_GHOST_ORIENT_WALL, g, 0, corner, raised);
-        h.ghost(EE_UNITS_GHOST_SET_TILE_X, g, 0, x, 0);
-        h.ghost(EE_UNITS_GHOST_SET_TILE_Y, g, 0, y, 0);
+        h.ghost(EE_UNITS_GHOST_ORIENT_WALL, g, 0, i64::from(corner), raised);
+        h.update(g, GhostUpdate::Tile(x as i32, y as i32));
         h.ghost(EE_UNITS_GHOST_ADD, g, 0, 0, 0);
         if !on_map {
             h.ghost(EE_UNITS_GHOST_SET_CAN_PLACE, g, 0, 0, 0);
@@ -182,10 +173,7 @@ pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
                 height = 0.0;
             }
         }
-        h.ghost(EE_UNITS_GHOST_SET_X, g, 0, bits(cx), 0);
-        h.ghost(EE_UNITS_GHOST_SET_Y, g, 0, bits(cy), 0);
-        h.ghost(EE_UNITS_GHOST_SET_Z, g, 0, bits(height), 0);
-        i += 1;
+        h.update(g, GhostUpdate::Position([cx, cy, height]));
     }
     h.ghost(EE_UNITS_GHOST_SET_CHANGED, 0, 0, 1, 0);
     h.ghost(EE_UNITS_GHOST_LOCK_LEAVE, 0, 0, 0, 0);
@@ -195,31 +183,14 @@ pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
 pub mod game {
     use super::*;
     use crate::units::ghost_body::game::Game;
-    use std::cell::RefCell;
     use std::os::raw::c_void;
-
-    thread_local! {
-        static WALL_PLAN: RefCell<(Vec<[i32; 2]>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
-    }
-
-    pub(crate) fn wall_plan_len() -> usize {
-        WALL_PLAN.with(|p| p.borrow().0.len())
-    }
-
-    pub(crate) fn wall_plan_tile(idx: usize, coord: usize) -> i32 {
-        WALL_PLAN.with(|p| p.borrow().0[idx][coord])
-    }
-
-    pub(crate) fn wall_plan_corner(idx: usize) -> i32 {
-        WALL_PLAN.with(|p| p.borrow().1[idx])
-    }
 
     /// `EEGhostUnit::Create(location, type, player, rotation, is_move)` (the location unused, as the original).
     ///
     /// # Safety
     /// `player` is a live player, on the thread that owns the ghosts.
     pub fn ee_units_ghost_create(kind: i64, player: *mut c_void, rotation: f32, is_move: u8) {
-        create(&mut Game, kind, player as usize as u64, rotation, is_move != 0);
+        create(&mut Game::default(), kind, player as usize as u64, rotation, is_move != 0);
     }
 
     /// `EEGhostUnit::CreateGate(rotation, class, player)`.
@@ -227,7 +198,7 @@ pub mod game {
     /// # Safety
     /// `class` and `player` are live, on the thread that owns the ghosts.
     pub fn ee_units_ghost_create_gate(rotation: f32, class: *mut c_void, player: *mut c_void) {
-        create_gate(&mut Game, rotation, class as usize as u64, player as usize as u64);
+        create_gate(&mut Game::default(), rotation, class as usize as u64, player as usize as u64);
     }
 
     /// `EEBuildWallGhosts` over typed tile and corner slices.
@@ -238,19 +209,7 @@ pub mod game {
         player: *mut c_void,
         rotation: f32,
     ) {
-        WALL_PLAN.with(|p| {
-            let mut b = p.borrow_mut();
-            b.0.clear();
-            b.0.extend_from_slice(tiles);
-            b.1.clear();
-            b.1.extend_from_slice(corners);
-        });
-        build_wall_ghosts(&mut Game, 0, 0, technology, player as usize as u64, rotation);
-        WALL_PLAN.with(|p| {
-            let mut b = p.borrow_mut();
-            b.0.clear();
-            b.1.clear();
-        });
+        build_wall_ghosts(&mut Game::default(), tiles, corners, technology, player as usize as u64, rotation);
     }
 }
 

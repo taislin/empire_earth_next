@@ -1,8 +1,6 @@
 //! Connect the Units tab to placement actions, the world picker and the editor model.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use core::ffi::c_void;
-
 use crate::screens::editor_players::SeplHost;
 use crate::screens::editor_unit::{classes, RotationInput, UnitSort, UnitTab, EE_SCREENS_SEUN_OP_LIST_ADD};
 
@@ -27,172 +25,197 @@ fn rotation_keys(form: usize) {
     }
 }
 
+/// The Units page holds keys, never untyped pointers. A placement keeps
+/// the actual queue owner alive until its last in-flight callback returns.
+/// A click or lasso gets fresh fields per gesture, so a later input cannot
+/// change a selection still waiting in the action queue.
+pub(super) enum UnitAction {
+    Selection(u32),
+    Placement { _owner: crate::gamecpp::game_actions_cpp_host::GameAction, payload: super::editor_whole::SewActionRef },
+}
+
+static ACTIONS: std::sync::Mutex<std::collections::BTreeMap<usize, Arc<UnitAction>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl UnitAction {
+    pub(super) fn register(self) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+        let old = ACTIONS.lock().unwrap().insert(key, Arc::new(self));
+        assert!(old.is_none());
+        key
+    }
+
+    pub(super) fn placement(kind: u32) -> usize {
+        let (action, payload) = crate::gamecpp::editor_actions_host::sea_new_with_payload(kind, 0, [0; 4]);
+        Self::Placement { _owner: action, payload: payload.expect("known placement action") }.register()
+    }
+
+    fn lookup(key: usize) -> Option<Arc<Self>> {
+        ACTIONS.lock().unwrap().get(&key).cloned()
+    }
+
+    fn selection(key: usize) -> Option<crate::gamecpp::game_actions_cpp_host::GameAction> {
+        match Self::lookup(key)?.as_ref() {
+            Self::Selection(kind) => Some(crate::gamecpp::game_actions_cpp_host::GameAction::new(*kind)),
+            _ => None,
+        }
+    }
+}
+
 struct Host;
 
 /// A statement that only reads or writes a member of a Rust record (were `ee_screenscpp_seunx` cases): the class
 /// p1's placeable flags, the tech node p1's data's kind and id, the unit p1's id, the tab p1's gate's and wall's
-/// members (their records through `GATE_FIELDS` / `WALL_FIELDS`); None for the C++'s.
-///
-/// # Safety
-/// p1 is the live object the statement names.
-unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    use crate::gamecpp::records::{pl_rts, uc_fields, un_rts};
+/// members. Other statements dispatch through the tab host.
+fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4], out: &mut usize) -> Option<i32> {
+    use crate::gamecpp::records::{try_with_class, try_with_unit, try_with_unit_class, with_class_at};
     use crate::screens::editor_seunx::*;
-    use crate::screens::hud_ctl::Rec;
-    use ee_sim::world::view::{ClassView, WorldRead};
-    // SAFETY: (every read) the live object's record, as the C++ statements read it
-    unsafe {
-        // the node p1's data (a copy)
-        let node = || crate::tech_tree::objects::nd(crate::tech_tree::objects::live(p[1]));
-        const GATE: u32 = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32;
-        // `gUnitClassTable[k]` (None for an empty slot)
-        let table = |k: i32| {
+    use ee_sim::world::view::WorldRead;
+    // the node p1's data (a copy)
+    let node = || crate::tech_tree::objects::nd(crate::tech_tree::objects::live(p[1]));
+    // the tab p1's placement records (its Rust-owned `EeScreensSeUnitParts`)
+    let gate = || crate::screens::editor_more_direct::unit_gate(p[1]);
+    let wall = || crate::screens::editor_more_direct::unit_wall(p[1]);
+    Some(match op {
+        // the unit class table, a class's and a unit's class's gate category and technology, a player's id
+        EE_SCREENS_SEUNX_CLASS_EXISTS => i32::from(with_class_at(i[0] as usize, |_| ()).is_some()),
+        EE_SCREENS_SEUNX_CLASS_TECH => with_class_at(i[0] as usize, |c| c.technology() as i32).unwrap_or(0),
+        EE_SCREENS_SEUNX_CLASS => {
+            *out = crate::gamecpp::records::uc_at(i[0] as usize);
+            0
+        }
+        EE_SCREENS_SEUNX_PLAYER_ID => {
+            if p[1] == 0 {
+                -1
+            } else {
+                crate::gamecpp::player_id(p[1]) as i32
+            }
+        }
+        // the node p1's unit class (the trees are Rust's)
+        EE_SCREENS_SEUNX_NODE_UNIT_CLASS => {
+            crate::tech_tree::objects::unit_class(crate::tech_tree::objects::live(p[1]), 0)
+        }
+        EE_SCREENS_SEUNX_GAIA_PLACEABLE | EE_SCREENS_SEUNX_PLAYER_PLACEABLE | EE_SCREENS_SEUNX_CLASS_IS_GATE => {
+            i32::from(try_with_class(p[1], |c| placement_flag(op, c)).unwrap_or(false))
+        }
+        EE_SCREENS_SEUNX_UNIT_IS_GATE => {
+            i32::from(try_with_unit_class(p[1], |c| placement_flag(op, c)).unwrap_or(false))
+        }
+        // the gate placement from the unit p2: its class's technology, its class, its player's id
+        EE_SCREENS_SEUNX_GATE_TECH_OF_UNIT => {
+            let Some(tech) = try_with_unit_class(p[2], |c| c.fields.mTechnology as i32) else { return Some(0) };
+            gate().set(|tool| tool.technology = tech);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_CLASS_OF_UNIT => {
+            let class = crate::gamecpp::records::unit_class(p[2]);
+            gate().set(|tool| tool.unit_class = class);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_INITIALIZE_OF_UNIT => {
             let t = WorldRead::begin();
-            ClassView::by_index(&t, k as usize).map(|c| c.handle())
-        };
-        // the unit u's `mUnitClass`
-        let class_of = |u: usize| crate::gamecpp::records::unit_class(u);
-        // the tab p1's placement records (its Rust-owned `EeScreensSeUnitParts`)
-        let gate = || crate::screens::editor_more_direct::unit_gate(p[1]);
-        let wall = || crate::screens::editor_more_direct::unit_wall(p[1]);
-        Some(match op {
-            // the unit class table, a class's and a unit's class's gate category and technology, a player's id
-            EE_SCREENS_SEUNX_CLASS_EXISTS => table(i[0]).is_some() as i32,
-            EE_SCREENS_SEUNX_CLASS_TECH => table(i[0]).map_or(0, |c| (*uc_fields(c as usize)).mTechnology as i32),
-            EE_SCREENS_SEUNX_CLASS => {
-                *(p[0] as *mut usize) = table(i[0]).unwrap_or(0) as usize;
-                0
-            }
-            EE_SCREENS_SEUNX_PLAYER_ID => (*pl_rts(p[1])).mPlayerID as i32,
-            // the node p1's unit class (the trees are Rust's)
-            EE_SCREENS_SEUNX_NODE_UNIT_CLASS => {
-                crate::tech_tree::objects::unit_class(crate::tech_tree::objects::live(p[1]), 0)
-            }
-            EE_SCREENS_SEUNX_CLASS_IS_GATE => ((*uc_fields(p[1])).mCategory == GATE) as i32,
-            EE_SCREENS_SEUNX_UNIT_IS_GATE => ((*uc_fields(class_of(p[1]))).mCategory == GATE) as i32,
-            // the gate placement from the unit p2: its class's technology, its class, its player's id
-            EE_SCREENS_SEUNX_GATE_TECH_OF_UNIT => {
-                gate().technology = (*uc_fields(class_of(p[2]))).mTechnology as i32;
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_CLASS_OF_UNIT => {
-                gate().unit_class = class_of(p[2]) as *mut c_void;
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_INITIALIZE_OF_UNIT => {
-                let t = WorldRead::begin();
-                let id = crate::gamecpp::records::arena_unit_view(&t, p[2] as u64)
-                    .and_then(|u| u.player())
-                    .map_or(0, |pl| pl.id() as i32);
-                crate::screens::placement_ffi::ee_screens_gate_initialize(&Rec::new(gate()), id);
-                0
-            }
-            // the placement action p1 (passed through to `sew` which reads its `mAction`) into the out slot p0
-            EE_SCREENS_SEUNX_SEW_ACTION => {
-                *(p[0] as *mut usize) = p[1];
-                0
-            }
-            EE_SCREENS_SEUNX_WALL_START | EE_SCREENS_SEUNX_WALL_END => {
-                let w = wall();
-                let at = if op == EE_SCREENS_SEUNX_WALL_START { w.start } else { w.end };
-                f[0] = at.x;
-                f[1] = at.y;
-                0
-            }
-            EE_SCREENS_SEUNX_WALL_TECH => wall().technology,
-            EE_SCREENS_SEUNX_WALL_STATE => wall().state as i32,
-            EE_SCREENS_SEUNX_WALL_SET_TECH => {
-                wall().technology = i[0];
-                0
-            }
-            EE_SCREENS_SEUNX_WALL_CANCEL => {
-                crate::screens::placement_ffi::ee_screens_wall_cancel(&Rec::new(wall()));
-                0
-            }
-            EE_SCREENS_SEUNX_WALL_INITIALIZE => {
-                crate::screens::placement_ffi::ee_screens_wall_initialize(&Rec::new(wall()), i[0]);
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_TILE_X => gate().tile_x,
-            EE_SCREENS_SEUNX_GATE_TILE_Y => gate().tile_y,
-            EE_SCREENS_SEUNX_GATE_TECH => gate().technology,
-            EE_SCREENS_SEUNX_GATE_DIRECTION => gate().direction,
-            EE_SCREENS_SEUNX_SET_DIRECTION => {
-                gate().direction = i[0];
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_SET_TECH => {
-                gate().technology = i[0];
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_SET_WALL_TYPE => {
-                gate().wall_type = i[0];
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_SET_CLASS => {
-                gate().unit_class = p[2] as *mut c_void;
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_CANCEL => {
-                crate::screens::placement_ffi::ee_screens_gate_cancel(&Rec::new(gate()));
-                0
-            }
-            EE_SCREENS_SEUNX_GATE_INITIALIZE => {
-                crate::screens::placement_ffi::ee_screens_gate_initialize(&Rec::new(gate()), i[0]);
-                0
-            }
-            EE_SCREENS_SEUNX_GAIA_PLACEABLE => (*uc_fields(p[1])).mIsGaiaPlaceable as i32,
-            EE_SCREENS_SEUNX_PLAYER_PLACEABLE => (*uc_fields(p[1])).mIsPlayerPlaceable as i32,
-            EE_SCREENS_SEUNX_NODE_KIND => node().mKind as i32,
-            EE_SCREENS_SEUNX_NODE_ID => node().mID as i32,
-            EE_SCREENS_SEUNX_UNIT_ID => (*un_rts(p[1])).mUnitID as i32,
-            _ => return None,
-        })
-    }
+            let id = crate::gamecpp::records::arena_unit_view(&t, p[2] as u64)
+                .and_then(|u| u.player())
+                .map_or(0, |pl| pl.id() as i32);
+            crate::screens::placement_ffi::ee_screens_gate_initialize(&gate(), id);
+            0
+        }
+        // the placement action p1 (passed through to `sew` which reads its `mAction`) into the out slot p0
+        EE_SCREENS_SEUNX_SEW_ACTION => {
+            *out = p[1];
+            0
+        }
+        EE_SCREENS_SEUNX_WALL_START | EE_SCREENS_SEUNX_WALL_END => {
+            let w = wall().snapshot();
+            let at = if op == EE_SCREENS_SEUNX_WALL_START { w.start } else { w.end };
+            f[0] = at.x;
+            f[1] = at.y;
+            0
+        }
+        EE_SCREENS_SEUNX_WALL_TECH => wall().snapshot().technology,
+        EE_SCREENS_SEUNX_WALL_STATE => wall().snapshot().state as i32,
+        EE_SCREENS_SEUNX_WALL_SET_TECH => {
+            wall().set(|tool| tool.technology = i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_WALL_CANCEL => {
+            crate::screens::placement_ffi::ee_screens_wall_cancel(&wall());
+            0
+        }
+        EE_SCREENS_SEUNX_WALL_INITIALIZE => {
+            crate::screens::placement_ffi::ee_screens_wall_initialize(&wall(), i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_TILE_X => gate().snapshot().tile_x,
+        EE_SCREENS_SEUNX_GATE_TILE_Y => gate().snapshot().tile_y,
+        EE_SCREENS_SEUNX_GATE_TECH => gate().snapshot().technology,
+        EE_SCREENS_SEUNX_GATE_DIRECTION => gate().snapshot().direction,
+        EE_SCREENS_SEUNX_SET_DIRECTION => {
+            gate().set(|tool| tool.direction = i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_SET_TECH => {
+            gate().set(|tool| tool.technology = i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_SET_WALL_TYPE => {
+            gate().set(|tool| tool.wall_type = i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_SET_CLASS => {
+            gate().set(|tool| tool.unit_class = p[2]);
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_CANCEL => {
+            crate::screens::placement_ffi::ee_screens_gate_cancel(&gate());
+            0
+        }
+        EE_SCREENS_SEUNX_GATE_INITIALIZE => {
+            crate::screens::placement_ffi::ee_screens_gate_initialize(&gate(), i[0]);
+            0
+        }
+        EE_SCREENS_SEUNX_NODE_KIND => node().mKind as i32,
+        EE_SCREENS_SEUNX_NODE_ID => node().mID as i32,
+        EE_SCREENS_SEUNX_UNIT_ID => try_with_unit(p[1], |u| u.rts.mUnitID as i32).unwrap_or(-1),
+        _ => return None,
+    })
 }
 
 /// The placement action's calls (`ee_screens_sew_*`, editor_whole_ffi.rs) for the composed ops.
 fn sew(call: crate::screens::editor_seunx::SewCall) -> i32 {
     use crate::screens::editor_seunx::SewCall;
     use crate::screens::editor_whole_ffi::*;
-    let get = |a: usize| -> Option<crate::screens::editor_whole::SewActionRef> {
-        if a == 0 {
-            return None;
-        }
-        // SAFETY: live EESEARust action
-        unsafe { (*crate::screens::editor_seax::ga_fields(a)).mAction.clone() }
-    };
+    let action = UnitAction::lookup(match call {
+        SewCall::Wall(a, ..)
+        | SewCall::Gate(a, ..)
+        | SewCall::Moving(a)
+        | SewCall::Cancel(a)
+        | SewCall::PickUp(a, ..)
+        | SewCall::PutDown(a)
+        | SewCall::PlaceUnit(a, ..) => a,
+    });
+    let Some(UnitAction::Placement { payload, .. }) = action.as_deref() else { return 0 };
     match call {
-        SewCall::Wall(a, x0, y0, x1, y1, player, tech) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_wall(&s, x0, y0, x1, y1, player, tech);
-            }
+        SewCall::Wall(_, x0, y0, x1, y1, player, tech) => {
+            ee_screens_sew_wall(payload, x0, y0, x1, y1, player, tech);
         }
-        SewCall::Gate(a, x, y, player, tech, direction) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_gate(&s, x, y, player, tech, direction);
-            }
+        SewCall::Gate(_, x, y, player, tech, direction) => {
+            ee_screens_sew_gate(payload, x, y, player, tech, direction);
         }
-        SewCall::Moving(a) => return get(a).map_or(0, |s| ee_screens_sew_moving(&s) as i32),
-        SewCall::Cancel(a) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_cancel(&s);
-            }
+        SewCall::Moving(_) => return ee_screens_sew_moving(payload) as i32,
+        SewCall::Cancel(_) => {
+            ee_screens_sew_cancel(payload);
         }
-        SewCall::PickUp(a, id) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_pick_up(&s, id);
-            }
+        SewCall::PickUp(_, id) => {
+            ee_screens_sew_pick_up(payload, id);
         }
-        SewCall::PutDown(a) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_put_down(&s);
-            }
+        SewCall::PutDown(_) => {
+            ee_screens_sew_put_down(payload);
         }
-        SewCall::PlaceUnit(a, player) => {
-            if let Some(s) = get(a) {
-                ee_screens_sew_place_unit(&s, player);
-            }
+        SewCall::PlaceUnit(_, player) => {
+            ee_screens_sew_place_unit(payload, player);
         }
     }
     0
@@ -207,7 +230,15 @@ impl SeplHost for Host {
         use crate::screens::cu_direct;
         let hit = cu_direct::point_at(at);
         if hit.is_none() {
-            cu_direct::execute(listener, None, ee_base::input::ffi::keyboard_modifiers() as u32, None, false);
+            if let Some(click) = UnitAction::selection(listener) {
+                cu_direct::execute_fields(
+                    &mut click.fields(),
+                    None,
+                    ee_base::input::ffi::keyboard_modifiers() as u32,
+                    None,
+                    false,
+                );
+            }
         }
         hit
     }
@@ -219,7 +250,9 @@ impl SeplHost for Host {
         (crate::screens::cu_direct::ground(at, height), crate::screens::obj_direct::window_size(false) as f32)
     }
     fn rotate_units(&mut self, action: usize, angle: f32) {
-        crate::screens::ui15a_direct::rotate_units(action, angle);
+        if let Some(UnitAction::Placement { payload, .. }) = UnitAction::lookup(action).as_deref() {
+            super::editor_whole_ffi::ee_screens_sew_rotate(payload, angle);
+        }
     }
     fn delete_at_mouse(&mut self) {
         let unit = crate::screens::tk_direct::pick_at_mouse(0);
@@ -240,7 +273,13 @@ impl SeplHost for Host {
         }
     }
     fn select_world(&mut self, action: usize, rect: Option<ee_base::math::types::GeRectangle>) {
-        crate::screens::ui14a_direct::select_world(action, rect, ee_base::input::ffi::keyboard_modifiers() as u32);
+        if let Some(action) = UnitAction::selection(action) {
+            super::ui14a_direct::select_world(
+                &mut action.fields(),
+                rect,
+                ee_base::input::ffi::keyboard_modifiers() as u32,
+            );
+        }
     }
     fn unit_status(&mut self, unit: usize) -> crate::screens::editor_unit::status::UnitStatus {
         let mut panel = Default::default();
@@ -286,40 +325,45 @@ impl SeplHost for Host {
         row
     }
 
-    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        let p = p.map(|x| x as *mut c_void);
-        unsafe {
-            if op >= 300 {
-                crate::screens::editor_world::host(op, i, f, |i, f| {
-                    // the statement sequences composed in Rust (editor_seunx.rs) over the C++'s single statements
-                    let mut x = |op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]| -> i32 {
-                        if let Some(r) = record(op, p, i, f) {
-                            return r;
-                        }
-                        if let Some(r) = crate::screens::editor_sefmx_direct::seunx(op, p, i, f) {
-                            return r;
-                        }
-                        // player p1's GetTechTree()->Get(i0) into the out slot (the tree is Rust's)
-                        if op == crate::screens::editor_seunx::EE_SCREENS_SEUNX_TREE_NODE {
-                            use crate::tech_tree::objects::{get, player_tree};
-                            *(p[0] as *mut usize) = crate::tech_tree::objects::handle_of(get(player_tree(p[1]), i[0]));
-                            return 0;
-                        }
-                        0
-                    };
-                    let q = p.map(|v| v as usize);
-                    match crate::screens::editor_seunx::compose(&mut x, &mut sew, op, q, i, f) {
-                        Some(r) => r,
-                        None => crate::screens::editor_sefmx_direct::seunx(op, q, i, f).unwrap_or(0),
-                    }
-                })
-            } else {
-                crate::screens::editor_world::host(op, i, f, |i, f| {
-                    crate::screens::editor_direct::sepl(op, p.as_ptr(), i, f)
-                })
-            }
-        }
+    fn unit_handle(&mut self, request: super::editor_unit::UnitHandle) -> usize {
+        use super::editor_unit::{UnitHandle, EE_SCREENS_SEUN_OP_GATE_PLAYER, EE_SCREENS_SEUN_OP_WALL_PLAYER};
+        let (op, object) = match request {
+            UnitHandle::Action(kind) => return super::editor_seunx::action(&mut statement, kind),
+            UnitHandle::GatePlayer(gate) => (EE_SCREENS_SEUN_OP_GATE_PLAYER, gate),
+            UnitHandle::WallPlayer(wall) => (EE_SCREENS_SEUN_OP_WALL_PLAYER, wall),
+        };
+        let mut result = 0;
+        statement(op, [0, object, 0], &mut [0; 4], &mut [0.0; 4], &mut result);
+        result
     }
+    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+        if op == super::editor_unit::EE_SCREENS_SEUN_OP_RELEASE {
+            let removed = ACTIONS.lock().unwrap().remove(&p[0]);
+            drop(removed);
+            return 0;
+        }
+        super::editor_world::host(op, i, f, |i, f| {
+            if op < 300 {
+                return super::editor_direct::sepl(op, p, i, f);
+            }
+            super::editor_seunx::compose(&mut statement, &mut sew, op, p, i, f)
+                .unwrap_or_else(|| super::editor_sefmx_direct::seunx(op, p, i, f, &mut 0).unwrap_or(0))
+        })
+    }
+}
+
+fn statement(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize) -> i32 {
+    if let Some(r) = record(op, p, i, f, out) {
+        return r;
+    }
+    if let Some(r) = super::editor_sefmx_direct::seunx(op, p, i, f, out) {
+        return r;
+    }
+    if op == super::editor_seunx::EE_SCREENS_SEUNX_TREE_NODE {
+        use crate::tech_tree::objects::{get, handle_of, player_tree};
+        *out = handle_of(get(player_tree(p[1]), i[0]));
+    }
+    0
 }
 
 use crate::screens::editor_groups_ffi::unit_tab;

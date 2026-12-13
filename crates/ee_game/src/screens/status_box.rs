@@ -660,12 +660,72 @@ mod tests {
         let bytes: Vec<u8> =
             (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
         assert_eq!(bytes.len(), core::mem::size_of::<EeScreensHudUnit>());
-        let mut v = EeScreensHudUnit::default();
-        // SAFETY: the driver wrote the struct's bytes (bools 0 or 1).
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), (&mut v as *mut EeScreensHudUnit).cast::<u8>(), bytes.len())
+        // The SC23 driver wrote little-endian fields plus C layout padding.
+        // Decode only the fields and reject invalid bools before constructing
+        // a Rust value. Padding bytes carry no information.
+        use core::mem::offset_of;
+        let word = |at: usize| -> [u8; 4] { bytes[at..at + 4].try_into().unwrap() };
+        let flag = |at: usize| match bytes[at] {
+            0 => false,
+            1 => true,
+            v => panic!("invalid HUD flag {v} at offset {at}"),
         };
-        v
+        EeScreensHudUnit {
+            category: u32::from_le_bytes(word(offset_of!(EeScreensHudUnit, category))),
+            unit_type: u32::from_le_bytes(word(offset_of!(EeScreensHudUnit, unit_type))),
+            class_hit_points: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_hit_points))),
+            hit_points: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, hit_points))),
+            max_hit_points: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, max_hit_points))),
+            stats_class_hit_points: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_hit_points))),
+            class_attack: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_attack))),
+            stats_attack: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_attack))),
+            stats_class_attack: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_attack))),
+            class_range: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_range))),
+            stats_range: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_range))),
+            stats_class_range: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_range))),
+            class_speed: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_speed))),
+            stats_speed: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_speed))),
+            stats_class_speed: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_speed))),
+            class_area_effect: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_area_effect))),
+            stats_area_effect: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_area_effect))),
+            stats_class_area_effect: f32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_area_effect))),
+            class_repair: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_repair))),
+            stats_repair: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_repair))),
+            stats_class_repair: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_repair))),
+            upgrades_range: flag(offset_of!(EeScreensHudUnit, upgrades_range)),
+            upgrades_area_effect: flag(offset_of!(EeScreensHudUnit, upgrades_area_effect)),
+            upgrades_repair: flag(offset_of!(EeScreensHudUnit, upgrades_repair)),
+            upgrades_armor: core::array::from_fn(|i| flag(offset_of!(EeScreensHudUnit, upgrades_armor) + i)),
+            class_transport: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_transport))),
+            class_flight_time: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_flight_time))),
+            class_garrison: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, class_garrison))),
+            friendly: flag(offset_of!(EeScreensHudUnit, friendly)),
+            complex: flag(offset_of!(EeScreensHudUnit, complex)),
+            complex_class_transport: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, complex_class_transport))),
+            complex_class_garrison: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, complex_class_garrison))),
+            cargo_room: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, cargo_room))),
+            flight_time: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, flight_time))),
+            stats_flight_time: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_flight_time))),
+            stats_class_flight_time: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_flight_time))),
+            power: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, power))),
+            stats_power: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_power))),
+            stats_class_power: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, stats_class_power))),
+            garrison_count: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, garrison_count))),
+            two_bars: flag(offset_of!(EeScreensHudUnit, two_bars)),
+            resource_type: u32::from_le_bytes(word(offset_of!(EeScreensHudUnit, resource_type))),
+            resource_amount: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, resource_amount))),
+            carry_amount: i32::from_le_bytes(word(offset_of!(EeScreensHudUnit, carry_amount))),
+            using_carbon: flag(offset_of!(EeScreensHudUnit, using_carbon)),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid HUD flag")]
+    fn corrupt_bool_in_status_box_record_is_rejected() {
+        let mut bytes = vec![0; core::mem::size_of::<EeScreensHudUnit>()];
+        bytes[core::mem::offset_of!(EeScreensHudUnit, upgrades_armor) + 4] = 2;
+        let hex = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().concat();
+        decode_view(&hex);
     }
 
     /// `golden_status_box.txt`: per case its calls (F fill, f fill without a unit, R refresh, Q queued counts, H

@@ -261,22 +261,23 @@ pub fn remove_forest_tile(r: &mut EeAStarCmRecord, x: i32, y: i32, empty: bool) 
             host(cm_io::EE_ASTAR_CM_SET_AI_VALUE, 0, [tx, ty, (v - 10).max(0), 0]);
         }
     }
-    let Some((tiles, serial)) = objects::with_area(f, |rec, set| (set.set.size(), rec.serial)) else {
-        return;
-    };
-    let Some((continent_id, id)) = objects::with_forest(f, |rec| (rec.continent_id, rec.id)) else {
-        return;
-    };
-    let c = r.table_at(EeAStarCmTable::Continents, continent_id as usize);
-    if tiles >= 1 || c == 0 {
-        return;
-    }
-    objects::with_continent(c, |rec| rec.lists_mut().remove_id(EeAStarContinentList::Forests, id));
-    if let Some(slot) = r.tables_mut().tables[EeAStarCmTable::Forests as usize].get_mut(id as usize) {
-        *slot = 0;
-    }
-    r.tables_mut().remove_area(serial);
-    objects::free_object(f);
+    crate::astar::world_view::write_world(|world| {
+        let store = world.areas_mut();
+        let Some(forest) = store.forest(f) else { return };
+        let c = r.table_at(EeAStarCmTable::Continents, forest.rec.continent_id as usize);
+        if forest.base.tiles.set.size() >= 1 || c == 0 {
+            return;
+        }
+        let (id, serial) = (forest.rec.id, forest.base.area.serial);
+        if let Some(continent) = store.continent_mut(c) {
+            continent.rec.lists_mut().remove_id(EeAStarContinentList::Forests, id);
+        }
+        if let Some(slot) = r.tables_mut().tables[EeAStarCmTable::Forests as usize].get_mut(id as usize) {
+            *slot = 0;
+        }
+        r.tables_mut().remove_area(serial);
+        store.free_by_handle(f);
+    });
 }
 
 // ---- the C interface

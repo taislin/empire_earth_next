@@ -1,6 +1,6 @@
-//! `EEUnit::TakeHit` over its C++ statements (the units' lane, round 7; was EEUnit.cpp). Every C++ statement of the
-//! original is one operation of [`EuHost::eu`] (the game's: `ee_units_eu_host`, EEUnit.cpp, one statement a case),
-//! asked in the original's order; the choices and the hit's bookkeeping are here. The combat formulas
+//! `EEUnit::TakeHit` over its host operations (the units' lane, round 7; was EEUnit.cpp).
+//! Consecutive tile coordinates are sampled together. Other statements go through [`EuHost::eu`] in
+//! their original order. The combat formulas
 //! (`EECombatHitPoints`, `EECombatDamageEffect`, the morale) stay C++ statements: they record their CB* captures.
 //! `unit` is the `EEUnit*` hit, `a` an object, `b`, `c` values.
 
@@ -143,6 +143,28 @@ const OFF_MAP: i64 = -10000;
 pub trait EuHost {
     /// one statement (`EE_UNITS_EU_*`) on the unit `unit`
     fn eu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64;
+    fn tile_xy(&mut self, unit: u64, other: u64) -> (i64, i64) {
+        (self.eu(EE_UNITS_EU_TILE_X, unit, other, 0, 0), self.eu(EE_UNITS_EU_TILE_Y, unit, other, 0, 0))
+    }
+    fn move_origin(&mut self, unit: u64, destination: (i64, i64)) -> Option<crate::units::eu_body::MoveOrigin> {
+        use crate::units::eu_body::{MoveOrigin, EE_UNITS_EU_REGIONS, EE_UNITS_EU_TILE};
+        let coords = self.tile_xy(unit, 0);
+        let regions = self.eu(EE_UNITS_EU_REGIONS, unit, 0, 0, 0) as u64;
+        let on_tile = self.eu(EE_UNITS_EU_TILE, unit, 0, 0, 0) != 0;
+        (coords != destination).then(|| MoveOrigin {
+            coords,
+            regions,
+            on_tile,
+            complex: self.eu(EE_UNITS_EU_COMPLEX, unit, 0, 0, 0) != 0,
+        })
+    }
+    fn set_moved_coordinates(&mut self, unit: u64, (x, y): (i64, i64)) {
+        use crate::units::eu_body::{EE_UNITS_EU_MARK_MOVED, EE_UNITS_EU_SET_TILE_X, EE_UNITS_EU_SET_TILE_Y};
+        self.eu(EE_UNITS_EU_MARK_MOVED, unit, 0, 0, 0);
+        self.eu(EE_UNITS_EU_SET_TILE_Y, unit, 0, y, 0);
+        self.eu(EE_UNITS_EU_SET_TILE_X, unit, 0, x, 0);
+    }
+
     /// `previous->TakeHit(args[0], args[1], args[2], args[3])`
     fn part_take_hit(&mut self, units: (u64, u64), args: &[i64; 4]) {
         self.eu(EE_UNITS_EU_PART_TAKE_HIT, units.0, units.1, args.as_ptr() as usize as i64, 0);
@@ -275,16 +297,13 @@ pub fn take_hit<H: EuHost + ?Sized>(h: &mut H, unit: u64, attacker: u64, damage_
             } else {
                 attacker
             };
-            let mut x = s.qa(EE_UNITS_EU_TILE_X, from);
-            let mut y = s.qa(EE_UNITS_EU_TILE_Y, from);
+            let (mut x, mut y) = s.h.tile_xy(unit, from);
             if x < 0 || y < 0 {
-                x = s.qa(EE_UNITS_EU_TILE_X, 0);
-                y = s.qa(EE_UNITS_EU_TILE_Y, 0);
+                (x, y) = s.h.tile_xy(unit, 0);
             }
             s.qbc(EE_UNITS_EU_ADD_ATTACK_EVENT, x, y);
         } else {
-            let x = s.qa(EE_UNITS_EU_TILE_X, 0);
-            let y = s.qa(EE_UNITS_EU_TILE_Y, 0);
+            let (x, y) = s.h.tile_xy(unit, 0);
             s.qbc(EE_UNITS_EU_ADD_ATTACK_EVENT, x, y);
         }
     }
@@ -356,7 +375,11 @@ pub mod game {
     use std::os::raw::c_void;
 
     /// the game's host (eu_body.rs's extern functions use it too)
-    pub(crate) struct Game;
+    #[derive(Default)]
+    pub(crate) struct Game {
+        // BadlyHurt can trigger a nested TakeHit before the new points are read.
+        hit: crate::combat::EeCombatHitPointsOut,
+    }
 
     impl EuHost for Game {
         fn eu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64 {
@@ -364,10 +387,25 @@ pub mod game {
             if let Some(v) = unsafe { crate::units::cu_fwd_view::eu_fwd(op, unit, a, b, c) } {
                 return v;
             }
-            if let Some(v) = crate::units::cu_view::eu_view(op, unit, a, b, c) {
+            if let Some(v) = crate::units::cu_view::eu_view(&mut self.hit, op, unit, a, b, c) {
                 return v;
             }
             (crate::host::game().ee_units_eu_host)(op, unit)
+        }
+
+        fn tile_xy(&mut self, unit: u64, other: u64) -> (i64, i64) {
+            crate::units::rec::with_unit(if other == 0 { unit } else { other }, |u| {
+                (i64::from(u.rts.mTileX), i64::from(u.rts.mTileY))
+            })
+            .unwrap_or_default()
+        }
+        fn move_origin(&mut self, unit: u64, destination: (i64, i64)) -> Option<crate::units::eu_body::MoveOrigin> {
+            let origin = crate::units::host_fwd::with_world_unit(unit, crate::units::eu_body::MoveOrigin::read)
+                .unwrap_or_default();
+            (origin.coords != destination).then_some(origin)
+        }
+        fn set_moved_coordinates(&mut self, unit: u64, destination: (i64, i64)) {
+            crate::units::rec::with_unit_mut(unit, |u| crate::units::eu_body::set_moved_coordinates(u, destination));
         }
 
         fn part_take_hit(&mut self, units: (u64, u64), args: &[i64; 4]) {
@@ -394,7 +432,7 @@ pub mod game {
 
     /// Safe internal entry for `EEUnit::TakeHit`.
     pub(crate) fn run_take_hit(units: (u64, u64), damage: i64, player: u32, mode: i64) {
-        take_hit(&mut Game, units.0, units.1, damage, i64::from(player), mode);
+        take_hit(&mut Game::default(), units.0, units.1, damage, i64::from(player), mode);
     }
 
     /// `EEUnit::TakeHit(attacker, damage, player, mode)` on `unit`.
@@ -402,7 +440,7 @@ pub mod game {
     /// # Safety
     /// `unit` is a live `EEUnit`, `attacker` a live one or null, on the simulation thread.
     pub fn ee_units_eu_take_hit(unit: *mut c_void, attacker: *mut c_void, damage: i64, player: u32, mode: i64) {
-        take_hit(&mut Game, unit as usize as u64, attacker as usize as u64, damage, i64::from(player), mode);
+        take_hit(&mut Game::default(), unit as usize as u64, attacker as usize as u64, damage, i64::from(player), mode);
     }
 }
 

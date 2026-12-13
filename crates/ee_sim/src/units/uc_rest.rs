@@ -25,8 +25,6 @@ pub const EE_UNITS_UC_R_LINE_OF_SIGHT: i32 = 3100;
 pub const EE_UNITS_UC_R_GATHER_RESOURCE: i32 = 3101;
 /// `gContinentManager.CanGetToUnit(unit a, unit)`
 pub const EE_UNITS_UC_R_CAN_GET_TO_UNIT: i32 = 3102;
-/// `class->FindResourceOfKind(unit, unit a, unit b, the bits of f[0], the bits of f[1], the vector c, true)`
-pub const EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND: i32 = 3103;
 /// `EECombatFindDropLocation(unit, NULL, f[0..3])`
 pub const EE_UNITS_UC_R_FIND_DROP_LOCATION: i32 = 3104;
 /// goal `a`'s `GetDestination(unit, f[0..3])`
@@ -41,8 +39,6 @@ pub const EE_UNITS_UC_R_LANDING_POINT: i32 = 3108;
 pub const EE_UNITS_UC_R_HEIGHT_AT: i32 = 3109;
 /// `unit->SetTransformation(the transformation at a, true)`
 pub const EE_UNITS_UC_R_SET_TRANSFORMATION: i32 = 3110;
-/// `unit->SetHeight(f[0])`
-pub const EE_UNITS_UC_R_SET_HEIGHT: i32 = 3111;
 /// `class->mCategory`
 pub const EE_UNITS_UC_R_CATEGORY: i32 = 3112;
 /// unit `a`'s `mUnitClass->mCategory`
@@ -61,7 +57,7 @@ pub const EE_UNITS_UC_R_HEIGHT: i32 = 3118;
 pub const EE_UNITS_UC_R_WORLD_FLOAT: i32 = 3119;
 /// `f[0] = unit->mPlayer->mHighGroundBonus`
 pub const EE_UNITS_UC_R_HIGH_GROUND_BONUS: i32 = 3120;
-/// `f[0] = EECombatElevation(the record at a)` (its CBEL record)
+/// `f[0] = EECombatElevation(the borrowed record)` (its CBEL record)
 pub const EE_UNITS_UC_R_ELEVATION: i32 = 3121;
 /// unit `a`'s `mTileX`
 pub const EE_UNITS_UC_R_TILE_X_OF: i32 = 3122;
@@ -87,10 +83,6 @@ pub const EE_UNITS_UC_R_UNLOAD_INDICATOR: i32 = 3131;
 pub const EE_UNITS_UC_R_BASE_LOAD_MEDIA: i32 = 3132;
 /// `class->BaseUnloadMedia(player a)`
 pub const EE_UNITS_UC_R_BASE_UNLOAD_MEDIA: i32 = 3133;
-/// `unit->mNumOrbitals`
-pub const EE_UNITS_UC_R_ORBITAL_COUNT: i32 = 3134;
-/// `unit->mOrbitals[b]->Update()`
-pub const EE_UNITS_UC_R_ORBITAL_UPDATE: i32 = 3135;
 /// unit `a`'s `mTile`
 pub const EE_UNITS_UC_R_RTS_TILE_OF: i32 = 3136;
 /// RTS tile `a`'s `mUnits = AddUnit(unit b, mUnits)`
@@ -177,29 +169,10 @@ pub const EE_UNITS_UC_R_FACES_POINT: i32 = 3165;
 pub const EE_UNITS_UC_R_VEC_TILES_SIZE: i32 = 3166;
 /// tile vector `a`'s `clear()`
 pub const EE_UNITS_UC_R_VEC_TILES_CLEAR: i32 = 3167;
-/// upgrade `a`'s `mButton = mUnitClass->mButton`
-pub const EE_UNITS_UC_R_UPGRADE_BUTTON: i32 = 3168;
-/// upgrade `a`'s `SetModel(mUnitClass->mModel)`
-pub const EE_UNITS_UC_R_UPGRADE_MODEL: i32 = 3169;
-/// upgrade `a`'s `SetAcknowledgeSound(mUnitClass->mAcknowledgeSounds[b], b)`
-pub const EE_UNITS_UC_R_UPGRADE_ACKNOWLEDGE: i32 = 3170;
-/// upgrade `a`'s `SetCreationSound(mUnitClass->mCreationSound)`
-pub const EE_UNITS_UC_R_UPGRADE_CREATION: i32 = 3171;
-/// upgrade `a`'s `SetDeathSound(mUnitClass->mDeathSound)`
-pub const EE_UNITS_UC_R_UPGRADE_DEATH: i32 = 3172;
-/// upgrade `a`'s `SetSelectionSound(mUnitClass->mSelectionSounds[b], b)`
-pub const EE_UNITS_UC_R_UPGRADE_SELECTION: i32 = 3173;
-/// upgrade `a`'s `SetRange(mUnitClass->mRange)`
-pub const EE_UNITS_UC_R_UPGRADE_RANGE: i32 = 3174;
-/// `ee_units_upgrade_init(upgrade a, its mUnitClass)` (the copies from the class's record)
-pub const EE_UNITS_UC_R_UPGRADE_INIT: i32 = 3175;
 /// upgrade `a`'s `mImprovement.Reapply(mUnitClass, upgrade)`
 pub const EE_UNITS_UC_R_UPGRADE_REAPPLY: i32 = 3176;
-/// `ee_units_upgrade_init_finish(upgrade a, its mUnitClass)`
-pub const EE_UNITS_UC_R_UPGRADE_INIT_FINISH: i32 = 3177;
-
 // (the buildings' host, EEUnitClassBuildings.cpp: 3180..3199)
-/// `USingleton<EECalamityManager>::GetInstance()->GetCalamityClass(9, the class pointer at a)`
+/// Volcano class handle, or zero if unavailable.
 pub const EE_UNITS_UCB_R_VOLCANO_CLASS: i32 = 3180;
 /// the original's `ESVerify` of the volcano class
 pub const EE_UNITS_UCB_R_VOLCANO_VERIFY: i32 = 3181;
@@ -211,7 +184,6 @@ pub const EE_UNITS_UCB_R_ATTACK_GROUND: i32 = 3183;
 // ---- the bodies (`ee_units_uc_rest`'s `what`)
 pub const EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_PATH: i32 = 3200;
 pub const EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_CREATED: i32 = 3201;
-pub const EE_UNITS_UC_DO_R_FIND_NEXT_RESOURCE: i32 = 3202;
 pub const EE_UNITS_UC_DO_R_ELEVATION_FACTOR: i32 = 3203;
 pub const EE_UNITS_UC_DO_R_UPDATE_ORBITALS: i32 = 3204;
 pub const EE_UNITS_UC_DO_R_PRIEST_LOAD_MEDIA: i32 = 3205;
@@ -257,6 +229,9 @@ pub const WORLD_ELEVATION_ROWS: [i64; 4] = [53, 54, 55, 56];
 
 /// The Rust these bodies call (as the C++ called it).
 pub trait UcRestRust {
+    /// Replace one media slot, releasing or loading the object as needed.
+    fn set_upgrade_media(&mut self, upgrade: crate::ids::StatsHandle, slot: usize, value: u64);
+
     /// `ee_units_mv_path_toward(unit, from, to, snap)` (`PathToward`'s one call)
     fn path_toward(&mut self, unit: u64, from: [f32; 3], to: [f32; 3], snap: bool);
     /// `ee_units_uu_aim_point(unit, target, out)` (its UUTL note is the original call's)
@@ -318,30 +293,16 @@ pub fn helicopter_priest_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit
     let z = f[0];
     t.m[2][3] = z;
     s.a(EE_UNITS_UC_R_SET_TRANSFORMATION, addr(&mut t.m));
-    s.with_float(EE_UNITS_UC_R_SET_HEIGHT, 0, z);
+    s.h.edit_unit(s.unit, UnitEdit::Height(z));
 }
 
-fn find_resource_of_kind<H: UcHost + ?Sized>(
-    s: &mut S<'_, H>,
-    center: u64,
-    resource: u64,
-    range: i32,
-    kind: u32,
-    units: u64,
-) -> u64 {
-    let mut f = [f32::from_bits(range as u32), f32::from_bits(kind), 0.0, 0.0];
-    s.f(EE_UNITS_UC_R_FIND_RESOURCE_OF_KIND, center, resource as i64, units as i64, &mut f) as u64
-}
-
-/// `FindNextResource(unit, resource, kind, units)`: a resource of the kind within five lines of sight, around the
-/// gather goal's storage first when the unit can get to it.
+/// Search within five lines of sight, trying reachable gather storage before the unit itself.
+/// The caller supplies the search with its borrowed exclusion list.
 pub fn find_next_resource<H: UcHost + ?Sized>(
     h: &mut H,
     class: u64,
     unit: u64,
-    resource: u64,
-    kind: u32,
-    units: u64,
+    mut search: impl FnMut(u64, i32) -> u64,
 ) -> u64 {
     let mut s = S { h, class, unit };
     let goal = s.s(EE_UNITS_UC_GOAL_STATE_SELF) as u64;
@@ -349,13 +310,13 @@ pub fn find_next_resource<H: UcHost + ?Sized>(
     if goal != 0 && s.a(EE_UNITS_UC_GOAL_KIND, goal) == GOAL_GATHER {
         let storage = s.a(EE_UNITS_UC_R_GATHER_RESOURCE, goal) as u64;
         if storage != 0 && s.a(EE_UNITS_UC_R_CAN_GET_TO_UNIT, storage) != 0 {
-            let found = find_resource_of_kind(&mut s, storage, resource, range, kind, units);
+            let found = search(storage, range);
             if found != 0 {
                 return found;
             }
         }
     }
-    find_resource_of_kind(&mut s, unit, resource, range, kind, units)
+    search(unit, range)
 }
 
 /// `GetElevationFactor(unit, target)`: the attack's high or low ground factor (the rules' attacker, launcher and
@@ -388,7 +349,9 @@ pub fn elevation_factor<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, ta
         input.high_factor = s.float(EE_UNITS_UC_R_WORLD_FLOAT, 0, WORLD_ELEVATION_ROWS[2]);
         input.low_factor = s.float(EE_UNITS_UC_R_WORLD_FLOAT, 0, WORLD_ELEVATION_ROWS[3]);
     }
-    s.float(EE_UNITS_UC_R_ELEVATION, addr(&mut input), 0)
+    let mut out = 0.;
+    s.h.uc_typed(crate::units::uc_body::UcTypedOp::Elevation { class, unit, input: &input, out: &mut out });
+    out
 }
 
 /// The sound parameters' outs (`float* outVolume, float* outPan, float* outPitch`)
@@ -465,10 +428,8 @@ pub fn sound<H: UcHost + ?Sized>(h: &mut H, what: i32, class: u64, unit: u64, so
 /// `EEComplexUnit::UpdateOrbitals()`: each orbital's update.
 pub fn update_orbitals<H: UcHost + ?Sized>(h: &mut H, unit: u64) {
     let mut s = S { h, class: 0, unit };
-    let count = s.s(EE_UNITS_UC_R_ORBITAL_COUNT) as u32;
-    for i in 0..count {
-        s.b(EE_UNITS_UC_R_ORBITAL_UPDATE, i64::from(i));
-    }
+    let tick_seconds = s.float(crate::units::uc_anim::EE_UNITS_UC_TICK_SECONDS, 0, 0);
+    s.h.edit_unit(unit, UnitEdit::AdvanceOrbitals(tick_seconds));
 }
 
 /// `BasicPriestLoadMedia(player)` (`load`) / `BasicPriestUnloadMedia(player)`: the conversion indicator, then the
@@ -559,8 +520,8 @@ pub fn set_camouflaged<H: UcHost + ?Sized>(h: &mut H, unit: u64, value: bool) {
 /// buildings' host).
 pub fn erupt_volcano<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> bool {
     let mut s = S { h, class, unit };
-    let mut volcano: u64 = 0;
-    if s.a(EE_UNITS_UCB_R_VOLCANO_CLASS, addr(&mut volcano)) == 0 {
+    let volcano = s.s(EE_UNITS_UCB_R_VOLCANO_CLASS) as u64;
+    if volcano == 0 {
         s.s(EE_UNITS_UCB_R_VOLCANO_VERIFY);
     }
     let mut point = [0.0f32; 3];
@@ -727,22 +688,53 @@ pub fn base_surrounding<H: UcHost + UcRestRust + ?Sized>(
 
 /// `EEUnitClassUpgrade::Init()`: the copy reset to its class (media, button, stats), then its improvements
 /// reapplied.
-pub fn upgrade_init<H: UcHost + ?Sized>(h: &mut H, upgrade: u64) {
+pub fn upgrade_init<H: UcHost + UcRestRust + ?Sized>(h: &mut H, upgrade: u64) {
+    use crate::units::upgrade_media::*;
+    use crate::world::unit_class_upgrade::with_upgrade_and_classes_mut;
+
+    let Some(handle) = crate::ids::StatsHandle::from_u64(upgrade) else { return };
+    // The class's media handles are stable across the load/release callbacks.
+    // Copy them in constructor order, then release the borrow before calling the host.
+    let media = with_upgrade_and_classes_mut(upgrade, |u, (base, _)| {
+        let links = &base?.links;
+        u.links.mButton = links.mButton;
+        Some([
+            (EE_UNITS_MEDIA_MODEL, links.mModel.raw()),
+            (EE_UNITS_MEDIA_ACKNOWLEDGE, links.mAcknowledgeSounds[0].raw()),
+            (EE_UNITS_MEDIA_ACKNOWLEDGE + 1, links.mAcknowledgeSounds[1].raw()),
+            (EE_UNITS_MEDIA_CREATION, links.mCreationSound.raw()),
+            (EE_UNITS_MEDIA_DEATH, links.mDeathSound.raw()),
+            (EE_UNITS_MEDIA_SELECTION, links.mSelectionSounds[0].raw()),
+            (EE_UNITS_MEDIA_SELECTION + 1, links.mSelectionSounds[1].raw()),
+        ])
+    })
+    .flatten();
+    let Some(media) = media else { return };
+    for (slot, value) in media {
+        h.set_upgrade_media(handle, slot, value as u64);
+    }
+    let copied = with_upgrade_and_classes_mut(upgrade, |u, (base, projectile)| {
+        let class = &base?.fields;
+        crate::units::improve::ee_units_upgrade_set_range(
+            &mut u.fields,
+            class,
+            projectile.map(|p| &p.fields),
+            class.mRange,
+        );
+        crate::units::stats::init(&mut u.fields, class);
+        Some(())
+    })
+    .flatten();
+    if copied.is_none() {
+        return;
+    }
     let mut s = S { h, class: 0, unit: 0 };
-    s.a(EE_UNITS_UC_R_UPGRADE_BUTTON, upgrade);
-    s.a(EE_UNITS_UC_R_UPGRADE_MODEL, upgrade);
-    for i in 0..2 {
-        s.ab(EE_UNITS_UC_R_UPGRADE_ACKNOWLEDGE, upgrade, i);
-    }
-    s.a(EE_UNITS_UC_R_UPGRADE_CREATION, upgrade);
-    s.a(EE_UNITS_UC_R_UPGRADE_DEATH, upgrade);
-    for i in 0..2 {
-        s.ab(EE_UNITS_UC_R_UPGRADE_SELECTION, upgrade, i);
-    }
-    s.a(EE_UNITS_UC_R_UPGRADE_RANGE, upgrade);
-    s.a(EE_UNITS_UC_R_UPGRADE_INIT, upgrade);
     s.a(EE_UNITS_UC_R_UPGRADE_REAPPLY, upgrade);
-    s.a(EE_UNITS_UC_R_UPGRADE_INIT_FINISH, upgrade);
+    with_upgrade_and_classes_mut(upgrade, |u, (base, _)| {
+        if let Some(class) = base {
+            crate::units::stats::init_finish(&mut u.fields, &class.fields);
+        }
+    });
 }
 
 /// Runs body `what` (`EE_UNITS_UC_DO_R_*`) of `class` on `unit`: `a`, `b`, `c` its arguments, `f` its floats (a
@@ -763,7 +755,6 @@ pub fn run<H: UcHost + UcRestRust + ?Sized>(
     match what {
         EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_PATH => helicopter_priest_path(h, class, unit),
         EE_UNITS_UC_DO_R_HELICOPTER_PRIEST_CREATED => helicopter_priest_created(h, class, unit),
-        EE_UNITS_UC_DO_R_FIND_NEXT_RESOURCE => return find_next_resource(h, class, unit, a, b as u32, c as u64) as i64,
         EE_UNITS_UC_DO_R_ELEVATION_FACTOR => f[0] = elevation_factor(h, class, unit, a),
         EE_UNITS_UC_DO_R_UPDATE_ORBITALS => update_orbitals(h, unit),
         EE_UNITS_UC_DO_R_PRIEST_LOAD_MEDIA => priest_media(h, class, a, true),
@@ -805,7 +796,16 @@ pub mod game {
     /// The class host (EEUnitClass.cpp), or the buildings' for `EruptVolcano` (its statements pass on to the class
     /// host's)
     struct GameR {
+        base: crate::units::uc_body::game::Game,
         buildings: bool,
+    }
+
+    /// Give the body the caller's tile buffer, preserving append order across nested calls.
+    pub(crate) fn collect_surrounding(objects: (u64, u64), corners: i64, append: bool, tiles: &mut Vec<[i32; 2]>) {
+        let mut host = GameR { base: Default::default(), buildings: false };
+        host.base.scratch.surrounding = std::mem::take(tiles);
+        base_surrounding(&mut host, objects.0, objects.1, 1, corners as i32, append);
+        *tiles = host.base.scratch.surrounding;
     }
 
     impl UcHost for GameR {
@@ -820,22 +820,34 @@ pub mod game {
                 return v;
             }
             if self.buildings {
-                if let Some(v) =
-                    crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Buildings, op, class, unit, a, b, c, f)
-                {
+                if let Some(v) = crate::units::uc_view::uc_view(
+                    &mut self.base.scratch,
+                    crate::units::uc_view::Kind::Buildings,
+                    op,
+                    class,
+                    unit,
+                    a,
+                    b,
+                    c,
+                    f,
+                ) {
                     return v;
                 }
                 crate::units::uc_body::game::uc_host(op, [class, unit, a], [b, c], f)
             } else {
-                crate::units::uc_body::game::Game.uc(op, class, unit, a, b, c, f)
+                self.base.uc(op, class, unit, a, b, c, f)
             }
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.base.scratch, op)
         }
     }
 
     impl UcRestRust for GameR {
+        fn set_upgrade_media(&mut self, upgrade: crate::ids::StatsHandle, slot: usize, value: u64) {
+            crate::units::host_fwd::upgrade_set_media(upgrade.raw_u64(), slot, value);
+        }
+
         fn path_toward(&mut self, unit: u64, from: [f32; 3], to: [f32; 3], snap: bool) {
             crate::units::cls_move_host::ee_units_mv_path_toward(
                 unit,
@@ -857,22 +869,31 @@ pub mod game {
         fn surrounding_tiles(&mut self, class: u64, unit: u64) -> Vec<[i32; 2]> {
             crate::units::uu_host::surrounding_tiles_of(class, unit, 1)
         }
-        fn block_ring(&mut self, corners: i32, ring: [i32; 4], tiles: u64, append: bool) {
-            crate::units::uu_ffi::block_ring_handle(corners, ring, tiles, append, true);
+        fn block_ring(&mut self, corners: i32, ring: [i32; 4], _tiles: u64, append: bool) {
+            crate::units::uu_ffi::block_ring(
+                corners,
+                ring[0],
+                ring[1],
+                ring[2],
+                ring[3],
+                &mut self.base.scratch.surrounding,
+                append,
+                true,
+            );
         }
     }
 
     /// Safe handle-based float entry point for Rust callers.
     pub(crate) fn call_f(stmt: i32, objs: [u64; 3], pt: [f32; 3]) -> f32 {
         let mut f = [pt[0], pt[1], pt[2], 0.0];
-        let mut h = GameR { buildings: stmt == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
+        let mut h = GameR { base: Default::default(), buildings: stmt == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
         run(&mut h, stmt, objs[0], objs[1], objs[2], 0, 0, &mut f, None);
         f[0]
     }
 
     /// Safe entry for `EE_UNITS_UC_DO_R_*` bodies that do not write an out-target pointer.
     pub fn run_rest(action: i32, objs: (u64, u64), args: (u64, i64, i64), f: &mut [f32; 4]) -> i64 {
-        let mut h = GameR { buildings: action == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
+        let mut h = GameR { base: Default::default(), buildings: action == EE_UNITS_UC_DO_R_ERUPT_VOLCANO };
         run(&mut h, action, objs.0, objs.1, args.0, args.1, args.2, f, None)
     }
 
@@ -885,7 +906,7 @@ pub mod game {
     /// Safe entry for `EE_UNITS_UC_DO_R_FIND_TARGET_NEAR`.
     pub(crate) fn find_target_near(objs: (u64, u64), sight_bits: i64, out_target: &mut u64) -> bool {
         let mut local = [0.0f32; 4];
-        let mut h = GameR { buildings: false };
+        let mut h = GameR { base: Default::default(), buildings: false };
         run(&mut h, EE_UNITS_UC_DO_R_FIND_TARGET_NEAR, objs.0, objs.1, 0, sight_bits, 0, &mut local, Some(out_target))
             != 0
     }
@@ -898,7 +919,7 @@ pub mod game {
 
     /// The sound body `stmt` (`EE_UNITS_UC_SOUND_*`) of `objs[0]` for `objs[1]` (an `EEUnit`) and `objs[2]`.
     pub fn ee_units_uc_rest_sound(stmt: i32, objs: [u64; 3], outs: &mut SoundOuts<'_>) {
-        super::sound(&mut GameR { buildings: false }, stmt, objs[0], objs[1], objs[2], outs);
+        super::sound(&mut GameR { base: Default::default(), buildings: false }, stmt, objs[0], objs[1], objs[2], outs);
     }
 }
 

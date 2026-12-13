@@ -45,17 +45,3 @@ pub use unit_class_upgrade::UnitClassUpgrade;
 pub use view::{
     ClassView, GroupView, MapView, PlayerView, Record, StatsView, TileView, UnitView, WorldRead, WorldView,
 };
-
-/// A C++ read of the world through Rust views begins on this thread (counted per thread in debug builds,
-/// `view::read_depth`).
-pub fn ee_world_read_begin() {
-    std::mem::forget(
-        // SAFETY: the C++ caller holds the world until its `ee_world_read_end` (the contract of the pair)
-        WorldRead::begin(),
-    );
-}
-
-/// The read `ee_world_read_begin` opened ends.
-pub fn ee_world_read_end() {
-    WorldRead::end_forgotten();
-}

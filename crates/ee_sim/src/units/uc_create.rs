@@ -33,9 +33,9 @@ pub const EE_UNITS_UC_SIMPLE_UNIT_CREATED: i32 = 304;
 pub const EE_UNITS_UC_GROUND_POINT: i32 = 305;
 /// `class->GroundLocation(f[0..3])`
 pub const EE_UNITS_UC_GROUND_LOCATION: i32 = 306;
-/// `f[0] = ` map `a`'s `GetTerrainPitch(the transformation at b)`
+/// `f[0] = ` map `a`'s `GetTerrainPitch(the supplied transformation)`
 pub const EE_UNITS_UC_TERRAIN_PITCH: i32 = 307;
-/// `f[0] = ` map `a`'s `GetTerrainRoll(the transformation at b)`
+/// `f[0] = ` map `a`'s `GetTerrainRoll(the supplied transformation)`
 pub const EE_UNITS_UC_TERRAIN_ROLL: i32 = 308;
 /// `class->GetNumGoalQueues()`
 pub const EE_UNITS_UC_NUM_GOAL_QUEUES: i32 = 309;
@@ -99,15 +99,15 @@ pub const EE_UNITS_UC_MOVE_TO: i32 = 337;
 pub const EE_UNITS_UC_SET_ANIMATION_OF: i32 = 340;
 /// the transformation at `b` = complex unit `a`'s `mPhysicalModel.GetLocation()`
 pub const EE_UNITS_UC_LOCATION_MATRIX: i32 = 341;
-/// complex unit `a`'s `mPhysicalModel.SetLocation(the transformation at b)`
+/// complex unit `a`'s `mPhysicalModel.SetLocation(the supplied transformation)`
 pub const EE_UNITS_UC_SET_PHYSICAL_LOCATION: i32 = 342;
 /// `class->mRemainsClass`
 pub const EE_UNITS_UC_REMAINS_CLASS: i32 = 343;
 /// `unit->mPlayer->GetPlayerID()`
 pub const EE_UNITS_UC_UNIT_PLAYER_ID: i32 = 344;
-/// class `a`'s `CreateUnitAt(the transformation at b, c, false, NULL)`
+/// class `a`'s `CreateUnitAt(the supplied transformation, c, false, NULL)`
 pub const EE_UNITS_UC_CREATE_AT_FOR: i32 = 345;
-/// class `a`'s `CreateUnitAt(the transformation at b, c, false, unit)`
+/// class `a`'s `CreateUnitAt(the supplied transformation, c, false, unit)`
 pub const EE_UNITS_UC_CREATE_AT_BY: i32 = 346;
 /// class `a`'s `CreateUnit(b's low 32 bits, b's high 32 bits, c, false, unit)`
 pub const EE_UNITS_UC_CREATE_UNIT_BY: i32 = 347;
@@ -119,8 +119,6 @@ pub const EE_UNITS_UC_CREATION_EFFECT: i32 = 349;
 pub const EE_UNITS_UC_CREATION_EFFECT_ON: i32 = 350;
 /// `gWorld.GetEffectManager()->CreateUnitEffect(unit a, class->mCreationEffect, NULL, false, 0, 0)`
 pub const EE_UNITS_UC_WORLD_CREATION_EFFECT_ON: i32 = 351;
-/// complex unit `a`'s `SetLauncherClass(class)`
-pub const EE_UNITS_UC_SET_LAUNCHER: i32 = 352;
 /// `EEUGRust::NewAttackUnit(complex unit a, unit b, false, false)`
 pub const EE_UNITS_UC_NEW_ATTACK_UNIT: i32 = 353;
 /// `f[0] = unit->mVelocity`
@@ -129,8 +127,6 @@ pub const EE_UNITS_UC_VELOCITY_FIELD: i32 = 354;
 pub const EE_UNITS_UC_GET_VELOCITY: i32 = 355;
 /// complex unit `a`'s `SetVelocity(f[0])`
 pub const EE_UNITS_UC_SET_VELOCITY_OF: i32 = 356;
-/// complex unit `a`'s `SetHeight(f[0])`
-pub const EE_UNITS_UC_SET_HEIGHT_OF: i32 = 357;
 /// class `a`'s `LaunchProjectile(complex unit b, GE3DPoint(f[0], f[1], f[2]))`
 pub const EE_UNITS_UC_LAUNCH_PROJECTILE: i32 = 358;
 /// `unit->GetModel()->mTagPoints[unit->mAnimation]`
@@ -147,13 +143,6 @@ pub const EE_UNITS_UC_WEAPON_TAG: i32 = 363;
 pub const EE_UNITS_UC_STATS_SCALE: i32 = 364;
 /// `f[0] = unit->mStats->mScale`
 pub const EE_UNITS_UC_STATS_SCALE_FIELD: i32 = 365;
-/// the shared chain's `clear()`
-pub const EE_UNITS_UC_CHAIN_RESET: i32 = 366;
-/// `EECombatTagPointChain(the animation's tag point list->GetTagPoint(c), unit->mPhysicalModel.GetFrame(),
-/// launch b's point, the chain, launch b's chain)`
-pub const EE_UNITS_UC_TAG_CHAIN: i32 = 367;
-/// the chain's `data()` (its floats)
-pub const EE_UNITS_UC_CHAIN_DATA: i32 = 368;
 /// `EECombatChainCapture(a, launch input b, the chain, launch output c)`
 pub const EE_UNITS_UC_CHAIN_CAPTURE: i32 = 369;
 /// `gWorld.mMap->GetTile(b, c)`
@@ -176,11 +165,8 @@ pub const EE_UNITS_UC_CLEAR_SPECIAL: i32 = 377;
 pub const EE_UNITS_UC_CLASS_OF: i32 = 378;
 /// `EEMovePassengers(complex unit a, unit, false)`
 pub const EE_UNITS_UC_MOVE_PASSENGERS: i32 = 379;
-/// `unit->GetModel()->FindTurretPart(the animation's tag point list->GetTagPoint(unit->mWeaponTagPoint)->mModel,
-/// the part scratch)`
+/// Index of the turret part, or -1 if the weapon tag has no matching part.
 pub const EE_UNITS_UC_FIND_TURRET_PART: i32 = 380;
-/// the part scratch
-pub const EE_UNITS_UC_TURRET_PART: i32 = 381;
 /// `f[0] = unit->mTurretAngles[b]`
 pub const EE_UNITS_UC_TURRET_ANGLE: i32 = 382;
 /// `class->mDeathClass`
@@ -197,12 +183,8 @@ pub const EE_UNITS_UC_DEATH_EFFECT_ON: i32 = 387;
 pub const EE_UNITS_UC_DEATH_SOUND: i32 = 388;
 /// `gSoundManager->Play(sound a->mSampleID, f[0], f[1], f[2], sound a->mLooping, NULL)`
 pub const EE_UNITS_UC_PLAY_SOUND: i32 = 389;
-/// `unit->SetCurrentPhysicsAction(b)`
-pub const EE_UNITS_UC_SET_PHYSICS_ACTION: i32 = 390;
 /// `unit->mUnitClass->mIsWall`
 pub const EE_UNITS_UC_UNIT_IS_WALL: i32 = 391;
-/// `unit->SetIsCommandable(false)`
-pub const EE_UNITS_UC_NOT_COMMANDABLE: i32 = 392;
 /// `unit->mPlayer->mComputerPlayer`
 pub const EE_UNITS_UC_COMPUTER_PLAYER: i32 = 393;
 /// `EEUGRust::NewLocation(GE2DPoint(f[0], f[1]), false, true, false, 0.0f, false, false)`
@@ -223,16 +205,8 @@ pub const EE_UNITS_UC_TILE_HEIGHT: i32 = 400;
 pub const EE_UNITS_UC_WORLD_FLOAT: i32 = 401;
 /// `EEUpdateUnitTile(the transformation at a, unit, the tile scratch)`
 pub const EE_UNITS_UC_UPDATE_UNIT_TILE: i32 = 402;
-/// `unit->SetHealSearchTimer(class->mHealDelay)`
-pub const EE_UNITS_UC_SET_HEAL_SEARCH_TIMER: i32 = 403;
 /// `unit->SetHitPoints(unit->mStats->mMaxHitPoints)`
 pub const EE_UNITS_UC_SET_FULL_HIT_POINTS: i32 = 404;
-/// `unit->SetLastHitPoints(unit->mStats->mMaxHitPoints)`
-pub const EE_UNITS_UC_SET_FULL_LAST_HIT_POINTS: i32 = 405;
-/// `unit->SetAmmunition(class->mAmmunition)`
-pub const EE_UNITS_UC_SET_AMMUNITION: i32 = 406;
-/// `unit->SetBehavior(class->mBehavior)`
-pub const EE_UNITS_UC_SET_BEHAVIOR: i32 = 407;
 /// `class->ActionChanged(unit)`
 pub const EE_UNITS_UC_CLASS_ACTION_CHANGED: i32 = 408;
 
@@ -280,6 +254,12 @@ const WALL_ROTATIONS: [f32; 4] = [0.0, PI, -FRAC_PI_2, FRAC_PI_2];
 /// `3.1415927f` (the created unit's yaw)
 const YAW_PI: f32 = PI;
 
+/// Owned per launch. Nested model queries cannot overwrite an earlier transform.
+pub struct TagChain {
+    pub point: [f32; 3],
+    pub transforms: Vec<[f32; 16]>,
+}
+
 /// The unit utilities' Rust these bodies call (their FFI functions, as the C++ called them) and the launch chain.
 pub trait UcCreateRust: UcRust {
     /// `ee_units_uu_block_takes(player, unit_type, x, y, w, h, 0)`
@@ -287,8 +267,7 @@ pub trait UcCreateRust: UcRust {
     fn block_takes(&mut self, player: u64, unit_type: i32, x: i32, y: i32, w: i32, h: i32) -> bool;
     /// `ee_units_uu_escape_point(unit, &point)`: the point when one is found
     fn escape_point(&mut self, unit: u64) -> Option<[f32; 2]>;
-    /// the shared chain (`EE_UNITS_UC_CHAIN_DATA`) as `count` matrices
-    fn chain(&mut self, class: u64, unit: u64, count: i32) -> Vec<[f32; 16]>;
+    fn tag_chain(&mut self, unit: u64, index: usize) -> Option<TagChain>;
 }
 
 /// One body's statements on its class and unit.
@@ -339,6 +318,9 @@ impl<H: UcHost + ?Sized> S<'_, H> {
     /// reads `target`'s `mPhysicalModel.GetLocation()` into `out`
     pub(crate) fn location_matrix(&mut self, stmt: i32, target: u64, out: &mut [[f32; 4]; 4]) {
         self.h.uc_typed(UcTypedOp::LocationMatrix { op: stmt, class: self.class, unit: self.unit, target, out });
+    }
+    pub(crate) fn update_tile(&mut self, matrix: &[[f32; 4]; 4]) {
+        self.h.uc_typed(UcTypedOp::UpdateUnitTile { class: self.class, unit: self.unit, matrix });
     }
 }
 
@@ -631,7 +613,12 @@ pub fn replant_farm<H: UcCreateRust + ?Sized>(h: &mut H, class: u64, unit: u64, 
                     s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, complex, &mut t.m);
                     t.set_orientation(RotationOrder::Ypr, WALL_ROTATIONS[piece as usize], 0.0, 0.0);
                     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, wall) as u64;
-                    s.ab(EE_UNITS_UC_SET_PHYSICAL_LOCATION, complex, addr(&mut t.m) as i64);
+                    s.h.uc_typed(crate::units::uc_body::UcTypedOp::SetPhysical {
+                        class: s.class,
+                        unit: s.unit,
+                        target: complex,
+                        matrix: &t.m,
+                    });
                 }
             }
             x += size;
@@ -722,7 +709,7 @@ fn arm_shot<H: UcHost + ?Sized>(
         s.a(op, shot);
     }
     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, shot) as u64;
-    s.a(EE_UNITS_UC_SET_LAUNCHER, complex);
+    s.h.edit_unit(complex, UnitEdit::Launcher(s.class));
     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, shot) as u64;
     s.a(EE_UNITS_UC_SET_OWNER, complex);
     let goal = if target != 0 {
@@ -741,27 +728,34 @@ fn arm_shot<H: UcHost + ?Sized>(
     let unit = s.unit;
     s.point(EE_UNITS_UC_LOCATION, unit, 0, 0, &mut here);
     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, shot) as u64;
-    s.with_float(EE_UNITS_UC_SET_HEIGHT_OF, complex, here[2]);
+    s.h.edit_unit(complex, UnitEdit::Height(here[2]));
     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, shot) as u64;
     let mut p = location;
     s.point(EE_UNITS_UC_LAUNCH_PROJECTILE, shot_class, complex as i64, 0, &mut p);
 }
 
-/// The launch over the chain (reset, filled at tag point `index` when there is one, read), captured as `tag`
+/// Launch and capture the same owned chain, from the local tag to its parents.
 fn chained_launch<H: UcCreateRust + ?Sized>(
     h: &mut H,
-    class: u64,
     unit: u64,
     input: &mut EeCombatLaunchIn,
     index: i32,
     tag: u64,
 ) -> EeCombatLaunchOut {
-    if index >= 0 {
-        h.uc(EE_UNITS_UC_TAG_CHAIN, class, unit, 0, addr(input) as i64, i64::from(index), &mut [0.0; 4]);
-    }
-    let chain = h.chain(class, unit, input.chain);
-    let mut out = launch(input, &chain);
-    h.uc(EE_UNITS_UC_CHAIN_CAPTURE, class, unit, tag, addr(input) as i64, addr(&mut out) as i64, &mut [0.0; 4]);
+    let chain = if let Some(tag) = usize::try_from(index).ok().and_then(|index| h.tag_chain(unit, index)) {
+        input.point = tag.point;
+        tag.transforms
+    } else {
+        Vec::new()
+    };
+    input.chain = chain.len() as i32;
+    let out = launch(input, &chain);
+    h.capture_formula(crate::combat::captured::UnitCapture::Launch {
+        tag: tag as u32,
+        input,
+        chain: &chain,
+        output: &out,
+    });
     out
 }
 
@@ -799,11 +793,10 @@ pub fn launch_shot<H: UcCreateRust + ?Sized>(
         input.location = flatten(&here);
         input.scale = s.float(EE_UNITS_UC_STATS_SCALE, 0, 0);
         input.target = location;
-        s.s(EE_UNITS_UC_CHAIN_RESET);
     }
     let index = launch_index(&input);
-    let out = chained_launch(h, class, unit, &mut input, index, TAG_CBLS);
-    let mut t = unflatten(&out.launch);
+    let out = chained_launch(h, unit, &mut input, index, TAG_CBLS);
+    let t = unflatten(&out.launch);
     let mut s = S { h, class, unit };
     let mut x = i64::from(out.tile[0]);
     let mut y = i64::from(out.tile[1]);
@@ -840,7 +833,12 @@ pub fn launch_shot<H: UcCreateRust + ?Sized>(
         s.a(EE_UNITS_UC_MOVE_PASSENGERS, complex);
     }
     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, created) as u64;
-    s.ab(EE_UNITS_UC_SET_PHYSICAL_LOCATION, complex, addr(&mut t.m) as i64);
+    s.h.uc_typed(crate::units::uc_body::UcTypedOp::SetPhysical {
+        class: s.class,
+        unit: s.unit,
+        target: complex,
+        matrix: &t.m,
+    });
     arm_shot(&mut s, created, shot_class, target, location, true, EE_UNITS_UC_GET_VELOCITY);
 }
 
@@ -852,20 +850,19 @@ pub fn launch_from_turret<H: UcCreateRust + ?Sized>(h: &mut H, class: u64, unit:
     {
         let mut s = S { h: &mut *h, class, unit };
         index = s.s(EE_UNITS_UC_WEAPON_TAG);
-        if s.s(EE_UNITS_UC_FIND_TURRET_PART) != 0 {
+        let part = s.s(EE_UNITS_UC_FIND_TURRET_PART);
+        if part < 0 {
             launch_shot(h, class, unit, target, location, 0);
             return;
         }
-        let part = s.s(EE_UNITS_UC_TURRET_PART);
         input.kind = LAUNCH_KIND_TURRET;
         let mut here = GeTransformation::IDENTITY;
         s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut here.m);
         input.location = flatten(&here);
         input.scale = s.float(EE_UNITS_UC_STATS_SCALE_FIELD, 0, 0);
         input.yaw = s.float(EE_UNITS_UC_TURRET_ANGLE, 0, part);
-        s.s(EE_UNITS_UC_CHAIN_RESET);
     }
-    let out = chained_launch(h, class, unit, &mut input, index as i32, TAG_CBLT);
+    let out = chained_launch(h, unit, &mut input, index as i32, TAG_CBLT);
     let t = unflatten(&out.launch);
     let mut s = S { h, class, unit };
     let projectile = s.s(EE_UNITS_UC_PROJECTILE_CLASS) as u64;
@@ -900,11 +897,11 @@ pub fn unit_died<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
             s.f(EE_UNITS_UC_PLAY_SOUND, sound, 0, 0, &mut f);
         }
     }
-    s.b(EE_UNITS_UC_SET_PHYSICS_ACTION, 2);
+    s.h.edit_unit(s.unit, UnitEdit::PhysicsAction(2));
     if s.s(EE_UNITS_UC_UNIT_IS_WALL) == 0 {
         s.b(EE_UNITS_UC_SET_ANIMATION, 4);
     }
-    s.s(EE_UNITS_UC_NOT_COMMANDABLE);
+    s.h.edit_unit(s.unit, UnitEdit::DisableCommands);
     s.s(EE_UNITS_UC_DROP_PATH);
 }
 
@@ -930,7 +927,7 @@ pub fn find_safe_location<H: UcCreateRust + ?Sized>(h: &mut H, class: u64, unit:
 pub fn move_to_tile_centre<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h, class, unit };
     if s.s(EE_UNITS_UC_GOAL_STATE_SELF) == 0 {
-        s.b(EE_UNITS_UC_SET_PHYSICS_ACTION, 0);
+        s.h.edit_unit(s.unit, UnitEdit::PhysicsAction(0));
         s.s(EE_UNITS_UC_DROP_PATH);
         let x = s.s(EE_UNITS_UC_PRODUCER_TILE_X) as i32 as f32 + 0.5;
         let y = s.s(EE_UNITS_UC_PRODUCER_TILE_Y) as i32 as f32 + 0.5;
@@ -960,19 +957,18 @@ pub fn move_to_tile_centre<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64)
         let depth = 1.0f32 - s.float(EE_UNITS_UC_WORLD_FLOAT, 0, WORLD_TILE_STRAY_DISTANCE);
         let p = t.apply_point(Ge3DPoint { x: 0.0, y: depth, z: 0.0 });
         set_position(&mut t, [p.x, p.y, p.z]);
-        s.a(EE_UNITS_UC_UPDATE_UNIT_TILE, addr(&mut t.m));
+        s.update_tile(&t.m);
     }
 }
 
 /// `BaseUnitCreated(unit)`: full hit points, ammunition, behaviour, heal timer, standing still and idle.
 pub fn base_unit_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = S { h, class, unit };
-    s.s(EE_UNITS_UC_SET_HEAL_SEARCH_TIMER);
+    s.h.edit_unit(s.unit, UnitEdit::HealDelayFrom(s.class));
     s.s(EE_UNITS_UC_SET_FULL_HIT_POINTS);
-    s.s(EE_UNITS_UC_SET_FULL_LAST_HIT_POINTS);
+    s.h.edit_unit(s.unit, UnitEdit::RememberMaxHitPoints);
     s.a(EE_UNITS_UC_STOP, unit);
-    s.s(EE_UNITS_UC_SET_AMMUNITION);
-    s.s(EE_UNITS_UC_SET_BEHAVIOR);
+    s.h.edit_unit(s.unit, UnitEdit::LoadoutFrom(s.class));
     s.ab(EE_UNITS_UC_START_ACTION, unit, ACTION_IDLE);
     s.s(EE_UNITS_UC_CLASS_ACTION_CHANGED);
 }
@@ -1057,26 +1053,6 @@ pub fn dispatch<H: UcCreateRust + crate::units::uc_anim::UcRegions + ?Sized>(
         .unwrap_or(0)
 }
 
-thread_local! {
-    /// Launch tag-point transform chain (`EE_UNITS_UC_TAG_CHAIN` -> `chain()` -> `EE_UNITS_UC_CHAIN_CAPTURE`).
-    static UC_CHAIN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Clears the thread-local launch transform chain.
-pub fn chain_clear() {
-    UC_CHAIN.with(|ch| ch.borrow_mut().clear());
-}
-
-/// Appends one 4-float row of a launch chain matrix.
-pub fn chain_push_row(row: &[f32; 4]) {
-    UC_CHAIN.with(|ch| ch.borrow_mut().extend_from_slice(row));
-}
-
-/// Borrows the current launch transform chain floats.
-pub fn chain_with<R>(f: impl FnOnce(&[f32]) -> R) -> R {
-    UC_CHAIN.with(|ch| f(&ch.borrow()))
-}
-
 #[cfg(not(test))]
 pub mod game {
     use super::*;
@@ -1091,11 +1067,8 @@ pub mod game {
             let mut point = [0.0f32; 2];
             crate::units::uu_ffi::escape_point(unit, &mut point).then_some(point)
         }
-        fn chain(&mut self, _class: u64, _unit: u64, count: i32) -> Vec<[f32; 16]> {
-            if count <= 0 {
-                return Vec::new();
-            }
-            chain_with(|floats| floats.as_chunks::<16>().0.iter().take(count as usize).copied().collect())
+        fn tag_chain(&mut self, unit: u64, index: usize) -> Option<TagChain> {
+            (crate::host::game().tag_chain)(unit, index)
         }
     }
 
@@ -1105,7 +1078,7 @@ pub mod game {
     /// Safe handle-based entry point for [`dispatch`].
     pub fn call(what: i32, objs: [u64; 3], args: [i64; 2], f: Option<[f32; 3]>, m: Option<[[f32; 4]; 4]>) -> i64 {
         let floats = f.map_or([0.0; 4], |[x, y, z]| [x, y, z, 0.0]);
-        dispatch(&mut Game, what, objs[0], objs[1], objs[2], args[0], args[1], floats, m)
+        dispatch(&mut Game::default(), what, objs[0], objs[1], objs[2], args[0], args[1], floats, m)
     }
 
     /// `CreateUnitAtTile`/`CreateUnitAtPoint` of `class`: a unit for `player` at (`x`, `y`) (its tile `tile_x`,
@@ -1126,7 +1099,7 @@ pub mod game {
         heading: f32,
     ) -> *mut c_void {
         let made = create_at_point(
-            &mut Game,
+            &mut Game::default(),
             class as usize as u64,
             player as usize as u64,
             [x, y, 0.0],

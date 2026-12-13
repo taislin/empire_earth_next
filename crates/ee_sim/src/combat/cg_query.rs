@@ -4,20 +4,21 @@
 //! `EECombatHealInRange`, `EECombatIsEnemyWithinRange`): each built the call's query context and host and called
 //! ee_combat's function over it. The context and host are now Rust's (cg_context.rs, units round 21: one per call,
 //! the unit, goal and class of the call, the host handed to a Rust body); the tile, point and amount marshalling and
-//! the host-read captures (CBQR) of IsStillReachable and IsGateClosed are here. The host-read scope's depth (the
-//! C++ `EECombatHostReadScope`, a thread's nesting of the captured host reads) is Rust's too.
+//! the host-read captures (CBQR) of IsStillReachable and IsGateClosed are here.
+//! Nested hosts inherit a copy of their caller's capture scope.
 
 // `c_long` and `c_ulong` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
 use crate::combat::damage::EeCombatDamageCall;
-use std::cell::Cell;
 
 /// A query call's context: the call's unit, goal and class, Attacked's goal and its helper's clone,
 /// ApplyHit's unit effect, Attacked's reach tile, FireShot's drop point, Attacked's units near, and
 /// EEIsSeenBy's footprint tiles.
 #[derive(Clone, Debug, Default)]
 pub struct QueryContext {
+    #[cfg(test)]
+    pub(crate) fixture: Option<Box<crate::combat::world::tests::World>>,
     pub unit: u64,
     pub goal: u64,
     pub class: u64,
@@ -30,37 +31,28 @@ pub struct QueryContext {
     pub footprint: Vec<[i32; 2]>,
 }
 
-/// `EECombatHostReadScope`'s slots
-const SLOTS: usize = 4;
-
-thread_local! {
-    static HOST_READ_DEPTH: [Cell<i32>; SLOTS] = const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
+/// Each record family suppresses only its own descendants. A shot update
+/// can start an action and both may issue a query, each producing one record.
+/// The caller keeps its own scope, including across early returns.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CaptureScope {
+    pub(crate) query: bool,
+    pub(crate) action: bool,
+    pub(crate) update: bool,
 }
 
-/// `EECombatHostReadScope(slot)`: one more nesting of the slot; whether it is the outermost (`depth++ == 0`).
-pub fn ee_combat_host_read_enter(slot: i32) -> bool {
-    HOST_READ_DEPTH.with(|d| {
-        let c = &d[slot as usize];
-        let v = c.get();
-        c.set(v + 1);
-        v == 0
-    })
-}
+impl CaptureScope {
+    pub(crate) fn in_query(self) -> Self {
+        Self { query: true, ..self }
+    }
 
-/// `~EECombatHostReadScope`: `depth--`.
-pub fn ee_combat_host_read_leave(slot: i32) {
-    HOST_READ_DEPTH.with(|d| {
-        let c = &d[slot as usize];
-        c.set(c.get() - 1);
-    });
-}
-
-/// A host-read scope over a closure (its outermost flag handed in).
-fn scoped<R>(slot: i32, f: impl FnOnce(bool) -> R) -> R {
-    let outer = ee_combat_host_read_enter(slot);
-    let r = f(outer);
-    ee_combat_host_read_leave(slot);
-    r
+    /// Return the scope for callbacks and whether this step owns a CBSO record.
+    pub(crate) fn shot(mut self, update: bool) -> (Self, bool) {
+        let active = if update { &mut self.update } else { &mut self.action };
+        let outer = !*active;
+        *active = true;
+        (self, outer)
+    }
 }
 
 // ---- the TEST ONLY capture records' function codes (ee/EECombatGoals.h's enums before; the C++ uses these)
@@ -83,7 +75,7 @@ pub const EE_COMBAT_HR_FACES_POINT: u32 = 6;
 pub const EE_COMBAT_HR_FACES_TARGET: u32 = 7;
 
 /// CBSO: the outcome of a shot's ActionChanged or Update or of the heal goal's Work (only the outermost call of
-/// each kind, scope slots 1 to 3)
+/// each kind)
 pub const EE_COMBAT_SO_PROJECTILE_ACTION: u32 = 1;
 pub const EE_COMBAT_SO_MISSILE_ACTION: u32 = 2;
 pub const EE_COMBAT_SO_PROJECTILE_UPDATE: u32 = 3;
@@ -175,7 +167,7 @@ pub trait Queries {
     /// a unit's `mUnitID` (0 for none)
     fn unit_id(&mut self, unit: u64) -> u32;
     /// `ee_combat_capture_fold(which, bytes)`
-    fn fold(&mut self, which: u32, bytes: &[u8]);
+    fn fold(&mut self, which: crate::combat::capture_fold::Batch, bytes: &[u8]);
     /// the unit's `mGoalState` and its `mKind` (0, 0 for none)
     fn goal_state(&mut self, unit: u64) -> (u64, u8);
 }
@@ -402,41 +394,35 @@ pub fn compute_damage<Q: Queries + ?Sized>(
 
 /// `EECombatIsStillReachable`: its CBQR record (the target before, the goal's path attempts and the ignored
 /// targets' count after) when the outermost host read.
-pub fn still_reachable<Q: Queries + ?Sized>(q: &mut Q, unit: u64, goal: u64) -> bool {
-    scoped(0, |outer| {
-        let target = q.attack_target(goal);
-        let (reachable, ignored) = q.still_reachable(unit, goal);
-        if outer {
-            let attempts = q.path_attempts(goal);
-            q.capture_read(0, EE_COMBAT_HR_STILL_REACHABLE, unit, target, reachable, [attempts, ignored]);
-        }
-        reachable
-    })
+pub(crate) fn still_reachable<Q: Queries + ?Sized>(scope: CaptureScope, q: &mut Q, unit: u64, goal: u64) -> bool {
+    let target = q.attack_target(goal);
+    let (reachable, ignored) = q.still_reachable(unit, goal);
+    if !scope.query {
+        let attempts = q.path_attempts(goal);
+        q.capture_read(0, EE_COMBAT_HR_STILL_REACHABLE, unit, target, reachable, [attempts, ignored]);
+    }
+    reachable
 }
 
 /// `EECombatIsGateClosed`: its CBQR record (the target after) when the outermost host read.
-pub fn gate_closed<Q: Queries + ?Sized>(q: &mut Q, unit: u64, goal: u64) -> bool {
-    scoped(0, |outer| {
-        let closed = q.gate_closed(unit, goal);
-        if outer {
-            let target = q.attack_target(goal);
-            q.capture_read(0, EE_COMBAT_HR_GATE_CLOSED, unit, target, closed, [0, 0]);
-        }
-        closed
-    })
+pub(crate) fn gate_closed<Q: Queries + ?Sized>(scope: CaptureScope, q: &mut Q, unit: u64, goal: u64) -> bool {
+    let closed = q.gate_closed(unit, goal);
+    if !scope.query {
+        let target = q.attack_target(goal);
+        q.capture_read(0, EE_COMBAT_HR_GATE_CLOSED, unit, target, closed, [0, 0]);
+    }
+    closed
 }
 
 /// `EEIsEnemyWithinRange(unit)` (EEFOFindNewTargetNearOldTarget.cpp): its CBQR record (the search timer after)
 /// when the outermost host read.
-pub fn is_enemy_within_range<Q: Queries + ?Sized>(q: &mut Q, unit: u64) -> bool {
-    scoped(0, |outer| {
-        let in_range = q.enemy_in_range(unit);
-        if outer {
-            let timer = q.search_timer(unit);
-            q.capture_read(0, EE_COMBAT_HR_ENEMY_IN_RANGE, unit, 0, in_range, [timer, 0]);
-        }
-        in_range
-    })
+pub(crate) fn is_enemy_within_range<Q: Queries + ?Sized>(scope: CaptureScope, q: &mut Q, unit: u64) -> bool {
+    let in_range = q.enemy_in_range(unit);
+    if !scope.query {
+        let timer = q.search_timer(unit);
+        q.capture_read(0, EE_COMBAT_HR_ENEMY_IN_RANGE, unit, 0, in_range, [timer, 0]);
+    }
+    in_range
 }
 
 /// `EEIsAttackReachable(unit, target, outTile)` (EEFOFindNewTargetNearOldTarget.cpp): the world's attack-reachable
@@ -614,11 +600,7 @@ mod game {
             crate::units::unit_geom::with_unit(unit, |u| u.hit_points() as i32).expect("a live unit")
         }
         fn distance_squared_to(&mut self, candidate: u64, target: u64) -> f32 {
-            crate::units::unit_geom::with_unit(candidate, |c| {
-                crate::units::unit_geom::with_unit(target, |t| crate::units::unit_geom::distance_squared_to(c, t))
-            })
-            .flatten()
-            .expect("live units")
+            crate::units::unit_geom::complex_distance(candidate, target).expect("live units")
         }
         fn class_facts(&mut self, unit: u64) -> ClassFacts {
             crate::units::unit_geom::with_unit(unit, |u| {
@@ -652,7 +634,7 @@ mod game {
         fn unit_id(&mut self, unit: u64) -> u32 {
             crate::units::unit_geom::with_unit(unit, |u| u.id()).unwrap_or(0)
         }
-        fn fold(&mut self, which: u32, bytes: &[u8]) {
+        fn fold(&mut self, which: crate::combat::capture_fold::Batch, bytes: &[u8]) {
             crate::combat::capture_fold::fold(which, bytes)
         }
         fn goal_state(&mut self, unit: u64) -> (u64, u8) {
@@ -744,19 +726,19 @@ pub fn cgq_in_reach(unit: u64, target: u64) -> bool {
 /// `EECombatIsStillReachable(unit, goal)` with its CBQR record
 #[cfg(not(test))]
 pub fn cgq_still_reachable(unit: u64, goal: u64) -> bool {
-    still_reachable(&mut game::Game, unit, goal)
+    still_reachable(CaptureScope::default(), &mut game::Game, unit, goal)
 }
 
 /// `EECombatIsGateClosed(unit, goal)` with its CBQR record
 #[cfg(not(test))]
 pub fn cgq_gate_closed(unit: u64, goal: u64) -> bool {
-    gate_closed(&mut game::Game, unit, goal)
+    gate_closed(CaptureScope::default(), &mut game::Game, unit, goal)
 }
 
 /// `EEIsEnemyWithinRange(unit)` with its CBQR record
 #[cfg(not(test))]
 pub fn cgq_is_enemy_within_range(unit: u64) -> bool {
-    is_enemy_within_range(&mut game::Game, unit)
+    is_enemy_within_range(CaptureScope::default(), &mut game::Game, unit)
 }
 
 /// `EEIsAttackReachable(unit, target, outTile)` with its CBXR record (`x`, `y` the tile's longs)
@@ -833,6 +815,7 @@ mod tests {
         damage: Option<i32>,
         hp: i32,
         captured: Vec<(u32, Vec<u8>)>,
+        folded: Vec<(crate::combat::capture_fold::Batch, Vec<u8>)>,
     }
 
     impl Queries for Mock {
@@ -869,9 +852,6 @@ mod tests {
         }
         fn still_reachable(&mut self, unit: u64, goal: u64) -> (bool, u32) {
             self.log.push(format!("still {unit} {goal}"));
-            // a nested scoped read is not the outermost
-            assert!(!ee_combat_host_read_enter(0));
-            ee_combat_host_read_leave(0);
             (self.answer, self.ignored)
         }
         fn gate_closed(&mut self, unit: u64, goal: u64) -> bool {
@@ -918,8 +898,8 @@ mod tests {
         fn unit_id(&mut self, unit: u64) -> u32 {
             unit as u32 + 1000
         }
-        fn fold(&mut self, which: u32, bytes: &[u8]) {
-            self.captured.push((which, bytes.to_vec()));
+        fn fold(&mut self, which: crate::combat::capture_fold::Batch, bytes: &[u8]) {
+            self.folded.push((which, bytes.to_vec()));
         }
         fn goal_state(&mut self, unit: u64) -> (u64, u8) {
             (unit + 50, if unit == 1 { 2 } else { 4 })
@@ -966,27 +946,26 @@ mod tests {
     #[test]
     fn still_reachable_records_the_target_before_and_the_counts_after() {
         let mut m = Mock { answer: true, ignored: 2, ..Default::default() };
-        assert!(still_reachable(&mut m, 5, 6));
+        assert!(still_reachable(CaptureScope::default(), &mut m, 5, 6));
         assert_eq!(m.log, ["target 6", "still 5 6", "attempts 6", "capture 2 5 106 true [3, 2]"]);
         // nested inside another host read: no record
         let mut m = Mock::default();
-        assert!(ee_combat_host_read_enter(0));
-        assert!(!still_reachable(&mut m, 5, 6));
-        ee_combat_host_read_leave(0);
+        let nested = CaptureScope::default().in_query();
+        assert!(!still_reachable(nested, &mut m, 5, 6));
         assert_eq!(m.log, ["target 6", "still 5 6"]);
     }
 
     #[test]
     fn gate_closed_records_the_target_after() {
         let mut m = Mock { answer: true, ..Default::default() };
-        assert!(gate_closed(&mut m, 5, 6));
+        assert!(gate_closed(CaptureScope::default(), &mut m, 5, 6));
         assert_eq!(m.log, ["gate 5 6", "target 6", "capture 3 5 106 true [0, 0]"]);
     }
 
     #[test]
     fn the_enemy_test_records_the_timer_after() {
         let mut m = Mock { answer: true, ..Default::default() };
-        assert!(is_enemy_within_range(&mut m, 8));
+        assert!(is_enemy_within_range(CaptureScope::default(), &mut m, 8));
         assert_eq!(m.log, ["enemy 8", "timer 8", "capture 4 8 0 true [250, 0]"]);
     }
 
@@ -1046,7 +1025,7 @@ mod tests {
     fn the_ignored_capture_hashes_the_entries() {
         let mut m = Mock::default();
         capture_ignored(&mut m, 2, 7, 0, 1, 0);
-        let (which, b) = &m.captured[0];
+        let (which, b) = &m.folded[0];
         assert_eq!(*which, crate::combat::capture_fold::EE_COMBAT_FOLD_X_READS);
         let mut hash = 0x811c_9dc5u32;
         for f in [1u32, 2, 3, 4, 5, 6] {
@@ -1103,14 +1082,27 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_depth_is_per_slot() {
-        assert!(ee_combat_host_read_enter(1));
-        assert!(!ee_combat_host_read_enter(1));
-        assert!(ee_combat_host_read_enter(2));
-        ee_combat_host_read_leave(2);
-        ee_combat_host_read_leave(1);
-        ee_combat_host_read_leave(1);
-        assert!(ee_combat_host_read_enter(1));
-        ee_combat_host_read_leave(1);
+    fn nested_shot_actions_are_silent_without_suppressing_updates_or_siblings() {
+        let root = CaptureScope::default();
+        let (action, outer) = root.shot(false);
+        assert!(outer);
+        assert!(!action.shot(false).1);
+        let (update, outer) = action.shot(true);
+        assert!(outer);
+        assert!(!update.shot(true).1);
+        assert!(!update.shot(false).1);
+        assert!(!update.query);
+        assert!(update.in_query().query);
+        assert!(root.shot(false).1);
+    }
+
+    #[test]
+    fn nested_queries_execute_without_emitting_or_suppressing_the_next_record() {
+        let mut m = Mock { answer: true, ..Default::default() };
+        let scope = CaptureScope::default();
+        assert!(gate_closed(scope.in_query(), &mut m, 5, 6));
+        assert!(is_enemy_within_range(scope.in_query(), &mut m, 8));
+        assert!(gate_closed(scope, &mut m, 5, 6));
+        assert_eq!(m.log, ["gate 5 6", "enemy 8", "gate 5 6", "target 6", "capture 3 5 106 true [0, 0]"]);
     }
 }

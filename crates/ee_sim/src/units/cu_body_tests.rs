@@ -28,6 +28,10 @@ impl Mock {
 }
 
 impl CuHost for Mock {
+    fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+        assert_eq!(tile, 5);
+        vec![100]
+    }
     fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
         assert_eq!(unit, 1);
         self.log.push((op, a, b, c));
@@ -263,8 +267,7 @@ fn contacts_are_mutual_and_in_one_layer() {
         .answer(EE_UNITS_CU_LOCATION_X, 0, bits(10.5))
         .answer(EE_UNITS_CU_LOCATION_Y, 0, bits(20.5))
         .answer(EE_UNITS_CU_MAP_TILE, 0, 5)
-        .answer(EE_UNITS_CU_TILE_FIRST_NODE, 5, 100)
-        .answer(EE_UNITS_CU_NODE_COMPLEX, 100, 7)
+        .answer(EE_UNITS_CU_UNIT_COMPLEX, 100, 7)
         .answer(EE_UNITS_CU_OTHER_COLLIDABLE, 7, 1)
         .answer(EE_UNITS_CU_OTHER_HIT_POINTS, 7, 5)
         .answer(EE_UNITS_CU_OTHER_CLASS, 7, 70);

@@ -15,7 +15,7 @@ use ee_sim::app::capture_record::{self, Record};
 
 use crate::app::camera::{self, EeAppCameraFields, EE_APP_CAMERA_UPDATE_DONE, EE_APP_CAMERA_UPDATE_ORTHO};
 
-use super::{ptr, P};
+use super::P;
 
 /// The camera's field of view, 30 degrees in radians (was EECameraControl.cpp's `sCameraFieldOfView`, computed in
 /// float as the C++ did).
@@ -27,39 +27,54 @@ fn fields(_: P) -> *mut EeAppCameraFields {
 
 /// `GetUnitPoint`: a unit's model centre at its camera-focus height (scaled, at its location), else its tile's
 /// centre just above the terrain.
-pub fn ee_gamecpp_camera_unit_point(unit: *mut c_void, out: *mut c_void) {
-    let u = unit as P;
-    let cx = crate::gamecpp::records::complex_of(u);
-    let point = if cx != 0 {
-        let scale = super::physical_scale(cx);
-        let (model, volumes) =
-            super::records::with_unit(cx, |u| (u.physical_model.model, u.physical_model.built_volumes));
-        // the centre and frame 0's box: a built model's bounding volumes (the farm's ground), else the GE model's
-        let (center, height) = match volumes {
-            Some(v) => (v.center, v.bbox.height),
-            None => {
-                let info = ee_render::gfx::effect_reads::model_info(model);
-                (info.center, info.bounding_box(0).unwrap_or_default().height)
-            }
+pub(super) fn unit_point(key: super::records::UnitKey) -> Ge3DPoint {
+    // Neither the render model lookup nor the terrain query may retain the world borrow.
+    enum Focus {
+        Tile(i32, i32),
+        Model {
+            model: Option<ee_sim::geom::model_handle::ModelHandle>,
+            volumes: Option<ee_sim::world::unit::ModelVolumes>,
+            scale: f32,
+            focus: f32,
+            location: ee_base::math::types::GeTransformation,
+        },
+    }
+    let focus = super::records::read_unit(key, |world, unit| {
+        let Some(complex) = unit.unit.mComplexUnit.and_then(|id| world.units().get(id)) else {
+            return Some(Focus::Tile(unit.rts.mTileX, unit.rts.mTileY));
         };
-        let mut offset = center;
-        offset.x = offset.x * scale;
-        offset.y = offset.y * scale;
-        offset.z = height
-            * crate::gamecpp::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
-                .mCameraFocus
-            * scale;
-        let mut t = ee_base::math::types::GeTransformation::IDENTITY;
-        crate::gamecpp::gameops_direct::cx_location(cx, &[ptr(&mut t)], &[]);
-        t.apply_point(offset)
-    } else {
-        let x = (crate::gamecpp::records::rts(u).mTileX as i64) as i32 as f32 + 0.5;
-        let y = 0.5 + (crate::gamecpp::records::rts(u).mTileY as i64) as i32 as f32;
-        let z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[x, y]) as f32 + 0.3;
-        Ge3DPoint::new(x, y, z)
-    };
-    // SAFETY: the caller's GE3DPoint
-    *super::records::at_head_mut(out as usize, 0) = point;
+        let pm = &complex.physical_model;
+        let stats = world.upgrade(ee_sim::ids::StatsHandle::opt_u64(unit.unit.mStats))?;
+        Some(Focus::Model {
+            model: pm.model,
+            volumes: pm.built_volumes,
+            scale: pm.scale,
+            focus: stats.fields.mCameraFocus,
+            location: pm.location,
+        })
+    });
+    match focus {
+        None => Ge3DPoint::default(),
+        Some(Focus::Tile(tx, ty)) => {
+            let x = tx as f32 + 0.5;
+            let y = 0.5 + ty as f32;
+            let z = super::gameops_direct::mesh_z_f(0, &[], &[x, y]) as f32 + 0.3;
+            Ge3DPoint::new(x, y, z)
+        }
+        Some(Focus::Model { model, volumes, scale, focus, location }) => {
+            let (mut offset, height) = match volumes {
+                Some(v) => (v.center, v.bbox.height),
+                None => {
+                    let info = ee_render::gfx::effect_reads::model_info(model);
+                    (info.center, info.bounding_box(0).unwrap_or_default().height)
+                }
+            };
+            offset.x *= scale;
+            offset.y *= scale;
+            offset.z = height * focus * scale;
+            location.apply_point(offset)
+        }
+    }
 }
 
 /// `EEWorld::SetCameraTransformation`: the world's and the viewport's camera, unless a scenario camera move is
@@ -105,8 +120,8 @@ pub fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
         set_world_camera(&super::records::ref_of(fields(c)).mView);
         ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(vp, CAMERA_FIELD_OF_VIEW);
         super::camera_io::with_camera(|f, h| camera::set_clipping_distances(f, h));
-        if crate::gamecpp::globals::have!(gMiniMap) {
-            super::minimap::refresh_view(crate::gamecpp::globals::get!(gMiniMap) as *mut c_void);
+        if crate::rts::minimap::installed() {
+            super::minimap::refresh_view();
         }
         super::globals::set!(gB529066, false);
         super::globals::set!(gCameraFollowing, false);
@@ -115,12 +130,22 @@ pub fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
     ee_gamecpp_capture_camera(camera, 1, elapsed);
 }
 
-/// A plain value's floats, in order.
-fn floats<T>(r: &mut Record, v: &T) {
-    // SAFETY: T is a repr(C) value of f32s only
-    let all = super::slice_from_raw(v as *const T as *const f32, std::mem::size_of::<T>() / 4);
-    for &f in all {
-        r.f32(f);
+// CAMU stores points XYZ, quaternions XYZW and matrices row by row.
+fn point(r: &mut Record, p: &Ge3DPoint) {
+    r.f32(p.x);
+    r.f32(p.y);
+    r.f32(p.z);
+}
+
+fn quaternion(r: &mut Record, q: &ee_base::math::types::GeQuaternion) {
+    for component in [q.x, q.y, q.z, q.w] {
+        r.f32(component);
+    }
+}
+
+fn matrix(r: &mut Record, value: &ee_base::math::types::GeTransformation) {
+    for &component in value.m.iter().flatten() {
+        r.f32(component);
     }
 }
 
@@ -142,16 +167,16 @@ pub fn ee_gamecpp_capture_camera(camera: *mut c_void, phase: u32, elapsed: f32) 
     let mut r = Record::new(u32::from_le_bytes(*b"CAMU"));
     r.u32(phase);
     r.f32(elapsed);
-    floats(&mut r, &c.mQ014);
-    floats(&mut r, &c.mQ024);
-    floats(&mut r, &c.mStartOffset);
-    floats(&mut r, &c.mStartFocus);
-    floats(&mut r, &c.mQ04C);
-    floats(&mut r, &c.mQ05C);
-    floats(&mut r, &c.mEndOffset);
-    floats(&mut r, &c.mEndFocus);
-    floats(&mut r, &c.mView);
-    floats(&mut r, &c.mTargetPoint);
+    quaternion(&mut r, &c.mQ014);
+    quaternion(&mut r, &c.mQ024);
+    point(&mut r, &c.mStartOffset);
+    point(&mut r, &c.mStartFocus);
+    quaternion(&mut r, &c.mQ04C);
+    quaternion(&mut r, &c.mQ05C);
+    point(&mut r, &c.mEndOffset);
+    point(&mut r, &c.mEndFocus);
+    matrix(&mut r, &c.mView);
+    point(&mut r, &c.mTargetPoint);
     r.u32(crate::app::camera_ffi::ee_app_camera_unit(0));
     r.u32(crate::app::camera_ffi::ee_app_camera_unit(1));
     for f in [c.mFraction, c.mRate, c.mZoom, c.mWait, c.mWaited, c.mTurnYaw, c.mTurnPitch] {
@@ -163,10 +188,10 @@ pub fn ee_gamecpp_capture_camera(camera: *mut c_void, phase: u32, elapsed: f32) 
     let keys = super::camera_io::keys().clone();
     r.u32(keys.len() as u32);
     for k in keys {
-        floats(&mut r, &k.mT00);
-        floats(&mut r, &k.mT40);
-        floats(&mut r, &k.mOffset);
-        floats(&mut r, &k.mFocus);
+        matrix(&mut r, &k.mT00);
+        matrix(&mut r, &k.mT40);
+        point(&mut r, &k.mOffset);
+        point(&mut r, &k.mFocus);
         r.f32(k.mWait);
         r.f32(k.mRate);
         r.u32(k.mChanged as u32);
@@ -185,11 +210,14 @@ mod tests {
     #[test]
     fn the_floats_are_the_values_in_order() {
         let mut r = Record::new(0);
-        floats(&mut r, &Ge3DPoint::new(1.0, 2.0, 3.0));
+        point(&mut r, &Ge3DPoint::new(1.0, 2.0, 3.0));
         assert_eq!(r.data.len(), 12);
         assert_eq!(&r.data[4..8], &2.0f32.to_le_bytes());
         let mut r = Record::new(0);
-        floats(&mut r, &GeTransformation::IDENTITY);
+        matrix(&mut r, &GeTransformation::IDENTITY);
         assert_eq!(r.data.len(), 64);
+        let mut r = Record::new(0);
+        quaternion(&mut r, &ee_base::math::types::GeQuaternion { x: -1., y: 2., z: 3., w: 4. });
+        assert_eq!(r.data, [-1.0f32, 2., 3., 4.].map(f32::to_le_bytes).concat());
     }
 }

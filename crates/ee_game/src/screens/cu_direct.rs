@@ -13,7 +13,6 @@ use ee_render::gfx::raster::EeGfxModel;
 use ee_render::renderer::textures::AnimatedTextureId;
 
 use crate::gamecpp::rast::{self, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
-use crate::screens::uit_direct::Rec;
 
 /// The values the arrow's draw and the point computations keep between calls (the C++ scratch slots).
 struct State {
@@ -127,8 +126,7 @@ pub(crate) fn cu_transform_reset() {
     state(|s| s.transform = GeTransformation::IDENTITY)
 }
 pub(crate) fn cu_transform_yaw(yaw: f32) {
-    // SAFETY: the state's transformation
-    state(|s| unsafe { ee_base::math::ffi::ee_ge_t_set_orientation(&mut s.transform, 4, yaw, 0.0, 0.0) })
+    state(|s| s.transform.set_orientation(ee_base::math::transform::RotationOrder::Ypr, yaw, 0.0, 0.0))
 }
 pub(crate) fn cu_transform_position(x: f32, y: f32, z: f32) {
     state(|s| {
@@ -231,11 +229,10 @@ pub(crate) fn cu_bounds_reset() {
 /// `ee_units_group_bounds(gWorld.GetCurrentPlayer()->mSelectedGroup, bounds)`.
 pub(crate) fn cu_group_bounds() {
     let group = crate::gamecpp::message::selected_group(crate::screens::es_direct::current_player() as _) as usize;
-    let g = crate::screens::uit_direct::rec::<ee_sim::units::group_obj::EeUnitsGroup>(group, Rec::SelectedGroup);
     let mut out = [0f32; 4];
     state(|s| out = [s.bounds.bottom, s.bounds.left, s.bounds.right, s.bounds.top]);
     // SAFETY: the current player's live selected group
-    ee_sim::units::group_host::ee_units_group_bounds(g, &mut out);
+    ee_sim::units::group_host::ee_units_group_bounds(group as *mut _, &mut out);
     state(|s| s.bounds = GeRectangle { bottom: out[0], left: out[1], right: out[2], top: out[3] })
 }
 pub(crate) fn cu_bounds_center() {
@@ -253,16 +250,18 @@ pub(crate) fn cu_center_y() -> f32 {
 
 // ---- the click and the arrow model
 
-pub(crate) fn execute(listener: usize, point: Option<Ge2DPoint>, modifiers: u32, angle: Option<f32>, dragged: bool) {
+pub(crate) fn execute_fields(
+    fields: &mut super::game_actions::EeScreensGaFields,
+    point: Option<Ge2DPoint>,
+    modifiers: u32,
+    angle: Option<f32>,
+    dragged: bool,
+) {
     let hit = point.is_some();
     let Ge2DPoint { x, y } = point.unwrap_or_default();
     let facing = angle.is_some();
     let angle = angle.unwrap_or_default();
-    let r = crate::screens::uit_direct::rec::<crate::screens::game_actions::EeScreensGaFields>(listener, Rec::Action);
-    // SAFETY: the form owns this click action throughout dispatch.
-    unsafe {
-        crate::screens::game_actions_ffi::ee_screens_ga_click_execute(r, x, y, hit, modifiers, facing, angle, dragged)
-    }
+    crate::screens::game_actions_ffi::ee_screens_ga_click_execute(fields, x, y, hit, modifiers, facing, angle, dragged)
 }
 
 /// The form owns one reference to the arrow resources. A render snapshot

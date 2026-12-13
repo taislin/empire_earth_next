@@ -19,9 +19,10 @@ use tokio::sync::Notify;
 
 use crate::asyncop::{OpHandle, OpQueue, PumpPlan, QueueResult, TimerQueue};
 use crate::ops;
-use crate::platlock::{Held, PlatLock};
 use crate::rc::WonObj;
 use crate::runtime;
+use parking_lot::ReentrantMutex;
+use std::cell::RefCell;
 
 /// `ThreadPriority_Normal` (the enum: Highest, High, Normal, Low, Lowest).
 pub const EE_WON_THREAD_PRIORITY_NORMAL: i32 = 2;
@@ -204,166 +205,136 @@ struct TimerState {
 
 /// `TimerThread`: the deadline queue (holding a reference per op), its lock, and a Tokio async timer task.
 pub struct EeWonTimerThread {
-    lock: PlatLock,
-    state: std::cell::UnsafeCell<TimerState>,
+    task: Arc<TimerTask>,
+}
+
+/// The owner signals shutdown and waits. The runtime never borrows its address.
+struct TimerTask {
+    state: ReentrantMutex<RefCell<TimerState>>,
     host: Box<dyn TimerHost>,
     stopped: AtomicBool,
     running: AtomicBool,
-    notify: Arc<Notify>,
+    notify: Notify,
     done: (Mutex<bool>, Condvar),
 }
-
-// SAFETY: `state` is touched only under `lock`; the rest are atomics, Notify, and Mutex/Condvar.
-unsafe impl Send for EeWonTimerThread {}
 
 impl EeWonTimerThread {
     /// `TimerThread()`: no timers; the task not started.
     pub fn new(host: Box<dyn TimerHost>) -> Box<EeWonTimerThread> {
         Box::new(EeWonTimerThread {
-            lock: PlatLock::new(),
-            state: std::cell::UnsafeCell::new(TimerState { queue: TimerQueue::new(), keys: BTreeMap::new() }),
-            host,
-            stopped: AtomicBool::new(true),
-            running: AtomicBool::new(false),
-            notify: Arc::new(Notify::new()),
-            done: (Mutex::new(true), Condvar::new()),
+            task: Arc::new(TimerTask {
+                state: ReentrantMutex::new(RefCell::new(TimerState {
+                    queue: TimerQueue::new(),
+                    keys: BTreeMap::new(),
+                })),
+                host,
+                stopped: AtomicBool::new(true),
+                running: AtomicBool::new(false),
+                notify: Notify::new(),
+                done: (Mutex::new(true), Condvar::new()),
+            }),
         })
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    fn state(&self, _held: &Held) -> &mut TimerState {
-        // SAFETY: the lock is held (the guard proves it), and the lock is recursive only for the callbacks, which
-        // re-enter through `add`/`remove` after the caller's borrow ended
-        unsafe { &mut *self.state.get() }
     }
 
     /// Starts the async `tokio::time` timer task (no-op if already running).
     pub fn start(&self) {
-        if self.running.swap(true, Ordering::SeqCst) {
+        if self.task.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.stopped.store(false, Ordering::SeqCst);
+        self.task.stopped.store(false, Ordering::SeqCst);
         {
-            let mut done = self.done.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut done = self.task.done.0.lock().unwrap_or_else(|e| e.into_inner());
             *done = false;
         }
         {
-            let held = self.lock.hold();
-            self.state(&held).queue.set_last_tick(ops::tick());
+            let held = self.task.state.lock();
+            held.borrow_mut().queue.set_last_tick(ops::tick());
         }
-        let ptr = self as *const EeWonTimerThread as usize;
-        let notify = Arc::clone(&self.notify);
-        let with_timer = move |f: fn(&EeWonTimerThread) -> u32| -> u32 {
-            // SAFETY: `EeWonTimerThread` is heap-allocated in `Box` and `Drop` calls `stop(true)` before freeing.
-            // The borrow never crosses an `.await`.
-            f(unsafe { &*(ptr as *const EeWonTimerThread) })
-        };
+        let task = Arc::clone(&self.task);
         runtime::spawn(async move {
             loop {
-                let wait_ms = with_timer(EeWonTimerThread::wait_time);
+                let wait_ms = task.wait_time();
                 if wait_ms == PLAT_WAIT_INFINITE {
-                    notify.notified().await;
+                    task.notify.notified().await;
                 } else {
-                    let _ = tokio::time::timeout(Duration::from_millis(u64::from(wait_ms)), notify.notified()).await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(u64::from(wait_ms)), task.notify.notified()).await;
                 }
-                let stopped = with_timer(|t| {
-                    if t.stopped.load(Ordering::SeqCst) {
-                        1
-                    } else {
-                        t.pump();
-                        0
-                    }
-                });
-                if stopped != 0 {
+                if task.stopped.load(Ordering::SeqCst) {
                     break;
                 }
+                task.pump();
             }
-            with_timer(|t| {
-                t.running.store(false, Ordering::SeqCst);
-                let mut done = t.done.0.lock().unwrap_or_else(|e| e.into_inner());
-                *done = true;
-                t.done.1.notify_all();
-                0
-            });
+            let mut done = task.done.0.lock().unwrap_or_else(|e| e.into_inner());
+            task.running.store(false, Ordering::SeqCst);
+            *done = true;
+            task.done.1.notify_all();
         });
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        self.task.running.load(Ordering::SeqCst)
     }
 
     pub fn wait_for_stop(&self) {
-        let mut finished = self.done.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut finished = self.task.done.0.lock().unwrap_or_else(|e| e.into_inner());
         while !*finished {
-            finished = self.done.1.wait(finished).unwrap_or_else(|e| e.into_inner());
+            finished = self.task.done.1.wait(finished).unwrap_or_else(|e| e.into_inner());
         }
     }
 
     /// `AddTimerOp`: the op times out after `timeout` ms; true when it was queued already (its earlier entry is
     /// gone: the caller releases that entry's reference).
     pub fn add(&self, op: OpHandle, timeout: u32) -> bool {
-        let held = self.lock.hold();
-        let s = self.state(&held);
+        let held = self.task.state.lock();
+        let mut s = held.borrow_mut();
         let replaced = match s.keys.remove(&op) {
             Some(k) => s.queue.remove(k).is_some(),
             None => false,
         };
         let key = s.queue.add(ops::tick(), timeout, op);
         s.keys.insert(op, key);
+        drop(s);
         drop(held);
-        self.notify.notify_one();
+        self.task.notify.notify_one();
         replaced
     }
 
     /// `RemoveTimerOp`: true when the op was queued (the caller releases the entry's reference).
     pub fn remove(&self, op: OpHandle) -> bool {
-        let held = self.lock.hold();
-        let s = self.state(&held);
+        let held = self.task.state.lock();
+        let mut s = held.borrow_mut();
         match s.keys.remove(&op) {
             Some(k) => s.queue.remove(k).is_some(),
             None => false,
         }
     }
 
-    /// `Pump`: every due op's `due` hook, under the lock, in deadline order.
     pub fn pump(&self) {
-        let held = self.lock.hold();
-        let due = {
-            let s = self.state(&held);
-            let due = s.queue.pump(ops::tick());
-            for op in &due {
-                s.keys.remove(op);
-            }
-            due
-        };
-        for op in due {
-            self.host.due(WonObj::from_addr(op));
-        }
+        self.task.pump();
     }
 
     /// `PurgeOps`: every queued op's `purged` hook, under the lock.
     pub fn purge(&self) {
-        let held = self.lock.hold();
+        let held = self.task.state.lock();
         let gone = {
-            let s = self.state(&held);
+            let mut s = held.borrow_mut();
             s.keys.clear();
             s.queue.purge()
         };
         for op in gone {
-            self.host.purged(WonObj::from_addr(op));
+            self.task.host.purged(WonObj::from_addr(op));
         }
     }
 
     /// `GetWaitTime`.
     pub fn wait_time(&self) -> u32 {
-        let held = self.lock.hold();
-        self.state(&held).queue.wait_time()
+        self.task.wait_time()
     }
 
     /// The number of ops queued.
     pub fn len(&self) -> usize {
-        let held = self.lock.hold();
-        self.state(&held).queue.len()
+        self.task.state.lock().borrow().queue.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,8 +343,8 @@ impl EeWonTimerThread {
 
     /// `Stop`: marks the timer task stopped, wakes it and waits when asked.
     pub fn stop(&self, wait: bool) {
-        if !self.stopped.swap(true, Ordering::SeqCst) {
-            self.notify.notify_one();
+        if !self.task.stopped.swap(true, Ordering::SeqCst) {
+            self.task.notify.notify_one();
         }
         if wait {
             self.wait_for_stop();
@@ -383,6 +354,27 @@ impl EeWonTimerThread {
     pub fn new_native(core: *const crate::cppcore::EeWonCoreHooks) -> Box<EeWonTimerThread> {
         crate::cppcore::bind(core);
         EeWonTimerThread::new(crate::cppcore::native_timer())
+    }
+}
+
+impl TimerTask {
+    fn wait_time(&self) -> u32 {
+        self.state.lock().borrow().queue.wait_time()
+    }
+    /// `Pump`: every due op's `due` hook, under the lock, in deadline order.
+    fn pump(&self) {
+        let held = self.state.lock();
+        let due = {
+            let mut s = held.borrow_mut();
+            let due = s.queue.pump(ops::tick());
+            for op in &due {
+                s.keys.remove(op);
+            }
+            due
+        };
+        for op in due {
+            self.host.due(WonObj::from_addr(op));
+        }
     }
 }
 
@@ -418,29 +410,22 @@ struct ContainerState {
 
 /// `AsyncOpContainer`: the queue of ops (a reference each), the op being pumped, the lock and the wakeup notify.
 pub struct EeWonOpContainer {
-    lock: PlatLock,
     notify: Arc<Notify>,
-    state: std::cell::UnsafeCell<ContainerState>,
+    state: ReentrantMutex<RefCell<ContainerState>>,
     host: Box<dyn ContainerHost>,
 }
-
-// SAFETY: `state` is touched under `lock` (the purge as the original did: by the owner's thread).
-unsafe impl Send for EeWonOpContainer {}
 
 impl EeWonOpContainer {
     pub fn new(host: Box<dyn ContainerHost>) -> EeWonOpContainer {
         EeWonOpContainer {
-            lock: PlatLock::new(),
             notify: Arc::new(Notify::new()),
-            state: std::cell::UnsafeCell::new(ContainerState { queue: OpQueue::new(), current: 0, purging: false }),
+            state: ReentrantMutex::new(RefCell::new(ContainerState {
+                queue: OpQueue::new(),
+                current: 0,
+                purging: false,
+            })),
             host,
         }
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    fn state(&self) -> &mut ContainerState {
-        // SAFETY: the callers hold the lock, or are the purge; no borrow lives across a hook
-        unsafe { &mut *self.state.get() }
     }
 
     /// Returns a cloneable wakeup notifier for `EeWonApiCore`'s async pump task.
@@ -450,7 +435,7 @@ impl EeWonOpContainer {
 
     /// `mCurPumpOp = op` (taking over the queue's reference) after releasing the one it held.
     fn set_current(&self, op: OpHandle) {
-        let old = std::mem::replace(&mut self.state().current, op);
+        let old = std::mem::replace(&mut self.state.lock().borrow_mut().current, op);
         if old != 0 {
             self.host.release(WonObj::from_addr(old));
         }
@@ -459,11 +444,11 @@ impl EeWonOpContainer {
     /// `QueueOp`: queues the op (not the one being pumped unless it still runs) with a reference; the first entry
     /// signals.
     pub fn queue(&self, op: OpHandle) {
-        let _held = self.lock.hold();
-        let current = self.state().current;
+        let held = self.state.lock();
+        let current = held.borrow().current;
         let current_pending = current != 0 && self.host.is_pending(WonObj::from_addr(current));
-        let purging = self.state().purging;
-        let result = self.state().queue.queue(op, current, current_pending, purging);
+        let purging = held.borrow().purging;
+        let result = held.borrow_mut().queue.queue(op, current, current_pending, purging);
         if result == QueueResult::Refused {
             return;
         }
@@ -473,11 +458,16 @@ impl EeWonOpContainer {
         }
     }
 
+    /// End both the queue borrow and the nested lock before running host callbacks.
+    fn pop(&self) -> Option<OpHandle> {
+        self.state.lock().borrow_mut().queue.pop()
+    }
+
     /// `PurgeOps`: every queued op out, a running one killed, each completed (the last stays the current op, as
     /// the original left `mCurPumpOp`).
     pub fn purge(&self) {
-        self.state().purging = true;
-        while let Some(op) = self.state().queue.pop() {
+        self.state.lock().borrow_mut().purging = true;
+        while let Some(op) = self.pop() {
             self.set_current(op);
             let obj = WonObj::from_addr(op);
             if self.host.is_pending(obj) {
@@ -485,29 +475,29 @@ impl EeWonOpContainer {
             }
             self.host.complete(obj);
         }
-        self.state().purging = false;
+        self.state.lock().borrow_mut().purging = false;
     }
 
     /// `Pump`: waits up to `wait` ms for work when the plan says so, then runs and completes queued ops until
     /// `max_ops` ran or the time is up.
     pub fn pump(&self, wait: u32, max_ops: i32) {
         // the lock is held once by this call (the pump is not re-entered from an op)
-        let mut held = self.lock.hold();
-        let queued = self.state().queue.len();
+        let mut held = self.state.lock();
+        let queued = held.borrow().queue.len();
         let mut plan = PumpPlan::new(ops::tick(), wait, max_ops, queued);
         if plan.should_wait(queued) {
-            held.leave();
+            drop(held);
             if wait == PLAT_WAIT_INFINITE {
                 runtime::block_on(self.notify.notified());
             } else {
                 let dur = Duration::from_millis(u64::from(wait));
                 let _ = runtime::block_on(async { tokio::time::timeout(dur, self.notify.notified()).await });
             }
-            held.enter();
+            held = self.state.lock();
         }
-        while let Some(op) = self.state().queue.pop() {
+        while let Some(op) = self.pop() {
             self.set_current(op);
-            held.leave();
+            drop(held);
             let obj = WonObj::from_addr(op);
             if self.host.is_pending(obj) {
                 self.host.start_run_async(obj);
@@ -516,7 +506,7 @@ impl EeWonOpContainer {
                 self.host.complete(obj);
             }
             self.set_current(0);
-            held.enter();
+            held = self.state.lock();
             if !plan.go_on(ops::tick()) {
                 break;
             }
@@ -527,8 +517,7 @@ impl EeWonOpContainer {
 
     /// The number of ops queued.
     pub fn len(&self) -> usize {
-        let _held = self.lock.hold();
-        self.state().queue.len()
+        self.state.lock().borrow().queue.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -537,7 +526,7 @@ impl EeWonOpContainer {
 
     /// `mCurPumpOp` (null: none).
     pub fn current(&self) -> OpHandle {
-        self.state().current
+        self.state.lock().borrow().current
     }
     pub fn new_native(core: *const crate::cppcore::EeWonCoreHooks) -> EeWonOpContainer {
         crate::cppcore::bind(core);

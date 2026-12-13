@@ -65,7 +65,6 @@ fn the_map_seed() {
     use crate::screens::editor_map::*;
     let (r, log) = run(
         |_, op, _| match op {
-            EE_SCREENS_SEMPX_RANDOM_NEW => MAKE,
             EE_SCREENS_SEMPX_RANDOM_DRAW => 4242,
             EE_SCREENS_SEMPX_SEED => 4242,
             _ => 0,
@@ -75,16 +74,9 @@ fn the_map_seed() {
     assert_eq!(r, Some(4242));
     assert_eq!(
         ops(&log),
-        vec![
-            ('y', EE_SCREENS_SEMPX_RANDOM_NEW),
-            ('y', EE_SCREENS_SEMPX_RANDOM_SEED),
-            ('y', EE_SCREENS_SEMPX_RANDOM_DRAW),
-            ('y', EE_SCREENS_SEMPX_SEED_SET),
-            ('y', EE_SCREENS_SEMPX_SEED),
-            ('y', EE_SCREENS_SEMPX_RANDOM_DELETE),
-        ]
+        vec![('y', EE_SCREENS_SEMPX_RANDOM_DRAW), ('y', EE_SCREENS_SEMPX_SEED_SET), ('y', EE_SCREENS_SEMPX_SEED),]
     );
-    assert_eq!(log[3].3[0], 4242);
+    assert_eq!(log[1].3[0], 4242);
 }
 
 #[test]
@@ -175,4 +167,11 @@ fn float_text_prints_as_the_crt() {
     assert_eq!(t("x%5.1f%%", 2.25), "x  2.2%");
     assert_eq!(t("%-5.1f|", 1.0), "1.0  |");
     assert_eq!(t("%05.1f", -1.0), "-01.0");
+}
+
+#[test]
+fn map_seed_uses_the_first_draw_even_at_clock_wrap() {
+    assert_eq!(map_seed(u32::MAX), 1079);
+    assert_eq!(map_seed(0), 1179);
+    assert_eq!(map_seed(1), 1278);
 }

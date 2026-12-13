@@ -1,7 +1,7 @@
 //! The scenario host's unit reads answered from the world views (calamities and scenario lane, round 4): what
 //! `EESMUnitField` (EESMObject.cpp) read of a unit, its complex unit, its upgrade and a class for
-//! `EESMObject::GetUnitAttribute` ([`EE_SCENARIO_READ_UNIT_FIELD`]). The C++ keeps the two members no record holds
-//! (the unit variables' vector, the physical model's scale: [`unit_field`] answers None for them).
+//! `EESMObject::GetUnitAttribute` ([`EE_SCENARIO_READ_UNIT_FIELD`]). The field adapter leaves variables
+//! and model scale to its host. The native attribute reader borrows both from the same complex unit.
 //!
 //! The answers are the C++'s `int64_t` conversions: a `long` sign-extended, an `unsigned long` zero-extended, a
 //! `(long)` cast of an `unsigned long` sign-extended from 32 bits, a `bool` 0 or 1, a `float` its bits.
@@ -11,7 +11,7 @@
 
 use crate::scenario::attribute::*;
 
-/// The body of [`unit_field`] over the records of one source: `$get!(record, member)` reads a member, `$unit` is the
+/// The body of [`unit_field_in`] over the records of one source: `$get!(record, member)` reads a member, `$unit` is the
 /// unit's record, `$complex`, `$stats` and `$class` (the unit's class, or the upgrade's for a field past
 /// `EE_SCENARIO_OF_STATS`) options of theirs, `$cargo` the cargo count.
 macro_rules! unit_field_body {
@@ -97,45 +97,79 @@ macro_rules! unit_field_body {
     }};
 }
 
-/// `EESMUnitField(unit, field)` resolved against `world` by typed [`crate::ids::UnitId`] without acquiring the global
-/// world lock.
-#[cfg(not(test))]
-pub fn unit_field_id_in(world: &crate::World, id: crate::ids::UnitId, field: i32) -> Option<i64> {
-    use crate::world::UnitView;
-    macro_rules! get {
-        ($record:expr, $member:ident) => {
-            $record.$member
-        };
-    }
-    let unit_fields = world.units().get(id)?.unit;
-    crate::scenario::world_views::with_read(|t| {
-        let u = UnitView::of_id_in(t, world, id)?;
-        let stats = u.stats();
-        let class = if field >= EE_SCENARIO_OF_STATS { stats.and_then(|s| s.class()) } else { u.class() };
-        let complex = u.complex_unit_in(world);
-        unit_field_body!(
-            field,
-            &unit_fields,
-            complex.map(|c| c.complex_fields()),
-            stats.map(|s| &s.upgrade().fields),
-            class.map(|k| &k.unit_class().fields),
-            complex.map_or(0, |c| c.cargo_len()),
-            get
-        )
-    })
+/// All the sources for one attribute, resolved in one World. The stats can still
+/// refer to a different class after an upgrade, so keep both class records.
+struct UnitParts<'w> {
+    unit: &'w crate::world::Unit,
+    complex: Option<&'w crate::world::Unit>,
+    stats: Option<&'w crate::world::UnitClassUpgrade>,
+    class: Option<&'w crate::world::UnitClass>,
+    stats_class: Option<&'w crate::world::UnitClass>,
 }
 
-/// `EESMUnitField(unit, field)` resolved against `world` without acquiring the global world lock.
-#[cfg(not(test))]
+impl<'w> UnitParts<'w> {
+    fn resolve(world: &'w crate::World, id: crate::ids::UnitId) -> Option<Self> {
+        let unit = world.units().get(id)?;
+        let complex = unit.unit.mComplexUnit.and_then(|cid| world.units().get(cid));
+        let stats = world.upgrade(crate::ids::StatsHandle::opt_raw(unit.unit.mStats) as u64);
+        let class = unit.unit.mUnitClass.and_then(|cid| world.class(cid));
+        let stats_class = stats.and_then(|s| s.class_id()).and_then(|cid| world.class(cid));
+        Some(Self { unit, complex, stats, class, stats_class })
+    }
+
+    fn field(&self, field: i32) -> Option<i64> {
+        macro_rules! get {
+            ($record:expr, $member:ident) => {
+                $record.$member
+            };
+        }
+        let class = if field >= EE_SCENARIO_OF_STATS { self.stats_class } else { self.class };
+        unit_field_body!(
+            field,
+            &self.unit.unit,
+            self.complex.map(|c| &c.complex),
+            self.stats.map(|s| &s.fields),
+            class.map(|k| &k.fields),
+            self.complex.map_or(0, |c| c.complex.mCargo.len()),
+            get
+        )
+    }
+
+    fn attribute(&self, attribute: u32, percent: bool) -> i32 {
+        let mut read = |field| {
+            self.field(field).unwrap_or_else(|| {
+                // Match the fallback in object_reads::compose, including a short variable vector.
+                let Some(c) = self.complex else { return 0 };
+                let f = if field >= EE_SCENARIO_OF_STATS { field - EE_SCENARIO_OF_STATS } else { field };
+                if (EE_SCENARIO_UNIT_VARIABLE..EE_SCENARIO_UNIT_VARIABLE + 3).contains(&f) {
+                    c.complex.mUnitVariables.get((f - EE_SCENARIO_UNIT_VARIABLE) as usize).copied().map_or(0, i64::from)
+                } else {
+                    i64::from(c.physical_model.scale.to_bits())
+                }
+            })
+        };
+        attribute_from(&mut read, attribute, percent)
+    }
+}
+
+/// `EESMUnitField(unit, field)` from a borrowed world (None for the host's fallback).
+pub fn unit_field_id_in(world: &crate::World, id: crate::ids::UnitId, field: i32) -> Option<i64> {
+    UnitParts::resolve(world, id)?.field(field)
+}
+
 pub fn unit_field_in(world: &crate::World, unit: u64, field: i32) -> Option<i64> {
     let id = crate::scenario::world_views::unit_id_in(world, unit)?;
     unit_field_id_in(world, id, field)
 }
 
-/// `EESMUnitField(unit, field)` from the world views (None for the unit variables and the model's scale, the host's).
+/// Evaluate a native attribute without re-entering the host for each member.
 #[cfg(not(test))]
-pub fn unit_field(unit: u64, field: i32) -> Option<i64> {
-    crate::scenario::world_views::read_world(|w| unit_field_in(w, unit, field))
+pub(super) fn read_attribute(unit: u64, attribute: u32, percent: bool) -> i32 {
+    crate::scenario::world_views::read_world(|world| {
+        crate::scenario::world_views::unit_id_in(world, unit)
+            .and_then(|id| UnitParts::resolve(world, id))
+            .map_or(0, |parts| parts.attribute(attribute, percent))
+    })
 }
 
 /// The read ops the world views answer (the rest are the host's): `cpp(op)` asks the host for the context's unit
@@ -260,5 +294,43 @@ mod tests {
         assert_eq!(field(EE_SCENARIO_UNIT_SCALE, &u, Some(&c), None, None), None);
         assert_eq!(field(EE_SCENARIO_UNIT_HAS_STATS, &u, None, None, None), Some(0));
         assert_eq!(field(EE_SCENARIO_STATS_POWER, &u, None, None, None), None);
+    }
+
+    #[test]
+    fn attributes_borrow_the_current_and_upgrade_classes_and_complex_owner() {
+        use crate::ids::{ClassId, StatsHandle};
+        use crate::world::{Unit, UnitClass, UnitClassUpgrade};
+        let mut world = crate::World::new();
+        let base = ClassId::new(1);
+        let current = ClassId::new(2);
+        for (id, hp) in [(base, 90), (current, 60)] {
+            let mut class = UnitClass::new();
+            class.fields.mHitPoints = hp;
+            world.unit_classes_mut().insert(id, class);
+        }
+        let mut upgrade = UnitClassUpgrade::new(Some(base));
+        upgrade.fields.mMaxHitPoints = 120;
+        let stats = world.register_upgrade(upgrade);
+        let mut owner = Box::new(Unit::new(true));
+        owner.complex.mUnitVariables = vec![6, -3];
+        owner.physical_model.scale = 2.9;
+        let (cid, _) = world.units_mut().insert(owner, false);
+        let mut part = Box::new(Unit::new(false));
+        part.unit.mComplexUnit = Some(cid);
+        part.unit.mUnitClass = Some(current);
+        part.unit.mStats = StatsHandle::from_u64(stats);
+        part.unit.mHitPoints = 30;
+        let (id, h) = world.units_mut().insert(part, false);
+        let parts = UnitParts::resolve(&world, id).unwrap();
+        assert_eq!(parts.attribute(0, true), 25);
+        assert_eq!(parts.attribute(13, false), 2);
+        assert_eq!(parts.attribute(18, false), -3);
+        assert_eq!(parts.attribute(19, false), 0);
+        assert_eq!(parts.attribute(33, false), 30);
+        assert_eq!(parts.attribute(33, true), 50);
+        assert_eq!(unit_field_in(&world, h, EE_SCENARIO_CLASS_HIT_POINTS), Some(60));
+        assert_eq!(unit_field_in(&crate::World::new(), h, EE_SCENARIO_CLASS_HIT_POINTS), None);
+        world.remove_upgrade(stats);
+        assert_eq!(UnitParts::resolve(&world, id).unwrap().attribute(0, true), 30);
     }
 }

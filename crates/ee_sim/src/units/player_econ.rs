@@ -1,14 +1,14 @@
 //! The player's economy and improvement decisions as `EEPlayer`'s members call them, each with its TEST ONLY PLEC
 //! record (the world lane, round 2: were EEPlayer.cpp's members over `EEPlayerEconScope`): the outermost decision on
-//! the thread that runs the players' ticks (the PLST capture's, [`note_capture_thread`]) records its kind, the
+//! the thread that runs the players' ticks (the PLST capture's) records its kind, the
 //! player's id, its arguments, its result, its reason text's length (-1 without one), then the player's resources
 //! and population after it. A decision another one calls (`CanAffordScaled` inside `CanAffordRepair`) is not
 //! recorded. The decisions are player.rs's and player_units.rs's.
 
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashSet;
+use std::thread::{self, ThreadId};
 
 use crate::units::player::{Player, PlayerHost};
 
@@ -32,22 +32,30 @@ pub const EE_UNITS_ECON_TOTAL_POPULATION: u32 = 19;
 pub const EE_UNITS_ECON_NUM_HEROES: u32 = 21;
 pub const EE_UNITS_ECON_APPLY_IMPROVEMENT: u32 = 22;
 
-static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
-/// The thread that runs the players' ticks (0: none yet)
-static CAPTURE_THREAD: AtomicU64 = AtomicU64::new(0);
-
-thread_local! {
-    static THIS_THREAD: u64 = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
+/// Scope shared by all player hosts writing one recording. A virtual call can
+/// re-enter through a new host, including before the first tick is captured.
+#[derive(Default)]
+pub(crate) struct EconCapture {
+    tick_thread: Option<ThreadId>,
+    active: HashSet<ThreadId>,
 }
 
-fn this_thread() -> u64 {
-    THIS_THREAD.with(|t| *t)
-}
+impl EconCapture {
+    pub(crate) fn note_tick(&mut self) {
+        self.tick_thread = Some(thread::current().id());
+    }
 
-/// The players' ticks run on this thread (the PLST record's, while the capture is on).
-pub fn note_capture_thread() {
-    CAPTURE_THREAD.store(this_thread(), Ordering::Relaxed);
+    fn on_tick_thread(&self) -> bool {
+        self.tick_thread == Some(thread::current().id())
+    }
+
+    fn enter(&mut self) -> bool {
+        self.active.insert(thread::current().id())
+    }
+
+    fn leave(&mut self) {
+        self.active.remove(&thread::current().id());
+    }
 }
 
 /// One decision's arguments (the members' own, in their order) and what the record reads.
@@ -67,7 +75,10 @@ pub struct EconArgs {
 
 /// The C++ the decisions read beyond the player's host.
 pub trait EconHost {
-    /// the record's: on, and its writer
+    /// Claim the outer scope for this thread. Only its owner must leave.
+    fn enter_decision(&mut self) -> bool;
+    fn leave_decision(&mut self);
+    /// Whether the recording is active and this thread owns its player ticks.
     fn capturing(&mut self) -> bool;
     fn commit(&mut self, record: &[i32]);
     /// the node's id (-1: none or no data)
@@ -172,10 +183,6 @@ pub fn record<E: EconHost + ?Sized>(e: &mut E, outer: bool, kind: u32, args: &[i
     if !outer || !e.capturing() {
         return;
     }
-    let thread = CAPTURE_THREAD.load(Ordering::Relaxed);
-    if thread == 0 || thread != this_thread() {
-        return;
-    }
     let (id, caps, population) = e.player_record();
     let mut out = vec![kind as i32, id];
     out.extend(args.iter().map(|&a| a as i32));
@@ -186,41 +193,67 @@ pub fn record<E: EconHost + ?Sized>(e: &mut E, outer: bool, kind: u32, args: &[i
     e.commit(&out);
 }
 
-/// Runs decision `kind` in its scope (the depth counts the nested ones) and records it.
+/// Never hold the writer lock across player calls or the record commit.
+struct Decision<'a, E: EconHost + ?Sized> {
+    host: &'a mut E,
+    outer: bool,
+}
+
+impl<'a, E: EconHost + ?Sized> Decision<'a, E> {
+    fn new(host: &'a mut E) -> Self {
+        let outer = host.enter_decision();
+        Self { host, outer }
+    }
+}
+
+impl<E: EconHost + ?Sized> Drop for Decision<'_, E> {
+    fn drop(&mut self) {
+        if self.outer {
+            self.host.leave_decision();
+        }
+    }
+}
+
+/// Runs decision `kind` and records it when it owns the outer scope.
 pub fn run<H: PlayerHost + ?Sized, E: EconHost + ?Sized>(p: &mut Player<H>, e: &mut E, kind: u32, x: &EconArgs) -> i64 {
-    let outer = DEPTH.with(|d| {
-        let n = d.get();
-        d.set(n + 1);
-        n == 0
-    });
-    let (result, args) = decide(p, e, kind, x);
+    let scope = Decision::new(e);
+    let (result, args) = decide(p, scope.host, kind, x);
     // (the text the record measures: CanBuy's, CanProduce's and CanImprove's)
     let text = match kind {
         EE_UNITS_ECON_CAN_BUY | EE_UNITS_ECON_CAN_PRODUCE | EE_UNITS_ECON_CAN_IMPROVE => x.text,
         _ => 0,
     };
-    record(e, outer, kind, &args, result, text);
-    DEPTH.with(|d| d.set(d.get() - 1));
+    record(scope.host, scope.outer, kind, &args, result, text);
     result
 }
 
 #[cfg(not(test))]
 pub mod game {
     use super::*;
-    use crate::app::capture_record;
+    use crate::app::{capture, capture_record};
     use crate::units::player::{with_ref, EeUnitsPlayerRefs};
     use std::ffi::c_void;
 
     struct GameEcon {
         refs: EeUnitsPlayerRefs,
+        owner: Option<std::sync::Arc<capture::Recording>>,
     }
 
     impl EconHost for GameEcon {
+        fn enter_decision(&mut self) -> bool {
+            self.owner.as_ref().and_then(|o| o.with_economy(EconCapture::enter)).unwrap_or(false)
+        }
+        fn leave_decision(&mut self) {
+            if let Some(owner) = &self.owner {
+                owner.with_economy(EconCapture::leave);
+            }
+        }
         fn capturing(&mut self) -> bool {
-            capture_record::active()
+            self.owner.as_ref().and_then(|o| o.with_economy(|c| c.on_tick_thread())).unwrap_or(false)
         }
         fn commit(&mut self, record: &[i32]) {
-            let mut r = capture_record::Record::new(u32::from_le_bytes(*b"PLEC"));
+            let Some(owner) = self.owner.as_ref() else { return };
+            let mut r = capture_record::Record::for_recording(u32::from_le_bytes(*b"PLEC"), owner.clone());
             for &v in record {
                 r.i32(v);
             }
@@ -269,7 +302,7 @@ pub mod game {
 
     /// Safe internal entry for `ee_units_player_econ`.
     pub(crate) fn run_econ(r: &EeUnitsPlayerRefs, action: u32, x: &EconArgs) -> i64 {
-        let mut host = GameEcon { refs: *r };
+        let mut host = GameEcon { refs: *r, owner: capture::active_recording() };
         with_ref(r, |p| run(p, &mut host, action, x))
     }
 

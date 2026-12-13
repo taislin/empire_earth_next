@@ -221,11 +221,7 @@ pub fn ee_gamecpp_tech_obj_obsolete(node: TechNodeId) -> bool {
 
 /// The virtual `GetCost`: an epoch's or a node's.
 pub fn ee_gamecpp_tech_obj_cost(node: TechNodeId, resource: i32, unit_class: i32, scale: f32) -> i32 {
-    if is_epoch(node) {
-        super::host::ee_gamecpp_tech_epoch_get_cost(node, resource, unit_class, scale)
-    } else {
-        super::host::ee_gamecpp_tech_node_get_cost(node, resource, unit_class, scale)
-    }
+    super::host::object_cost(node, resource, unit_class, scale)
 }
 
 /// The virtual `GetBuildTime`: an epoch's (half for a computer player), a node's data's.
@@ -317,52 +313,26 @@ pub(crate) fn class_count() -> i64 {
 
 /// `gUnitClassTable[i]` (0: none).
 pub(crate) fn class_at(i: i64) -> P {
-    // SAFETY: as class_count
-    let t = crate::gamecpp::records::world_read();
-    usize::try_from(i).ok().and_then(|i| ee_sim::world::ClassView::by_index(&t, i)).map_or(0, |c| c.handle() as P)
+    usize::try_from(i).map_or(0, crate::gamecpp::records::uc_at)
 }
 
-fn with_class<R>(class: P, f: impl FnOnce(&ee_sim::world::ClassView<'_>) -> R) -> Option<R> {
-    let t = crate::gamecpp::records::world_read();
-    ee_sim::world::ClassView::of(&t, class as u64).as_ref().map(f)
-}
-
-/// A class's `mUnitType`, `mFamily`.
+#[cfg(not(test))]
 pub(crate) fn class_type(class: P) -> i64 {
-    with_class(class, |c| c.unit_type() as i64).unwrap_or(0)
-}
-
-pub(crate) fn class_family(class: P) -> i64 {
-    with_class(class, |c| c.family() as i64).unwrap_or(0)
+    use crate::gamecpp::records::{read_class, ClassKey};
+    read_class(ClassKey::Handle(class), |c| i64::from(c.fields.mUnitType)).unwrap_or(0)
 }
 
 /// Class `i`'s `mTechnology` (`kTechNone` without the class).
 pub(crate) fn class_technology(i: i64) -> i64 {
-    // SAFETY: as class_count
-    let t = crate::gamecpp::records::world_read();
-    usize::try_from(i).ok().and_then(|i| ee_sim::world::ClassView::by_index(&t, i)).map_or(100000, |c| c.technology())
-}
-
-/// `gWorld.GetNumPlayers()`.
-pub(crate) fn world_players() -> i64 {
-    // SAFETY: a read of the world
-    let t = crate::gamecpp::records::world_read();
-    ee_sim::world::WorldView::global(&t).map_or(0, |w| w.num_players() as i64)
+    usize::try_from(i)
+        .ok()
+        .and_then(|index| crate::gamecpp::records::with_class_at(index, |class| class.technology()))
+        .unwrap_or(100000)
 }
 
 /// `gWorld.GetPlayer(i)` (0: none).
 pub fn world_player(i: i64) -> P {
-    // SAFETY: a read of the world
-    let t = crate::gamecpp::records::world_read();
-    let w = ee_sim::world::WorldView::global(&t);
-    usize::try_from(i).ok().and_then(|i| w?.player(i)).map_or(0, |p| p.handle() as P)
-}
-
-/// `gWorld.GetCurrentPlayer()` (0: none).
-pub(crate) fn current_player() -> P {
-    // SAFETY: a read of the world
-    let t = crate::gamecpp::records::world_read();
-    ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle() as P)
+    crate::gamecpp::records::PlayerRoster::capture().at(i)
 }
 
 /// A player's `mPlayerID`.

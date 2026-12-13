@@ -509,69 +509,8 @@ impl EeTimeOfDay {
 }
 
 /// `TMGetTimeOfDay`.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_time_of_day(out: *mut EeTimeOfDay) {
-    let mut local = plat::PlatDateTime::default();
-    plat::PlatGetLocalTime(&mut local);
-    *out = EeTimeOfDay::from_local(&local);
-}
-
-/// `TMPoll`'s constructor.
-///
-/// # Safety
-/// `poll` is writable.
-pub unsafe fn ee_time_poll_init(poll: *mut EeTimePoll, delay: u32, unit: u32, start: bool) {
-    *poll = EeTimePoll::new(&TIME, &PlatClock, delay, unit, start);
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_is_running(poll: *const EeTimePoll) -> bool {
-    (*poll).running
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_time_left(poll: *const EeTimePoll) -> u32 {
-    (*poll).time_left(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_set_time_delay(poll: *mut EeTimePoll, delay: u32) {
-    (*poll).set_time_delay(delay)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_start(poll: *mut EeTimePoll) {
-    (*poll).start(&PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_stop(poll: *mut EeTimePoll) {
-    (*poll).running = false;
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_pause(poll: *mut EeTimePoll) {
-    (*poll).pause(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_resume(poll: *mut EeTimePoll) {
-    (*poll).resume(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_poll(poll: *mut EeTimePoll) -> u32 {
-    (*poll).poll(&TIME, &PlatClock)
+pub fn time_of_day() -> EeTimeOfDay {
+    EeTimeOfDay::from_local(&plat::local_time())
 }
 
 /// Handle id for a managed [`EeTimeTimer`].

@@ -9,8 +9,6 @@
 //! Points are handles (the units' addresses). Between `Load` and `RepairPointers` a point is the saved id in the
 //! pointer's place, as the original kept it (`USavedID` reads it back as its low 32 bits).
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use crate::arena::Arena;
 use crate::ids::PatrolGroupId;
 fn with_patrol_groups<R>(f: impl FnOnce(&PatrolGroups) -> R) -> R {
@@ -71,21 +69,19 @@ pub trait PatrolGroupHost {
 /// `kErrorOK`
 const OK: i32 = 0;
 
-static NEXT_ID: AtomicU32 = AtomicU32::new(0);
-
 /// The constructor's id: the counter's next value (`mID = sPatrolGroupID++`).
 pub fn next_id() -> u32 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    with_patrol_groups_mut(PatrolGroups::take_id)
 }
 
 /// `ResetIDs` (0x160cdc): ids restart at 0.
 pub fn reset_ids() {
-    NEXT_ID.store(0, Ordering::Relaxed);
+    with_patrol_groups_mut(|pg| pg.next_id = 0);
 }
 
 /// The counter (the saved game's copy; the tests).
 pub fn current_id() -> u32 {
-    NEXT_ID.load(Ordering::Relaxed)
+    with_patrol_groups(|pg| pg.next_id)
 }
 
 /// `~EEPPatrolGroup` (0x1606cc): every point is detached and killed, the list emptied.
@@ -313,8 +309,8 @@ pub fn load(group: u64, major: u32, minor: u32, host: &mut dyn PatrolGroupHost) 
                 if result == OK {
                     result = host.read_u32(&mut next);
                 }
-                if result == OK && next > current_id() {
-                    NEXT_ID.store(next, Ordering::Relaxed);
+                if result == OK {
+                    with_patrol_groups_mut(|pg| pg.next_id = pg.next_id.max(next));
                 }
             }
         }
@@ -394,13 +390,20 @@ pub struct EeUnitsPatrolGroup {
 /// Arena of live patrol groups addressed by generational [`PatrolGroupId`].
 #[derive(Debug, Default)]
 pub struct PatrolGroups {
+    next_id: u32,
     arena: Arena<PatrolGroupId, EeUnitsPatrolGroup>,
 }
 
 impl PatrolGroups {
     /// Creates an empty patrol-group arena.
     pub fn new() -> Self {
-        Self { arena: Arena::new() }
+        Self { arena: Arena::new(), next_id: 0 }
+    }
+
+    fn take_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1);
+        id
     }
 
     /// Inserts a patrol group into the arena and returns its [`PatrolGroupId`].
@@ -441,6 +444,7 @@ impl PatrolGroups {
     /// Clears all patrol groups.
     pub fn clear(&mut self) {
         self.arena.clear();
+        self.next_id = 0;
     }
 }
 
@@ -455,12 +459,14 @@ fn try_group<R>(group: u64, f: impl FnOnce(&EeUnitsPatrolGroup) -> R) -> Option<
 
 /// `new EEPPatrolGroup`: an empty, open group with the counter's next id and one reference.
 pub fn new_group() -> u64 {
-    let g = EeUnitsPatrolGroup {
-        refs: 1,
-        points: Vec::new(),
-        fields: GroupFields { id: next_id(), is_loop: false, is_town_patrol: false },
-    };
-    with_patrol_groups_mut(|pg| pg.alloc(g).to_raw())
+    with_patrol_groups_mut(|pg| {
+        let g = EeUnitsPatrolGroup {
+            refs: 1,
+            points: Vec::new(),
+            fields: GroupFields { id: pg.take_id(), is_loop: false, is_town_patrol: false },
+        };
+        pg.alloc(g).to_raw()
+    })
 }
 
 /// `Reference()`

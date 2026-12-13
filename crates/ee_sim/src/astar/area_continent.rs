@@ -2,26 +2,14 @@
 //! continent's shore tile and another continent's hull outline point closest to each other, with its TEST ONLY
 //! AREA 2 record; any other pair is `EEAIArea::GetClosestPoints` (area_ops.rs, AREA 1).
 
-#![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
-
-use crate::app::capture_record::{
-    capture_geom_points, ee_sim_capture_geom_begin as begin, ee_sim_capture_geom_commit as commit,
-    ee_sim_capture_geom_enter, ee_sim_capture_geom_leave, ee_sim_capture_geom_point,
-    ee_sim_capture_geom_value as value,
-};
+use crate::app::capture_record::Geometry;
 use crate::astar::area_geom;
-use crate::astar::area_ops;
+use crate::astar::area_ops::{self, points, GeometryCapture};
 use crate::astar::hull::EeHullPoint;
 use crate::astar::objects;
 
-/// `kGeomCaptureArea`
-const AREA: u32 = 0x4145_5241;
 /// `kAIAreaContinent`
 const CONTINENT: i32 = 1;
-
-fn points(p: &[EeHullPoint]) {
-    capture_geom_points(p.iter().map(|q| (q.x as i64 as i32, q.y as i64 as i32)), false);
-}
 
 fn shore(h: u64) -> Vec<EeHullPoint> {
     crate::astar::objects::with_continent(h, |c| c.lists().map_or(Vec::new(), |l| l.shore().to_vec()))
@@ -29,10 +17,10 @@ fn shore(h: u64) -> Vec<EeHullPoint> {
 }
 
 /// `EEAIArea::GetClosestPoints` of the two areas (AREA 1).
-fn area_closest(this: u64, other: u64) -> (bool, (EeHullPoint, EeHullPoint)) {
-    objects::with_two_areas(this, other, |a_rec, a_tiles, b_rec, b_tiles| {
+fn area_closest(this: u64, other: u64, capture: GeometryCapture) -> (bool, (EeHullPoint, EeHullPoint)) {
+    objects::with_two_areas(this, other, |_, a_tiles, b_rec, b_tiles| {
         let (mut a, mut b) = (EeHullPoint::default(), EeHullPoint::default());
-        let result = area_ops::closest_points(a_rec, a_tiles, b_rec, b_tiles, &mut a, &mut b);
+        let result = area_ops::closest_points(capture, a_tiles, b_rec, b_tiles, &mut a, &mut b);
         (result, (a, b))
     })
     .unwrap_or((false, (EeHullPoint::default(), EeHullPoint::default())))
@@ -43,9 +31,8 @@ fn area_closest(this: u64, other: u64) -> (bool, (EeHullPoint, EeHullPoint)) {
 pub fn closest_points_of(this: u64, other: u64) -> (bool, (EeHullPoint, EeHullPoint)) {
     let this_type = objects::with_area(this, |a, _| a.area_type).unwrap_or(0);
     if this_type != CONTINENT {
-        return area_closest(this, other);
+        return area_closest(this, other, GeometryCapture::TopLevel);
     }
-    let outer = ee_sim_capture_geom_enter();
     let other_continent = objects::with_area(other, |a, _| a.area_type == CONTINENT).unwrap_or(false);
     let own = shore(this);
     let theirs = if other_continent { shore(other) } else { Vec::new() };
@@ -58,24 +45,22 @@ pub fn closest_points_of(this: u64, other: u64) -> (bool, (EeHullPoint, EeHullPo
             out = p;
         }
     } else {
-        let (r, p) = area_closest(this, other);
+        let (r, p) = area_closest(this, other, GeometryCapture::Suppressed);
         result = r;
         out = p;
     }
-    if outer {
-        begin(AREA, 2);
-        points(&own);
-        value(other_continent as i32);
+    if let Some(mut record) = GeometryCapture::TopLevel.begin(Geometry::ContinentClosestPoints) {
+        points(&mut record, &own, false);
+        record.i32(other_continent as i32);
         let (other_size, other_hull) =
             objects::with_area(other, |a, t| (t.set.size(), a.hull_points().to_vec())).unwrap_or((0, Vec::new()));
-        value(other_size);
-        points(&other_hull);
-        value(result as i32);
-        ee_sim_capture_geom_point(out.0.x as i32, out.0.y as i32);
-        ee_sim_capture_geom_point(out.1.x as i32, out.1.y as i32);
-        commit();
+        record.i32(other_size);
+        points(&mut record, &other_hull, false);
+        record.i32(result as i32);
+        record.geom_point(out.0.x, out.0.y);
+        record.geom_point(out.1.x, out.1.y);
+        record.commit();
     }
-    ee_sim_capture_geom_leave();
     (result, out)
 }
 

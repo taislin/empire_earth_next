@@ -282,7 +282,8 @@ fn the_heal_goal_works_each_second() {
 
 #[test]
 fn the_shots_plain_reads_come_from_the_unit_store() {
-    crate::combat::store::tests::put_unit(EeCombatStoredUnit {
+    let mut world = crate::World::new();
+    world.combat_records.put_unit(EeCombatStoredUnit {
         object: 0x700,
         command: 6002,
         location: [1.0f32.to_bits(), 2.0f32.to_bits(), (-0.5f32).to_bits()],
@@ -296,7 +297,7 @@ fn the_shots_plain_reads_come_from_the_unit_store() {
         ..Default::default()
     });
     let mut m = Mock::with(&[(EE_COMBAT_SHOT_R_TICK, 25)]);
-    let mut h = StoredShot { host: &mut m, unit: 0x700 };
+    let mut h = StoredShot { host: &mut m, world: Some(&world), unit: 0x700 };
     let reads = [
         (EE_COMBAT_SHOT_R_COMMAND, 6002),
         (EE_COMBAT_SHOT_R_LOCATION_X, f(1.0)),
@@ -317,7 +318,7 @@ fn the_shots_plain_reads_come_from_the_unit_store() {
     assert_eq!(m.log, vec![(EE_COMBAT_SHOT_R_TICK, 0, 0)]);
     // no record: the host's
     let mut m = Mock::with(&[(EE_COMBAT_SHOT_R_COMMAND, 6007)]);
-    assert_eq!(StoredShot { host: &mut m, unit: 0x701 }.op(EE_COMBAT_SHOT_R_COMMAND, 0, 0), 6007);
+    assert_eq!(StoredShot { host: &mut m, world: Some(&world), unit: 0x701 }.op(EE_COMBAT_SHOT_R_COMMAND, 0, 0), 6007);
 }
 
 /// The composed operations' statements, in order

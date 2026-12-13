@@ -475,7 +475,6 @@ fn affected_tiles(host: P, kl: P, c: P, immunity: bool) -> Vec<[i32; 2]> {
 /// the contagion helper; the area effects take enemies of the caster (of nature without one), the leprosy every unit
 /// but an immune one (which shows its immunity when immunity blocks the leprosy).
 fn apply_effect(host: P, kl: P, c: P) {
-    let mut effect_out: P = 0;
     let leprosy = klass(kl).mClassEnum as i32 == kind::CAL_K_LEPROSY;
     let at = target_location(c);
     affected_tiles(host, kl, c, !leprosy);
@@ -489,9 +488,9 @@ fn apply_effect(host: P, kl: P, c: P) {
             continue;
         }
         if leprosy {
-            if klass(kl).mIsBlockedByImmunity
-                && crate::gamecpp::gameops_direct::cx_get_effect(u, &[3, ptr(&mut effect_out)], &[]) != 0
-            {
+            let immunity =
+                if klass(kl).mIsBlockedByImmunity { ee_sim::units::cu_world::immunity_graphic(u as u64) } else { None };
+            if let Some(effect_out) = immunity {
                 if effect_out != 0 {
                     eff_unit(u, effect_out, None);
                 }
@@ -594,7 +593,7 @@ fn volcano_clear_area(host: P, uc: P, x: i32, y: i32) {
             let (tx, ty) = (t[0] as i64, t[1] as i64);
             let tile = crate::gamecpp::gameops_direct::map_tile(0, &[tx, ty], &[]) as usize;
             if tile == 0
-                || crate::gamecpp::gameops_direct::tile_units(tile, &[], &[]) != 0
+                || super::map::tile_has_units(tile)
                 || ee_sim::units::uu_ffi::ee_units_uu_can_stand_on(t[0], t[1], cx as u64) == 0
             {
                 continue;
@@ -921,9 +920,7 @@ fn launch_meteor(kl: P, c: P) {
         &[um_cos(-0.707) * crate::gamecpp::gameops_direct::cx_max_velocity_f(meteor, &[], &[]) as f32],
     );
     t.set_orientation(RotationOrder::Ypr, yaw, -0.707, 0.0);
-    let mut tile_x: i32 = 0;
-    let mut tile_y: i32 = 0;
-    crate::gamecpp::gameops_direct::update_unit_tile(meteor, &[ptr(&mut t), ptr(&mut tile_x), ptr(&mut tile_y)], &[]);
+    ee_sim::units::uu_body::game::update_tile(meteor as u64, &t.m);
 }
 
 /// EECCCloaking::CloakUnit 0xafd37: a living capitol that is not already casting casts cloaking on itself, its power
@@ -1218,8 +1215,7 @@ fn answer(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool {
         }
         C::Immune => {
             let u = host_unit(host, call.index);
-            let mut e: P = 0;
-            if crate::gamecpp::gameops_direct::cx_get_effect(u, &[3, ptr(&mut e)], &[]) != 0 {
+            if let Some(e) = ee_sim::units::cu_world::immunity_graphic(u as u64) {
                 capture(cap::CAL_W_IMMUNE, rts(u).mUnitID as i64, 0, 0.0, 0.0);
                 if e != 0 {
                     eff_unit(u, e, None);

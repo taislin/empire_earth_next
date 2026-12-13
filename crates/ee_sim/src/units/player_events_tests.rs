@@ -234,15 +234,16 @@ fn the_digest_follows_the_captures_words() {
     assert_eq!(empty, x);
 }
 
-std::thread_local! {
-    /// The player the test host adds an event on from inside a list operation (once), as a unit host call would.
-    static ADD_FROM_HOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-fn adding_host(_list: &mut EeUnitsPlayerEventList, _player: u64, _op: i32, _e: &EeUnitsPlayerEvent) -> i32 {
-    let p = ADD_FROM_HOST.with(|c| c.replace(0));
-    if p != 0 {
-        player_add_from(p, (80, 80), NONE, 3, -1).expect("a live player");
+fn adding_host(_list: &mut EeUnitsPlayerEventList, player: u64, op: i32, e: &EeUnitsPlayerEvent) -> i32 {
+    // Only the outer event's announcement enqueues another event. Sound setup,
+    // stop-ping queries, and the deferred event itself have different inputs.
+    if op == EE_UNITS_EVENTS_IS_LOCAL && (e.source_x, e.source_y) == (40, 40) {
+        player_add_from(player, (80, 80), NONE, 3, -1).expect("a live player");
+        assert_eq!(
+            crate::units::player::with_player(player, |pl| pl.events.deferred.as_ref().map(Vec::len)),
+            Some(Some(1)),
+            "the nested event is pending while the list is out"
+        );
     }
     0
 }
@@ -271,13 +272,12 @@ fn an_event_added_during_the_lists_own_operation_is_kept() {
         .unwrap_or_default()
     };
     assert_eq!(tiles(), [(1, 1)]);
-    ADD_FROM_HOST.with(|c| c.set(p));
     player_add_from(p, (40, 40), NONE, 3, -1).unwrap();
-    assert_eq!(ADD_FROM_HOST.with(std::cell::Cell::get), 0, "the host was called during the add");
     assert_eq!(tiles(), [(80, 80), (40, 40), (1, 1)]);
     // the list's own operations run with the list out of the World as well
     player_call(p, p, EE_UNITS_EVENTS_CLEAR, 0.0).unwrap();
     assert_eq!(tiles(), []);
     assert!(crate::units::player::with_player(p, |pl| pl.events.deferred.is_none()).unwrap());
-    // (the player stays in this test thread's World, dropped with the thread)
+    let mut player = crate::world::game_hooks::with_world_mut(|w| w.take_player_by_addr(p as usize)).unwrap();
+    ee_units_events_destroy(&mut player.events, adding_host);
 }

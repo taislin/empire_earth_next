@@ -115,3 +115,65 @@ fn the_part_scan_walks_depth_first_under_the_combined_transformations() {
         ]
     );
 }
+
+#[test]
+fn graphic_media_unload_releases_shared_texture_once_and_clears_tag_views() {
+    use std::sync::Mutex;
+    static SOUNDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    static TEXTURES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    let host = EeGfxGobjHost {
+        sound_load: |s| SOUNDS.lock().unwrap().push(s as i32),
+        sound_unload: |s| SOUNDS.lock().unwrap().push(-(s as i32)),
+        load_texture: |name, _| {
+            AnimatedTextureId::from_raw(match name {
+                "shared" => 1,
+                "shadow" => 2,
+                "own" => 3,
+                _ => panic!("unexpected texture {name}"),
+            })
+        },
+        release_texture: |id| TEXTURES.lock().unwrap().push(id.to_raw()),
+    };
+    let load = EeGfxGobjLoad {
+        data_path: std::ptr::null_mut(),
+        pixel_depth: 32,
+        mip_levels_to_drop: 0,
+        trilinear: false,
+        host: &host,
+    };
+    let mut a = [0; PARTS];
+    let mut b = a;
+    a[0] = 5;
+    b[0] = 7;
+    a[3] = 6;
+    let mut obj = GraphicMedia {
+        fields: &ee_data::tables::graphic_object_default(),
+        tags: &mut None,
+        default_point: &mut Ge3DPoint::default(),
+        top_point: &mut Ge3DPoint::default(),
+        bar: &mut Ge3DPoint::default(),
+        model_name: b"",
+        texture_name: b"shared",
+        shadow_model_name: b"",
+        shadow_texture_name: b"shadow",
+        model_names: [b""; PARTS],
+        texture_names: [b""; PARTS],
+        textures: &mut [None; PARTS],
+        models: &mut [None; PARTS],
+        model: &mut None,
+        texture: &mut None,
+        shadow_model: &mut None,
+        shadow_texture: &mut None,
+        sounds: [&a, &b],
+    };
+    obj.texture_names[3] = b"own";
+    assert_eq!(ee_gfx_gobj_load(&mut obj, &mut Found::default(), &load), 0);
+    assert!(obj.tags.is_some());
+    assert_eq!(obj.textures[3].unwrap().to_raw(), 3);
+    assert_eq!(obj.textures[4].unwrap().to_raw(), 1);
+    ee_gfx_gobj_unload(&mut obj, &host);
+    assert!(obj.tags.is_none());
+    assert!(obj.textures.iter().all(Option::is_none));
+    assert_eq!(*TEXTURES.lock().unwrap(), [3, 1, 2]);
+    assert_eq!(*SOUNDS.lock().unwrap(), [5, 7, 6, -5, -7, -6]);
+}

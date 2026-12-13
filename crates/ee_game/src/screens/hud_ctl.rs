@@ -1,4 +1,4 @@
-//! The placement actions still access their wall and gate records through `Rec`.
+//! The raw control records are only used by legacy replay tests.
 //! The former HUD control operations are confined to the replay tests.
 
 #[cfg(test)]
@@ -13,23 +13,21 @@ pub struct EeScreensPoint {
     pub y: f32,
 }
 
-/// A record in a C++ control, reached by address: each access a fresh read or write (no reference is held across
-/// an op).
-pub struct Rec<T>(*mut T);
+/// Each replay owns its record. Borrow only for the field read or write,
+/// so a host callback can invoke another operation on the same record.
+#[cfg(test)]
+pub struct Rec<T>(std::cell::RefCell<T>);
 
+#[cfg(test)]
 impl<T> Rec<T> {
-    /// # Safety
-    /// `p` is a live record for as long as the value is used.
-    pub unsafe fn new(p: *mut T) -> Self {
-        Rec(p)
+    pub fn new(fields: T) -> Self {
+        Self(std::cell::RefCell::new(fields))
     }
     pub fn get<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        // SAFETY: live (the constructor's contract); the borrow ends before any op
-        f(unsafe { &*self.0 })
+        f(&self.0.borrow())
     }
     pub fn set(&self, f: impl FnOnce(&mut T)) {
-        // SAFETY: as get
-        f(unsafe { &mut *self.0 })
+        f(&mut self.0.borrow_mut())
     }
 }
 

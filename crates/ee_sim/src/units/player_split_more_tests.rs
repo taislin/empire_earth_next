@@ -28,60 +28,6 @@ fn ops(log: &[(i32, Vec<i64>)]) -> Vec<i32> {
 }
 
 #[test]
-fn a_class_past_the_table_or_missing_is_none() {
-    assert_eq!(run(EE_UNITS_PLAYER_CLASS, &[5], &[(EE_UNITS_PLAYER_X_CLASS_COUNT, 5)]).0, Some(0));
-    assert_eq!(run(EE_UNITS_PLAYER_CLASS, &[4], &[(EE_UNITS_PLAYER_X_CLASS_COUNT, 5)]).0, Some(0));
-    let (r, io, _) = run(
-        EE_UNITS_PLAYER_CLASS,
-        &[4],
-        &[
-            (EE_UNITS_PLAYER_X_CLASS_COUNT, 5),
-            (EE_UNITS_PLAYER_X_CLASS_AT, 0x70),
-            (EE_UNITS_PLAYER_X_CLASS_TECH, 1025),
-            (EE_UNITS_PLAYER_X_CLASS_WEIGHT, 2),
-            (EE_UNITS_PLAYER_X_CLASS_POPULATION, 3),
-            (EE_UNITS_PLAYER_X_CLASS_TYPE, TYPE_TELEPORTER),
-            (EE_UNITS_PLAYER_X_CLASS_AI_KIND, 1),
-            (EE_UNITS_PLAYER_X_CLASS_IMPROVEMENTS, 0x90),
-        ],
-    );
-    assert_eq!(r, Some(1));
-    assert_eq!(io.i[..6], [1025, 2, 3, 1, 0, 1]);
-}
-
-#[test]
-fn improvements_read_the_table_and_the_upgrade() {
-    let base = [
-        (EE_UNITS_PLAYER_X_CLASS_COUNT, 9),
-        (EE_UNITS_PLAYER_X_CLASS_AT, 0x70),
-        (EE_UNITS_PLAYER_X_CLASS_IMPROVEMENTS, 0x90),
-        (EE_UNITS_PLAYER_X_UPGRADE_AT, 0x99),
-    ];
-    let mut answers = base.to_vec();
-    answers.extend([(EE_UNITS_PLAYER_X_TABLE_STEP, 2), (EE_UNITS_PLAYER_X_TABLE_COST_FACTOR, 6)]);
-    answers.extend([(EE_UNITS_PLAYER_X_UP_LEVEL, 3), (EE_UNITS_PLAYER_X_UP_CAN_UPGRADE, 1)]);
-    answers.extend([(EE_UNITS_PLAYER_X_UP_COST, 40), (EE_UNITS_PLAYER_X_UP_TOTAL, 90)]);
-    answers.extend([(EE_UNITS_PLAYER_X_UP_LEVEL, 3), (EE_UNITS_PLAYER_X_TABLE_MAX_LEVEL, 5)]);
-    answers.push((EE_UNITS_PLAYER_X_POINTS_MAX, 20));
-    let (r, io, _) = run(EE_UNITS_PLAYER_IMPROVEMENT, &[2, 7], &answers);
-    assert_eq!(r, Some(1));
-    assert_eq!(io.i[..6], [1, 40, 90, 3, 5, 20]);
-    assert_eq!(io.f, [0.5, 1.5]);
-    // improvement 12 has no step
-    let (_, io, log) = run(EE_UNITS_PLAYER_IMPROVEMENT, &[2, 12], &answers);
-    assert_eq!(io.f[0], 0.0);
-    assert!(!ops(&log).contains(&EE_UNITS_PLAYER_X_TABLE_STEP));
-    // the level alone
-    let mut answers = base.to_vec();
-    answers.push((EE_UNITS_PLAYER_X_UP_LEVEL, 4));
-    let (r, io, log) = run(EE_UNITS_PLAYER_LEVEL, &[2, 7], &answers);
-    assert_eq!((r, io.i[0]), (Some(1), 4));
-    assert_eq!(ops(&log).last(), Some(&EE_UNITS_PLAYER_X_UP_LEVEL));
-    // no upgrade
-    assert_eq!(run(EE_UNITS_PLAYER_IMPROVEMENT_COST, &[2, 7], &base[..3]).0, Some(0));
-}
-
-#[test]
 fn the_exploration_pulse_passes_the_amount() {
     let (_, _, log) = run(EE_UNITS_PLAYER_PULSE_EXPLORATION, &[0x40], &[(EE_UNITS_PLAYER_X_EXPLORATION_AMOUNT, 8)]);
     assert_eq!(ops(&log), vec![EE_UNITS_PLAYER_X_EXPLORATION_AMOUNT, EE_UNITS_PLAYER_X_PULSE_SIGHT]);
@@ -195,11 +141,4 @@ fn the_tiles() {
         [EE_UNITS_PLAYER_X_HERD_REMOVE_AREA, EE_UNITS_PLAYER_X_HERDS_ERASE, EE_UNITS_PLAYER_X_HERD_DELETE]
     );
     assert_eq!(run(41, &[], &[]).0, None);
-}
-
-#[test]
-fn an_improvement_is_paid_on_its_class_or_none() {
-    let (_, _, log) =
-        run(crate::units::player::EE_UNITS_PLAYER_PAY_IMPROVEMENT, &[5, 3], &[(EE_UNITS_PLAYER_X_CLASS_COUNT, 5)]);
-    assert_eq!(log.last(), Some(&(EE_UNITS_PLAYER_X_PAY_IMPROVEMENT, vec![0, 3])));
 }

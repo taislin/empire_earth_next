@@ -9,45 +9,63 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::combat::shots::*;
-use crate::combat::world_views::{unit_view, write_unit};
-use crate::world::view::{ClassView, TileView, WorldRead, WorldView};
+use crate::combat::world_views::{read_world, stats_in, write_unit};
+use crate::world::view::{ClassView, TileView, UnitView, WorldView};
 use std::os::raw::c_void;
 
 /// A read or an operation of `EEShotOp` on the shot `unit` of `class` (None for the C++ host's).
-pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
+pub(crate) fn shot_op(
+    capture: crate::combat::cg_query::CaptureScope,
+    unit: u64,
+    class: u64,
+    op: i32,
+    arg: i32,
+) -> Option<i32> {
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::cu_body::*;
     use crate::units::cu_cargo::*;
     let p = |h: u64| core::ptr::with_exposed_provenance_mut::<c_void>(h as usize);
     let null = |q: *mut c_void| i32::from(!q.is_null());
-    let t = WorldRead::begin();
-    let u = || unit_view(&t, unit);
-    let k = || ClassView::of(&t, class);
     Some(match op {
         // ---- reads
-        EE_COMBAT_SHOT_R_CLASS_ROTTING_TIME => k()?.unit_class().fields.mRottingTime as i32,
-        EE_COMBAT_SHOT_R_TILE_HEIGHT => u()?.tile()?.height().to_bits() as i32,
-        EE_COMBAT_SHOT_R_SPLASH_EFFECT => null(k()?.links().mSplashEffect.as_ptr().cast()),
-        EE_COMBAT_SHOT_R_DEATH_EFFECT => null(k()?.links().mDeathEffect.as_ptr().cast()),
-        EE_COMBAT_SHOT_R_DEATH_SOUND => null(u()?.stats()?.links().mDeathSound.as_ptr().cast()),
-        EE_COMBAT_SHOT_R_CARGO => u()?.cargo_len() as u32 as i32,
-        EE_COMBAT_SHOT_R_LINE_OF_SIGHT => {
-            let u = u()?;
-            let sight: f32 = u.stats()?.upgrade().fields.mLineOfSight;
-            (sight + u.sight()).to_bits() as i32
-        }
-        EE_COMBAT_SHOT_R_COMPLEX_GOAL_KIND => {
-            let goal = u()?.complex_unit()?.goal_handle();
-            if goal == 0 {
-                return None;
-            }
-            i32::from(crate::units::goal_obj::goal_kind_at(goal as usize))
-        }
-        EE_COMBAT_SHOT_R_REMAINS => i32::from(k()?.links().mRemainsClass.is_some()),
-        EE_COMBAT_SHOT_R_IS_PROJECTILE => i32::from(k()?.unit_class().fields.mIsProjectile),
-        EE_COMBAT_SHOT_R_POPULATION_COST => u()?.class()?.unit_class().fields.mWeight as i32,
-        EE_COMBAT_SHOT_R_PHYSICS_MODEL => null(k()?.links().mPhysicsModel.as_ptr().cast()),
-        EE_COMBAT_SHOT_R_TICK => WorldView::global(&t)?.tick_ms() as i32,
+        EE_COMBAT_SHOT_R_CLASS_ROTTING_TIME
+        | EE_COMBAT_SHOT_R_TILE_HEIGHT
+        | EE_COMBAT_SHOT_R_SPLASH_EFFECT
+        | EE_COMBAT_SHOT_R_DEATH_EFFECT
+        | EE_COMBAT_SHOT_R_DEATH_SOUND
+        | EE_COMBAT_SHOT_R_CARGO
+        | EE_COMBAT_SHOT_R_LINE_OF_SIGHT
+        | EE_COMBAT_SHOT_R_COMPLEX_GOAL_KIND
+        | EE_COMBAT_SHOT_R_REMAINS
+        | EE_COMBAT_SHOT_R_IS_PROJECTILE
+        | EE_COMBAT_SHOT_R_POPULATION_COST
+        | EE_COMBAT_SHOT_R_PHYSICS_MODEL
+        | EE_COMBAT_SHOT_R_TICK => read_world(|w| {
+            let u = || UnitView::from_world_handle(w, unit);
+            let k = || ClassView::from_world_handle(w, class);
+            Some(match op {
+                EE_COMBAT_SHOT_R_CLASS_ROTTING_TIME => k()?.unit_class().fields.mRottingTime as i32,
+                EE_COMBAT_SHOT_R_TILE_HEIGHT => u()?.tile_in(w)?.height().to_bits() as i32,
+                EE_COMBAT_SHOT_R_SPLASH_EFFECT => null(k()?.links().mSplashEffect.as_ptr().cast()),
+                EE_COMBAT_SHOT_R_DEATH_EFFECT => null(k()?.links().mDeathEffect.as_ptr().cast()),
+                EE_COMBAT_SHOT_R_DEATH_SOUND => null(stats_in(w, &u()?)?.links().mDeathSound.as_ptr().cast()),
+                EE_COMBAT_SHOT_R_CARGO => u()?.cargo_len() as u32 as i32,
+                EE_COMBAT_SHOT_R_LINE_OF_SIGHT => {
+                    let u = u()?;
+                    let sight: f32 = stats_in(w, &u)?.upgrade().fields.mLineOfSight;
+                    (sight + u.sight()).to_bits() as i32
+                }
+                EE_COMBAT_SHOT_R_COMPLEX_GOAL_KIND => {
+                    let gid = u()?.complex_unit_in(w)?.goal_id()?;
+                    i32::from(w.goals().get(gid).map_or(0, |g| g.kind))
+                }
+                EE_COMBAT_SHOT_R_REMAINS => i32::from(k()?.links().mRemainsClass.is_some()),
+                EE_COMBAT_SHOT_R_IS_PROJECTILE => i32::from(k()?.unit_class().fields.mIsProjectile),
+                EE_COMBAT_SHOT_R_POPULATION_COST => u()?.class_in(w)?.unit_class().fields.mWeight as i32,
+                EE_COMBAT_SHOT_R_PHYSICS_MODEL => null(k()?.links().mPhysicsModel.as_ptr().cast()),
+                _ => WorldView::from_world(w)?.tick_ms() as i32,
+            })
+        })?,
         // ---- operations
         // `theClass->CreateRemainsUnit(theUnit)` (its inline body's one call)
         EE_COMBAT_SHOT_CREATE_REMAINS => {
@@ -93,12 +111,13 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
             0
         }
         EE_COMBAT_SHOT_ACTION_CHANGED => {
-            let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED;
-            crate::units::uck_kinds::game::ee_units_uck_call(w, p(class), p(unit), 0, 0, 0, 0.0);
+            let mut host = crate::units::uck_kinds::game::GameK::default();
+            host.scratch.capture = capture;
+            crate::units::uck_kinds::action_changed(&mut host, class, unit);
             0
         }
         EE_COMBAT_SHOT_POPULATION => {
-            let player = u()?.player()?.handle();
+            let player = read_world(|w| UnitView::from_world_handle(w, unit)?.player_in(w).map(|pl| pl.handle()))?;
             crate::units::rec::with_player_mut(player, |pl| pl.saved.mPopulationCount -= arg as i32)?;
             0
         }
@@ -124,33 +143,37 @@ pub(crate) fn shot_op(unit: u64, class: u64, op: i32, arg: i32) -> Option<i32> {
 
 /// A statement of `EEShotOp64` on the shot `unit` (`a` an object, `f` floats out; None for the C++ host's).
 pub(crate) fn shot_x(unit: u64, op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64> {
-    let t = WorldRead::begin();
-    let o = || unit_view(&t, a);
-    Some(match op {
-        EE_COMBAT_SHOT_X_UNIT_TYPE_OF => o()?.class()?.unit_type() as i64,
-        EE_COMBAT_SHOT_X_TILE_X_OF => o()?.tile_xy().0,
-        EE_COMBAT_SHOT_X_TILE_Y_OF => o()?.tile_xy().1,
-        EE_COMBAT_SHOT_X_COMPLEX_OF => o()?.complex_unit_handle() as i64,
-        EE_COMBAT_SHOT_X_CONTAINER_OF => o()?.container_handle() as i64,
-        EE_COMBAT_SHOT_X_TILE_HEIGHT => {
-            f[0] = TileView::of(&t, a)?.height();
-            0
-        }
-        EE_COMBAT_SHOT_X_GOAL_STATE => unit_view(&t, unit)?.goal_handle() as i64,
-        EE_COMBAT_SHOT_X_DEATH_SOUND => {
-            let s = unit_view(&t, unit)?.stats()?;
-            s.links().mDeathSound.raw() as i64
-        }
+    if op == EE_COMBAT_SHOT_X_GROUND_POINT {
         // the world map's ground point of f (EEPhysics.cpp)
-        EE_COMBAT_SHOT_X_GROUND_POINT => {
-            let out = (crate::host::game().ee_units_pm_host_ground_point)(f[0], f[1], f[2]);
-            f[..3].copy_from_slice(&out);
-            0
-        }
-        EE_COMBAT_SHOT_X_LOCATION => {
-            f[..3].copy_from_slice(&unit_view(&t, unit)?.location());
-            0
-        }
-        _ => return None,
+        let out = (crate::host::game().ee_units_pm_host_ground_point)(f[0], f[1], f[2]);
+        f[..3].copy_from_slice(&out);
+        return Some(0);
+    }
+    read_world(|w| {
+        let o = || UnitView::from_world_handle(w, a);
+        Some(match op {
+            EE_COMBAT_SHOT_X_UNIT_TYPE_OF => o()?.class_in(w)?.unit_type() as i64,
+            EE_COMBAT_SHOT_X_TILE_X_OF => o()?.tile_xy().0,
+            EE_COMBAT_SHOT_X_TILE_Y_OF => o()?.tile_xy().1,
+            EE_COMBAT_SHOT_X_COMPLEX_OF => o()?.complex_unit_handle_in(w) as i64,
+            EE_COMBAT_SHOT_X_CONTAINER_OF => {
+                let o = o()?;
+                o.container_id().and_then(|id| w.units().handle_of(id)).unwrap_or(0) as i64
+            }
+            EE_COMBAT_SHOT_X_TILE_HEIGHT => {
+                f[0] = TileView::from_world_handle(w, a)?.height();
+                0
+            }
+            EE_COMBAT_SHOT_X_GOAL_STATE => UnitView::from_world_handle(w, unit)?.goal_handle() as i64,
+            EE_COMBAT_SHOT_X_DEATH_SOUND => {
+                let s = stats_in(w, &UnitView::from_world_handle(w, unit)?)?;
+                s.links().mDeathSound.raw() as i64
+            }
+            EE_COMBAT_SHOT_X_LOCATION => {
+                f[..3].copy_from_slice(&UnitView::from_world_handle(w, unit)?.location_in(w));
+                0
+            }
+            _ => return None,
+        })
     })
 }

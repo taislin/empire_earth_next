@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_render::gfx::ffi_manager::EeGfxEffectManager;
 use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
-use ee_render::gfx::tags::{EeGfxTagList, EeGfxTagPoint};
+use ee_render::gfx::tags;
 use ee_sim::world::view::UnitView;
 
 use super::{map, rast, records as rec, P};
@@ -49,9 +49,7 @@ pub fn ee_units_pm_host_collision(flags: u8) -> u32 {
 
 /// `gWorld.mMap->IsEdgeTile(x, y)`.
 pub fn ee_units_pm_host_is_edge_tile(x: i32, y: i32) -> u8 {
-    let m = rec::world_map_rts();
-    let (x, y) = (x as i32, y as i32);
-    u8::from(x + y == m.mL195608 || y - x == m.mL195610 || x + y == m.mL19560C || x - y == m.mL195610)
+    u8::from(map::is_edge_tile(&rec::world_map_rts(), x, y))
 }
 
 /// `gWorld.mMap->GetGroundPoint(GE3DPoint(x, y, z), out)`.
@@ -62,7 +60,7 @@ pub fn ee_units_pm_host_ground_point(x: f32, y: f32, z: f32) -> [f32; 3] {
 
 /// `gWorld.mMap->GetTerrainRoll(m)` (roll) or `GetTerrainPitch(m)`.
 pub fn ee_units_pm_host_terrain_tilt(m: &[f32; 16], roll: u8) -> f32 {
-    let t = m.as_ptr() as *const GeTransformation;
+    let t = &transform(m);
     let world_map = map::world_map() as *mut c_void;
     if roll != 0 {
         map::ee_gamecpp_map_terrain_roll(world_map, t)
@@ -130,12 +128,14 @@ pub fn ee_units_pm_host_effect(which: i32, obj: u64, point: &[f32; 3]) {
 }
 
 /// The unit's `GetModel()->mTagPoints[mAnimation]` (an `EETagPointList*`, a Rust tag list; 0: none).
-fn carrier_tags(unit: u64) -> *const EeGfxTagList {
-    let model = super::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
+fn carrier_tags(unit: u64) -> u64 {
+    let model = super::gameops_direct::un_get_model(unit as P, &[], &[]) as u64;
     let animation = rec::cx(unit as P).mAnimation as usize;
-    // SAFETY: the live model's tag list pointer for the animation (as the C++ subscript)
-    super::records::at_head_mut::<crate::preload_media::EeGameGraphicObject>(model as P, 0).mTagPoints[animation]
-        as *const EeGfxTagList
+    super::unit_gfx::ee_units_gobj_tag_points(model, animation)
+}
+
+fn transform(values: &[f32; 16]) -> GeTransformation {
+    GeTransformation { m: std::array::from_fn(|row| std::array::from_fn(|col| values[4 * row + col])) }
 }
 
 /// The carrier's tag points (`which`): 0 the unit's tag point list (`of` the unit), 1 the list's count (`of` the
@@ -149,23 +149,37 @@ pub fn ee_units_pm_host_carrier(
     out: Option<&mut [f32; 3]>,
 ) -> u64 {
     match which {
-        0 => carrier_tags(of) as u64,
-        1 => super::records::at_head_mut::<EeGfxTagList>(of as usize, 0).len() as u64,
+        0 => carrier_tags(of),
+        1 => super::unit_gfx::ee_units_tag_op(0, of, 0).1 as u64,
         2 => {
             let scale = with_unit(of, |u| u.stats().map_or(0.0, |s| s.scale()));
             if let Some(m) = m {
-                super::tags_scale(m.as_mut_ptr() as *mut GeTransformation, scale);
+                let mut t = transform(m);
+                tags::scale(&mut t, scale);
+                m.copy_from_slice(t.m.as_flattened());
             }
             0
         }
         _ => {
-            let tags = carrier_tags(of);
-            let m_ptr = m.map_or(std::ptr::null(), |m| m.as_ptr() as *const GeTransformation);
-            let out_ptr = out.map_or(std::ptr::null_mut(), |o| o.as_mut_ptr() as *mut Ge3DPoint);
-            let frame = super::records::at_head_mut::<ee_sim::world::unit::Unit>(of as usize, 0).physical_model.frame;
-            let point: *const EeGfxTagPoint = super::records::ref_of(tags).point(index as usize);
-            super::tag_point(point, frame, m_ptr, out_ptr);
+            let (Some(m), Some(out)) = (m, out) else { return 0 };
+            let Some(tag) = super::unit_gfx::tag_at(carrier_tags(of), index as usize) else { return 0 };
+            let Some(frame) = rec::try_with_unit(of as P, |u| u.physical_model.frame) else { return 0 };
+            let point = transform(m).apply_point(tags::cached_offset(tag, frame));
+            *out = [point.x, point.y, point.z];
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carrier_transform_preserves_row_major_translation_and_scale() {
+        let mut t = transform(&[1., 0., 0., 7., 0., 1., 0., 8., 0., 0., 1., 9., 0., 0., 0., 1.]);
+        tags::scale(&mut t, 2.0);
+        let p = t.apply_point(Ge3DPoint { x: 1., y: 2., z: 3. });
+        assert_eq!([p.x, p.y, p.z], [9., 12., 15.]);
     }
 }

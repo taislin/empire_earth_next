@@ -115,8 +115,8 @@ struct Out {
     preamble_log: Vec<u8>,
     /// the game's load failure message ("" none)
     load_failure: String,
-    /// --games: the process's stderr while a game's own is in place (-1 none)
-    process_stderr: i32,
+    /// --games: the process's stderr while a game's own is in place
+    process_stderr: Option<super::stdio::SavedStderr>,
 }
 
 #[derive(Default)]
@@ -146,7 +146,7 @@ struct Ticks {
     casts: i32,
     casts_aligned: bool,
     next_unit_sweep_ms: i32,
-    unit_sweeps: i32,
+    unit_sweep: ee_sim::units::unit_sweep::UnitSweep,
     next_minimap_ms: i32,
     app_sweeps: i32,
     swept: bool,
@@ -219,7 +219,7 @@ pub fn install(
         preamble_trace: Vec::new(),
         preamble_log: Vec::new(),
         load_failure: String::new(),
-        process_stderr: -1,
+        process_stderr: None,
     };
     if !batch && !options.trace.is_empty() {
         out.trace = Some(open(&options.trace).map_err(|_| format!("cannot write {}", options.trace))?);
@@ -252,7 +252,7 @@ pub fn install(
             casts: 0,
             casts_aligned: false,
             next_unit_sweep_ms: 300000,
-            unit_sweeps: 0,
+            unit_sweep: Default::default(),
             next_minimap_ms: 60000,
             app_sweeps: 0,
             swept: false,
@@ -300,8 +300,8 @@ impl Driver {
     pub fn marker(&self, text: &str) {
         let line = format!("{text}\n");
         let out = lock(&self.out);
-        if out.process_stderr >= 0 {
-            self.game.write(3 + out.process_stderr, line.as_bytes(), false);
+        if let Some(saved) = &out.process_stderr {
+            saved.marker(line.as_bytes());
             return;
         }
         self.game.write(2, line.as_bytes(), true);
@@ -650,9 +650,7 @@ impl Driver {
             }
             if options.unit_sweep && time >= ticks.next_unit_sweep_ms {
                 ticks.next_unit_sweep_ms += 300000;
-                let n = ticks.unit_sweeps;
-                ticks.unit_sweeps += 1;
-                self.game.sweep(EE_SIM_DRIVER_SWEEP_UNITS, n);
+                self.game.unit_sweep(&mut ticks.unit_sweep);
             }
             // the mini map's cells and the tile sight every game minute; --app-sweep's cheat lines at five game
             // minutes and storms at ten
@@ -1154,9 +1152,11 @@ impl Driver {
             t.phases.clear();
         }
         self.marker(&format!("EE-SIM GAME {index} BEGIN {}", game.id));
-        let _out = lock(&self.out);
+        let out = lock(&self.out);
         if !game.err.is_empty() {
-            self.game.set_stderr(Some(&game.err), -1);
+            if let Some(saved) = &out.process_stderr {
+                saved.redirect(Some(&game.err));
+            }
         }
     }
 
@@ -1196,8 +1196,10 @@ impl Driver {
             for mut f in [out.trace.take(), out.log.take()].into_iter().flatten() {
                 let _ = f.flush();
             }
-            if !self.opt().err.is_empty() && out.process_stderr >= 0 {
-                self.game.set_stderr(None, out.process_stderr);
+            if !self.opt().err.is_empty() {
+                if let Some(saved) = &out.process_stderr {
+                    saved.redirect(None);
+                }
             }
         }
         let outcome = lock(&self.run).outcome.clone();
@@ -1490,6 +1492,19 @@ impl Driver {
         self.quit(0)
     }
 
+    /// The driver starts before the game installs its World. Apply the hold to
+    /// the registered recording before any startup activity can emit a record.
+    #[cfg(not(test))]
+    pub(crate) fn prepare_recording(&self) {
+        let hold = {
+            let o = self.opt();
+            o.effect_sweep || o.group_sweep
+        };
+        if hold {
+            self.game.sweep(EE_SIM_DRIVER_SWEEP_HOLD, 1);
+        }
+    }
+
     /// The process's start: the platform switches, the environment and the start line (after [`install`]).
     pub fn start_process(&self, data: &str, config: &str, ai_trace: bool, games: &str) {
         let o = self.opt().clone();
@@ -1508,9 +1523,6 @@ impl Driver {
         }
         if !o.personality.is_empty() {
             self.game.set_env("EE_AI_PERSONALITY", &o.personality);
-        }
-        if o.effect_sweep || o.group_sweep {
-            self.game.sweep(EE_SIM_DRIVER_SWEEP_HOLD, 1); // only the end sweep records (FinishGame)
         }
         if !self.process.tick_dumps.is_empty() || self.assert_finite() {
             self.game.tick_hook();

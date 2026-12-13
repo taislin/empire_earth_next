@@ -9,7 +9,6 @@
 use crate::gamecpp as gc;
 use std::ffi::c_void;
 
-use ee_base::math::types::GeTransformation;
 use ee_sim::unit_ids::{EEUnitCategory, EEUnitTypeID};
 
 use crate::iced_ui::ScreenId;
@@ -147,7 +146,7 @@ pub fn physics() -> EeSimDriverPhysics {
     if !p.present {
         return p;
     }
-    p.timer_running = (crate::gamecpp::records::g_physics_rts().mTimerRunning as i64) != 0;
+    p.timer_running = crate::gamecpp::records::g_physics_rts().timer_running();
     p.game_over = (crate::gamecpp::records::g_physics_saved().mGameOver as i64) != 0;
     p.game_ms = (crate::gamecpp::records::g_physics_saved().mGameTime as i64) as i32;
     p.pt = physics_record().mNumTicksDone;
@@ -169,11 +168,13 @@ pub fn editor_up() -> bool {
 /// once).
 pub fn prepare_human(human_out: bool) {
     let human = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
-    let saved = ee_sim::world::player_fields::saved_of(human as u64);
-    // SAFETY: the world's live current player, before the game runs
-    unsafe {
-        (*saved).mCivilizationChosen = true;
-        (*saved).mCivilizationLocked = true;
+    if ee_sim::world::player_fields::with_player_fields_mut(human as u64, |saved, _| {
+        saved.mCivilizationChosen = true;
+        saved.mCivilizationLocked = true;
+    })
+    .is_none()
+    {
+        return;
     }
     if !human_out {
         return;
@@ -193,8 +194,6 @@ pub fn prepare_human(human_out: bool) {
 /// Tick: DrainInput executes it, ServeLoadSaveRequests saves), between two communications ticks.
 pub fn request_save(name: &str) {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
-    let text = gc::OwnedPtr::new(gc::str_new(), gc::str_free);
-    crate::gamecpp::preferences::set_text(text.0, true, name.as_bytes());
     let tick = i64::from(crate::gamecpp::net::global().get(ee_net::net::ffi_comms::EeNetCommsField::CtsProcessed));
     let time = i64::from(ee_base::time::ee_time_get());
     // load, quiet, tick, time, auto-save, the wait id, the name
@@ -205,7 +204,7 @@ pub fn request_save(name: &str) {
         V::integer(time),
         V::integer(0),
         V::integer(0),
-        V::string(text.0),
+        V::string(name.as_bytes()),
     ];
     let message = new_record(ee_sim::message_ids::EEMessageID::kMessageLoadOrSaveGame as u8, &values) as usize;
     h(O::SendToAllAndWait, message, &[]);
@@ -627,7 +626,7 @@ fn missile_sweep() {
                 }
                 let mut start = super::sim_ops::location(a); // the unit's physical model's location
                 start.m[2][3] += 1.5;
-                h(O::ComplexSetLocation, m, &[&start as *const GeTransformation as i64]);
+                crate::gamecpp::gameops_direct::pw_cx_set_placement(m, &start);
                 crate::gamecpp::gameops_direct::cx_set_launcher_class(
                     m,
                     &[if launchers[k] != 0 { launchers[k] } else { crate::gamecpp::records::unit_class(a) } as i64],
@@ -750,10 +749,9 @@ pub fn sweep(kind: i32, arg: i32) {
         EE_SIM_DRIVER_SWEEP_CALAMITIES => {
             calamity_capture::ee_gamecpp_capture_cast_calamities(arg); // --calamities
         }
-        EE_SIM_DRIVER_SWEEP_UNITS => ee_sim::units::unit_sweep::ee_units_unit_sweep(arg as i64), // --unit-sweep
         EE_SIM_DRIVER_SWEEP_MINUTE => {
             // every game minute: the mini map's cells (MMSN; ee_game app world_capture.rs), the tile sight (TSGT)
-            if crate::gamecpp::globals::have!(gMiniMap) {
+            if crate::rts::minimap::installed() {
                 h(O::MiniMapSnapshot, 0, &[]);
             }
             crate::sight_capture::ee_app_sight_open_whole(SIGHT_SNAPSHOT, std::ptr::null());
@@ -782,8 +780,7 @@ fn end_sweep(arg: i32) {
     if arg & 2 != 0 {
         // the 3D effects' sweep alone (the game's own records held since its start)
         cap::ee_app_capture_hold(false);
-        // SAFETY: the game's effect manager (null: none)
-        unsafe { ee_render::gfx::effect_sweep::ee_gfx_effects_sweep(crate::gamecpp::fx_world::current()) };
+        ee_render::gfx::effect_sweep::ee_gfx_effects_sweep();
         combat_flush();
         cap::ee_app_capture_close();
         return;

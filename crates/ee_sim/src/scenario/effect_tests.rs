@@ -46,6 +46,8 @@ struct World {
     draws: Vec<i64>,
     answers: BTreeMap<u32, i64>,
     tiles: Vec<(i32, i32)>,
+    occupants: BTreeMap<(i32, i32), Vec<u64>>,
+    refused_once: Option<u64>,
     group: Vec<i64>,
 }
 
@@ -67,6 +69,10 @@ impl World {
 }
 
 impl Host for World {
+    fn tile_units(&mut self, x: i32, y: i32) -> Vec<u64> {
+        self.occupants.get(&(x, y)).cloned().unwrap_or_default()
+    }
+
     fn read4(&mut self, op: u32, a: i32, b: i32, _c: i32, _d: i32) -> i64 {
         match op {
             EE_SCENARIO_READ_NUM_PLAYERS => self.players as i64,
@@ -142,6 +148,10 @@ impl Host for World {
         let args: Vec<String> = a.iter().rev().skip_while(|&&v| v == 0).map(|v| v.to_string()).collect();
         let args: Vec<String> = args.into_iter().rev().collect();
         self.log.push(format!("{op} {}", args.join(" ")).trim_end().to_string());
+        if op == EE_SCENARIO_WORLD_CAL_TRY_UNIT && self.refused_once == Some(a[1] as u64) {
+            self.refused_once = None;
+            return 0;
+        }
         self.answers.get(&op).copied().unwrap_or(0)
     }
 }
@@ -297,6 +307,27 @@ fn class_attributes_go_once_to_each_type_and_player() {
     execute(&mut w, &e, false);
     let m = crate::scenario::class_attribute::EE_SCENARIO_WORLD_CA_PENDING;
     assert_eq!(of(&w, m), vec![format!("{m} 2 40 25 0 5"), format!("{m} 3 41 25 0 5")]);
+}
+
+#[test]
+fn area_calamity_preserves_tile_order_and_retries_only_refused_casts() {
+    let mut w = World::new(2);
+    w.tiles = vec![(1, 1), (2, 1), (3, 1)];
+    w.occupants.insert((1, 1), vec![21, 0, 19]);
+    w.occupants.insert((2, 1), vec![19, 21, 9]);
+    w.occupants.insert((3, 1), vec![19, 9]);
+    w.refused_once = Some(19);
+    w.answers.insert(EE_SCENARIO_WORLD_CAL_CLASS, 1);
+    w.answers.insert(EE_SCENARIO_WORLD_CAL_TYPE, 3);
+    w.answers.insert(EE_SCENARIO_WORLD_CAL_TRY_UNIT, 1);
+    w.answers.insert(EE_SCENARIO_WORLD_AREA_STATE, 0);
+    let mut e = effect(5);
+    e.mGameAction = 2;
+    e.mPlacedEffect = 4;
+    e.mUsesPlaceArea = true;
+    e.mPlaceArea = 6;
+    execute(&mut w, &e, false);
+    assert_eq!(of(&w, EE_SCENARIO_WORLD_CAL_TRY_UNIT), ["70 4 21", "70 4 19", "70 4 19", "70 4 9"]);
 }
 
 #[test]

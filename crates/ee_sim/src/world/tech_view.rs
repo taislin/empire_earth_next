@@ -15,9 +15,11 @@ use std::marker::PhantomData;
 
 use crate::cp::fields::EeCpFields;
 use crate::ids::{TechNodeId, TechTreeId};
+#[cfg(test)]
+use crate::tech::nodes::EeTechHostFn;
 use crate::tech::nodes::{
-    EeTechHostFn, EeTechHostIo, EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields, EE_TECH_HOST_EPOCH,
-    EE_TECH_HOST_EPOCHS, EE_TECH_HOST_NODE,
+    EeTechHostIo, EeTechNodeDataFields, EeTechNodeFields, EeTechTreeFields, EE_TECH_HOST_EPOCH, EE_TECH_HOST_EPOCHS,
+    EE_TECH_HOST_NODE,
 };
 use crate::tech::store;
 use crate::world::view::{PlayerView, Record, WorldRead};
@@ -26,6 +28,8 @@ use crate::world::view::{PlayerView, Record, WorldRead};
 #[derive(Clone, Copy)]
 pub struct TechTreeView<'t> {
     id: TechTreeId,
+    #[cfg(test)]
+    host: Option<EeTechHostFn>,
     _t: PhantomData<&'t WorldRead>,
 }
 
@@ -41,7 +45,12 @@ impl<'t> PlayerView<'t> {
     /// `mTechnologies` (None: the player has no tree yet)
     pub fn tech_tree(&self) -> Option<TechTreeView<'t>> {
         let id = self.player().objects.mTechnologies?;
-        Some(TechTreeView { id, _t: PhantomData })
+        Some(TechTreeView {
+            id,
+            #[cfg(test)]
+            host: None,
+            _t: PhantomData,
+        })
     }
     /// The computer player's record (`EeCpFields`), when this player object is a computer player.
     pub fn computer_fields(&self) -> Record<'t, EeCpFields> {
@@ -54,7 +63,12 @@ impl<'t> TechTreeView<'t> {
     /// The view of the tree `id`.
     pub fn of_id(token: &'t WorldRead, id: TechTreeId) -> Self {
         let _ = token;
-        TechTreeView { id, _t: PhantomData }
+        TechTreeView {
+            id,
+            #[cfg(test)]
+            host: None,
+            _t: PhantomData,
+        }
     }
     /// The view of the tree `handle` ([`TechTreeId::to_raw`]; None for 0).
     pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
@@ -81,20 +95,10 @@ impl<'t> TechTreeView<'t> {
     }
 
     fn host(&self, op: i32, io: &mut EeTechHostIo) -> i32 {
+        let host = crate::world::game_hooks::tech_host();
         #[cfg(test)]
-        let test_host = TEST_TECH_HOST.with(|c| c.get());
-        #[cfg(not(test))]
-        let test_host: Option<Option<EeTechHostFn>> = None;
-        let f: EeTechHostFn = match test_host {
-            Some(Some(f)) => f,
-            Some(None) => return 0,
-            None => {
-                let Some(f) = crate::world::game_hooks::tech_host() else {
-                    return 0;
-                };
-                f
-            }
-        };
+        let host = self.host.or(host);
+        let Some(f) = host else { return 0 };
         f(crate::tech::nodes::TechCtx(self.id.to_raw() as usize), op, io)
     }
 
@@ -200,27 +204,6 @@ impl<'t> NodeView<'t> {
     pub fn unit_class(&self, i: usize) -> i64 {
         store::with(|s| s.node_data(self.id).map_or(0, |d| d.unit_class(i) as i64))
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_TECH_HOST: std::cell::Cell<Option<Option<EeTechHostFn>>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-struct TestTechHostGuard(Option<Option<EeTechHostFn>>);
-
-#[cfg(test)]
-impl Drop for TestTechHostGuard {
-    fn drop(&mut self) {
-        TEST_TECH_HOST.with(|c| c.set(self.0));
-    }
-}
-
-#[cfg(test)]
-fn with_test_tech_host(host: Option<EeTechHostFn>) -> TestTechHostGuard {
-    let prev = TEST_TECH_HOST.with(|c| c.replace(Some(host)));
-    TestTechHostGuard(prev)
 }
 
 #[cfg(test)]

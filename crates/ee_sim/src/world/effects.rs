@@ -11,8 +11,6 @@
 //! The effects never feed back into the simulation's state except through these answers (the result of an entry
 //! point, whether an effect lives and its kind), as in the C++.
 
-use std::sync::OnceLock;
-
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
 
 /// An effect's handle (`EEEffectHandle`: the effect record's u32; 0 is none, `kNoEffectHandle`).
@@ -128,17 +126,19 @@ impl Effects for NoEffects {
     }
 }
 
-static EFFECTS: OnceLock<&'static dyn Effects> = OnceLock::new();
+/// The game can register only a stateless adapter. All effect data stays with its renderer.
+pub struct Provider(&'static dyn Effects);
 
-/// Registers the game's effects (once, at start-up; a second registration is ignored and answers false).
-pub fn register(effects: &'static dyn Effects) -> bool {
-    EFFECTS.set(effects).is_ok()
+impl Provider {
+    pub fn new<T: Effects + 'static>(adapter: &'static T) -> Self {
+        const { assert!(std::mem::size_of::<T>() == 0, "effects adapter must be stateless") };
+        Self(adapter)
+    }
 }
 
 /// The registered effects, else [`NoEffects`].
 pub fn effects() -> &'static dyn Effects {
-    static NONE: NoEffects = NoEffects;
-    EFFECTS.get().copied().unwrap_or(&NONE)
+    super::game_hooks::hooks().map_or(&NoEffects as &dyn Effects, |hooks| hooks.effects.0)
 }
 
 #[cfg(test)]
@@ -272,15 +272,10 @@ mod tests {
     }
 
     #[test]
-    fn registered_once() {
-        static FAKE: OnceLock<Fake> = OnceLock::new();
-        let fake: &'static Fake = FAKE.get_or_init(Fake::default);
-        // the first registration wins (this crate's tests register no other), a second is ignored
-        assert!(register(fake));
-        assert!(!register(&NoEffects));
-        let r = effects()
-            .create(&EffectRequest { graphic_effect: 7, place: EffectPlace::Placed { at: Ge3DPoint::default() } });
-        assert_eq!(r.result, 0);
-        assert_eq!(effects().kind(r.handle), Some(7));
+    fn an_unregistered_game_has_no_effects() {
+        let request = EffectRequest { graphic_effect: 7, place: EffectPlace::Placed { at: Ge3DPoint::default() } };
+        let provider = Provider::new(&NoEffects);
+        assert_eq!(effects().create(&request), provider.0.create(&request));
+        assert_eq!(effects().create(&request).result, EFFECT_NOT_MADE);
     }
 }

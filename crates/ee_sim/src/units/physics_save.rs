@@ -8,8 +8,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
-use std::ffi::c_void;
+use crate::units::player_save::PlayerSaveHost;
 
 /// `EEPhysics`' plain members (ee/EEPhysics.h), in the class's order.
 #[repr(C)]
@@ -80,7 +79,7 @@ macro_rules! read {
 /// 0xce of major 0) the game-over flag is not saved and is cleared, later it is read, and from minor 0xfa the resource
 /// timer follows. After the tick time its milliseconds are rounded (`UMFloatToLong`, as `UpdateTiming` does), after
 /// the game clock the game time is its truncation; the two averages go through one carried `unsigned long`.
-fn load(h: &mut impl PlayerSaveHost, r: &mut EeUnitsPhysicsSaved, major: u32, minor: u32) -> i32 {
+pub fn load(h: &mut impl PlayerSaveHost, r: &mut EeUnitsPhysicsSaved, major: u32, minor: u32) -> i32 {
     let old = major == 0 && minor <= 0xce;
     let mut value: u32 = 0;
     let mut result = h.op(EE_UNITS_PHYSICS_SAVE_RTS_LOAD);
@@ -142,7 +141,7 @@ fn load(h: &mut impl PlayerSaveHost, r: &mut EeUnitsPhysicsSaved, major: u32, mi
 
 /// `EEPhysics::Save`: the base's part, then the members in the load's order while every write succeeds (the two
 /// averages as `unsigned long`s, the game-over flag and the resource timer always).
-fn save(h: &mut impl PlayerSaveHost, r: &EeUnitsPhysicsSaved) -> i32 {
+pub fn save(h: &mut impl PlayerSaveHost, r: &EeUnitsPhysicsSaved) -> i32 {
     let mut result = h.op(EE_UNITS_PHYSICS_SAVE_RTS_SAVE);
     macro_rules! next {
         ($e:expr) => {
@@ -176,33 +175,6 @@ fn save(h: &mut impl PlayerSaveHost, r: &EeUnitsPhysicsSaved) -> i32 {
     next!(h.write_bool(r.mGameOver));
     next!(h.write_bool(r.mResourceTimerPending));
     result
-}
-
-struct FfiHost {
-    ctx: *mut c_void,
-    f: EeUnitsPlayerSaveFn,
-}
-
-impl PlayerSaveHost for FfiHost {
-    fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        (self.f)(crate::units::player_save::SaveCtx::from_ptr(self.ctx), op, index, io)
-    }
-}
-
-/// `EEPhysics::Load` over the physics' record `rec`: the file's primitives and the base's part through `f`.
-pub fn ee_units_physics_load(
-    ctx: *mut c_void,
-    f: EeUnitsPlayerSaveFn,
-    rec: &mut EeUnitsPhysicsSaved,
-    major: u32,
-    minor: u32,
-) -> i32 {
-    load(&mut FfiHost { ctx, f }, rec, major, minor)
-}
-
-/// `EEPhysics::Save`: as [`ee_units_physics_load`].
-pub fn ee_units_physics_save(ctx: *mut c_void, f: EeUnitsPlayerSaveFn, rec: &EeUnitsPhysicsSaved) -> i32 {
-    save(&mut FfiHost { ctx, f }, rec)
 }
 
 #[cfg(test)]

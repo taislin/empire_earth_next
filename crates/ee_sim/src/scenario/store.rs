@@ -257,6 +257,9 @@ impl Default for ScenarioManager {
 /// Generational arena storage for scenario managers, elements, trigger wrappers, and dialog messages.
 #[derive(Debug, Default)]
 pub struct ScenarioStore {
+    /// Set for the duration of a scenario file load, including unit restores.
+    loading_scenario: bool,
+    capture: super::sm_capture::CaptureSession,
     managers: Arena<ScenarioManagerId, ScenarioManager>,
     elements: Arena<ScenarioElementId, ScenarioElement>,
     cond_entries: Arena<ScenarioCondEntryId, EeScenarioTConditionWrapper>,
@@ -265,6 +268,14 @@ pub struct ScenarioStore {
 }
 
 impl ScenarioStore {
+    pub fn loading_scenario(&self) -> bool {
+        self.loading_scenario
+    }
+
+    pub fn capture_mut(&mut self) -> &mut super::sm_capture::CaptureSession {
+        &mut self.capture
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -417,6 +428,19 @@ pub fn with<R>(f: impl FnOnce(&ScenarioStore) -> R) -> R {
 #[track_caller]
 pub fn with_mut<R>(f: impl FnOnce(&mut ScenarioStore) -> R) -> R {
     crate::world::game_hooks::with_world_mut(|w| f(w.scenario_mut()))
+}
+
+/// Run a loading operation without holding a world borrow across any
+/// file I/O or nested host calls. Restore the previous mode on every exit.
+pub fn during_load<R>(scenario: bool, load: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            with_mut(|s| s.loading_scenario = self.0);
+        }
+    }
+    let _restore = Restore(with_mut(|s| std::mem::replace(&mut s.loading_scenario, scenario)));
+    load()
 }
 
 pub fn new_manager() -> ScenarioManagerId {
@@ -600,6 +624,22 @@ pub fn with_message_mut<R>(id: ScenarioMessageId, f: impl FnOnce(&mut EESMDialog
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_load_restores_the_outer_mode_after_failure() {
+        assert!(!with(ScenarioStore::loading_scenario));
+        let ok = during_load(true, || {
+            assert!(with(ScenarioStore::loading_scenario));
+            let nested = during_load(false, || {
+                assert!(!with(ScenarioStore::loading_scenario));
+                false
+            });
+            assert!(with(ScenarioStore::loading_scenario));
+            nested
+        });
+        assert!(!ok);
+        assert!(!with(ScenarioStore::loading_scenario));
+    }
 
     #[test]
     fn world_owns_scenario_store() {

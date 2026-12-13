@@ -94,13 +94,9 @@ fn land_place(
 /// `EEPMLand::Step0`: toward the next waypoint: turned, accelerated, the step clipped against blocked tiles and set
 /// on the ground (tilted with the terrain when the class does); arrived when close.
 pub(crate) fn land_step0(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let t = c.h.location(u.obj);
+    let Some((t, mut target)) = c.h.waypoint_leg(u.obj) else { return };
     let mut l = Ge3DPoint { x: t.x(), y: t.y(), z: 0.0 };
     let step = c.t.tick_seconds;
-    let mut target = Ge3DPoint::default();
-    if c.h.next_waypoint(u.obj, &mut target) != 0 {
-        return;
-    }
     target.z = 0.0;
     let distance = flat_distance(target, l);
     let (turn, yaw_rate, yaw) = turn_toward(c, k, u, l, target, false);
@@ -153,7 +149,7 @@ pub(crate) fn land_step4(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
     let t = c.h.location(u.obj);
     let mut l = Ge3DPoint { x: t.x(), y: t.y(), z: 0.0 };
     let step = c.t.tick_seconds;
-    let (yaw_rate, yaw) = spin_down(c, u);
+    let (yaw_rate, yaw) = spin_down_at(c, u, &t);
     c.set_angular(u, yaw_rate, 0.0, 0.0);
     let new = rotation(yaw, 0.0, 0.0);
     let speed = brake_speed(c, u, step);
@@ -171,8 +167,8 @@ pub(crate) fn land_step4(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 /// `Step4`'s braked speed (`GetAcceleration() * kPMLandBrakeFactor * theStep`: the factor 1 changes no bit), capped
 /// at the top speed; 0 when not moving forward.
 fn brake_speed(c: &mut Ctx, u: EeUnitsPmUnit, step: f32) -> f32 {
-    if rd!(c, u, mVelocity) > 0.0 {
-        let mut speed = rd!(c, u, mVelocity);
+    let mut speed = rd!(c, u, mVelocity);
+    if speed > 0. {
         speed = speed - c.h.acceleration(u.obj) * step;
         if speed < 0.0 {
             speed = 0.0;
@@ -264,12 +260,10 @@ fn tile_clip_step(
                     result = if info.ai_value < 0 { water == 0 } else { water != 3 };
                 }
                 if result {
-                    let mut node = c.h.tile_unit_first(tile);
-                    while node != 0 {
-                        blocker = c.h.tile_unit(node);
+                    for unit in c.h.tile_units(tile) {
+                        blocker = unit;
                         result = c.h.passable_by(blocker, u.obj)
                             || (shore == Shore::Land && c.h.unbuilt_land_building(blocker));
-                        node = c.h.tile_unit_next(node);
                         if !result {
                             break;
                         }
@@ -442,13 +436,9 @@ pub(crate) fn spaceship_clip_step(c: &mut Ctx, u: EeUnitsPmUnit, mv: GeVector, i
 
 /// `EEPMNaval::Step0`: toward the next waypoint: turned, accelerated, clipped, arrived when close, bobbed.
 pub(crate) fn naval_step0(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let mut t = c.h.location(u.obj);
+    let Some((mut t, mut target)) = c.h.waypoint_leg(u.obj) else { return };
     let mut l = Ge3DPoint { x: t.x(), y: t.y(), z: 0.0 };
     let step = c.t.tick_seconds;
-    let mut target = Ge3DPoint::default();
-    if c.h.next_waypoint(u.obj, &mut target) != 0 {
-        return;
-    }
     target.z = 0.0;
     let distance = flat_distance(target, l);
     let (turn, yaw_rate, yaw) = turn_toward(c, k, u, l, target, false);
@@ -472,11 +462,12 @@ pub(crate) fn naval_step0(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 pub(crate) fn naval_apply_bob(c: &mut Ctx, u: EeUnitsPmUnit) {
     let mut t = c.h.location(u.obj);
     let yaw = heading(&t);
-    let mut phase = c.t.tick_time * 0.001_570_796_5 + rd!(c, u, mF220);
+    let original = rd!(c, u, mF220);
+    let mut phase = c.t.tick_time * 0.001_570_796_5 + original;
     while phase > PI {
         phase -= TWO_PI;
     }
-    if phase != rd!(c, u, mF220) {
+    if phase != original {
         wr!(c, u, mF220, phase);
     }
     let bob = (um_cos(HALF_PI - phase) + 1.0) * 0.5;
@@ -579,18 +570,24 @@ pub(crate) fn sub_step2(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 
 /// `EEPMNaval::PushMoving` and its twin `EEPMSpaceship::PushMoving`: the base's with a push immunity and a stop for
 /// two resting ships.
-pub(crate) fn push_moving_naval(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
+pub(crate) fn push_moving_naval(
+    c: &mut Ctx,
+    u: EeUnitsPmUnit,
+    o: EeUnitsPmUnit,
+    own: CollisionMotion,
+    other: CollisionMotion,
+) -> bool {
     let mut result = false;
-    let mut speed = rd!(c, u, mCollisionRadius);
-    let other_speed = rd!(c, o, mCollisionRadius);
+    let mut speed = own.radius;
+    let other_speed = other.radius;
     let mut slow = 0.75f32;
     let mut t = 0.0f32;
     let mut ot = 0.0f32;
     let mut sign = 1.0f32;
     let mut other_sign = 1.0f32;
-    let location = c.h.location(u.obj);
+    let location = own.location;
     let mut direction = forward(&location);
-    let other_location = c.h.location(o.obj);
+    let other_location = other.location;
     let mut other_direction = forward(&other_location);
     direction.normalize();
     other_direction.normalize();
@@ -617,7 +614,7 @@ pub(crate) fn push_moving_naval(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit)
     let (mut cross_t, mut cross_ot) = (0.0f32, 0.0f32);
     let near = if intersect_2d(&line, &cross_line, &mut cross_t, &mut cross_ot)
         && um_abs(cross_ot) * other_speed <= 0.75
-        && (cross_t > 0.0 || rd!(c, u, mVelocity) == 0.0)
+        && (cross_t > 0.0 || own.velocity == 0.0)
         && angle <= FIVE_DEGREES
     {
         t = if cross_t > 0.0 { 0.5 } else { -0.5 };
@@ -646,29 +643,28 @@ pub(crate) fn push_moving_naval(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit)
     }
     if other_speed <= speed
         // unsigned long against long: an unsigned comparison
-        && (rd!(c, o, mPushImmuneUntil) as u32) < c.t.game_time as u32
-        && c.h.goal_kind(o.obj) != GOAL_ATTACK_UNIT
+        && (other.immune_until) < c.t.game_time as u32
+        && other.goal_kind != GOAL_ATTACK_UNIT
         && !near
     {
-        let dx = c.h.max_velocity(o.obj) * other_line.direction.x * other_sign;
-        let mut dy = c.h.max_velocity(o.obj);
+        let dx = other.max_velocity * other_line.direction.x * other_sign;
+        let mut dy = other.max_velocity;
         dy *= other_line.direction.y * other_sign;
         if other_sign < 0.0 && ot > t {
             set_velocity(c, o, 0.0);
             c.set_angular(o, 0.0, 0.0, 0.0);
         }
-        wr!(c, o, mPushVelocityX, rd!(c, o, mPushVelocityX) + dx);
-        wr!(c, o, mPushVelocityY, rd!(c, o, mPushVelocityY) + dy);
+        add_push(c, o, dx, dy);
         return result;
     }
-    if rd!(c, u, mVelocity) > 0.0 && near {
-        if rd!(c, u, mCollisionState) == 2 {
+    if own.velocity > 0.0 && near {
+        if own.state == 2 {
             give_up(c, u);
             result = true;
-        } else if rd!(c, u, mCollisionState) == 0 && rd!(c, o, mVelocity) == 0.0 {
+        } else if own.state == 0 && other.velocity == 0.0 {
             c.h.set_blocking_unit(u.obj, o.obj);
         } else {
-            let v = rd!(c, u, mVelocity);
+            let v = own.velocity;
             slow = (if v < t { t } else { v }) - 0.5;
         }
     }
@@ -684,8 +680,7 @@ pub(crate) fn push_moving_naval(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit)
         speed = slow + 0.5;
         let dx = c.h.max_velocity(u.obj) * (speed - t) * line.direction.x * sign;
         let dy = c.h.max_velocity(u.obj) * (speed - t) * line.direction.y * sign;
-        wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) + dx);
-        wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) + dy);
+        add_push(c, u, dx, dy);
         if sign < 0.0 {
             set_velocity(c, u, 0.0);
             c.set_angular(u, 0.0, 0.0, 0.0);
@@ -717,7 +712,7 @@ fn ship_step4(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
     let t = c.h.location(u.obj);
     let mut l = Ge3DPoint { x: t.x(), y: t.y(), z: if k == Kind::Spaceship { t.z() } else { 0.0 } };
     let step = c.t.tick_seconds;
-    let (yaw_rate, yaw) = spin_down(c, u);
+    let (yaw_rate, yaw) = spin_down_at(c, u, &t);
     c.set_angular(u, yaw_rate, 0.0, 0.0);
     let spaceship = k == Kind::Spaceship;
     let mut new = rotation(yaw, 0.0, if spaceship { rd!(c, u, mRoll) } else { 0.0 });
@@ -801,13 +796,9 @@ pub(crate) fn spaceship_step5(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 
 /// `EEPMSubmergedNaval::Step0`: as the ship's without the bob.
 pub(crate) fn sub_step0(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let mut t = c.h.location(u.obj);
+    let Some((mut t, mut target)) = c.h.waypoint_leg(u.obj) else { return };
     let mut l = Ge3DPoint { x: t.x(), y: t.y(), z: 0.0 };
     let step = c.t.tick_seconds;
-    let mut target = Ge3DPoint::default();
-    if c.h.next_waypoint(u.obj, &mut target) != 0 {
-        return;
-    }
     target.z = 0.0;
     let distance = flat_distance(target, l);
     let (turn, yaw_rate, yaw) = turn_toward(c, k, u, l, target, false);
@@ -887,12 +878,7 @@ pub(crate) fn sub_move(c: &mut Ctx, u: EeUnitsPmUnit) {
             c.h.set_location_point(u.obj, l);
         }
     }
-    if rd!(c, u, mPushVelocityX) != 0.0 {
-        wr!(c, u, mPushVelocityX, 0.0);
-    }
-    if rd!(c, u, mPushVelocityY) != 0.0 {
-        wr!(c, u, mPushVelocityY, 0.0);
-    }
+    clear_push(c, u);
 }
 
 /// The tiles a unit's inner collision sphere covers (`Collide` of the submarine and the helicopter): the min and
@@ -923,9 +909,7 @@ pub(crate) fn sub_collide(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
             if tile == 0 {
                 continue;
             }
-            let mut node = c.h.tile_unit_first(tile);
-            while node != 0 {
-                let unit = c.h.tile_unit(node);
+            for unit in c.h.tile_units(tile) {
                 let other = c.h.unit_complex(unit);
                 let skip = unit == u.obj
                     || other == 0
@@ -948,7 +932,6 @@ pub(crate) fn sub_collide(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
                         break 'tiles;
                     }
                 }
-                node = c.h.tile_unit_next(node);
             }
         }
     }

@@ -135,7 +135,10 @@ pub fn poll_gpu_minimap(_last_revision: u64, _rect_w_frac: f32, _rect_h_frac: f3
 /// Draws the mouse pointer sprite (`Pass::Pointer`, R3.9) after the iced overlay.
 #[cfg(not(test))]
 pub fn draw_pointer(mouse: usize) {
-    let Some((position, ptr_idx, ov_idx, shift_mode)) = super::mouse::pointer_state(mouse) else {
+    if mouse == 0 {
+        return;
+    }
+    let Some((position, ptr_idx, ov_idx, shift_mode)) = ee_render::gfx::input_views::pointer_state() else {
         return;
     };
     let Some(ptr_name) = super::mouse::pointer_file(ptr_idx) else {

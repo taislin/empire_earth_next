@@ -37,14 +37,17 @@ pub mod names;
 pub mod names_db;
 pub mod next_game;
 pub mod next_save;
+mod next_scan;
 pub mod next_state;
 pub mod next_value;
 pub mod personality;
 pub mod seat;
 pub mod switches;
 pub mod trace_line;
+mod units_area;
 pub mod units_bind;
 pub mod units_lua;
+mod units_research;
 pub mod units_save;
 pub mod units_state;
 
@@ -52,6 +55,23 @@ pub mod units_state;
 mod golden;
 #[cfg(test)]
 mod golden_lua;
+
+/// AI services owned by one simulation world. Some callers run while the world
+/// is already borrowed, so these short operations use their own locks.
+#[derive(Debug, Default)]
+pub struct Session {
+    traces: trace_line::Traces,
+    inbox: chat::Inbox,
+    names: names_db::Tables,
+    llm: llm::Client,
+}
+
+impl Session {
+    pub(crate) fn clear(&self) {
+        self.inbox.clear();
+        self.llm.clear();
+    }
+}
 
 /// Single shared-read boundary into the simulation's owned [`crate::World`] for `ai`.
 #[cfg_attr(test, allow(dead_code))]
@@ -132,12 +152,6 @@ pub(crate) fn stats_view<'t>(t: &'t crate::world::WorldRead, handle: u64) -> Opt
 #[inline]
 pub(crate) fn unit_id_in(w: &crate::World, handle: u64) -> Option<crate::ids::UnitId> {
     w.units().id_of_handle(handle)
-}
-
-/// Resolves a transitional unit handle to a typed [`crate::ids::UnitId`] through the `ai` boundary.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn unit_id_of(handle: u64) -> Option<crate::ids::UnitId> {
-    ai_world(|w| unit_id_in(w, handle))
 }
 
 /// Resets a computer player's AI engine to next (`1`) and frees any prior next/units states.

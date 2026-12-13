@@ -44,8 +44,6 @@ pub const EE_UNITS_VC_SIGHT_ON: i32 = 11;
 pub const EE_UNITS_VC_SIGHT_OFF: i32 = 12;
 /// `SightMoved(a, b, c, d)`
 pub const EE_UNITS_VC_SIGHT_MOVED: i32 = 13;
-/// `OutOfSynchDump(a, b)` (`a` the `FILE*`)
-pub const EE_UNITS_VC_OUT_OF_SYNCH_DUMP: i32 = 14;
 /// `IsPassableBy(a)` (`a` the `EEComplexUnit*`)
 pub const EE_UNITS_VC_IS_PASSABLE_BY: i32 = 15;
 /// `GetChecksum(a)`
@@ -96,7 +94,6 @@ pub mod game {
 
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::cu_body::{EE_UNITS_CU_DO_INVALIDATE, EE_UNITS_CU_DO_KILL};
-    use crate::units::cu_dump::game::ee_units_cu_out_of_synch_dump;
     use crate::units::cu_life::{EE_UNITS_CU_DO_COPY_FROM, EE_UNITS_CU_DO_FREE_NODE, EE_UNITS_CU_DO_GET_CHECKSUM};
     use crate::units::cu_misc::EE_UNITS_CU_DO_LOAD_MEDIA;
     use crate::units::cu_small::game::ee_units_cu_small;
@@ -166,7 +163,6 @@ pub mod game {
                 ee_units_sight(u, a as u32, b as u32, u8::from(call == EE_UNITS_VC_SIGHT_ON))
             }
             (EE_UNITS_VC_SIGHT_MOVED, true) => ee_units_cu_sight_moved(unit, a, b, c, d),
-            (EE_UNITS_VC_OUT_OF_SYNCH_DUMP, true) => ee_units_cu_out_of_synch_dump(unit, p(a)),
             (EE_UNITS_VC_IS_PASSABLE_BY, true) => {
                 return ee_units_cu_body(EE_UNITS_CU_DO_IS_PASSABLE_BY, unit, a, 0, 0)
             }

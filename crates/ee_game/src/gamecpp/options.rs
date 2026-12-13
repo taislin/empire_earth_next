@@ -189,6 +189,7 @@ fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut ee_base::ustring::Ee
 
 /// `EEGameOptions()` over zeroed memory Rust allocated (player/tech round 13: the save header's options): the
 /// members' strings made, then the constructor.
+#[cfg(not(test))]
 pub(crate) fn construct_in_place(o: P) {
     for s in strings_of(o) {
         // SAFETY: the zeroed member of the caller's options
@@ -226,12 +227,11 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
     *fields(o) = target;
     let map_type = src + gobj::OPT_MAP_TYPE;
     let name = wstr::bytes(map_type);
-    if source.mLoadType != 0
-        || super::with_world_read_lock(|| ee_sim::rmap::object::find_generator_index(&name).is_some())
-    {
-        wstr::assign_from(o + gobj::OPT_MAP_TYPE, map_type);
+    let catalog = (source.mLoadType == 0).then(|| super::with_world_read_lock(ee_sim::rmap::object::generator_catalog));
+    if let Some(fallback) = catalog.filter(|list| list.find_index(&name).is_none()) {
+        first_generator(o, &fallback);
     } else {
-        first_generator(o);
+        wstr::assign_from(o + gobj::OPT_MAP_TYPE, map_type);
     }
     for op in STRINGS {
         wstr::assign_from(o + op, src + op);
@@ -242,11 +242,9 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
 }
 
 /// The map type the first generator's name ("" with none).
-fn first_generator(o: P) {
+fn first_generator(o: P, catalog: &ee_sim::rmap::object::GeneratorCatalog) {
     let map_type = o + gobj::OPT_MAP_TYPE;
-    let first = super::with_world_read_lock(|| {
-        (ee_sim::rmap::object::ee_rmap_generator_count() >= 1).then(|| ee_sim::rmap::object::generator_text(0, false))
-    });
+    let first = (catalog.count() >= 1).then(|| catalog.text(0, false));
     if let Some(name) = first {
         wstr::assign_from(map_type, WStr::from_text(name.as_bytes()).0);
     } else {
@@ -267,7 +265,7 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
     let difficulty = super::records::at_head_mut::<crate::app::settings::EeAppSettingsFields>(settings as P, 0)
         .mComputerPlayerDifficultyLevel;
     game_options::set_defaults(fields(o), &l, difficulty as u32);
-    first_generator(o);
+    first_generator(o, &super::with_world_read_lock(ee_sim::rmap::object::generator_catalog));
     for op in STRINGS {
         set_text(o + op, true, b"");
     }
@@ -278,7 +276,10 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
 
 /// `GetMapDimensions`: the map's width and height in tiles for the map size (0 x 0 for an unknown size).
 pub fn ee_gamecpp_options_map_dimensions(options: *mut c_void) -> (i32, i32) {
-    let size = fields(options as P).mMapSize;
+    map_dimensions(fields(options as P).mMapSize)
+}
+
+pub(crate) fn map_dimensions(size: u32) -> (i32, i32) {
     let rules = option_rules();
     let sizes = &rules.map_sizes;
     let tiles = if (size as usize) < sizes.len() { sizes[size as usize].tiles as i32 } else { 0 };
@@ -302,7 +303,7 @@ pub fn ee_gamecpp_options_campaign_map_name(options: *mut c_void, name: *mut c_v
 
 /// `CanBuyCivilization`: not in the scenario editor and not in a scenario game.
 pub fn ee_gamecpp_options_can_buy_civilization(options: *mut c_void) -> bool {
-    (crate::gamecpp::records::ui_manager().mInScenarioEditor as i64) == 0 && !fields(options as P).mIsScenarioGame
+    !crate::screens::ui_objects::in_scenario_editor() && !fields(options as P).mIsScenarioGame
 }
 
 /// A saved game's file under the options: its primitives (`EESavePrimitive`), the slots' names and the strings.
@@ -314,17 +315,27 @@ struct OptionsFile {
 impl SaveHost for OptionsFile {
     fn call(&mut self, op: i32, index: u32, io: &mut EeAppSaveIo) -> i32 {
         (match op {
-            EE_APP_OPTIONS_NAME_LOAD => {
-                super::uwide_file_io(wstr::state(gobj::opt_slot_name(self.o, index)).cast(), self.file, false) as i64
-            }
-            EE_APP_OPTIONS_NAME_SAVE => {
-                super::uwide_file_io(wstr::state(gobj::opt_slot_name(self.o, index)).cast(), self.file, true) as i64
-            }
-            EE_APP_OPTIONS_STRING_LOAD => {
-                super::uwide_file_io(wstr::state(self.o + STRINGS[index as usize]).cast(), self.file, false) as i64
-            }
-            EE_APP_OPTIONS_STRING_SAVE => {
-                super::uwide_file_io(wstr::state(self.o + STRINGS[index as usize]).cast(), self.file, true) as i64
+            EE_APP_OPTIONS_NAME_LOAD
+            | EE_APP_OPTIONS_NAME_SAVE
+            | EE_APP_OPTIONS_STRING_LOAD
+            | EE_APP_OPTIONS_STRING_SAVE => {
+                let name = if matches!(op, EE_APP_OPTIONS_NAME_LOAD | EE_APP_OPTIONS_NAME_SAVE) {
+                    if index >= EE_APP_OPTIONS_SLOTS {
+                        return ee_base::fs::status::FAILED;
+                    }
+                    gobj::opt_slot_name(self.o, index)
+                } else {
+                    let Some(&offset) = STRINGS.get(index as usize) else {
+                        return ee_base::fs::status::FAILED;
+                    };
+                    self.o + offset
+                };
+                let mut file = ee_base::fs::CppFile(self.file as *mut c_void);
+                return if matches!(op, EE_APP_OPTIONS_NAME_LOAD | EE_APP_OPTIONS_STRING_LOAD) {
+                    wstr::load(name, &mut file)
+                } else {
+                    wstr::save(name, &mut file)
+                };
             }
             // gGameVariants[index] != NULL
             EE_APP_OPTIONS_VARIANT_KNOWN => i64::from(
@@ -376,6 +387,17 @@ pub fn ee_gamecpp_options_save(options: *mut c_void, file: *mut c_void) -> i32 {
 mod tests {
     use super::*;
     use crate::app::game_options::{EE_APP_OPTIONS_CAMPAIGN, EE_APP_OPTIONS_MAP_NAME, EE_APP_OPTIONS_SCENARIO};
+
+    #[test]
+    fn invalid_string_indices_fail_before_reading_options_or_file() {
+        let mut host = OptionsFile { o: 0, file: 0 };
+        for op in [EE_APP_OPTIONS_NAME_LOAD, EE_APP_OPTIONS_NAME_SAVE] {
+            assert_eq!(host.op_at(op, EE_APP_OPTIONS_SLOTS), ee_base::fs::status::FAILED);
+        }
+        for op in [EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_STRING_SAVE] {
+            assert_eq!(host.op_at(op, STRINGS.len() as u32), ee_base::fs::status::FAILED);
+        }
+    }
 
     #[test]
     fn the_strings_are_in_the_files_order() {

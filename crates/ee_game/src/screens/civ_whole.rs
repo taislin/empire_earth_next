@@ -11,8 +11,7 @@
 //! every upgrade has a key, else the legacy binary form ([`legacy_file`]); `EELoadCivilization`, the AI's and the
 //! campaign's `EEApplyCivilizationFile` stays C++ (the simulation's; the server's upgrade request is gamecpp message.rs').
 
-use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::screens::civ_edit::Editable;
 use crate::screens::civ_list;
@@ -326,28 +325,20 @@ fn with_state<R>(f: impl FnOnce(&mut CbState) -> R) -> R {
 
 /// The edited civilization (the original's `gEditableCivilization`): made by the builder's open paths and the
 /// campaign's save, deleted by the builder form's close event, the campaign and the world's reset.
-static EDITABLE: AtomicPtr<Editable> = AtomicPtr::new(core::ptr::null_mut());
+static EDITABLE: Mutex<Option<Arc<Editable>>> = Mutex::new(None);
 
-/// The edited civilization, if any. It lives until [`free_editable`]; nothing in this module frees it while a
-/// reference is held (the close event that frees it runs from the UI thread's queue, never inside these calls).
-pub(crate) fn editable() -> Option<&'static Editable> {
-    let p = EDITABLE.load(Ordering::Acquire);
-    // SAFETY: a Box::into_raw of set_editable, freed only by free_editable (see above)
-    unsafe { p.as_ref() }
+/// Each reader retains the edit it started with even when another callback
+/// closes the form or opens a new edit.
+pub(crate) fn editable() -> Option<Arc<Editable>> {
+    EDITABLE.lock().unwrap().clone()
 }
 
-/// The edited civilization replaced (the original leaked the one before: kept so).
 pub(crate) fn set_editable(e: Editable) {
-    EDITABLE.store(Box::into_raw(Box::new(e)), Ordering::Release);
+    *EDITABLE.lock().unwrap() = Some(Arc::new(e));
 }
 
-/// `delete gEditableCivilization; gEditableCivilization = NULL`.
 pub(crate) fn free_editable() {
-    let p = EDITABLE.swap(core::ptr::null_mut(), Ordering::AcqRel);
-    if !p.is_null() {
-        // SAFETY: made by set_editable
-        drop(unsafe { Box::from_raw(p) });
-    }
+    *EDITABLE.lock().unwrap() = None;
 }
 
 // ---------------------------------------------------------------------------------------------- the files
@@ -778,7 +769,7 @@ pub fn write_civilization<H: CbHost + ?Sized>(h: &mut H, close: bool) {
             r = h.v(EE_SCREENS_CBW_F_OPEN, 0, 1, 0, 0);
             if r == 0 {
                 let e = editable();
-                let name = e.map(|e| e.name()).unwrap_or_default();
+                let name = e.as_ref().map(|e| e.name()).unwrap_or_default();
                 let upgrades = e.map(|e| e.copy_upgrade_ids(h)).unwrap_or_default();
                 let bytes = keyed_text(h, &name, &upgrades).unwrap_or_else(|| legacy_file(&name, &upgrades));
                 r = h.vt(EE_SCREENS_CBW_F_WRITE, 0, 0, 0, &bytes);
@@ -911,7 +902,7 @@ pub fn open_form<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     let name = if found != 0 { campaign } else { e.name() };
     r = set_name(h, &name);
     if r == 0 {
-        show_edit_points(h, e);
+        show_edit_points(h, &e);
         let directory = user_directory(h);
         h.vt(EE_SCREENS_CBW_F_DIRECTORY, 0, 0, 0, &directory);
         set_blinking(h, false);
@@ -978,7 +969,7 @@ pub fn buy_upgrade<H: CbHost + ?Sized>(h: &mut H, upgrade: u32) -> i32 {
     if e.add_upgrade(h, chosen) {
         let r = move_to(h, true, upgrade);
         if r == 0 {
-            show_edit_points(h, e);
+            show_edit_points(h, &e);
         }
         r
     } else {
@@ -1002,7 +993,7 @@ pub fn return_upgrade<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     e.remove_upgrade(h, upgrade);
     let r = move_to(h, false, 0);
     if r == 0 {
-        show_edit_points(h, e);
+        show_edit_points(h, &e);
     }
     r
 }
@@ -1045,7 +1036,7 @@ pub fn ask_accept<H: CbHost + ?Sized>(h: &mut H, form: usize) -> i32 {
 /// campaign's map, else "Custom Civilization" unless a premade one was loaded).
 pub fn accept_changes<H: CbHost + ?Sized>(h: &mut H) {
     let e = editable();
-    let choices = can_change(h) && e.is_some_and(|e| e.has_choices(h));
+    let choices = can_change(h) && e.as_ref().is_some_and(|e| e.has_choices(h));
     if !choices {
         close(h, false);
         return;
@@ -1187,6 +1178,34 @@ pub fn event_put_text<H: CbHost + ?Sized>(h: &mut H, which: u32, text: &[u8]) ->
         EE_SCREENS_TEXT_CB_LOAD => load_civilization(h, text) as u32,
         _ => return None,
     })
+}
+
+/// The builder displays resource strings through a 1024-byte buffer including
+/// its terminator. Keep the byte boundary even for multibyte names.
+pub(super) enum LabelValue<'a> {
+    Percent(f32),
+    FileName(&'a [u8]),
+}
+
+pub(super) fn format_label(format: &[u8], value: LabelValue<'_>) -> Vec<u8> {
+    use super::editor_selt::{c_format, EeScreensSeltArg};
+    let mut bytes = match value {
+        LabelValue::Percent(n) => super::editor_tabsx::c_float_text(format, f64::from(n)),
+        LabelValue::FileName(name) => {
+            let name = name.split(|&b| b == 0).next().unwrap_or_default();
+            c_format(format, &[EeScreensSeltArg::Text(name)])
+        }
+    };
+    bytes.truncate(1023);
+    bytes
+}
+
+#[test]
+fn civilization_labels_preserve_resource_format_and_buffer_bounds() {
+    assert_eq!(format_label(b"%6.2g%%", LabelValue::Percent(12.5)), b"    12%");
+    assert_eq!(format_label(b"%6.2g%%", LabelValue::Percent(100.0)), b" 1e+02%");
+    assert_eq!(format_label(b"('%s') %%", LabelValue::FileName(b"40%\0file")), b"('40%') %");
+    assert_eq!(format_label(b"%s", LabelValue::FileName(&[b'a'; 1025])), vec![b'a'; 1023]);
 }
 
 #[cfg(test)]

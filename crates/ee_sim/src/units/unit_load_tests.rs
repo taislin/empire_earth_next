@@ -271,3 +271,32 @@ fn finish_load_rounds_the_units_hit_points() {
     finish_hit_points(&mut u, 100);
     assert_eq!(u.mHitPoints, 1);
 }
+
+#[test]
+fn rts_load_normalizes_noncanonical_flag_bytes_before_views_read_them() {
+    let mut f = File::default();
+    f.data.extend([0, 0, 0, 2, 0, 255].map(|b| (0, 0, b)));
+    let mut r = EeUnitsRtsUnitFields::default();
+    assert_eq!(rts_load(&mut f, &mut r), 0);
+    assert!(r.mIsQueuedForDelete);
+    assert!(!r.mIsEditorSelected);
+    assert!(r.mIsValid);
+}
+
+/// Supply a hand-edited save to the real loader before passing the flag to
+/// view fixtures. Writing a noncanonical byte into a Rust bool is invalid.
+pub(crate) fn loaded_built_flag(true_byte: u8) -> bool {
+    let mut file = saved(&NOW);
+    for (_, _, byte) in &mut file.data {
+        if *byte == 1 {
+            *byte = true_byte;
+        }
+    }
+    let mut rts = EeUnitsRtsUnitFields::default();
+    let mut unit = EeUnitsUnitFields::default();
+    let mut complex = EeUnitsComplexUnitFields::default();
+    let base = unit_load(&mut file, &mut rts, &mut unit);
+    assert_eq!(base, 0);
+    assert_eq!(complex_load_rest(&mut file, &mut complex, &NOW, base), 0);
+    complex.mIsBuilt
+}

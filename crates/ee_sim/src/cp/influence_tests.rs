@@ -72,3 +72,24 @@ fn the_enemies_are_the_other_players_at_war_from_slot_one_unless_asked() {
     assert_eq!(enemy_indices(2, true, Some(0x1001), slot, war), Some(vec![0]));
     assert_eq!(enemy_indices(5, true, None, slot, war), None);
 }
+
+#[test]
+fn unit_reads_follow_the_owner_and_reject_an_expired_generation() {
+    let mut f = crate::world::view_tests::fixture();
+    let handle = f.soldier_addr as u64;
+    let old_id = f.soldier_id;
+    assert_eq!(unit_influence(handle).map(|(owner, _)| owner), Some(1));
+    assert_eq!(unit_influence(f.tree_addr as u64), None, "no class");
+    assert_eq!(unit_influence(0), None);
+    let (new_id, reused) = crate::cp::cp_world_mut(|w| {
+        let mut unit = w.units_mut().remove(old_id).unwrap().unit;
+        unit.rts.mPlayer = None;
+        w.units_mut().insert(unit, false)
+    });
+    f.soldier_id = new_id;
+    assert_eq!(handle, reused);
+    assert_ne!(old_id, new_id);
+    assert!(crate::cp::read_unit(old_id, |_, _| ()).is_none());
+    assert_eq!(crate::cp::read_unit(handle, |_, u| u.unit_id()).flatten(), Some(new_id));
+    assert_eq!(unit_influence(handle), None, "no longer owned");
+}

@@ -6,50 +6,14 @@ use core::ffi::c_void;
 use crate::screens::editor_tscreen::*;
 use crate::screens::editor_tsubs::*;
 
-struct Host<'a>(&'a Subs);
+struct Host<'a>(&'a TriggerPages);
 
-/// The sub-screens' FFI objects (`editor_area_ffi.rs`, `editor_object_ffi.rs`, `editor_subscreens_ffi.rs`,
-/// `editor_trigger_ffi.rs`).
-mod subs {
-    pub use crate::screens::editor_area_ffi::*;
-    pub use crate::screens::editor_object_ffi::*;
-    pub use crate::screens::editor_subscreens_ffi::*;
-    pub use crate::screens::editor_trigger_ffi::*;
-}
-
-/// The sub-screen `k`'s slot `slot` (`EE_SCREENS_SETS_SCREEN_*`; `MouseMove` at `x`, `y`), as its class forwarded it.
-///
-/// # Safety
-/// `s` is the tab's live record: its objects are the sub-screens' FFI boxes.
-unsafe fn sub_call(s: &Subs, k: i32, slot: i32, x: f32, y: f32) {
-    let Some(sub) = s.get(k) else { return };
-    let obj = sub.obj;
-    if obj == 0 {
-        return;
-    }
-    let selection = sub.current().0;
-    match route(k as usize, slot) {
-        Route::None => {}
-        Route::MouseMove => match k as usize {
-            SUB_OBJECT => unsafe { subs::ee_screens_seob_mouse_move(obj as *const _, x, y) },
-            _ => unsafe { subs::ee_screens_sear_mouse_move(obj as *const _, x, y) },
-        },
-        Route::Call(what, a, b) => {
-            let (a, b) = (arg(a, selection), arg(b, selection));
-            unsafe {
-                match k as usize {
-                    SUB_TRIGGER => subs::ee_screens_setr_call(obj as *const _, what, a, b),
-                    SUB_CONDITION => subs::ee_screens_secd_call(obj as *const _, what, a as i32),
-                    SUB_EFFECT => subs::ee_screens_sefx_call(obj as *const _, what, a as i32),
-                    SUB_OBJECT => {
-                        subs::ee_screens_seob_call(obj as *const _, what, a, b);
-                    }
-                    _ => subs::ee_screens_sear_call(obj as *const _, what, a as i32, b as i32),
-                }
-            }
-        }
-    }
-}
+use super::{
+    editor_area_ffi::AreaPage,
+    editor_object_ffi::ObjectPage,
+    editor_subscreens_ffi::{ConditionPage, EffectPage},
+    editor_trigger_ffi::TriggerPage,
+};
 
 impl TriggerHost for Host<'_> {
     fn entry_names(&mut self, page: i32) -> Vec<String> {
@@ -71,11 +35,10 @@ impl TriggerHost for Host<'_> {
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
         match op {
             EE_SCREENS_SETS_OP_SCREEN => {
-                // SAFETY: this host borrows the owning tab for the whole callback.
-                unsafe { sub_call(self.0, i[0], i[1], f[0], f[1]) };
+                self.0.route(i[0], i[1], f[0], f[1]);
             }
-            EE_SCREENS_SETS_OP_SELECTION => return self.0.selection(i[0], &mut i[1]),
-            EE_SCREENS_SETS_OP_SET_SELECTION => self.0.set_selection(i[0], i[1], i[2]),
+            EE_SCREENS_SETS_OP_SELECTION => return self.0.pages.selection(i[0], &mut i[1]),
+            EE_SCREENS_SETS_OP_SET_SELECTION => self.0.pages.set_selection(i[0], i[1], i[2]),
             EE_SCREENS_SETS_OP_REDRAW => crate::screens::editor_hosts::redraw_all(),
             EE_SCREENS_SETS_OP_STORING => {
                 crate::gamecpp::globals::set!(gB4C3220, i[0] != 0);
@@ -95,6 +58,13 @@ impl TriggerHost for Host<'_> {
 
 /// All five detail pages live until the last dispatch has returned.
 pub(crate) struct TriggerPages {
+    // Fields drop in declaration order. The object page releases its selection
+    // actions while the area page and the parent tab are still alive.
+    trigger: TriggerPage,
+    condition: ConditionPage,
+    effect: EffectPage,
+    object: ObjectPage,
+    area: AreaPage,
     tab: TriggerTab,
     pages: Subs,
 }
@@ -134,30 +104,22 @@ impl TriggerPages {
     /// Reserve the logical slots and create the pages in the original order.
     pub(crate) fn new(form: *mut c_void, index: &mut u32) -> Self {
         let model = crate::screens::editor_form_ffi::building_model(form as usize);
-        let tab = TriggerTab::new(form as usize, index, model);
-        let mut pages = Subs::default();
-        // SAFETY: the group supplies the live form and its current index.
-        unsafe {
-            let made: [usize; SUB_COUNT] = [
-                subs::ee_screens_setr_new(form, index) as usize,
-                subs::ee_screens_secd_new(form, index) as usize,
-                subs::ee_screens_sefx_new(form, index) as usize,
-                subs::ee_screens_seob_new(form, index) as usize,
-                subs::ee_screens_sear_new(form, index) as usize,
-            ];
-            for (sub, obj) in pages.0.iter_mut().zip(made) {
-                sub.obj = obj;
-            }
-        }
-        tab.finish();
-        Self { tab, pages }
+        let tab = TriggerTab::new(form as usize, index, model.clone());
+        let pages = Self {
+            trigger: TriggerPage::new(index, model.clone()),
+            condition: ConditionPage::new(index, model.clone()),
+            effect: EffectPage::new(index, model.clone()),
+            object: ObjectPage::new(index, model.clone()),
+            area: AreaPage::new(index, model),
+            tab,
+            pages: Subs::default(),
+        };
+        pages.tab.finish();
+        pages
     }
 
-    /// The replay driver reads the object and the selection in the same snapshot.
-    pub(crate) fn sub(&self, k: u32) -> Option<(usize, i32, bool)> {
-        let sub = self.pages.get(k as i32)?;
-        let (index, valid) = sub.current();
-        Some((sub.obj, index, valid))
+    pub(crate) fn sub(&self, k: u32) -> Option<(i32, bool)> {
+        Some(self.pages.get(k as i32)?.current())
     }
 
     pub(crate) fn select(&self, k: u32, selection: i32) {
@@ -167,35 +129,46 @@ impl TriggerPages {
     }
 
     pub(crate) fn sub_op(&self, k: u32, what: u32, a: u32, b: u32) -> u32 {
-        let Some(sub) = self.pages.get(k as i32) else { return 0 };
-        let obj = sub.obj;
-        if obj == 0 {
-            return 0;
-        }
-        let (a, b) = op_args(k as usize, what, a, b, sub.current().0);
-        // SAFETY: the owning tab retains each page until dispatch returns.
-        unsafe {
-            match k as usize {
-                SUB_TRIGGER => subs::ee_screens_setr_call(obj as *const _, what, a, b),
-                SUB_CONDITION => subs::ee_screens_secd_call(obj as *const _, what, a as i32),
-                SUB_EFFECT => subs::ee_screens_sefx_call(obj as *const _, what, a as i32),
-                SUB_OBJECT => return subs::ee_screens_seob_call(obj as *const _, what, a, b),
-                _ => subs::ee_screens_sear_call(obj as *const _, what, a as i32, b as i32),
-            }
+        let Some((selection, _)) = self.sub(k) else { return 0 };
+        let args = op_args(k as usize, what, a, b, selection);
+        self.dispatch(k as usize, what, args)
+    }
+
+    fn dispatch(&self, k: usize, what: u32, (a, b): (u32, u32)) -> u32 {
+        match k {
+            SUB_TRIGGER => self.trigger.call(what, a, b),
+            SUB_CONDITION => self.condition.call(what, a as i32),
+            SUB_EFFECT => self.effect.call(what, a as i32),
+            SUB_OBJECT => return self.object.call(what, a, b),
+            SUB_AREA => self.area.call(what, a as i32, b as i32),
+            _ => {}
         }
         0
     }
 
-    pub(crate) fn sub_call(&self, k: u32, slot: i32, x: f32, y: f32) {
-        // SAFETY: this borrow keeps all page objects live.
-        unsafe {
-            sub_call(&self.pages, k as i32, slot, x, y);
+    fn route(&self, k: i32, slot: i32, x: f32, y: f32) {
+        let Some(sub) = self.pages.get(k) else { return };
+        let selection = sub.current().0;
+        match route(k as usize, slot) {
+            Route::None => {}
+            Route::MouseMove => match k as usize {
+                SUB_OBJECT => self.object.mouse_move(x, y),
+                SUB_AREA => self.area.mouse_move(x, y),
+                _ => {}
+            },
+            Route::Call(what, a, b) => {
+                self.dispatch(k as usize, what, (arg(a, selection), arg(b, selection)));
+            }
         }
+    }
+
+    pub(crate) fn sub_call(&self, k: u32, slot: i32, x: f32, y: f32) {
+        self.route(k as i32, slot, x, y);
     }
 
     pub(crate) fn call(&self, what: u32, a: u32, x: f32, y: f32) {
         let t = &self.tab;
-        let h = &mut Host(&self.pages);
+        let h = &mut Host(self);
         match what {
             EE_SCREENS_SETS_ALPHA_SORT => t.alpha_sort(h),
             EE_SCREENS_SETS_SELECT_ENTRY => t.select_entry(h),
@@ -229,24 +202,6 @@ impl TriggerPages {
             }
             EE_SCREENS_SETS_CHOOSE_ENTRY => t.choose_entry(h, a),
             _ => {}
-        }
-    }
-}
-
-impl Drop for TriggerPages {
-    fn drop(&mut self) {
-        for (k, sub) in self.pages.0.iter_mut().enumerate() {
-            let obj = std::mem::take(&mut sub.obj);
-            // SAFETY: each page is released once, in construction order.
-            unsafe {
-                match k {
-                    SUB_TRIGGER => subs::ee_screens_setr_free(obj as *mut _),
-                    SUB_CONDITION => subs::ee_screens_secd_free(obj as *mut _),
-                    SUB_EFFECT => subs::ee_screens_sefx_free(obj as *mut _),
-                    SUB_OBJECT => subs::ee_screens_seob_free(obj as *mut _),
-                    _ => subs::ee_screens_sear_free(obj as *mut _),
-                }
-            }
         }
     }
 }

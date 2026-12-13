@@ -285,9 +285,7 @@ pub(crate) mod world {
             }
             EE_CONTAGION_WORLD_TEXT => {
                 if let EeContagionWorldIo::Text(text) = io {
-                    let mut bytes = text.as_bytes().to_vec();
-                    bytes.push(0);
-                    crate::gamecpp::crt_fputs(b as P, bytes.as_ptr().cast());
+                    crate::gamecpp::write_dump_text(b as P, text);
                 }
                 0
             }

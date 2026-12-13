@@ -57,9 +57,9 @@ fn a_badly_hurt_transport_unloads_everyone() {
 fn a_transport_helicopter_lifts_off_after_its_set_up() {
     let mut h = Mock::default().float(EE_UNITS_UCX_HEIGHT_AT, [6.0, 0.0, 0.0, 0.0]);
     helicopter_created(&mut h, 1, 2);
-    assert!(h.at(EE_UNITS_UC_LOCATION_MATRIX) < h.at(EE_UNITS_UC_SET_HEAL_SEARCH_TIMER));
+    assert!(h.at(EE_UNITS_UC_LOCATION_MATRIX) < h.edit_at(UnitEdit::HealDelayFrom(1)));
     assert!(h.at(EE_UNITS_UCX_SET_RESOURCE_TYPE) < h.at(EE_UNITS_UCX_HEIGHT_AT));
-    assert_eq!(h.floats_of(EE_UNITS_UC_SET_HEIGHT_OF)[0][0], 6.0);
+    assert!(h.edited(2, UnitEdit::Height(6.0)));
     let mut h = Mock::default();
     space_created(&mut h, 1, 2);
     assert!(h.at(EE_UNITS_UCX_SET_TRANSFORMATION) < h.at(EE_UNITS_UCX_SET_RESOURCE_TYPE));
@@ -98,7 +98,7 @@ fn a_fortress_has_room_within_the_limit() {
     let mut h = Mock::default();
     fortress_created(&mut h, 1, 2);
     assert_eq!(h.ops()[0], EE_UNITS_UCX_SET_BUILT);
-    assert_eq!(h.args(EE_UNITS_UC_SET_REGENERATION_TIMER), [(0, 1000, 0)]);
+    assert!(h.edited(2, UnitEdit::RegenerationTimer(1000)));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_teleporter_spends_faith_by_the_cargo_unloaded() {
         .sequence(EE_UNITS_UC_CARGO_ROOM, &[2, 6]);
     fortress_unload_at(&mut h, 1, 2, 3, 4);
     // 6 aboard, then 2: 4 / 8 of 100 faith
-    assert_eq!(h.args(EE_UNITS_UCX_SET_POWER), [(0, 200, 0)]);
+    assert!(h.edited(2, UnitEdit::Power(200)));
     let mut h =
         Mock::default().answer(EE_UNITS_UCX_TYPE_OF, UNIT_TYPE_TELEPORTER).answer(EE_UNITS_UCX_UNLOAD_COST, 100);
     fortress_unload_at(&mut h, 1, 2, 3, 4);

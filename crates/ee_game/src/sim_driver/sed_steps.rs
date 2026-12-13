@@ -23,7 +23,7 @@ use crate::screens::editor_form::{
 };
 use crate::screens::editor_tscreen::EE_SCREENS_SETS_SCREEN_REFRESH;
 use crate::screens::hud_ctl::EeScreensPoint;
-use crate::screens::mouse_modes::{EeScreensBuildGateFields, EeScreensBuildWallFields};
+use crate::screens::mouse_modes::EeScreensSeUnitParts;
 
 // the editor's long-lived actions (the tabs keep one of each and post it again)
 static ROTATE: AtomicUsize = AtomicUsize::new(0);
@@ -50,9 +50,7 @@ const SEA_PLACE_UNIT: u32 = 12;
 const SEA_MOVE_UNIT: u32 = 13;
 const SEA_DELETE_UNIT: u32 = 14;
 // the paints (kSEAPaint*)
-const PAINT_TERRAIN: i64 = 0;
-const PAINT_ELEVATION: i64 = 1;
-const PAINT_BULLDOZER: i64 = 2;
+use crate::screens::editor_actions::SePaintKind;
 // the messages (ee/EEMessageID.h)
 const MESSAGE_SELECT_UNIT: i64 = 0x48;
 const MESSAGE_ADD_UNIT_TO_SELECTED_GROUP: i64 = 0x49;
@@ -313,16 +311,13 @@ pub fn unit_ref(word: &str) -> u32 {
     }
     let tile = crate::gamecpp::gameops_direct::map_tile(0, &[tx as i64, ty as i64], &[]) as usize;
     let mut id: u32 = 0xffff_ffff;
-    let mut n = if tile != 0 { crate::gamecpp::gameops_direct::tile_units(tile, &[], &[]) as usize } else { 0 };
-    while n != 0 {
-        let u = (gc::map::node_unit(n) as i64) as usize;
+    for u in gc::map::tile_units(tile) {
         if u != 0 {
             let p = h(O::NodeUnitPlayer, u, &[]) as usize;
             if p != 0 && gc::player_id(p) != 0 {
                 id = gc::unit_id(u) as u32;
             }
         }
-        n = (gc::map::node_next(n) as i64) as usize;
     }
     id
 }
@@ -426,9 +421,8 @@ fn write_elevation_file(name: &str, width: i32, height: i32) {
         let file = x::spec_in(DIRECTORY);
         hs(O::SpecSetFile, file, &format!("{name}{extension}"));
         gc::spec_create(file);
-        let mut written: u32 = 0;
         if h(O::SpecOpenWrite, file, &[]) == 0 {
-            h(O::SpecWrite, file, &[bytes.as_ptr() as i64, bytes.len() as i64, &mut written as *mut u32 as i64]);
+            ee_base::fs::CppFile(file as *mut _).as_file_mut().write_bytes(bytes);
             crate::gamecpp::gameops_direct::file_close(file, &[], &[]);
         }
         gc::h(gc::O::FxFileSpecDelete, file, &[]);
@@ -436,23 +430,50 @@ fn write_elevation_file(name: &str, width: i32, height: i32) {
 }
 
 /// A paint action over an area, posted when it paints anything.
-fn paint(a: usize, area: [i32; 4]) {
-    if h(O::PaintSetArea, a, &area.map(|v| v as i64)) != 0 {
-        x::post_action(a);
+fn paint(kind: SePaintKind, area: [i32; 4]) {
+    #[cfg(not(test))]
+    {
+        let action = crate::screens::ui14a_direct::editor_paint(kind);
+        let [l, t, r, b] = area;
+        if crate::screens::editor_actions_ffi::ee_screens_sea_paint_set_area(&action.paint, l, t, r, b) != 0 {
+            x::post_action(action.owner.handle());
+        }
     }
-    x::deref(a);
+    #[cfg(test)]
+    let _ = (kind, area);
 }
-
 /// The text of a word ('_' a space).
 fn spaced(word: Option<&String>) -> String {
     word.map_or_else(String::new, |w| w.replace('_', " "))
 }
 
-type Code<'a> = x::StepCode<'a>;
+type Code<'a> = Box<dyn FnMut(&mut Vec<String>) + 'a>;
 
 /// One script line's command (its words) -> its output lines (`Step::Done`), `Unknown`, or `Unfinished` (the step
 /// did not finish within a minute).
 pub fn step(w: &[String]) -> Step {
+    let Some(c) = w.first().map(String::as_str) else { return Step::Unknown };
+    // Reject unknown commands before waiting on the UI. The closure only borrows
+    // these words, so rebuild it on the UI thread from its owned copy.
+    with_command(w, |_| {
+        // Drain load text actions before queuing a form read. Synchronizing from
+        // inside the step would leave those actions behind the read.
+        if matches!(c, "form" | "players" | "unittab" | "formstate") {
+            d::sync_load_thread();
+        }
+        super::sed_run::run(w)
+    })
+}
+
+pub(super) fn execute(w: &[String]) -> Step {
+    with_command(w, |mut code| {
+        let mut out = Vec::new();
+        code(&mut out);
+        Step::Done(out)
+    })
+}
+
+fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
     let l = |i: usize| if i < w.len() { c_atol(&w[i]) } else { 0 };
     let f = |i: usize| if i < w.len() { atof(&w[i]) as f32 } else { 0.0 };
     let c = w[0].as_str();
@@ -470,11 +491,11 @@ pub fn step(w: &[String]) -> Step {
         "random" => Box::new(|_: &mut Vec<String>| x::deref(x::sea_new(SEA_RANDOM_MAP, 0, &[l(1), l(2)]))),
         "terrain" => Box::new(|_: &mut Vec<String>| {
             let color = h(O::TerrainColorType, 0, &[l(1) as i64]);
-            let a = h(O::PaintNew, 0, &[PAINT_TERRAIN, l(1) as i64, color]) as usize;
+            let a = SePaintKind::Terrain { terrain: l(1), texture: color as i32 };
             paint(a, [l(2), l(3), l(4), l(5)]);
         }),
         "bulldoze" => Box::new(|_: &mut Vec<String>| {
-            let a = h(O::PaintNew, 0, &[PAINT_BULLDOZER, 0, 0]) as usize;
+            let a = SePaintKind::Bulldozer;
             paint(a, [l(1), l(2), l(3), l(4)]);
         }),
         "elevation" => Box::new(|_: &mut Vec<String>| {
@@ -485,7 +506,7 @@ pub fn step(w: &[String]) -> Step {
                 _ => ElevationTool::CliffPaths,
             };
             x::select_elevation_tool(tool);
-            let a = h(O::PaintNew, 0, &[PAINT_ELEVATION, l(2) as i8 as i64, 0]) as usize;
+            let a = SePaintKind::Elevation { level: l(2) as i8 };
             paint(a, [l(3), l(4), l(5), l(6)]);
         }),
         "area" => Box::new(|_: &mut Vec<String>| {
@@ -592,7 +613,7 @@ pub fn step(w: &[String]) -> Step {
             for k in 0..h(O::GhostCount, 0, &[]) {
                 let ghost = h(O::GhostAt, 0, &[k]) as usize;
                 let t = placed(f(3), l(1) as f32 + 0.5, l(2) as f32 + 0.5, tile_height(l(1), l(2)));
-                h(O::GhostSetTransformation, ghost, &[&t as *const GeTransformation as i64]);
+                ee_sim::units::obj_fields::with_ghost_mut(ghost as u64, |g| g.transformation = t);
                 ghost_set(ghost, |g| {
                     (g.mTileX, g.mTileY) = (l(1) as i32, l(2) as i32);
                     g.mCanPlace = true;
@@ -987,7 +1008,7 @@ pub fn step(w: &[String]) -> Step {
             out.push(format!("  export '{}'", ht(O::SmExportFileName, m, 0)));
         }),
         "seed" => Box::new(|out: &mut Vec<String>| {
-            out.push(format!("  seed {}", gc::records::user_interface().mRandomSeed as i64 as i32))
+            out.push(format!("  seed {}", gc::records::user_interface().seed() as i64 as i32))
         }),
         "erefresh" => Box::new(|_: &mut Vec<String>| x::trigger_sub_slot(2, EE_SCREENS_SETS_SCREEN_REFRESH)),
         "effectstate" => Box::new(|out: &mut Vec<String>| d::effect_state(out)),
@@ -1431,31 +1452,33 @@ pub fn step(w: &[String]) -> Step {
         "unitbuild" => Box::new(|_: &mut Vec<String>| {
             // unitbuild wall X0 Y0 X1 Y1 | gate X Y DIRECTION | cancel: the tab's build tools
             let s = x::ee_screens_segr_parts(x::tab_group(3));
+            let Some(tools) = EeScreensSeUnitParts::lookup(s) else { return };
             let flags = x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS);
             match w1 {
                 "wall" => {
-                    let wall = h(O::UnitBuildWall, s, &[]) as usize;
-                    let w: &mut EeScreensBuildWallFields = crate::gamecpp::records::at_head_mut(wall, 0);
-                    w.start = EeScreensPoint { x: f(2), y: f(3) };
-                    w.end = EeScreensPoint { x: f(4), y: f(5) };
-                    x::ee_screens_wall_build(wall); // PlaceWall
+                    let start = EeScreensPoint { x: f(2), y: f(3) };
+                    let end = EeScreensPoint { x: f(4), y: f(5) };
+                    tools.wall.set(|w| {
+                        w.start = start;
+                        w.end = end;
+                    });
+                    x::ee_screens_wall_build(&tools.wall);
                 }
                 "gate" => {
-                    let gate = h(O::UnitBuildGate, s, &[]) as usize;
-                    let g: &mut EeScreensBuildGateFields = crate::gamecpp::records::at_head_mut(gate, 0);
-                    g.tile_x = l(2) as i32;
-                    g.tile_y = l(3) as i32;
-                    g.direction = l(4) as i32;
-                    x::ee_screens_gate_build(gate, f(2), f(3), l(4) as i32); // PlaceGate
+                    let (x, y, direction) = (l(2) as i32, l(3) as i32, l(4) as i32);
+                    tools.gate.set(|g| {
+                        g.tile_x = x;
+                        g.tile_y = y;
+                        g.direction = direction;
+                    });
+                    x::ee_screens_gate_build(&tools.gate, f(2), f(3), direction);
                 }
                 _ => {
                     if flags & 2 != 0 {
-                        x::ee_screens_wall_cancel(h(O::UnitBuildWall, s, &[]) as usize);
-                        // EndWall
+                        x::ee_screens_wall_cancel(&tools.wall);
                     }
                     if x::ee_screens_seun_get(x::unit_tab(), SEUN_GET_FLAGS) & 4 != 0 {
-                        x::ee_screens_gate_cancel(h(O::UnitBuildGate, s, &[]) as usize);
-                        // EndGate
+                        x::ee_screens_gate_cancel(&tools.gate);
                     }
                 }
             }
@@ -1790,7 +1813,7 @@ pub fn step(w: &[String]) -> Step {
             for k in 0..5u32 {
                 let mut selection = 0i32;
                 let mut has = false;
-                x::ee_screens_sets_sub(s, k, Some(&mut selection), Some(&mut has));
+                x::ee_screens_sets_sub(s, k, &mut selection, &mut has);
                 line += &format!(" s{k}={selection}{}", if has { "+" } else { "-" });
             }
             out.push(line);
@@ -1851,17 +1874,17 @@ pub fn step(w: &[String]) -> Step {
             // terrainpaint L T R B: the paint area's CreatePaintAction over an area, posted
             use crate::screens::editor_terrain::PaintAction;
             let a = match x::terrain_paint() {
-                PaintAction::None => 0,
-                PaintAction::Terrain(t, c) => h(O::PaintNew, 0, &[PAINT_TERRAIN, t as i64, c as i64]) as usize,
-                PaintAction::Bulldozer => h(O::PaintNew, 0, &[PAINT_BULLDOZER, 0, 0]) as usize,
+                PaintAction::None => None,
+                PaintAction::Terrain(t, c) => Some(SePaintKind::Terrain { terrain: t, texture: c }),
+                PaintAction::Bulldozer => Some(SePaintKind::Bulldozer),
             };
             let centered = x::editor_snapshot().terrain_centered;
             out.push(format!(
                 "  paint {} centered={}",
-                if a != 0 { "action" } else { "none" },
+                if a.is_some() { "action" } else { "none" },
                 if centered { "1" } else { "0" }
             ));
-            if a != 0 {
+            if let Some(a) = a {
                 paint(a, [l(1), l(2), l(3), l(4)]);
             }
         }),
@@ -1895,19 +1918,7 @@ pub fn step(w: &[String]) -> Step {
         }),
         _ => return Step::Unknown,
     };
-    // the load thread drained before the step is queued: its texts reach the UI thread as actions
-    // (EESEAChangeLoadText, one object posted again with each text), so a sync inside the step (FormState's) leaves
-    // the ones posted meanwhile queued behind the step, and the load text read was whichever ran first (the editor
-    // gate's flake under load); drained here, every one runs before the step
-    if matches!(c, "form" | "players" | "unittab" | "formstate") {
-        d::sync_load_thread();
-    }
-    let mut out = Vec::new();
-    if x::run_step(code, &mut out) {
-        Step::Done(out)
-    } else {
-        Step::Unfinished
-    }
+    run(code)
 }
 
 /// `%g` of a value the C++ printed as a float (kept for the unit tests' formats).
@@ -1918,6 +1929,12 @@ pub fn g_text(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_commands_do_not_require_a_live_ui_queue() {
+        assert_eq!(step(&[]), Step::Unknown);
+        assert_eq!(step(&["unknown-command".into()]), Step::Unknown);
+    }
 
     #[test]
     fn trigger_slider_ids_and_reserved_form_indices_address_the_same_model() {

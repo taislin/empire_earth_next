@@ -254,7 +254,7 @@ impl<'a> Rec<'a> {
     fn put(&mut self, v: &EeUnitsPlayerSaved) {
         match self {
             Rec::Player(p) => {
-                crate::units::player::with_player_mut(*p, |pl| pl.saved = *v);
+                crate::world::player_fields::with_player_fields_mut(*p, |saved, _| *saved = *v);
             }
             Rec::Direct(r) => **r = *v,
         }
@@ -1104,7 +1104,7 @@ pub fn ee_units_player_load(
     let file = SaveFile { file: file as usize, major, minor };
     let mut queued = crate::units::player::with_player(player, |pl| pl.fields.mQueued.clone()).unwrap_or_default();
     let r = load(&mut FfiHost { ctx, f, queued: Some(&mut queued), player, file }, Rec::Player(player), major, minor);
-    crate::units::player::with_player_mut(player, |pl| pl.fields.mQueued = queued);
+    crate::world::player_fields::with_player_fields_mut(player, |_, fields| fields.mQueued = queued);
     r
 }
 

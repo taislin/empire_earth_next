@@ -68,10 +68,143 @@ impl EeUnitsAIState {
     }
 }
 
+/// Unit fields consumed together before AIStep can invoke any game callbacks.
+#[derive(Clone, Copy)]
+pub struct AIUnit {
+    pub id: u32,
+    pub is_citizen: bool,
+    pub state: EeUnitsAIState,
+}
+
+impl AIUnit {
+    fn read(world: &crate::World, unit: crate::world::UnitView<'_>) -> Self {
+        let cx = unit.complex_fields();
+        Self {
+            id: unit.id(),
+            is_citizen: cx.mIsCitizen,
+            state: EeUnitsAIState {
+                command: i64::from(unit.command_type()),
+                next_trigger_time: i64::from(cx.mNextTriggerTime),
+                goal_kind: unit.goal_in(world).map_or(-1, |(kind, _)| i32::from(kind)),
+            },
+        }
+    }
+}
+
+/// The live note words precede the store comparison. Only the state used
+/// by the AI decision is replaced by a matching record.
+pub struct StepRead {
+    words: [u32; 3],
+    unit: AIUnit,
+    time: i64,
+    action: Option<ActionStart>,
+}
+
+struct ActionStart {
+    command: u64,
+    first: TriggerRead,
+}
+
+/// Only the first condition is adjacent to the script lookup. All later
+/// conditions must resolve the class again after the previous callback.
+pub enum TriggerRead {
+    Ready { view: EeUnitsTrigger, ids: Vec<i64>, class: Option<u64> },
+    End(Option<EeUnitsAIState>),
+}
+
+fn recorded_state(
+    store: &mut crate::units::store::StoreCtx<'_>,
+    reads: &mut crate::units::step::Reads,
+    id: u32,
+    object: u64,
+    live: EeUnitsAIState,
+) -> EeUnitsAIState {
+    if let Some(record) = store.get(id).filter(|r| r.object == object) {
+        let value = EeUnitsAIState::of(record);
+        reads.mismatches += u32::from(value != live);
+        value
+    } else {
+        reads.unrecorded += 1;
+        live
+    }
+}
+
+/// Read live fields, reconcile with the store, then copy the first trigger
+/// only if no gather callback can intervene before evaluating it.
+fn read_step_in(world: &mut crate::World, object: u64, previous_id: Option<u32>, time: i64) -> StepRead {
+    let (mut unit, command, class) = crate::world::UnitView::from_world_handle(world, object)
+        .map(|u| (AIUnit::read(world, u), u.command_handle(), u.class_id()))
+        .unwrap_or((
+            AIUnit { id: 0, is_citizen: false, state: EeUnitsAIState { goal_kind: -1, ..Default::default() } },
+            0,
+            None,
+        ));
+    let words = [unit.state.command as u32, unit.state.next_trigger_time as u32, time as u32];
+    let id = previous_id.unwrap_or(unit.id);
+    unit.state = world.with_unit_store_ctx(|store, diagnostics| {
+        recorded_state(store, &mut diagnostics.reads, id, object, unit.state)
+    });
+    let action = if previous_id.is_some() || (unit.is_citizen && unit.state.goal_kind == EE_UNITS_GOAL_GATHER) {
+        None
+    } else {
+        let first = if command == 0 || unit.state.waiting(time) {
+            TriggerRead::End(None)
+        } else if let Some((view, ids)) = crate::units::script::trigger_view(world, command, 0) {
+            let class = class.and_then(|id| world.class(id)).map_or(0, |c| c.as_handle());
+            TriggerRead::Ready { view, ids, class: Some(class) }
+        } else {
+            TriggerRead::End(None)
+        };
+        Some(ActionStart { command, first })
+    };
+    StepRead { words, unit, time, action }
+}
+
+impl EeUnitsAIState {
+    fn waiting(self, time: i64) -> bool {
+        self.command as u32 == EE_UNITS_ACTION_IDLE && (self.next_trigger_time as u32) < (time as u32)
+    }
+}
+
 /// The C++ statements of `AIStep`'s calls (`ee_units_cls_cond_host`'s, EEUnitAI.cpp: one statement a case; `a` an
 /// object, `b` a value), the round 9 replacement of the host table: the operations below.
 pub trait AIOps {
     fn ai(&mut self, op: i32, a: u64, b: i64) -> i64;
+
+    /// Statement hosts supply their own state and condition calls. Only a
+    /// host backed by this live unit can combine them with script reads.
+    fn live_unit(&self) -> Option<u64> {
+        None
+    }
+
+    fn condition_for(&mut self, trigger: i64, _class: Option<u64>) -> i64 {
+        self.ai(EE_UNITS_AI_H_CONDITION, 0, trigger)
+    }
+
+    /// On entry the statement host retains its original note and clock
+    /// reads. After callbacks use the original id to validate the record.
+    fn read_step(&mut self, object: u64, previous_id: Option<u32>) -> StepRead {
+        let (words, id, is_citizen, time) = if let Some(id) = previous_id {
+            ([0; 3], id, false, 0)
+        } else {
+            let words = [
+                self.ai(EE_UNITS_AI_H_COMMAND_TYPE, 0, 0) as u32,
+                self.ai(EE_UNITS_AI_H_NEXT_TRIGGER_TIME, 0, 0) as u32,
+                self.ai(EE_UNITS_AI_H_GAME_TIME, 0, 0) as u32,
+            ];
+            let id = self.ai(EE_UNITS_AI_H_UNIT_ID, 0, 0) as u32;
+            let is_citizen = self.ai(EE_UNITS_AI_H_IS_CITIZEN, 0, 0) != 0;
+            let time = self.ai(EE_UNITS_AI_H_GAME_TIME, 0, 0);
+            (words, id, is_citizen, time)
+        };
+        let live = EeUnitsAIState {
+            command: self.ai(EE_UNITS_AI_H_COMMAND_TYPE, 0, 0),
+            next_trigger_time: self.ai(EE_UNITS_AI_H_NEXT_TRIGGER_TIME, 0, 0),
+            goal_kind: self.ai(EE_UNITS_AI_H_GOAL_KIND, 0, 0) as i32,
+        };
+        let state = crate::units::step::with_step_store(|store, reads| recorded_state(store, reads, id, object, live));
+        StepRead { words, unit: AIUnit { id, is_citizen, state }, time, action: None }
+    }
 }
 
 /// `mCommand ? mCommand->mType : 0`
@@ -124,8 +257,8 @@ pub trait AIHost {
     fn command(&mut self) -> u64;
     fn gather_inactive(&mut self) -> Option<u32>;
     /// the trigger's view and its conditions (copied)
-    fn trigger(&mut self, action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>)>;
-    fn condition(&mut self, trigger: i64) -> i64;
+    fn trigger(&mut self, action: u64, index: u32) -> TriggerRead;
+    fn condition(&mut self, trigger: i64, class: Option<u64>) -> i64;
     fn action_type(&mut self, action: u64) -> u32;
     fn start_action(&mut self, action: u32);
     fn drop_finished_goals(&mut self);
@@ -137,6 +270,15 @@ pub trait AIHost {
 /// them (stopping at the first that does not), pick its true or false action when that action's id is set. 0 for no
 /// action; else 1 and the action, or 2 when a condition answered 2 (a goal handled the event).
 pub fn evaluate_trigger(host: &mut impl AIHost, t: &EeUnitsTrigger, ids: &[i64]) -> (i64, Option<u64>) {
+    evaluate_conditions(host, t, ids, None)
+}
+
+fn evaluate_conditions(
+    host: &mut impl AIHost,
+    t: &EeUnitsTrigger,
+    ids: &[i64],
+    mut first_class: Option<u64>,
+) -> (i64, Option<u64>) {
     let pick = |id: i64, action: u64, status: i64| -> (i64, Option<u64>) {
         if id != 0 {
             (if status == 0 { 1 } else { status }, Some(action))
@@ -149,7 +291,7 @@ pub fn evaluate_trigger(host: &mut impl AIHost, t: &EeUnitsTrigger, ids: &[i64])
     if t.all_of != 0 {
         let mut i = 0;
         while i < count {
-            let e = host.condition(ids[i]);
+            let e = host.condition(ids[i], first_class.take());
             if e == 0 {
                 break;
             }
@@ -166,7 +308,7 @@ pub fn evaluate_trigger(host: &mut impl AIHost, t: &EeUnitsTrigger, ids: &[i64])
     } else if t.any_of != 0 {
         let mut i = 0;
         while i < count {
-            let e = host.condition(ids[i]);
+            let e = host.condition(ids[i], first_class.take());
             if e != 0 {
                 if e == 2 {
                     status = 2;
@@ -187,15 +329,30 @@ pub fn evaluate_trigger(host: &mut impl AIHost, t: &EeUnitsTrigger, ids: &[i64])
 
 /// `EEUnitAction::Evaluate`: the action's triggers in order; the first non-zero result and its action.
 pub fn evaluate_action(host: &mut impl AIHost, action: u64) -> (i64, Option<u64>) {
+    let (result, next, _) = evaluate_from(host, action, None);
+    (result, next)
+}
+
+fn evaluate_from(
+    host: &mut impl AIHost,
+    command: u64,
+    first: Option<TriggerRead>,
+) -> (i64, Option<u64>, Option<EeUnitsAIState>) {
     let mut index = 0u32;
-    while let Some((t, ids)) = host.trigger(action, index) {
-        let r = evaluate_trigger(host, &t, &ids);
-        if r.0 != 0 {
-            return r;
+    let mut trigger = first.unwrap_or_else(|| host.trigger(command, 0));
+    loop {
+        match trigger {
+            TriggerRead::End(state) => return (0, None, state),
+            TriggerRead::Ready { view, ids, class } => {
+                let (result, next) = evaluate_conditions(host, &view, &ids, class);
+                if result != 0 {
+                    return (result, next, None);
+                }
+            }
         }
         index += 1;
+        trigger = host.trigger(command, index);
     }
-    (0, None)
 }
 
 /// What `AIStep` did (the USST words): the path (1 the gather goal restarted its action, 2 no command, 3 an idle
@@ -210,9 +367,20 @@ pub struct EeUnitsAIStepOut {
 
 /// `EEComplexUnit::AIStep`. `is_citizen`: `mIsCitizen`; `game_time`: `gPhysics->mGameTime`.
 pub fn ai_step(host: &mut impl AIHost, is_citizen: bool, game_time: i64) -> EeUnitsAIStepOut {
-    let mut out = EeUnitsAIStepOut { path: 0, action: 0, first: u32::MAX, second: u32::MAX };
     let s = host.state();
+    ai_step_with_state(host, s, is_citizen, game_time, None)
+}
+
+fn ai_step_with_state(
+    host: &mut impl AIHost,
+    s: EeUnitsAIState,
+    is_citizen: bool,
+    game_time: i64,
+    mut start: Option<ActionStart>,
+) -> EeUnitsAIStepOut {
+    let mut out = EeUnitsAIStepOut { path: 0, action: 0, first: u32::MAX, second: u32::MAX };
     if is_citizen && s.goal_kind == EE_UNITS_GOAL_GATHER {
+        start = None;
         if let Some(action) = host.gather_inactive() {
             host.start_action(action);
             out.path = 1;
@@ -220,24 +388,24 @@ pub fn ai_step(host: &mut impl AIHost, is_citizen: bool, game_time: i64) -> EeUn
             return out;
         }
     }
-    let command = host.command();
+    let command = start.as_ref().map_or_else(|| host.command(), |s| s.command);
     if command == 0 {
         out.path = 2;
         return out;
     }
-    if s.command as u32 == EE_UNITS_ACTION_IDLE && (s.next_trigger_time as u32) < (game_time as u32) {
+    if s.waiting(game_time) {
         out.path = 3;
         return out;
     }
     out.path = 4;
-    let (mut result, mut next) = evaluate_action(host, command);
+    let (mut result, mut next, mut final_state) = evaluate_from(host, command, start.map(|s| s.first));
     out.first = result as u32;
     if result != 0 {
         if result == 2 {
             host.drop_finished_goals();
             if host.state().goal_kind >= 0 {
                 let command = host.command();
-                (result, next) = evaluate_action(host, command);
+                (result, next, final_state) = evaluate_from(host, command, None);
                 out.second = result as u32;
             } else {
                 host.start_action(EE_UNITS_ACTION_IDLE);
@@ -251,14 +419,14 @@ pub fn ai_step(host: &mut impl AIHost, is_citizen: bool, game_time: i64) -> EeUn
             host.set_command(action, kind);
         }
     }
-    if host.state().command as u32 == EE_UNITS_ACTION_IDLE {
+    if final_state.unwrap_or_else(|| host.state()).command as u32 == EE_UNITS_ACTION_IDLE {
         host.set_next_trigger_time((game_time as u32).wrapping_add(350));
     }
     out
 }
 
 /// The host's statements over the store: `state` reads the members, then the record (under the store's lock,
-/// released before it returns) and counts a record that differs (`step::READS`).
+/// released before it returns) and counts a record that differs in the world's step diagnostics.
 struct StoreHost<'a, O: AIOps + ?Sized> {
     ops: &'a mut O,
     id: u32,
@@ -266,6 +434,24 @@ struct StoreHost<'a, O: AIOps + ?Sized> {
 }
 
 impl<O: AIOps + ?Sized> StoreHost<'_, O> {
+    fn next_trigger_in(&self, world: &mut crate::World, action: u64, index: u32, live: bool) -> TriggerRead {
+        if let Some((view, ids)) = crate::units::script::trigger_view(world, action, index) {
+            let class = live.then(|| {
+                crate::units::rec::unit_in(world, self.object)
+                    .and_then(|u| u.unit.mUnitClass)
+                    .and_then(|id| world.class(id))
+                    .map_or(0, |c| c.as_handle())
+            });
+            TriggerRead::Ready { view, ids, class }
+        } else if live {
+            // No callback lies between the end of the script and the final
+            // idle check. Record that check here, including its diagnostics.
+            TriggerRead::End(Some(read_step_in(world, self.object, Some(self.id), 0).unit.state))
+        } else {
+            TriggerRead::End(None)
+        }
+    }
+
     fn q(&mut self, op: i32) -> i64 {
         self.ops.ai(op, 0, 0)
     }
@@ -273,16 +459,7 @@ impl<O: AIOps + ?Sized> StoreHost<'_, O> {
 
 impl<O: AIOps + ?Sized> AIHost for StoreHost<'_, O> {
     fn state(&mut self) -> EeUnitsAIState {
-        let m = EeUnitsAIState {
-            command: self.q(EE_UNITS_AI_H_COMMAND_TYPE),
-            next_trigger_time: self.q(EE_UNITS_AI_H_NEXT_TRIGGER_TIME),
-            goal_kind: self.q(EE_UNITS_AI_H_GOAL_KIND) as i32,
-        };
-        let rec = crate::units::store::with_store(|s| {
-            s.get(self.id).filter(|r| r.object == self.object).map(EeUnitsAIState::of)
-        });
-        crate::units::step::count_read(rec.map(|r| r != m));
-        rec.unwrap_or(m)
+        self.ops.read_step(self.object, Some(self.id)).unit.state
     }
     fn command(&mut self) -> u64 {
         self.q(EE_UNITS_AI_H_COMMAND) as u64
@@ -294,11 +471,15 @@ impl<O: AIOps + ?Sized> AIHost for StoreHost<'_, O> {
         }
         Some(self.q(EE_UNITS_AI_H_GOAL_ACTION) as u32)
     }
-    fn trigger(&mut self, action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>)> {
-        crate::units::script::trigger_view(action, index)
+    fn trigger(&mut self, action: u64, index: u32) -> TriggerRead {
+        if action == 0 {
+            return TriggerRead::End(None);
+        }
+        let live = self.ops.live_unit() == Some(self.object);
+        crate::world::game_hooks::with_world_mut(|world| self.next_trigger_in(world, action, index, live))
     }
-    fn condition(&mut self, trigger: i64) -> i64 {
-        let event = self.ops.ai(EE_UNITS_AI_H_CONDITION, 0, trigger);
+    fn condition(&mut self, trigger: i64, class: Option<u64>) -> i64 {
+        let event = self.ops.condition_for(trigger, class);
         if crate::units::notes::noting() {
             // TEST ONLY (USST): the condition and its event
             let id = self.q(EE_UNITS_AI_H_UNIT_ID) as u32;
@@ -331,28 +512,22 @@ impl<O: AIOps + ?Sized> AIHost for StoreHost<'_, O> {
 /// evaluations; the command and the next trigger time after).
 pub fn ai_step_noted<O: AIOps + ?Sized>(ops: &mut O, object: u64) -> EeUnitsAIStepOut {
     let noting = crate::units::notes::noting();
-    let mut words = [
-        ops.ai(EE_UNITS_AI_H_COMMAND_TYPE, 0, 0) as u32,
-        ops.ai(EE_UNITS_AI_H_NEXT_TRIGGER_TIME, 0, 0) as u32,
-        ops.ai(EE_UNITS_AI_H_GAME_TIME, 0, 0) as u32,
-        0,
-        0,
-        u32::MAX,
-        u32::MAX,
-        0,
-        0,
-    ];
-    let id = ops.ai(EE_UNITS_AI_H_UNIT_ID, 0, 0) as u32;
-    let is_citizen = ops.ai(EE_UNITS_AI_H_IS_CITIZEN, 0, 0) != 0;
-    let game_time = ops.ai(EE_UNITS_AI_H_GAME_TIME, 0, 0);
-    let out = ai_step(&mut StoreHost { ops: &mut *ops, id, object }, is_citizen, game_time);
+    let StepRead { words: [command, next, time], unit: AIUnit { id, is_citizen, state }, time: game_time, action } =
+        ops.read_step(object, None);
+    let mut host = StoreHost { ops, id, object };
+    let out = ai_step_with_state(&mut host, state, is_citizen, game_time, action);
     if noting {
-        words[3] = out.path;
-        words[4] = out.action;
-        words[5] = out.first;
-        words[6] = out.second;
-        words[7] = ops.ai(EE_UNITS_AI_H_COMMAND_TYPE, 0, 0) as u32;
-        words[8] = ops.ai(EE_UNITS_AI_H_NEXT_TRIGGER_TIME, 0, 0) as u32;
+        let words = [
+            command,
+            next,
+            time,
+            out.path,
+            out.action,
+            out.first,
+            out.second,
+            ops.ai(EE_UNITS_AI_H_COMMAND_TYPE, 0, 0) as u32,
+            ops.ai(EE_UNITS_AI_H_NEXT_TRIGGER_TIME, 0, 0) as u32,
+        ];
         crate::units::notes::state(STATE_AI_STEP, id, &words);
     }
     out
@@ -370,6 +545,28 @@ pub mod game {
     struct Game(*mut c_void, u32);
 
     impl AIOps for Game {
+        fn live_unit(&self) -> Option<u64> {
+            Some(self.0 as usize as u64)
+        }
+        fn read_step(&mut self, object: u64, previous_id: Option<u32>) -> StepRead {
+            let time = if previous_id.is_none() { crate::units::cu_view::game_time() } else { 0 };
+            crate::world::game_hooks::with_world_mut(|world| read_step_in(world, object, previous_id, time))
+        }
+        fn condition_for(&mut self, trigger: i64, class: Option<u64>) -> i64 {
+            let class = class.unwrap_or_else(|| crate::units::uai_fwd_view::class_of(self.0 as usize as u64));
+            let what = crate::units::uck_kinds::EE_UNITS_UCK_DO_EVALUATE_CONDITION;
+            let event = trigger as i32 as u32 as i64;
+            let result = crate::units::uck_kinds::game::ee_units_uck_call(
+                what,
+                class as usize as *mut c_void,
+                self.0,
+                0,
+                event,
+                0,
+                0.0,
+            );
+            result as i32 as i64
+        }
         fn ai(&mut self, op: i32, a: u64, b: i64) -> i64 {
             let unit = self.0 as usize as u64;
             // SAFETY: the unit stepped, live for the step (its C++ AIStep's; the plain record reads and stores
@@ -382,19 +579,12 @@ pub mod game {
                 EE_UNITS_AI_H_GOAL_ACTION => return self.1 as i64,
                 // `theUnit->mGoalState->IsActive(&action)` (goal_calls.rs)
                 EE_UNITS_AI_H_GOAL_ACTIVE => {
-                    let goal = crate::units::rec::with_unit(unit, |u| {
-                        u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw)
-                    })
-                    .unwrap_or(0) as usize as *const _;
-                    return i64::from(crate::units::goal_calls::ee_units_goal_is_active(goal, &mut self.1));
-                }
-                // `(long)theUnit->mUnitClass->EvaluateCondition(theUnit, (unsigned long)trigger)`
-                EE_UNITS_AI_H_CONDITION => {
-                    let class = crate::units::uai_fwd_view::class_of(unit) as usize as *mut c_void;
-                    let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_EVALUATE_CONDITION;
-                    let e = b as i32 as u32 as i64;
-                    let r = crate::units::uck_kinds::game::ee_units_uck_call(w, class, self.0, 0, e, 0, 0.0);
-                    return r as i32 as i64;
+                    let active = crate::world::game_hooks::with_world(|w| {
+                        let u = crate::units::rec::unit_in(w, unit)?;
+                        let goal = u.complex.mGoalState?;
+                        crate::units::goal_obj::goal_base_in(w, goal.to_raw())
+                    });
+                    return i64::from(active.is_some_and(|g| crate::units::goal_calls::is_active(&g, &mut self.1)));
                 }
                 _ => {}
             }
@@ -418,6 +608,50 @@ pub mod game {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ai_reads_the_current_goal_and_trigger_from_the_supplied_world() {
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        unit.rts.mUnitID = 55;
+        unit.complex.mIsCitizen = true;
+        unit.complex.mNextTriggerTime = u32::MAX;
+        let goal = crate::units::goal_obj::goal_new_in(&mut world, 6, false, 12);
+        unit.complex.mGoalState = crate::ids::GoalId::from_raw(goal);
+        let (id, _) = world.units_mut().insert(unit, true);
+        let read = |w: &crate::World| AIUnit::read(w, crate::world::UnitView::from_world_id(w, id).unwrap());
+        let first = read(&world);
+        assert_eq!(first.id, 55);
+        assert!(first.is_citizen);
+        assert_eq!(first.state, EeUnitsAIState { command: 0, next_trigger_time: i64::from(u32::MAX), goal_kind: 6 });
+        let cx = &mut world.units_mut().get_mut(id).unwrap().complex;
+        cx.mGoalState = None;
+        cx.mNextTriggerTime = 9;
+        assert_eq!(read(&world).state, EeUnitsAIState { command: 0, next_trigger_time: 9, goal_kind: -1 });
+    }
+
+    #[test]
+    fn live_words_precede_the_store_comparison_and_stale_ids_fall_back() {
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        unit.rts.mUnitID = 17;
+        unit.complex.mNextTriggerTime = 33;
+        let (_, object) = world.units_mut().insert(unit, true);
+        let saved = EeUnitRecord { id: 17, object, goal_kind: -1, next_trigger_time: 91, ..Default::default() };
+        world.with_unit_store_ctx(|store, _| store.insert(saved));
+        let start = read_step_in(&mut world, object, None, 81);
+        assert_eq!(start.words, [0, 33, 81]);
+        assert_eq!(start.unit.state.next_trigger_time, 91);
+        assert_eq!(world.unit_diagnostics.reads.mismatches, 1);
+        let (_, other) = world.units_mut().insert(Box::new(crate::world::Unit::new(true)), true);
+        world.with_unit_store_ctx(|store, _| store.insert(EeUnitRecord { object: other, ..saved }));
+        let next = read_step_in(&mut world, object, Some(17), 0);
+        assert_eq!(next.unit.state.next_trigger_time, 33);
+        assert_eq!(world.unit_diagnostics.reads.unrecorded, 1);
+        assert!(next.action.is_none());
+    }
+
     /// a trigger's view and its conditions
     type Trigger = (EeUnitsTrigger, Vec<i64>);
 
@@ -426,6 +660,7 @@ mod tests {
     struct Mock {
         state: EeUnitsAIState,
         command: u64,
+        classes: Vec<Option<u64>>,
         gather_inactive: Option<u32>,
         scripts: Vec<(u64, Vec<Trigger>)>,
         answers: Vec<(i64, i64)>,
@@ -446,11 +681,16 @@ mod tests {
             self.log.push("is-active".into());
             self.gather_inactive
         }
-        fn trigger(&mut self, action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>)> {
-            let s = self.scripts.iter().find(|(a, _)| *a == action)?;
-            s.1.get(index as usize).cloned()
+        fn trigger(&mut self, action: u64, index: u32) -> TriggerRead {
+            self.scripts
+                .iter()
+                .find(|(a, _)| *a == action)
+                .and_then(|s| s.1.get(index as usize))
+                .cloned()
+                .map_or(TriggerRead::End(None), |(view, ids)| TriggerRead::Ready { view, ids, class: None })
         }
-        fn condition(&mut self, trigger: i64) -> i64 {
+        fn condition(&mut self, trigger: i64, class: Option<u64>) -> i64 {
+            self.classes.push(class);
             self.log.push(format!("cond {trigger}"));
             self.answers.iter().find(|(t, _)| *t == trigger).map(|(_, a)| *a).unwrap_or(0)
         }
@@ -519,6 +759,25 @@ mod tests {
     }
 
     #[test]
+    fn class_only_lasts_until_the_first_condition_callback() {
+        let mut m = Mock { answers: vec![(1, 1), (2, 1)], ..Default::default() };
+        let (view, ids) = trig(true, &[1, 2], (3, 4), (0, 0));
+        assert_eq!(evaluate_conditions(&mut m, &view, &ids, Some(61)), (1, Some(4)));
+        assert_eq!(m.classes, [Some(61), None]);
+        assert_eq!(m.log, ["cond 1", "cond 2"]);
+    }
+
+    #[test]
+    fn exhausted_script_uses_the_end_state_for_the_idle_check() {
+        let mut m = Mock::default();
+        let idle = EeUnitsAIState { command: i64::from(EE_UNITS_ACTION_IDLE), ..Default::default() };
+        let start = ActionStart { command: 1, first: TriggerRead::End(Some(idle)) };
+        let out = ai_step_with_state(&mut m, EeUnitsAIState::default(), false, 42, Some(start));
+        assert_eq!((out.path, out.first), (4, 0));
+        assert_eq!(m.log, ["trigger time 392"]);
+    }
+
+    #[test]
     fn an_action_returns_its_first_trigger_that_picks() {
         let mut m = Mock {
             answers: vec![(1, 1)],
@@ -527,6 +786,36 @@ mod tests {
         };
         assert_eq!(evaluate_action(&mut m, 0x10), (1, Some(0x60)));
         assert_eq!(evaluate_action(&mut m, 0x99), (0, None));
+    }
+
+    #[test]
+    fn prepared_trigger_is_used_once_and_discarded_before_gather() {
+        let mut m = Mock {
+            command: 0x10,
+            answers: vec![(1, 0), (2, 1)],
+            scripts: vec![(0x10, vec![trig(true, &[2], (5, 0x50), (0, 0)), trig(true, &[2], (6, 0x60), (0, 0))])],
+            types: vec![(0x50, 5), (0x60, 6)],
+            ..Default::default()
+        };
+        let prepared = || {
+            Some(ActionStart {
+                command: 0x10,
+                first: {
+                    let (view, ids) = trig(true, &[1], (5, 0x50), (0, 0));
+                    TriggerRead::Ready { view, ids, class: Some(99) }
+                },
+            })
+        };
+        ai_step_with_state(&mut m, EeUnitsAIState::default(), false, 0, prepared());
+        assert_eq!(m.log, ["cond 1", "cond 2", "command 0x60 6"]);
+        assert_eq!(m.classes, [Some(99), None]);
+        m.log.clear();
+        m.classes.clear();
+        m.command = 0x10;
+        let gather = EeUnitsAIState { goal_kind: EE_UNITS_GOAL_GATHER, ..Default::default() };
+        ai_step_with_state(&mut m, gather, true, 0, prepared());
+        assert_eq!(m.log, ["is-active", "cond 2", "command 0x50 5"]);
+        assert_eq!(m.classes, [None]);
     }
 
     #[test]
@@ -684,9 +973,37 @@ mod ops_tests {
     }
 
     #[test]
+    fn missing_trigger_uses_the_matching_record_and_counts_once() {
+        let mut world = crate::World::new();
+        let mut r = Rec::default();
+        let h = host(&mut r);
+        let record = EeUnitRecord { id: h.id, object: h.object, goal_kind: -1, command: 5000, ..Default::default() };
+        world.with_unit_store_ctx(|store, _| store.insert(record));
+        let TriggerRead::End(Some(state)) = h.next_trigger_in(&mut world, 0x9000, 1, true) else {
+            panic!("expected terminal state")
+        };
+        assert_eq!(state.command, 5000);
+        assert_eq!(world.unit_diagnostics.reads.mismatches, 1);
+        assert_eq!(world.unit_diagnostics.reads.unrecorded, 0);
+    }
+
+    #[test]
+    fn statement_host_reads_state_again_after_the_last_trigger() {
+        let mut r = Rec {
+            answers: vec![(EE_UNITS_AI_H_COMMAND, 0x9712), (EE_UNITS_AI_H_COMMAND_TYPE, EE_UNITS_ACTION_IDLE as i64)],
+            ..Default::default()
+        };
+        let mut h = host(&mut r);
+        let out = ai_step(&mut h, false, 0);
+        assert_eq!(out.path, 4);
+        assert_eq!(r.log.iter().filter(|(op, _, _)| *op == EE_UNITS_AI_H_GOAL_KIND).count(), 2);
+        assert_eq!(r.log.last(), Some(&(EE_UNITS_AI_H_SET_NEXT_TRIGGER_TIME, 0, 350)));
+    }
+
+    #[test]
     fn a_condition_is_the_classes_answer() {
         let mut r = Rec { answers: vec![(EE_UNITS_AI_H_CONDITION, 2)], ..Default::default() };
-        assert_eq!(host(&mut r).condition(13000), 2);
+        assert_eq!(host(&mut r).condition(13000, None), 2);
         assert_eq!(r.log[0], (EE_UNITS_AI_H_CONDITION, 0, 13000));
     }
 

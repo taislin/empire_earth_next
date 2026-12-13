@@ -199,16 +199,8 @@ pub const EE_SCENARIO_EV_REPLACE_QUEUED: u32 = 82;
 pub const EE_SCENARIO_EV_MOVE_QUEUED: u32 = 83;
 pub const EE_SCENARIO_EV_REPLACE_UNIT: u32 = 84;
 pub const EE_SCENARIO_EV_SET_BEHAVIOR: u32 = 85;
-/// The game variant's `GetFactor(a0)` (bits); a class list (`new std::vector<EEUnitClass*>`), its
-/// `EEUnitClass::GetClassesInSet(a1, *a0)`, `size()`, `[a1]`, `delete`; upgrade a0's `SetRange(a1)`,
-/// `SetMaxVelocity(a1)` (bits); `gUnitSetManager.GetSet(a0)`; set a0's `ForEach` of the pathfinding functor (player
-/// a1, terrain a2, enabled a3); upgrade a0's name set to string `UMFloatToLong(a1)` (bits).
+/// The game variant's `GetFactor(a0)` (bits).
 pub const EE_SCENARIO_EV_VARIANT_FACTOR: u32 = 90;
-pub const EE_SCENARIO_EV_CLASSES_NEW: u32 = 91;
-pub const EE_SCENARIO_EV_CLASSES_IN_SET: u32 = 92;
-pub const EE_SCENARIO_EV_CLASSES_SIZE: u32 = 93;
-pub const EE_SCENARIO_EV_CLASSES_AT: u32 = 94;
-pub const EE_SCENARIO_EV_CLASSES_FREE: u32 = 95;
 pub const EE_SCENARIO_EV_SET_RANGE: u32 = 96;
 pub const EE_SCENARIO_EV_SET_MAX_VELOCITY: u32 = 97;
 pub const EE_SCENARIO_EV_UNIT_SET: u32 = 98;
@@ -245,15 +237,17 @@ pub trait EvHost {
     fn capturing(&mut self) -> bool;
     /// A record committed.
     fn commit(&mut self, record: &Record);
-    /// EVUN: one unit of a walk (`ee_tech_capture_unit_step`: dropped when not capturing).
+    /// EVUN: one unit of a walk (`UnitSteps::push`: dropped when not capturing).
     #[allow(clippy::too_many_arguments)]
     fn unit_step(&mut self, id: u32, unit_type: i32, hp: i32, flags: u32, flight: i32, applies: bool, value: i32);
-    /// EVUN: the walk's record (`ee_tech_capture_unit_walk`).
+    /// EVUN: the walk's record (`UnitSteps::commit`).
     fn unit_walk(&mut self, walk: i32, effect: i32, unit_type: i32, a: i32, b: i32);
     /// EVHP (`ee_tech_capture_rescale`).
     fn rescale(&mut self, what: i32, unit: u32, value: i32, old: u32, new: i32, amount: f32);
     /// `ee_units_uu_player_units_of_type(unit_type, index)` into an empty list.
     fn units_of_type(&mut self, unit_type: i32, index: i32) -> Vec<u64>;
+    /// Snapshot class handles in table order before applying any upgrades.
+    fn classes_in_set(&mut self, set: u32) -> Vec<i64>;
     /// Effect record `k` (None past the table).
     fn effect(&mut self, k: usize) -> Option<EeScenarioEvEffect>;
     /// Effect index `index` of event handle `event` (None if absent or out of range).
@@ -757,11 +751,7 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
                         classes.push(class);
                     }
                     if class == 0 && e.mUnitSet != -1 {
-                        let v = self.x(EE_SCENARIO_EV_CLASSES_NEW, 0);
-                        self.x2(EE_SCENARIO_EV_CLASSES_IN_SET, v, e.mUnitSet as i64);
-                        let n = self.x(EE_SCENARIO_EV_CLASSES_SIZE, v);
-                        classes = (0..n).map(|i| self.x2(EE_SCENARIO_EV_CLASSES_AT, v, i)).collect();
-                        self.x(EE_SCENARIO_EV_CLASSES_FREE, v);
+                        classes = self.h.classes_in_set(e.mUnitSet as u32);
                     }
                 }
             }
@@ -1121,11 +1111,17 @@ pub struct EeScenarioEvent {
 /// Every dbeffects record and every dbevents row with its owned effect list.
 #[derive(Debug, Default)]
 pub struct EvTable {
+    /// EETechTree temporarily suppresses events while applying changes.
+    suppressed: bool,
     effects: Vec<EeScenarioEvEffect>,
     events: Vec<EeScenarioEvent>,
 }
 
 impl EvTable {
+    pub fn set_events_enabled(&mut self, enabled: bool) {
+        self.suppressed = !enabled;
+    }
+
     fn event_handle(&self, handle: i64) -> Option<&EeScenarioEvent> {
         let idx = usize::try_from(handle.checked_sub(1)?).ok()?;
         self.events.get(idx)
@@ -1140,6 +1136,7 @@ impl EvTable {
     /// reads the C++ file `a0`'s unsigned long into the place (`FSFile::Read(unsigned long&)`).
     pub fn op(&mut self, op: u32, a: &[i64; 4], read: &mut dyn FnMut(i64, &mut u32) -> i64) -> Option<i64> {
         Some(match op {
+            EE_SCENARIO_EV_EVENTS_ENABLED => i64::from(!self.suppressed),
             EE_SCENARIO_EV_EFFECTS_DATA => self.effects.as_mut_ptr() as usize as i64,
             EE_SCENARIO_EV_EFFECTS_COUNT => self.effects.len() as i64,
             EE_SCENARIO_EV_EFFECTS_ASSIGN => {
@@ -1218,7 +1215,7 @@ fn with_table_read<R>(f: impl FnOnce(&EvTable) -> R) -> R {
 
 /// Run `f` with exclusive access to the world's event table.
 #[cfg(not(test))]
-fn with_table<R>(f: impl FnOnce(&mut EvTable) -> R) -> R {
+pub(super) fn with_table<R>(f: impl FnOnce(&mut EvTable) -> R) -> R {
     crate::world::game_hooks::with_world_mut(|w| f(&mut w.event_table))
 }
 
@@ -1247,27 +1244,20 @@ pub fn event_effect_index(id: i32, index: usize) -> Option<i32> {
 // ---- the game's host and the C ABI (EEEvent.cpp's members forward here)
 
 /// The game's host: the C++ statements, the capture writer, the unit utilities.
-pub struct EeScenarioEvGame;
+#[derive(Default)]
+pub struct EeScenarioEvGame {
+    unit_steps: crate::tech::capture_rec::UnitSteps,
+}
 
-// ---- the single statements the C ABI adapter composes `EE_SCENARIO_EV_FILE_LENGTH` and `_SET_NAME` of (the scenario
-// editor lane's round 6: they were C++ helpers of two statements)
-/// File a0's `GetLength(*(unsigned long*)a1)` (the value kept on failure).
-pub const EE_SCENARIO_EV_FILE_LENGTH_INTO: u32 = 3000;
 /// `gResource->GetString(UMFloatToLong(f(a0)), sEvText)`.
 pub const EE_SCENARIO_EV_NAME_TEXT: u32 = 3001;
 /// Upgrade a0's `SetName(sEvText)`.
 pub const EE_SCENARIO_EV_SET_NAME_TEXT: u32 = 3002;
 
-/// Operation `op` of the event host over the C++ statements `call`: `EE_SCENARIO_EV_FILE_LENGTH` (the length
-/// into a value that starts as a1, returned) and `EE_SCENARIO_EV_SET_NAME` (the name string of f(a1), then upgrade
-/// a0's name) as their statements, every other operation the C++'s own.
+/// Resolve an upgrade name before setting it. File length passes its fallback
+/// value directly to the host, which returns the length or that fallback.
 pub(crate) fn ev_compose(op: u32, a: [i64; 4], call: &mut impl FnMut(u32, [i64; 4]) -> i64) -> i64 {
     match op {
-        EE_SCENARIO_EV_FILE_LENGTH => {
-            let mut length = a[1] as u32;
-            call(EE_SCENARIO_EV_FILE_LENGTH_INTO, [a[0], core::ptr::from_mut(&mut length) as usize as i64, 0, 0]);
-            length as i64
-        }
         EE_SCENARIO_EV_SET_NAME => {
             call(EE_SCENARIO_EV_NAME_TEXT, [a[1], 0, 0, 0]);
             call(EE_SCENARIO_EV_SET_NAME_TEXT, [a[0], 0, 0, 0])
@@ -1280,9 +1270,6 @@ impl EvHost for EeScenarioEvGame {
     fn op(&mut self, op: u32, a: [i64; 4]) -> i64 {
         #[cfg(not(test))]
         {
-            // SAFETY: the C++ host's contract (EEEvent.cpp): the arguments its op names
-            // (the tech tree's statements are Rust's: tech_native.rs; the world's reads answered by the views:
-            // world_views.rs event)
             ev_compose(op, a, &mut |op, a| {
                 if let Some(v) = crate::scenario::tech_native::event(op, &a) {
                     return v;
@@ -1327,8 +1314,7 @@ impl EvHost for EeScenarioEvGame {
                 // the world's reads (world_views.rs), then the other statements (event_native.rs; an operation
                 // neither names answers 0, as EEEvent.cpp's host did)
                 crate::scenario::world_views::event(op, &a)
-                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                    .or_else(|| unsafe { crate::scenario::event_native::event(op, &a) })
+                    .or_else(|| crate::scenario::event_native::event(op, &a))
                     .unwrap_or(0)
             })
         }
@@ -1345,16 +1331,25 @@ impl EvHost for EeScenarioEvGame {
         record.commit();
     }
     fn unit_step(&mut self, id: u32, unit_type: i32, hp: i32, flags: u32, flight: i32, applies: bool, value: i32) {
-        crate::tech::capture_rec::ee_tech_capture_unit_step(id, unit_type, hp, flags, flight, applies, value);
+        self.unit_steps.push([id as i32, unit_type, hp, flags as i32, flight, i32::from(applies), value]);
     }
     fn unit_walk(&mut self, walk: i32, effect: i32, unit_type: i32, a: i32, b: i32) {
-        crate::tech::capture_rec::ee_tech_capture_unit_walk(walk, effect, unit_type, a, b);
+        self.unit_steps.commit([walk, effect, unit_type, a, b]);
     }
     fn rescale(&mut self, what: i32, unit: u32, value: i32, old: u32, new: i32, amount: f32) {
         crate::tech::capture_rec::ee_tech_capture_rescale(what, unit, value, old, new, amount);
     }
     fn units_of_type(&mut self, unit_type: i32, index: i32) -> Vec<u64> {
         crate::units::uu_direct::player_units_of_type(unit_type, index)
+    }
+    fn classes_in_set(&mut self, set: u32) -> Vec<i64> {
+        crate::scenario::world_views::read_world(|w| {
+            w.unit_classes()
+                .iter()
+                .filter(|(_, class)| crate::app::unit_sets::contains_in(w, set as usize, class.fields.mUnitType))
+                .map(|(_, class)| class.as_handle() as i64)
+                .collect()
+        })
     }
     fn effect(&mut self, k: usize) -> Option<EeScenarioEvEffect> {
         with_table_read(|t| t.effect_by_index(k as u32))
@@ -1388,12 +1383,12 @@ pub fn ee_scenario_ev_trigger(
     player: *mut std::ffi::c_void,
     unit: *mut std::ffi::c_void,
 ) -> i32 {
-    trigger(&mut EeScenarioEvGame, event, index, id, player as usize as i64, unit as usize as i64)
+    trigger(&mut EeScenarioEvGame::default(), event, index, id, player as usize as i64, unit as usize as i64)
 }
 
 /// `EEEvent::LoadEvents` (`events`, `effects` the two `FSFileSpec*`).
 pub fn ee_scenario_ev_load(events: *mut std::ffi::c_void, effects: *mut std::ffi::c_void) -> i32 {
-    load(&mut EeScenarioEvGame, events as usize as i64, effects as usize as i64)
+    load(&mut EeScenarioEvGame::default(), events as usize as i64, effects as usize as i64)
 }
 
 #[cfg(test)]

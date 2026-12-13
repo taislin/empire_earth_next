@@ -1,8 +1,7 @@
 //! `EEGatherNextTree` over its C++ statements (the units' lane, round 7; was EEUGRust.cpp, GoalOp's NEXT_TREE): a
 //! carried load of another type dropped; a tree without a free spot gives way to the first gatherable tree of its
 //! forest on the tile line from a nearby drop site (or the gatherer) to it; another resource but an animal becomes
-//! the gathered one. Every C++ statement is one operation of [`GtHost::gt`] (the game's: `ee_units_gt_host`,
-//! EEUGRust.cpp), asked in the original's order.
+//! the gathered one. The search owns its nearby units and tile line so nested searches cannot overwrite either.
 
 #![allow(clippy::unnecessary_cast)]
 
@@ -26,30 +25,14 @@ pub const EE_UNITS_GT_TILE_X: i32 = 8;
 pub const EE_UNITS_GT_TILE_Y: i32 = 9;
 /// the bits of complex unit `a`'s `GetLineOfSight()`
 pub const EE_UNITS_GT_LINE_OF_SIGHT: i32 = 10;
-/// the unit list = `ee_units_uu_units_in_radius(f[0], f[1], f[2])`; its size
-pub const EE_UNITS_GT_UNITS_IN_RADIUS: i32 = 11;
-/// the unit list[c]
-pub const EE_UNITS_GT_LIST_UNIT: i32 = 12;
 /// unit `a`'s `GetPlayer()`
 pub const EE_UNITS_GT_PLAYER: i32 = 13;
 /// unit `a`'s class's `IsDropSite()`
 pub const EE_UNITS_GT_IS_DROP_SITE: i32 = 14;
 /// complex unit `a`'s `CanTake(complex b, 3)`
 pub const EE_UNITS_GT_CAN_TAKE: i32 = 15;
-/// the tile line = `(c, d)`'s `GetLineTiles(the target, 1.0f)` (the target set by `LINE_TARGET`); its size
-pub const EE_UNITS_GT_LINE_TILES: i32 = 16;
-/// the line's target tile = `(c, d)`
-pub const EE_UNITS_GT_LINE_TARGET: i32 = 17;
-/// the tile line's tile `c` (x, y packed: x low 32 bits)
-pub const EE_UNITS_GT_LINE_TILE: i32 = 18;
-/// `gWorld.GetMap()->GetTile(c, d)`'s first unit node (`mUnits`), 0 off the map... see `MAP_TILE`
+/// The map tile at (c, d), or zero off the map.
 pub const EE_UNITS_GT_MAP_TILE: i32 = 19;
-/// tile `a`'s `mUnits`
-pub const EE_UNITS_GT_FIRST_NODE: i32 = 20;
-/// node `a`'s `mUnit`
-pub const EE_UNITS_GT_NODE_UNIT: i32 = 21;
-/// node `a`'s `mNext`
-pub const EE_UNITS_GT_NEXT_NODE: i32 = 22;
 /// complex unit `a`'s `CanGather(unit b, c, d, false, false)`
 pub const EE_UNITS_GT_CAN_GATHER: i32 = 23;
 /// complex unit `a`'s citizen class's `HasGatherPoint(a, unit b)` (its UCBD note)
@@ -59,26 +42,29 @@ pub const EE_UNITS_GT_SET_GATHERED: i32 = 25;
 /// unit `a`'s class's `mFamily`
 pub const EE_UNITS_GT_FAMILY: i32 = 26;
 
-/// the tile line emptied (the original's was a new local)
-pub const EE_UNITS_GT_LINE_CLEAR: i32 = 27;
-
 const RESOURCE_WOOD: i64 = 3;
 const FAMILY_ANIMAL: i64 = 0x11;
 
 /// The C++ statements of the body.
 pub trait GtHost {
+    /// Units near the tree in search order.
+    fn units_in_radius(&mut self, center: [f32; 2], radius: f32) -> Vec<u64>;
+
+    /// The tile list in traversal order, detached before the first unit callback.
+    fn snapshot_units(&mut self, _tile: u64) -> Vec<u64>;
+
     /// one statement (`EE_UNITS_GT_*`)
-    fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64;
+    fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64;
 }
 
 fn sa<H: GtHost + ?Sized>(h: &mut H, op: i32, a: u64) -> i64 {
-    h.gt(op, a, 0, 0, 0, &mut [0.0; 4])
+    h.gt(op, a, 0, 0, 0)
 }
 fn sab<H: GtHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64) -> i64 {
-    h.gt(op, a, b, 0, 0, &mut [0.0; 4])
+    h.gt(op, a, b, 0, 0)
 }
 fn scd<H: GtHost + ?Sized>(h: &mut H, op: i32, c: i64, d: i64) -> i64 {
-    h.gt(op, 0, 0, c, d, &mut [0.0; 4])
+    h.gt(op, 0, 0, c, d)
 }
 
 /// `EEGatherNextTree(unit, resource)`: the tree to gather next (0 for none).
@@ -99,14 +85,13 @@ pub fn gather_next_tree<H: GtHost + ?Sized>(h: &mut H, unit: u64, resource: u64)
     let rx = sa(h, EE_UNITS_GT_TILE_X, resource);
     let ry = sa(h, EE_UNITS_GT_TILE_Y, resource);
     let forest_id = scd(h, EE_UNITS_GT_FOREST_ID, rx, ry) as u16;
-    let forest = h.gt(EE_UNITS_GT_FOREST, 0, 0, i64::from(forest_id), 0, &mut [0.0; 4]) as u64;
+    let forest = h.gt(EE_UNITS_GT_FOREST, 0, 0, i64::from(forest_id), 0) as u64;
     if forest == 0 || sa(h, EE_UNITS_GT_FOREST_TILES, forest) as u32 <= 1 {
         return 0;
     }
     let center = [sa(h, EE_UNITS_GT_TILE_X, resource) as i32 as f32, sa(h, EE_UNITS_GT_TILE_Y, resource) as i32 as f32];
     let radius = f32::from_bits(sa(h, EE_UNITS_GT_LINE_OF_SIGHT, unit) as u32);
-    let n = h.gt(EE_UNITS_GT_UNITS_IN_RADIUS, 0, 0, 0, 0, &mut [center[0], center[1], radius, 0.0]);
-    let units: Vec<u64> = (0..n).map(|k| scd(h, EE_UNITS_GT_LIST_UNIT, k, 0) as u64).collect();
+    let units = h.units_in_radius(center, radius);
     let mut other = 0u64;
     let player = sa(h, EE_UNITS_GT_PLAYER, unit);
     for &candidate in units.iter().rev() {
@@ -124,32 +109,23 @@ pub fn gather_next_tree<H: GtHost + ?Sized>(h: &mut H, unit: u64, resource: u64)
     if tile == target {
         return 0;
     }
-    sa(h, EE_UNITS_GT_LINE_CLEAR, 0);
-    scd(h, EE_UNITS_GT_LINE_TARGET, target.0, target.1);
-    let n = scd(h, EE_UNITS_GT_LINE_TILES, tile.0, tile.1);
-    let line: Vec<(i64, i64)> = (0..n)
-        .map(|k| {
-            let packed = scd(h, EE_UNITS_GT_LINE_TILE, k, 0) as u64;
-            (i64::from(packed as u32 as i32), i64::from((packed >> 32) as u32 as i32))
-        })
-        .collect();
-    for (x, y) in line {
+    for [x, y] in
+        ee_base::math::u2d::line_tiles([tile.0 as i32, tile.1 as i32], [target.0 as i32, target.1 as i32], 1.0)
+    {
+        let (x, y) = (i64::from(x), i64::from(y));
         let map_tile = scd(h, EE_UNITS_GT_MAP_TILE, x, y) as u64;
         if map_tile == 0 {
             continue;
         }
-        let mut node = sa(h, EE_UNITS_GT_FIRST_NODE, map_tile) as u64;
-        while node != 0 {
-            let tree = sa(h, EE_UNITS_GT_NODE_UNIT, node) as u64;
+        for tree in h.snapshot_units(map_tile) {
             if tree != 0
                 && sa(h, EE_UNITS_GT_RESOURCE_TYPE, tree) == RESOURCE_WOOD
-                && h.gt(EE_UNITS_GT_CAN_GATHER, unit, tree, x, y, &mut [0.0; 4]) != 0
+                && h.gt(EE_UNITS_GT_CAN_GATHER, unit, tree, x, y) != 0
                 && sab(h, EE_UNITS_GT_HAS_GATHER_POINT, unit, tree) != 0
                 && scd(h, EE_UNITS_GT_FOREST_ID, x, y) as u16 == forest_id
             {
                 return tree;
             }
-            node = sa(h, EE_UNITS_GT_NEXT_NODE, node) as u64;
         }
     }
     0
@@ -162,12 +138,19 @@ pub(crate) mod game {
     struct Game;
 
     impl GtHost for Game {
-        fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
+        fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+            crate::units::host_fwd::with_tile(tile, crate::world::Tile::unit_snapshot).unwrap_or_default()
+        }
+
+        fn units_in_radius(&mut self, center: [f32; 2], radius: f32) -> Vec<u64> {
+            crate::units::uu_ffi::units_in_radius(center[0], center[1], radius)
+        }
+
+        fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
             if let Some(v) = crate::units::goal_view::gt_view(op, a, b, c, d) {
                 return v;
             }
-            // SAFETY: the gathering's live units (goal_fwd_view.rs: the members' Rust bodies)
-            if let Some(v) = crate::units::goal_fwd_view::gt_fwd(op, a, b, c, d, f) {
+            if let Some(v) = crate::units::goal_fwd_view::gt_fwd(op, a, b, c, d) {
                 return v;
             }
             match op {
@@ -209,13 +192,25 @@ mod tests {
 
     #[derive(Default)]
     struct Mock {
+        nearby: Vec<u64>,
+        queries: Vec<([f32; 2], f32)>,
         answers: BTreeMap<(i32, u64), i64>,
         by_cd: BTreeMap<(i32, i64, i64), i64>,
         log: Vec<(i32, u64, u64, i64, i64)>,
     }
 
     impl GtHost for Mock {
-        fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, _f: &mut [f32; 4]) -> i64 {
+        fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+            assert_eq!(tile, 70);
+            vec![9]
+        }
+
+        fn units_in_radius(&mut self, center: [f32; 2], radius: f32) -> Vec<u64> {
+            self.queries.push((center, radius));
+            std::mem::take(&mut self.nearby)
+        }
+
+        fn gt(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
             self.log.push((op, a, b, c, d));
             if let Some(v) = self.by_cd.get(&(op, c, d)) {
                 return *v;
@@ -262,16 +257,34 @@ mod tests {
         h.answers.insert((EE_UNITS_GT_FOREST_TILES, 50), 3);
         h.by_cd.insert((EE_UNITS_GT_FOREST_ID, 10, 10), 4);
         h.by_cd.insert((EE_UNITS_GT_FOREST_ID, 7, 7), 4);
-        h.by_cd.insert((EE_UNITS_GT_LINE_TILES, 5, 5), 2);
-        h.by_cd.insert((EE_UNITS_GT_LINE_TILE, 0, 0), 6 | (6 << 32));
-        h.by_cd.insert((EE_UNITS_GT_LINE_TILE, 1, 0), 7 | (7 << 32));
         h.by_cd.insert((EE_UNITS_GT_MAP_TILE, 7, 7), 70);
-        h.answers.insert((EE_UNITS_GT_FIRST_NODE, 70), 71);
-        h.answers.insert((EE_UNITS_GT_NODE_UNIT, 71), 9);
         h.answers.insert((EE_UNITS_GT_CAN_GATHER, UNIT), 1);
         h.answers.insert((EE_UNITS_GT_HAS_GATHER_POINT, UNIT), 1);
         assert_eq!(gather_next_tree(&mut h, UNIT, TREE), 9);
-        let target = h.log.iter().find(|e| e.0 == EE_UNITS_GT_LINE_TARGET).unwrap();
-        assert_eq!((target.3, target.4), (10, 10));
+        let tiles: Vec<_> = h.log.iter().filter(|e| e.0 == EE_UNITS_GT_MAP_TILE).map(|e| (e.3, e.4)).collect();
+        assert_eq!(tiles, [(5, 5), (6, 6), (7, 7)]);
+    }
+
+    #[test]
+    fn the_last_friendly_drop_site_that_accepts_the_load_starts_the_line() {
+        let mut h = Mock { nearby: vec![3, 4, 5, 6], ..Default::default() };
+        h.answers.insert((EE_UNITS_GT_RESOURCE_TYPE, TREE), RESOURCE_WOOD);
+        h.answers.insert((EE_UNITS_GT_TILE_X, TREE), 8);
+        h.answers.insert((EE_UNITS_GT_TILE_Y, TREE), 12);
+        h.answers.insert((EE_UNITS_GT_LINE_OF_SIGHT, UNIT), i64::from(7.5f32.to_bits()));
+        h.by_cd.insert((EE_UNITS_GT_FOREST, 0, 0), 50);
+        h.answers.insert((EE_UNITS_GT_FOREST_TILES, 50), 2);
+        for unit in [3, 4, 5, 6] {
+            h.answers.insert((EE_UNITS_GT_IS_DROP_SITE, unit), 1);
+            h.answers.insert((EE_UNITS_GT_CAN_TAKE, unit), i64::from(unit != 5));
+            h.answers.insert((EE_UNITS_GT_TILE_X, unit), unit as i64);
+        }
+        h.answers.insert((EE_UNITS_GT_PLAYER, 6), 77);
+        assert_eq!(gather_next_tree(&mut h, UNIT, TREE), 0);
+        assert_eq!(h.queries, [([8.0, 12.0], 7.5)]);
+        let tried: Vec<_> = h.log.iter().filter(|e| e.0 == EE_UNITS_GT_CAN_TAKE).map(|e| e.1).collect();
+        assert_eq!(tried, [5, 4]);
+        let first = h.log.iter().find(|e| e.0 == EE_UNITS_GT_MAP_TILE).unwrap();
+        assert_eq!((first.3, first.4), (4, 0));
     }
 }

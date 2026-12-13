@@ -32,18 +32,12 @@ pub(crate) const EFST: u32 = tag(b"EFST");
 
 /// The capture's calls (`EeGfxManagerWorld::capture`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum EeGfxCaptureOp {
-    /// `EESimCaptureRecord::Active()`
-    Active = 0,
-    /// `Keeps(tag)`
-    Keeps = 1,
-    /// a record of `tag` with the `len` bytes of `data`, committed
-    Commit = 2,
-    /// `Only(tags, len)` (`data`: the tags' words; 0: all)
-    Only = 3,
-    /// `Exclusive(tag != 0)`
-    Exclusive = 4,
+pub enum EeGfxCaptureOp<'a> {
+    Active,
+    Keeps(u32),
+    Commit(u32, &'a [u8]),
+    Only(&'a [u32]),
+    Exclusive(bool),
 }
 
 /// What the manager asks the C++ besides the effects' world (`EEEffectHost.cpp`).
@@ -57,10 +51,10 @@ pub struct EeGfxManagerWorld {
     /// the goal markers' questions (their effect calls are answered here)
     pub goals: EeGfxGoalHost,
     /// the capture (`EESimCaptureRecord`)
-    pub capture: fn(op: EeGfxCaptureOp, tag: u32, data: *const u8, len: u32) -> u32,
+    pub capture: fn(op: EeGfxCaptureOp<'_>) -> u32,
     /// an `FSMemoryFile` as the effects' file (TEST ONLY: EFST and the sweep), its bytes, its rewind and its end
     pub memory_file: fn() -> EeGfxEffectFile,
-    pub memory_file_data: fn(context: *mut c_void, len: *mut u32) -> *const u8,
+    pub memory_file_data: fn(context: *mut c_void) -> Vec<u8>,
     pub memory_file_rewind: fn(context: *mut c_void),
     pub memory_file_free: fn(context: *mut c_void),
     /// the save's version (`kSaveGameMajorVersion`, `kSaveGameMinorVersion`)
@@ -448,6 +442,18 @@ pub(crate) fn find(m: *mut EeGfxEffectManager, handle: u32) -> EffectPtr {
     ep(unsafe { (*m).store.find(handle) })
 }
 
+/// A local click effect is visible only to one player and excluded from saves.
+/// A failed creation or an expired handle has no effect to update.
+pub fn set_local(handle: u32, player: i32) {
+    let effect = find(current(), handle);
+    if !effect.is_null() {
+        let state = record(effect as usize);
+        state.saved = false;
+        state.local_only = true;
+        state.player = player;
+    }
+}
+
 pub(crate) fn destroy(m: *mut EeGfxEffectManager, handle: u32) {
     if !m.is_null() {
         // SAFETY: a live manager
@@ -552,14 +558,14 @@ pub fn ee_gfx_manager_elevation_changed(m: *mut EeGfxEffectManager, left: i64, t
 // ---- TEST ONLY: the captures (tools/sim_capture.py EFMU, EFST)
 
 pub(crate) fn active() -> bool {
-    (mworld().capture)(EeGfxCaptureOp::Active, 0, std::ptr::null(), 0) != 0
+    (mworld().capture)(EeGfxCaptureOp::Active) != 0
 }
 
 /// A record of `tag`: the words, then the bytes.
 pub(crate) fn commit(tag: u32, words: &[u32], bytes: &[u8]) {
     let mut data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     data.extend_from_slice(bytes);
-    (mworld().capture)(EeGfxCaptureOp::Commit, tag, data.as_ptr(), data.len() as u32);
+    (mworld().capture)(EeGfxCaptureOp::Commit(tag, &data));
 }
 
 /// FNV-1a 64 of `data` from `hash`.
@@ -589,13 +595,7 @@ fn capture_manager(m: *mut EeGfxEffectManager) {
 
 /// A memory file's bytes (TEST ONLY).
 pub(crate) fn memory_bytes(f: &EeGfxEffectFile) -> Vec<u8> {
-    let mut len = 0u32;
-    let data = (mworld().memory_file_data)(f.context, &mut len);
-    if data.is_null() || len == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the memory file's `len` bytes
-    unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec()
+    (mworld().memory_file_data)(f.context)
 }
 
 /// EFST: every effect's state after every Update: the effects' random seed, then per effect of the index in handle
@@ -603,7 +603,7 @@ pub(crate) fn memory_bytes(f: &EeGfxEffectFile) -> Vec<u8> {
 /// count, the length and an FNV-1a 64.
 fn capture_states(m: *mut EeGfxEffectManager) {
     let w = mworld();
-    if !active() || (w.capture)(EeGfxCaptureOp::Keeps, EFST, std::ptr::null(), 0) == 0 {
+    if !active() || (w.capture)(EeGfxCaptureOp::Keeps(EFST)) == 0 {
         return;
     }
     let file = (w.memory_file)();

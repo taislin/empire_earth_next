@@ -34,7 +34,9 @@ fn snapshot() -> std::sync::MutexGuard<'static, Option<Snapshot>> {
     WINDOW.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn token() -> *mut PlatWindow {
+/// Identity of the one platform window while its snapshot exists, or null.
+/// This token is opaque and does not keep native window resources alive.
+pub fn token() -> *mut PlatWindow {
     if snapshot().is_some() {
         ptr::from_ref(&WINDOW).cast_mut()
     } else {

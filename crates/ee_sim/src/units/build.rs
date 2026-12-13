@@ -111,6 +111,11 @@ impl Build {
     }
 }
 
+#[cfg(not(test))]
+pub(crate) fn technology(goal: u64) -> i32 {
+    get(goal).technology
+}
+
 fn get(goal: u64) -> Build {
     with_goals(|g| match g.kind_state(goal) {
         Some(GoalKind::Build(b)) => *b,
@@ -988,6 +993,7 @@ pub(crate) mod tests {
     /// Units by handle, the goals' nodes, a log of the world calls and the file.
     #[derive(Default)]
     pub(crate) struct World {
+        goal_count: u64,
         pub(crate) log: Vec<String>,
         pub(crate) text: String,
         pub(crate) file: Vec<String>,
@@ -1017,7 +1023,6 @@ pub(crate) mod tests {
         pub(crate) standing: Map<u64, i32>,
     }
 
-    pub(crate) const GOAL: u64 = 0x9000;
     pub(crate) const P: u64 = 0x50;
     pub(crate) const NODE: u64 = 0x60;
     pub(crate) const CLASS: u64 = 0x70;
@@ -1025,6 +1030,13 @@ pub(crate) mod tests {
     pub(crate) const W: u64 = 0x200;
 
     impl World {
+        /// Synthetic goal handles belong to this test's mock world.
+        pub(crate) fn fresh_goal(&mut self) -> u64 {
+            let handle = 0x9000 + self.goal_count * 0x10;
+            self.goal_count += 1;
+            handle
+        }
+
         pub(crate) fn unit(&mut self, u: u64) -> &mut EeUnitsBuildUnit {
             self.units.entry(u).or_default()
         }
@@ -1081,7 +1093,7 @@ pub(crate) mod tests {
         }
         fn new_goal(&mut self, kind: u8, arg: bool) -> u64 {
             self.log.push(format!("new goal {kind} {arg}"));
-            fresh()
+            self.fresh_goal()
         }
         fn file_open(&mut self) -> bool {
             true
@@ -1334,14 +1346,8 @@ pub(crate) mod tests {
         w
     }
 
-    /// a goal handle no other test uses (the tests run at once over the one table)
-    pub(crate) fn fresh() -> u64 {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(GOAL);
-        NEXT.fetch_add(0x10, std::sync::atomic::Ordering::Relaxed)
-    }
-
     fn goal(w: &mut World) -> u64 {
-        let g = fresh();
+        let g = w.fresh_goal();
         create(g, P, B, w);
         g
     }
@@ -1358,7 +1364,7 @@ pub(crate) mod tests {
         assert_eq!(w.refs[&B], 1);
         // a built building is repaired (never a farm)
         w.unit(B).built = true;
-        let r = fresh();
+        let r = w.fresh_goal();
         create(r, P, B, &mut w);
         assert!(get(r).repair);
         destroy(r, &mut w);
@@ -1534,7 +1540,7 @@ pub(crate) mod tests {
         assert_eq!(w.file.len(), 5);
         destroy(g, &mut w);
         // a 0.253 save: the site from the building's position
-        let l = fresh();
+        let l = w.fresh_goal();
         put(l, Build::empty());
         w.reads = vec![0x0100_0001, 1, 0, 5, 0];
         assert_eq!(load(l, 0, 253, &mut w), 0);
@@ -1546,7 +1552,7 @@ pub(crate) mod tests {
         assert_eq!(b.location, [10.5, 20.5, 0.0]);
         destroy(l, &mut w);
         // a 0.254 save keeps the saved site; an old one (0.76) clears the count; a gone building: 3
-        let l = fresh();
+        let l = w.fresh_goal();
         put(l, Build::empty());
         let f = |v: f32| i64::from(v.to_bits());
         w.reads = vec![0x0100_0001, 1, 0, 5, 0, f(3.0), f(4.0), f(0.0), f(4.0), f(5.0), f(0.0)];
@@ -1554,7 +1560,7 @@ pub(crate) mod tests {
         assert_eq!(repair(l, 0, 254, &mut w), 0);
         assert_eq!(get(l).location, [3.0, 4.0, 0.0]);
         destroy(l, &mut w);
-        let l = fresh();
+        let l = w.fresh_goal();
         put(l, Build::empty());
         w.reads = vec![0x0100_0099, 1, 0, 5, 0];
         assert_eq!(load(l, 0, 0x4c, &mut w), 0);

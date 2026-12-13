@@ -146,3 +146,18 @@ fn placing_on_the_ground() {
     assert!(!h.ops().contains(&EE_UNITS_CUM_TERRAIN_PITCH));
     assert_eq!(*h.ops().last().unwrap(), EE_UNITS_CUM_SET_LOCATION);
 }
+
+#[test]
+fn nested_placement_keeps_the_outer_point_transform_and_up_vector() {
+    let mut outer = Geometry { point: [1.0, 2.0, 3.0], ..Geometry::default() };
+    outer.position_at_point();
+    outer.apply_up();
+    let mut nested = Geometry { point: [4.0, 5.0, 6.0], ..Geometry::default() };
+    nested.transform.m[1][1] = -1.0;
+    nested.position_at_point();
+    nested.apply_up();
+    assert_eq!(nested.vector, [0.0, -1.0, 0.0]);
+    assert_eq!(outer.vector, [0.0, 1.0, 0.0]);
+    assert_eq!(outer.point, [1.0, 2.0, 3.0]);
+    assert_eq!(outer.transform.m.map(|row| row[3]), [1.0, 2.0, 3.0, 1.0]);
+}

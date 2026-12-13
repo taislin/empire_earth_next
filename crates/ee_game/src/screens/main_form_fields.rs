@@ -1,16 +1,114 @@
-//! `EEUIFMainGame`'s and its main panel group's (`EEUIFMGMainGroup`) plain members as Rust records the C++ classes derive from (the UI thread lane, round 1:
-//! `class EEUIFMainGame : public UIForm, public EeScreensMainFormFields`, ee/EEUIFMainGame.h). The members keep
-//! their C++ names, types and order (the original's +0x520 `mKeyboardModes` .. +0x5f3 `mIsButtonBlinking`), so the
-//! C++ that reads them by name is unchanged. The form's host's field ops (`EE_SCREENS_MF_OP_FIELD`, `SET_FIELD`)
-//! and the modes' setters (`MOUSE_TEST`, `KEYBOARD_TEST`) read and write the record here, on the call's form; the
-//! record's place in the class is registered by the constructor (`ee_screens_main_form_fields`).
-
+//! The registered HUD owns its fields and command group. Short accesses
+//! release the lock before a game callback can replace either record.
 #![allow(non_snake_case)]
 
-use core::ffi::c_void;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::screens::main_form::*;
+
+use super::mouse_modes::{EeScreensBuildGateFields, EeScreensBuildWallFields, Placement};
+
+pub(crate) struct RustMainGameForm {
+    wall: Placement<EeScreensBuildWallFields>,
+    gate: Placement<EeScreensBuildGateFields>,
+    fields: Mutex<EeScreensMainFormFields>,
+    shortcuts: Mutex<Option<Box<super::hud_shortcuts::Groups>>>,
+    group: Mutex<Option<EEUIFMGMainGroup>>,
+    pub(super) group_key: AtomicUsize,
+}
+
+impl Default for RustMainGameForm {
+    fn default() -> Self {
+        Self {
+            wall: Placement::new(EeScreensBuildWallFields::new(false)),
+            gate: Placement::new(EeScreensBuildGateFields::new(false)),
+            fields: Default::default(),
+            shortcuts: Default::default(),
+            group: Default::default(),
+            group_key: Default::default(),
+        }
+    }
+}
+
+/// A simulation-driven mode change may terminate a live placement.
+pub(crate) fn wall(form: usize) -> Option<Placement<EeScreensBuildWallFields>> {
+    Some(super::world_form::get(form as *mut _)?.hud.as_ref()?.wall.clone())
+}
+
+pub(crate) fn gate(form: usize) -> Option<Placement<EeScreensBuildGateFields>> {
+    Some(super::world_form::get(form as *mut _)?.hud.as_ref()?.gate.clone())
+}
+
+pub(crate) fn with_fields<R>(form: usize, f: impl FnOnce(&mut EeScreensMainFormFields) -> R) -> Option<R> {
+    let state = super::world_form::get(form as *mut _)?;
+    let mut fields = state.hud.as_ref()?.fields.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&mut fields))
+}
+
+/// A local-player simulation update can rebuild command shortcuts.
+pub(crate) fn with_shortcuts<R>(
+    form: usize,
+    f: impl FnOnce(&mut Option<Box<super::hud_shortcuts::Groups>>) -> R,
+) -> Option<R> {
+    let state = super::world_form::get(form as *mut _)?;
+    let mut shortcuts = state.hud.as_ref()?.shortcuts.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&mut shortcuts))
+}
+
+thread_local! {
+    // Actions, timers and the debug tool belong to the UI thread. Simulation
+    // and render callbacks access the shared fields and group above.
+    static OBJECTS: RefCell<BTreeMap<usize, Rc<RefCell<EeScreensMainFormObjects>>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(super) fn register_objects(form: usize) {
+    let old = OBJECTS.with_borrow_mut(|all| all.insert(form, Default::default()));
+    assert!(old.is_none(), "HUD objects registered twice");
+}
+
+pub(super) fn remove_objects(form: usize) {
+    let old = OBJECTS.with_borrow_mut(|all| all.remove(&form));
+    drop(old);
+}
+
+/// Extract handles, owned values or snapshots before calling back into the game.
+pub(crate) fn with_objects<R>(form: usize, f: impl FnOnce(&mut EeScreensMainFormObjects) -> R) -> Option<R> {
+    let objects = OBJECTS.with_borrow(|all| all.get(&form).cloned())?;
+    let mut objects = objects.borrow_mut();
+    Some(f(&mut objects))
+}
+
+/// Only the identity travels through legacy command callbacks. Replacing a
+/// group gives it a fresh identity even if the allocator reuses memory.
+pub(crate) fn main_group_key(form: usize) -> usize {
+    super::world_form::get(form as *mut _)
+        .and_then(|f| f.hud.as_ref().map(|hud| hud.group_key.load(Ordering::Acquire)))
+        .unwrap_or(0)
+}
+
+pub(super) fn replace_group(form: usize, create: bool) {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let Some(state) = super::world_form::get(form as *mut _) else { return };
+    let Some(hud) = state.hud.as_ref() else { return };
+    let mut slot = hud.group.lock().unwrap_or_else(|e| e.into_inner());
+    let key = if create { NEXT.fetch_add(1, Ordering::Relaxed) } else { 0 };
+    *slot = create.then(|| EEUIFMGMainGroup { owner: form, fields: Default::default(), status: Default::default() });
+    hud.group_key.store(key, Ordering::Release);
+}
+
+pub(crate) fn with_group<R>(key: usize, f: impl FnOnce(&mut EEUIFMGMainGroup) -> R) -> Option<R> {
+    let state = super::world_form::group_owner(key)?;
+    let hud = state.hud.as_ref()?;
+    let mut group = hud.group.lock().unwrap_or_else(|e| e.into_inner());
+    if hud.group_key.load(Ordering::Acquire) != key {
+        return None;
+    }
+    Some(f(group.as_mut()?))
+}
 
 /// `EEUIFMainGame`'s plain members (ee/EEUIFMainGame.h), in the class's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,38 +135,32 @@ pub struct EeScreensMainFormFields {
     pub mIsButtonBlinking: bool,
 }
 
-/// `EEUIFMainGame`'s C++ objects (ee/EEUIFMainGame.h; UI lane round 15), as untyped pointers the C++ casts at
-/// its uses: the error strings' lock, the
-/// unit hack, the 200 ms poll and the mouse actions (scroll, click, lasso, build, calamity); and its wall and gate
-/// placements (LLE/UI round 4); the main panel group (game core round 26; the C++ reads it typed).
-#[derive(Clone, Debug, PartialEq)]
+/// Timers and actions owned by the HUD's UI thread.
+#[derive(Debug, Default)]
 pub struct EeScreensMainFormObjects {
-    /// Key registrations last until destruction, including across multiple games.
-    pub(crate) shortcuts: Option<Box<crate::screens::hud_shortcuts::Groups>>,
     /// the unit hack (a `Box` the form owns: ui14a_direct.rs)
     pub(crate) mUnitHack: Option<Box<crate::screens::unit_hack_calls::UnitHackState>>,
-    /// a `TMPoll*` (200 ms)
-    pub mPoll: *mut c_void,
-    /// the actions: `EEAScroll*`, `EEAMouseClick*`, `EEALasso*`, `EEABuild*`, `EEACalamity*`
-    pub mScroll: *mut c_void,
-    pub mMouseClick: *mut c_void,
-    pub mLasso: *mut c_void,
-    pub mBuild: *mut c_void,
-    pub mCalamity: *mut c_void,
-    /// the wall and gate placements (`EEUIBuildWall`, `EEUIBuildGate`: the records; the constructor sets them,
-    /// `ee_screens_wall_new(false)`, `ee_screens_gate_new(false)`)
-    pub mBuildWall: crate::screens::mouse_modes::EeScreensBuildWallFields,
-    pub mBuildGate: crate::screens::mouse_modes::EeScreensBuildGateFields,
-    /// the main panel group (`EEUIFMGMainGroup*`, the C++ class; CreateGroup 0x26522b: the panel groups' first, the
-    /// other five Rust's kinds, panel_groups.rs)
-    pub mMainGroup: *mut EEUIFMGMainGroup,
+    /// The HUD owns the 200 ms timer between construction and teardown.
+    pub(crate) mPoll: Option<Box<ee_base::time::EeTimePoll>>,
+    /// Each action slot holds the initial reference until released or replaced.
+    pub(crate) mScroll: crate::gamecpp::game_actions_cpp_host::GameAction,
+    pub(crate) mMouseClick: crate::gamecpp::game_actions_cpp_host::GameAction,
+    pub(crate) mLasso: crate::gamecpp::game_actions_cpp_host::GameAction,
+    pub(crate) mBuild: crate::gamecpp::game_actions_cpp_host::GameAction,
+    pub(crate) mCalamity: crate::gamecpp::game_actions_cpp_host::GameAction,
 }
 
-/// The C++ main panel group (`class EEUIFMGMainGroup`, ee/EEUIFMGMainGroup.h), opaque here.
+#[derive(Debug)]
 #[allow(clippy::upper_case_acronyms)]
-pub struct EEUIFMGMainGroup {
-    _opaque: [u8; 0],
+pub(crate) struct EEUIFMGMainGroup {
+    pub(crate) fields: EeScreensMainGroupFields,
+    pub(crate) owner: usize,
+    pub(crate) status: StatusFields,
 }
+
+/// Fill and Refresh share these slots. A nested callback can replace the group
+/// while a previous update still has its own reference to the slots.
+pub type StatusFields = std::sync::Arc<std::sync::Mutex<EeScreensStatusBoxFields>>;
 
 /// The status plan retains the attribute slots between Fill and Refresh. The rendered
 /// controls and their labels live entirely in the HUD or editor model.
@@ -84,20 +176,6 @@ impl Default for EeScreensStatusBoxFields {
     fn default() -> Self {
         Self { mAttributes: [-1; 14], mAttributeCount: 0, mArmorAttributeCount: 0, mIsResourceShown: false }
     }
-}
-
-/// The record's offset in `EEUIFMainGame` (the C++ registers it; one class, one offset).
-static OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-/// `EEUIFMainGame`'s constructor: the form `form` and its record `fields` (the record's offset is the class's).
-pub fn ee_screens_main_form_fields(form: *mut c_void, fields: *mut EeScreensMainFormFields) {
-    OFFSET.store(fields as usize - form as usize, Ordering::Relaxed);
-}
-
-/// The record of the form `form` (an `EEUIFMainGame*`); None before the offset is registered or for NULL.
-pub(crate) fn record(form: *mut c_void) -> Option<*mut EeScreensMainFormFields> {
-    let offset = OFFSET.load(Ordering::Relaxed);
-    (!form.is_null() && offset != usize::MAX).then(|| (form as usize + offset) as *mut EeScreensMainFormFields)
 }
 
 /// `EE_SCREENS_MF_OP_FIELD` (`set` None) or `SET_FIELD` (`set` the value) of the field `id` on the record: the
@@ -182,20 +260,6 @@ pub struct EeScreensMainGroupFields {
     pub mReset: bool,
 }
 
-/// The record's offset in `EEUIFMGMainGroup`.
-static GROUP_OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-/// `EEUIFMGMainGroup`'s constructor: the group `group` and its record `fields`.
-pub fn ee_screens_main_group_fields(group: *mut c_void, fields: *mut EeScreensMainGroupFields) {
-    GROUP_OFFSET.store(fields as usize - group as usize, Ordering::Relaxed);
-}
-
-/// The record of the group `group` (an `EEUIFMGMainGroup*`).
-pub(crate) fn group_record(group: *mut c_void) -> Option<*mut EeScreensMainGroupFields> {
-    let offset = GROUP_OFFSET.load(Ordering::Relaxed);
-    (!group.is_null() && offset != usize::MAX).then(|| (group as usize + offset) as *mut EeScreensMainGroupFields)
-}
-
 /// The main group host's `EE_SCREENS_MGR_OP_FIELD` / `SET_FIELD` on the record (the C++'s
 /// `member = (decltype(member))value; return (int64_t)member;`); None for its other ops.
 pub(crate) fn group_op(r: &mut EeScreensMainGroupFields, op: u32, a: i64, b: i64) -> Option<i64> {
@@ -264,13 +328,67 @@ mod tests {
     }
 
     #[test]
-    fn the_record_follows_the_registered_offset() {
-        assert!(record(core::ptr::null_mut()).is_none());
-        ee_screens_main_form_fields(0x2000 as *mut c_void, 0x2040 as *mut EeScreensMainFormFields);
-        assert_eq!(record(0x1000 as *mut c_void), Some(0x1040 as *mut EeScreensMainFormFields));
-        assert!(group_record(core::ptr::null_mut()).is_none());
-        ee_screens_main_group_fields(0x3000 as *mut c_void, 0x3008 as *mut EeScreensMainGroupFields);
-        assert_eq!(group_record(0x10 as *mut c_void), Some(0x18 as *mut EeScreensMainGroupFields));
+    fn replaced_and_removed_groups_never_resolve_to_a_new_panel() {
+        let form = super::super::world_form::register_hud(super::super::world_form::FormSpec {
+            form_id: crate::iced_ui::FORM_MAIN_GAME,
+            ..Default::default()
+        });
+        let address = form as usize;
+        assert_eq!(main_group_key(address), 0);
+        assert_eq!(wall(address).unwrap().snapshot().start.x, -99.0);
+        assert_eq!(gate(address).unwrap().snapshot().tile_x, -99);
+        let placement = gate(address).unwrap();
+        std::thread::spawn(move || {
+            gate(address).unwrap().set(|g| g.wall_type = 12);
+            with_fields(address, |f| f.mRefreshGroup = true).unwrap();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(placement.snapshot().wall_type, 12);
+        assert_eq!(with_fields(address, |f| f.mRefreshGroup), Some(true));
+        assert_eq!(with_shortcuts(address, |keys| keys.is_none()), Some(true));
+        replace_group(address, true);
+        let first = main_group_key(address);
+        let status = with_group(first, |g| {
+            assert_eq!(g.owner, address);
+            g.fields.mMode = 3;
+            g.status.clone()
+        })
+        .unwrap();
+        replace_group(address, true);
+        let second = main_group_key(address);
+        assert_ne!(first, second);
+        assert!(with_group(first, |_| ()).is_none());
+        assert_eq!(with_group(second, |g| g.fields.mMode), Some(0));
+        status.lock().unwrap().mAttributeCount = 4;
+        assert_eq!(with_group(second, |g| g.status.lock().unwrap().mAttributeCount), Some(0));
+        replace_group(address, false);
+        assert!(with_group(second, |_| ()).is_none());
+        super::super::world_form::get(form).unwrap().unregister();
+        remove_objects(address);
+        assert!(with_fields(address, |_| ()).is_none());
+    }
+
+    #[test]
+    fn hud_starts_without_registered_actions() {
+        let hud = EeScreensMainFormObjects::default();
+        assert!(hud.mUnitHack.is_none());
+        assert!(hud.mPoll.is_none());
+        for action in [&hud.mScroll, &hud.mMouseClick, &hud.mLasso, &hud.mBuild, &hud.mCalamity] {
+            assert_eq!(action.handle(), 0);
+        }
+    }
+
+    #[test]
+    fn objects_are_released_without_retaining_a_registry_borrow() {
+        let key = 0x1001;
+        register_objects(key);
+        with_objects(key, |o| {
+            remove_objects(key);
+            assert!(with_objects(key, |_| ()).is_none());
+            assert!(o.mUnitHack.is_none());
+        })
+        .unwrap();
     }
 
     #[test]

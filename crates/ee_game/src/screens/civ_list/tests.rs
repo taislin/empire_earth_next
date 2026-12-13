@@ -17,6 +17,16 @@ fn fake_with(lines: &[&str]) -> (Fake, usize) {
 }
 
 #[test]
+fn list_text_stops_at_nul_and_counts_stray_bytes_as_characters() {
+    let text = b"A\xc3\x89\xff\0TAIL";
+    assert_eq!(char_count(text), 3);
+    assert_eq!(prefix(text, 2), b"A\xc3\x89");
+    assert_eq!(prefix(text, 8), b"A\xc3\x89\xff");
+    assert_eq!(lower(text), b"a\xc3\xa9\xff\0TAIL");
+    assert_eq!(mbs_icmp(text, b"a\xc3\xa9\xff"), 0);
+}
+
+#[test]
 fn tokens_and_numbers() {
     let line = b"Archers/Attack/25/65537/2/7/ 20.00%";
     assert_eq!(token(line, TOKEN_CATEGORY).unwrap(), b"Archers");

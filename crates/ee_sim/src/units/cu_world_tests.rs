@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 /// `sequences` answer each ask of (op, a, b) in turn.
 #[derive(Default)]
 struct Mock {
+    contacts_taken: Vec<u64>,
     log: Vec<(i32, u64, i64, i64, [f32; 4])>,
     answers: BTreeMap<(i32, u64, i64), i64>,
     sequences: BTreeMap<(i32, u64, i64), Vec<i64>>,
@@ -31,6 +32,11 @@ impl Mock {
 }
 
 impl CuHost for Mock {
+    fn take_contacts(&mut self, unit: u64) -> Vec<u64> {
+        self.contacts_taken.push(unit);
+        Vec::new()
+    }
+
     fn cu(&mut self, op: i32, _unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
         self.log.push((op, a, b, c, *f));
         if let Some(values) = self.sequences.get_mut(&(op, a, b)) {
@@ -205,22 +211,30 @@ fn a_large_unit_looks_for_a_tile_of_its_kind() {
 
 #[test]
 fn the_nearest_town_is_the_containing_one_or_the_closest() {
-    let mut h = Mock::default()
-        .answer(EE_UNITS_CU_NUM_TOWNS, 0, 0, 3)
-        .answer(EE_UNITS_CU_TOWN_AT, 0, 0, 100)
-        .answer(EE_UNITS_CU_TOWN_AT, 0, 1, 101)
-        .answer(EE_UNITS_CU_TOWN_AT, 0, 2, 102)
-        .answer(EE_UNITS_CU_TOWN_DISTANCE, 100, 0, 50)
-        .answer(EE_UNITS_CU_TOWN_DISTANCE, 101, 0, 20)
-        .answer(EE_UNITS_CU_TOWN_DISTANCE, 102, 0, 30);
-    assert_eq!(find_nearest_town(&mut h, U), 101);
-    let mut h = Mock::default().answer(EE_UNITS_CU_NUM_TOWNS, 0, 0, 2).answer(EE_UNITS_CU_TOWN_AT, 0, 1, 101).answer(
-        EE_UNITS_CU_TOWN_CONTAINS,
-        101,
-        0,
-        1,
-    );
-    assert_eq!(find_nearest_town(&mut h, U), 101);
+    use crate::astar::cm::EeAStarCmTable;
+    use crate::astar::hull::EeHullPoint;
+    use crate::astar::objects::{free_object, new_object, with_area};
+    use crate::units::host::GameHost;
+
+    let town = |x| {
+        let t = new_object(EeAStarCmTable::RectangleAreas);
+        let p = EeHullPoint::new;
+        with_area(t, |area, _| area.set_hull(&[p(x, 0), p(x + 4, 0), p(x + 4, 4), p(x, 4)])).unwrap();
+        t
+    };
+    let towns = [town(1), town(9), town(15)];
+    let mut h = Mock::default().answer(EE_UNITS_CU_NUM_TOWNS, 0, 0, 3).answer(EE_UNITS_CU_TILE_Y, 0, 0, 2);
+    for (i, t) in towns.iter().enumerate() {
+        h = h.answer(EE_UNITS_CU_TOWN_AT, 0, i as i64, *t as i64);
+    }
+    for (x, expected) in [(8, 1), (11, 1), (7, 0), (17, 2)] {
+        h = h.answer(EE_UNITS_CU_GET_TILE_X, 0, 0, x);
+        assert_eq!(find_nearest_town(&mut h, U), towns[expected]);
+        assert_eq!(find_nearest_town_with_capture(&mut h, U, GameHost::for_sweep().town_capture), towns[expected]);
+    }
+    for t in towns {
+        free_object(t);
+    }
 }
 
 #[test]
@@ -232,7 +246,7 @@ fn a_move_refreshes_the_contacts_and_the_swim_animation() {
         .answer(EE_UNITS_CU_ANIMATION, 0, 0, ANIMATION_WALK);
     move_to_location(&mut h, U, 3.5, 0.0, true);
     assert!(h.asked(EE_UNITS_CU_MOVE_TO_UPDATE, 1, 3));
-    assert_eq!(h.count(EE_UNITS_CU_CONTACTS_CLEAR), 1);
+    assert_eq!(h.contacts_taken, [U]);
     assert!(h.asked(EE_UNITS_CU_SET_ANIMATION_STATE, 0, ANIMATION_SWIM));
 }
 
@@ -336,4 +350,67 @@ fn the_reload_range_is_read_once() {
     assert_eq!(h.count(EE_UNITS_CU_RELOAD_RANGE), 2);
     assert_eq!(h.count(EE_UNITS_CU_SET_RELOAD_TIMER), 2);
     assert!(h.asked(EE_UNITS_CU_SET_RELOAD_TIMER, 0, 200));
+}
+
+#[test]
+fn absent_effect_is_distinct_from_an_invisible_matching_effect() {
+    let mut h = Mock::default()
+        .answer(EE_UNITS_CU_AFFECTING_COUNT, 0, 0, 3)
+        .answer(EE_UNITS_CU_AFFECTING_KIND, 0, 0, 1)
+        .answer(EE_UNITS_CU_AFFECTING_KIND, 0, 1, 3)
+        .answer(EE_UNITS_CU_AFFECTING_KIND, 0, 2, 3)
+        .answer(EE_UNITS_CU_AFFECTING_GRAPHIC, 0, 0, 42)
+        .answer(EE_UNITS_CU_AFFECTING_GRAPHIC, 0, 2, 99);
+    assert_eq!(get_effect(&mut h, U, 2), None);
+    assert_eq!(get_effect(&mut h, U, 1), Some(42));
+    assert_eq!(get_effect(&mut h, U, 3), Some(0));
+    assert_eq!(h.count(EE_UNITS_CU_AFFECTING_GRAPHIC), 2);
+}
+
+#[test]
+fn clearing_contacts_survives_recursive_releases_on_both_sides() {
+    use crate::world::unit::Unit;
+    struct Contacts {
+        units: BTreeMap<u64, Unit>,
+        released: Vec<(u64, u64)>,
+    }
+
+    impl CuHost for Contacts {
+        fn take_contacts(&mut self, unit: u64) -> Vec<u64> {
+            self.units.get_mut(&unit).unwrap().take_contacts()
+        }
+
+        fn cu(&mut self, op: i32, unit: u64, other: u64, _: i64, _: i64, _: &mut [f32; 4]) -> i64 {
+            match op {
+                EE_UNITS_CU_CONTACTS_REMOVE => {
+                    return i64::from(self.units.get_mut(&unit).unwrap().remove_contact(other))
+                }
+                EE_UNITS_CU_DEREFERENCE => {
+                    self.released.push((unit, other));
+                    if self.released.len() == 1 {
+                        // The reciprocal release re-enters this unit and then clears a pending peer.
+                        clear_contacts(self, U);
+                        clear_contacts(self, 3);
+                        self.units.get_mut(&U).unwrap().add_contact_head(4);
+                    }
+                }
+                _ => panic!("unexpected contact operation {op}"),
+            }
+            0
+        }
+    }
+
+    let mut h = Contacts { units: (1..=4).map(|id| (id, Unit::new(true))).collect(), released: Vec::new() };
+    for peer in [3, 2] {
+        h.units.get_mut(&U).unwrap().add_contact_head(peer);
+        h.units.get_mut(&peer).unwrap().add_contact_head(U);
+    }
+    clear_contacts(&mut h, U);
+    assert_eq!(h.released, [(2, U), (3, U), (U, 2), (U, 3)]);
+    assert!(h.units[&2].contacts().is_empty());
+    assert!(h.units[&3].contacts().is_empty());
+    assert_eq!(h.units[&U].contacts(), &[4]);
+    // A one-sided contact only releases its own reference.
+    clear_contacts(&mut h, U);
+    assert_eq!(&h.released[4..], &[(U, 4)]);
 }

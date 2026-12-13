@@ -11,6 +11,61 @@ use std::collections::HashMap;
 
 use super::*;
 
+fn decode_view(bytes: &[u8]) -> EeScreensGameView {
+    crate::screens::golden_record::record!(
+        EeScreensGameView,
+        bytes,
+        sound_manager,
+        conductor,
+        current_rasterizer,
+        rasterizer_count,
+        not_korean,
+        pgs_page,
+        pgs_screenshots,
+        grab_scroll_speed,
+        settings_zoom_enabled,
+        zoom_enabled,
+        difficulty,
+        free_camera,
+        screen_active,
+        saved_main_form,
+        max_zoom,
+        hidden_mode,
+        header_players,
+        is_server,
+        is_client,
+        multiplayer_session,
+        cts_processed,
+        cannot_exit,
+        humans,
+        ghosts,
+        has_player,
+        camera_mode,
+        lock_speed,
+        game_speed,
+        cinematic,
+        zoom,
+        user_paused,
+        players,
+        current,
+        teams_locked,
+        cheats,
+        scenario_game,
+        speed_step,
+        speed_low,
+        speed_high,
+        hot_key_mode,
+        present,
+        observer,
+        chat_type,
+        airport_selected,
+        colour,
+        campaign_checksum,
+        all_scenarios_open,
+        si_flags,
+    )
+}
+
 const GOLDEN: &str = include_str!("golden_game_view.txt");
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -75,9 +130,7 @@ fn replay(trace: &str) -> (usize, usize) {
             "sample" => h = Replay::default(),
             "view" => {
                 let bytes = unhex(w[3]);
-                assert_eq!(bytes.len(), core::mem::size_of::<EeScreensGameView>(), "line {n}: the record's size");
-                // SAFETY: a record of the same `repr(C)` layout (the generated header's), its bools 0 or 1
-                let v = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const EeScreensGameView) };
+                let v = decode_view(&bytes);
                 h.views.insert((num(1), num(2)), v);
             }
             "texts" => {

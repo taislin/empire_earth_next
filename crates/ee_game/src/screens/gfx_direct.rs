@@ -32,7 +32,10 @@ pub fn fade_in(value: u32) {
 
 /// `gGraphics->PostScreenShot(capture)` (message 0x505).
 pub fn capture_post(capture: usize) {
-    ro::post(0x505, capture);
+    let Some(request) = crate::gamecpp::render_to::ScreenCapture::get(capture) else { return };
+    if crate::rts::graphics::post_direct(graphics(), 0x505, (capture, 0)) != ee_base::ts::EE_TS_OK {
+        request.complete(capture);
+    }
 }
 
 /// `gGraphics->PostPause()` (its result ignored).
@@ -42,23 +45,17 @@ pub fn post_pause() {
 
 /// `gGraphics->PostPause() == kErrorOK`.
 pub fn uim_post_pause() -> bool {
-    let graphics = get!(gGraphics);
-    // SAFETY: gGraphics is live while the UI pauses it
-    unsafe { crate::rts::graphics::ee_rts_graphics_post_pause(graphics) == 0 }
+    crate::rts::graphics::request_pause(true) == ee_base::ts::EE_TS_OK
 }
 
 /// `gGraphics->PostResume()`.
 pub fn post_resume() {
-    let graphics = get!(gGraphics);
-    // SAFETY: as `uim_post_pause`
-    unsafe { crate::rts::graphics::ee_rts_graphics_post_resume(graphics) }
+    crate::rts::graphics::request_pause(false);
 }
 
 /// `gGraphics->PostSetRasterizer(gRasterizer, screen)` (message 0x407).
 pub fn post_set_rasterizer(screen: i32) {
-    let (graphics, rasterizer) = (get!(gGraphics), get!(gRasterizer) as usize);
-    // SAFETY: as `uim_post_pause`
-    unsafe { crate::rts::graphics::post(graphics, 0x407, rasterizer, screen as u32 as usize) };
+    crate::rts::graphics::post_direct(graphics(), 0x407, (get!(gRasterizer) as usize, screen as u32 as usize));
 }
 
 /// `gGraphics->PostReleaseScene()` (message 0x504).

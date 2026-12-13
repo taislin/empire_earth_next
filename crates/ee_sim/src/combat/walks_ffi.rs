@@ -26,9 +26,9 @@ impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, '_, C> {
     }
 }
 
-fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(crate::world::UnitView<'_>) -> R) -> R {
-    crate::combat::world_views::with_read(|t| {
-        f(crate::combat::world_views::unit_view(t, unit).expect("a candidate unit"))
+fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(&crate::World, crate::world::UnitView<'_>) -> R) -> R {
+    crate::combat::world_views::read_world(|w| {
+        f(w, crate::world::UnitView::from_world_handle(w, unit).expect("a candidate unit"))
     })
 }
 
@@ -44,22 +44,23 @@ impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, '_, C> {
     }
     fn unit_tile(&mut self, unit: EeCombatHandle) -> (i32, i32) {
         // the unit store's record (ee_combat store.rs: every handle here a live complex unit)
-        store::unit_of(unit).map_or((0, 0), |r| (r.tile_x as i32, r.tile_y as i32))
+        crate::combat::world_views::read_world(|w| store::unit_of_in(w, unit))
+            .map_or((0, 0), |r| (r.tile_x as i32, r.tile_y as i32))
     }
     fn screen(&mut self, unit: EeCombatHandle) -> bool {
         self.calls.screen(unit)
     }
     fn multiple(&mut self, unit: EeCombatHandle) -> bool {
         // its class's `mTileSize > 1` (a region's complex unit, read in place)
-        with_unit(unit, |u| u.class().expect("a candidate's class").unit_class().fields.mTileSize > 1)
+        with_unit(unit, |w, u| u.class_in(w).expect("a candidate's class").unit_class().fields.mTileSize > 1)
     }
     fn unit_id(&mut self, unit: EeCombatHandle) -> u32 {
-        store::unit_of(unit).map_or(0, |r| r.id)
+        crate::combat::world_views::read_world(|w| store::unit_of_in(w, unit)).map_or(0, |r| r.id)
     }
     fn test(&mut self, test: u32, unit: EeCombatHandle) -> bool {
         if test == TARGET_TEST_NATURE {
             // the owner is nature (read in place)
-            return with_unit(unit, |u| u.player().expect("an owner").id() == 0);
+            return with_unit(unit, |w, u| u.player_in(w).expect("an owner").id() == 0);
         }
         self.calls.test(test, unit)
     }

@@ -660,12 +660,31 @@ pub const EE_COMBAT_Q_ID: i32 = 45;
 /// players' tables; the other reads go to the host (and these too when there is no record: no object, or a test's
 /// store without it).
 pub struct Stored<'a, H: QueryHost> {
+    #[cfg(test)]
+    world: Option<&'a crate::World>,
     pub host: &'a mut H,
 }
 
 impl<'a, H: QueryHost> Stored<'a, H> {
     pub fn new(host: &'a mut H) -> Self {
-        Stored { host }
+        Stored {
+            host,
+            #[cfg(test)]
+            world: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_world(host: &'a mut H, world: &'a crate::World) -> Self {
+        Self { host, world: Some(world) }
+    }
+
+    fn read_records<R>(&self, f: impl FnOnce(&crate::World) -> R) -> R {
+        store::read_records(
+            #[cfg(test)]
+            self.world,
+            f,
+        )
     }
 }
 
@@ -715,11 +734,11 @@ fn stats_field(s: &EeCombatStoredStats, code: i32, arg: i32) -> u32 {
 
 impl<H: QueryHost> QueryHost for Stored<'_, H> {
     fn read(&mut self, code: i32, object: EeCombatHandle, arg: i32) -> u32 {
-        let value = match code {
+        let value = self.read_records(|w| match code {
             // a player object's
-            EE_COMBAT_Q_PLAYER_ID => store::player_of(object).map(|p| p.id),
+            EE_COMBAT_Q_PLAYER_ID => store::player_of_in(w, object).map(|p| p.id),
             EE_COMBAT_Q_ENEMY => {
-                store::player_of(object).and_then(|p| p.enemies.get(arg as usize).map(|&e| u32::from(e != 0)))
+                store::player_of_in(w, object).and_then(|p| p.enemies.get(arg as usize).map(|&e| u32::from(e != 0)))
             }
             // a unit's stats object's (`GetStats()`: the stats table's record; 0 without one)
             EE_COMBAT_Q_MAX_HIT_POINTS
@@ -729,29 +748,28 @@ impl<H: QueryHost> QueryHost for Stored<'_, H> {
             | world::EE_COMBAT_Q_STATS_MAX_VELOCITY
             | world::EE_COMBAT_Q_ATTACK
             | world::EE_COMBAT_Q_RELOAD_TIME
-            | damage::EE_COMBAT_Q_ARMOR => {
-                store::unit_of(object).map(|r| store::stats_of(r.stats).map_or(0, |s| stats_field(&s, code, arg)))
-            }
-            _ => store::unit_of(object).and_then(|r| stored_field(&r, code)),
-        };
+            | damage::EE_COMBAT_Q_ARMOR => store::unit_of_in(w, object)
+                .map(|r| store::stats_of_in(w, r.stats).map_or(0, |s| stats_field(&s, code, arg))),
+            _ => store::unit_of_in(w, object).and_then(|r| stored_field(&r, code)),
+        });
         match value {
             Some(v) => v,
             None => self.host.read(code, object, arg),
         }
     }
     fn handle(&mut self, code: i32, object: EeCombatHandle, arg: i32) -> EeCombatHandle {
-        if code == EE_COMBAT_H_PLAYER {
-            if let Some(r) = store::unit_of(object) {
-                return r.player;
-            }
-        }
-        // `GetComplexUnit()`: the unit itself or none from the store; another object from the C++
-        if code == EE_COMBAT_H_COMPLEX {
-            match store::unit_of(object).map(|r| r.complex) {
-                Some(EE_COMBAT_STORED_COMPLEX_SELF) => return object,
-                Some(EE_COMBAT_STORED_COMPLEX_NONE) => return 0,
-                _ => {}
-            }
+        let resolved = self.read_records(|w| match code {
+            EE_COMBAT_H_PLAYER => store::unit_of_in(w, object).map(|r| r.player),
+            // `GetComplexUnit()`: the unit itself or none from the store; another object from the host
+            EE_COMBAT_H_COMPLEX => match store::unit_of_in(w, object).map(|r| r.complex) {
+                Some(EE_COMBAT_STORED_COMPLEX_SELF) => Some(object),
+                Some(EE_COMBAT_STORED_COMPLEX_NONE) => Some(0),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some(h) = resolved {
+            return h;
         }
         self.host.handle(code, object, arg)
     }
@@ -762,7 +780,10 @@ impl<H: QueryHost> QueryHost for Stored<'_, H> {
         self.host.location(object)
     }
     fn position(&mut self, object: EeCombatHandle) -> Ge3DPoint {
-        if let Some(r) = store::unit_of(object).filter(|r| r.object_kind == EE_COMBAT_STORED_COMPLEX_UNIT) {
+        if let Some(r) = self
+            .read_records(|w| store::unit_of_in(w, object))
+            .filter(|r| r.object_kind == EE_COMBAT_STORED_COMPLEX_UNIT)
+        {
             return Ge3DPoint {
                 x: f32::from_bits(r.location[0]),
                 y: f32::from_bits(r.location[1]),
@@ -805,12 +826,12 @@ pub struct EeCombatQueryHost<'a> {
 impl QueryHost for EeCombatQueryHost<'_> {
     fn read(&mut self, code: i32, object: EeCombatHandle, arg: i32) -> u32 {
         // the plain member reads over the world views (query_views.rs), else the host's
-        if let Some(v) = crate::combat::world_views::with_read(|t| {
-            if let Some(v) = crate::combat::query_views::query_read(t, code, object) {
+        if let Some(v) = crate::combat::world_views::read_world(|w| {
+            if let Some(v) = crate::combat::query_views::query_read(w, code, object) {
                 return Some(v);
             }
             #[cfg(not(test))]
-            if let Some(v) = crate::combat::cg_view::query_plain_read(t, code, object) {
+            if let Some(v) = crate::combat::cg_view::query_plain_read(w, code, object) {
                 return Some(v);
             }
             None
@@ -867,11 +888,10 @@ impl QueryHost for EeCombatQueryHost<'_> {
         if !crate::world::game_hooks::is_installed() {
             return None;
         }
-        crate::combat::world_views::with_read(|t| {
-            let map = crate::world::view::WorldView::global(t)?.map()?;
-            let table = map.unit_regions_ref()?;
-            let (x, y) =
-                crate::combat::world_views::read_unit(unit, |u| (i64::from(u.rts.mTileX), i64::from(u.rts.mTileY)))?;
+        crate::combat::world_views::read_world(|w| {
+            let table = w.map()?.unit_regions_ref()?;
+            let u = w.units().get_by_handle(unit)?;
+            let (x, y) = (i64::from(u.rts.mTileX), i64::from(u.rts.mTileY));
             let size = i64::from(table.size());
             table.region((x / size) as u32, (y / size) as u32).cloned()
         })

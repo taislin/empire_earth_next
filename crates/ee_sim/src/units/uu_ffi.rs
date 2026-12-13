@@ -1,18 +1,13 @@
-//! The unit utilities' entry points (the C++ functions of EEFOFindNewTargetNearOldTarget.cpp forward here; their
-//! names and signatures stay the C++ callers'). Vectors cross as their C++ objects (`std::vector<U2DPoint<long> >*`,
-//! `std::vector<EEUnit*>*`), read and refilled through the host; units, classes, players, tiles and maps as their
-//! objects' addresses. Each entry point a C++ utility forwards to notes its call (UUTL, uu_note.rs: the kind, the
-//! inputs, the result, the outputs, in the C++ notes' order). Absent from a test binary.
+//! Unit utilities and UUTL captures. Wall plans and farm searches use Rust-owned
+//! vectors. Each capture retains the original order of inputs, result and outputs.
 
 #![cfg(not(test))]
-
-use std::ffi::c_void;
 
 use ee_base::math::types::Ge2DPoint;
 use ee_base::math::types::GeTransformation;
 
 use crate::units::uu;
-use crate::units::uu_host::{set_tiles_handle, tiles_of_handle, units_of_handle, with_cpp_units, Game};
+use crate::units::uu_host::Game;
 use crate::units::uu_note::Note;
 use crate::units::uu_place;
 use crate::units::uu_reads;
@@ -70,20 +65,6 @@ pub fn tiles_near_point(p: [f32; 3], distance: f32, tiles: &mut Vec<Tile>) {
     n.p(p).f(distance).t(tiles);
     uu_tiles::tiles_near_point(p[0], p[1], distance, tiles);
     n.t(tiles);
-}
-
-/// `EEDropDiagonalCorners` (`which` 0, 15) and `EEDropRepeatedTiles` (1, 46) on tile vector handle `io`.
-pub(crate) fn drop_tiles_handle(which: i32, io: u64) {
-    let n = Note::begin(if which == 0 { 15 } else { 46 });
-    let mut tiles = tiles_of_handle(io);
-    n.t(&tiles);
-    if which == 0 {
-        uu_tiles::drop_diagonal_corners(&mut tiles);
-    } else {
-        uu_tiles::drop_repeated_tiles(&mut tiles);
-    }
-    set_tiles_handle(io, &tiles);
-    n.t(&tiles);
 }
 
 /// `EEGetNextTile` (30).
@@ -164,13 +145,6 @@ pub fn block_ring(
     }
     uu::block_ring(&mut Game, corners, x, y, width, height, tiles, append);
     n.t(tiles);
-}
-
-/// [`block_ring`] on a C++ tile vector handle.
-pub(crate) fn block_ring_handle(corners: i32, ring: [i32; 4], io: u64, append: bool, square: bool) {
-    let mut tiles = tiles_of_handle(io);
-    block_ring(corners, ring[0], ring[1], ring[2], ring[3], &mut tiles, append, square);
-    set_tiles_handle(io, &tiles);
 }
 
 /// `EEGetRingCorners` (24; `square`: `EEGetCornerTiles`, 25).
@@ -287,17 +261,6 @@ pub fn farm_drop_sites(unit: u64) -> (bool, Vec<u64>) {
     let found = uu::farm_drop_sites(&mut Game, unit, &mut units);
     n.b(found).us(&units);
     (found, units)
-}
-
-/// `EEGetFarmDropSites` (16) (appended to unit vector handle `io`).
-pub(crate) fn farm_drop_sites_handle(unit: u64, io: u64) -> bool {
-    with_cpp_units(io, |units| {
-        let n = Note::begin(16);
-        n.u(unit).us(units);
-        let found = uu::farm_drop_sites(&mut Game, unit, units);
-        n.b(found).us(units);
-        found
-    })
 }
 
 /// `EEFindFreeFarm` (17): the farm's complex unit (0: none).
@@ -740,23 +703,15 @@ pub fn ee_units_uu_step_aside(unit: u64, class: u64, player: u64, x: i32, y: i32
 }
 
 /// `EEBuildWall` (73).
-///
-/// # Safety
-/// `group` is a live active group; `pieces` a live unit vector.
-pub fn ee_units_uu_build_wall(group: u64, pieces: *const c_void) {
+pub fn build_wall(group: u64, pieces: &[u64]) {
     let n = Note::begin(73);
-    let pieces = units_of_handle(pieces as usize as u64);
     if n.on() {
-        n.i(Game.group_len(group).into()).us(&pieces);
+        n.i(Game.group_len(group).into()).us(pieces);
     }
-    uu_world::build_wall(&mut Game, group, &pieces);
+    uu_world::build_wall(&mut Game, group, pieces);
 }
 
-/// `EEPlanWall` (74) (the new pieces appended to `out`).
-///
-/// # Safety
-/// `class` and `player` are live; `out` a live unit vector.
-/// `EEPlanWall` (74) into a Rust `Vec<u64>`.
+/// `EEPlanWall` (74) appends new pieces to the supplied plan.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_wall(
     start_x: f32,
@@ -783,20 +738,6 @@ pub fn plan_wall(
         pieces,
     );
     n.us(pieces);
-}
-
-/// `EEPlanWall` (74) over a C++ unit vector handle.
-pub(crate) fn plan_wall_handle(
-    start: [f32; 2],
-    end: [f32; 2],
-    objs: [u64; 3],
-    foundation: bool,
-    skip_player_checks: bool,
-) {
-    let [class, player, out] = objs;
-    with_cpp_units(out, |pieces| {
-        plan_wall(start[0], start[1], end[0], end[1], class, player, foundation, skip_player_checks, pieces);
-    });
 }
 
 /// `EEShapeWall` (76) (its raised corners unused but noted).

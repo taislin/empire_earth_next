@@ -8,7 +8,7 @@
 
 use std::mem::{offset_of, size_of};
 
-use ee_base::ustring::{ee_ustring_delete, ee_ustring_new, EeUString, EeUStringObj};
+use ee_base::ustring::{EeUString, EeUStringObj};
 
 use crate::ids::ClassId;
 use crate::world::heads::UnitClassHead;
@@ -47,10 +47,9 @@ pub struct UnitClass {
     pub fields: EeUnitsUnitClassFields,
     /// Media, graphic effect, AI script, physics model, and related-class pointers.
     pub links: EeUnitsUnitClassLinks,
-    /// Transitional `UString` record address for `mAIScriptName` (stored as `usize` for `Send + Sync`).
-    ai_script_name_rec: usize,
-    /// Transitional `UString` record address for `mName` (stored as `usize` for `Send + Sync`).
-    name_rec: usize,
+    /// Owned strings keep the pointer-sized slots of the legacy class prefix.
+    ai_script_name_rec: Box<EeUString>,
+    name_rec: Box<EeUString>,
     /// Transitional `(begin, end, cap)` mirror of `research_technologies` for screen readers.
     research_begin: usize,
     research_end: usize,
@@ -94,19 +93,14 @@ impl std::fmt::Debug for UnitClass {
 }
 
 impl UnitClass {
-    /// Byte offset of the transitional `mName` (`EeUStringObj`) field for screen code.
-    pub const NAME_REC_OFFSET: usize = offset_of!(UnitClass, name_rec);
-
     /// Allocates a fresh zero-initialized `UnitClass` on the heap.
     pub fn new() -> Box<Self> {
-        let ai_script_name_rec = ee_ustring_new() as usize;
-        let name_rec = ee_ustring_new() as usize;
         Box::new(Self {
             _head_pad: [0; 2],
             fields: EeUnitsUnitClassFields::default(),
             links: EeUnitsUnitClassLinks::default(),
-            ai_script_name_rec,
-            name_rec,
+            ai_script_name_rec: Box::default(),
+            name_rec: Box::default(),
             research_begin: 0,
             research_end: 0,
             research_cap: 0,
@@ -122,12 +116,6 @@ impl UnitClass {
     /// Stable address of this `Box<UnitClass>` for transitional handle callers.
     pub fn as_handle(&self) -> u64 {
         std::ptr::from_ref(self) as usize as u64
-    }
-
-    /// Address of the transitional `mName` (`EeUStringObj`) field.
-    #[inline]
-    pub fn name_rec_addr(&self) -> usize {
-        std::ptr::addr_of!(self.name_rec) as usize
     }
 
     /// Handle of `mProjectileClass` (0: none).
@@ -157,36 +145,24 @@ impl UnitClass {
         &self.ai_script_name_text
     }
 
-    pub fn name_ustring(&self) -> *mut EeUString {
-        std::ptr::with_exposed_provenance_mut(self.name_rec)
+    pub fn name_ustring(&self) -> &EeUString {
+        &self.name_rec
     }
 
-    fn ai_script_name_ustring(&self) -> *mut EeUString {
-        std::ptr::with_exposed_provenance_mut(self.ai_script_name_rec)
-    }
-
-    fn assign_owned_ustring(&mut self, is_name: bool, raw: &[u8]) {
+    fn assign_owned_ustring(record: &mut EeUString, raw: &[u8]) -> String {
         let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        let ptr = if is_name { self.name_ustring() } else { self.ai_script_name_ustring() };
-        // SAFETY: `self.name_rec` and `self.ai_script_name_rec` are allocated by `ee_ustring_new()` in
-        // `UnitClass::new()` and exclusively owned by `self` until `Drop`.
-        unsafe { &mut *ptr }.assign_bytes(&raw[..len]);
-        let text = String::from_utf8_lossy(&raw[..len]).into_owned();
-        if is_name {
-            self.name_text = text;
-        } else {
-            self.ai_script_name_text = text;
-        }
+        record.assign_bytes(&raw[..len]);
+        String::from_utf8_lossy(&raw[..len]).into_owned()
     }
 
     /// Sets `mName` and `name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_name_bytes(&mut self, raw: &[u8]) {
-        self.assign_owned_ustring(true, raw);
+        self.name_text = Self::assign_owned_ustring(&mut self.name_rec, raw);
     }
 
     /// Sets `mAIScriptName` and `ai_script_name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_ai_script_name_bytes(&mut self, raw: &[u8]) {
-        self.assign_owned_ustring(false, raw);
+        self.ai_script_name_text = Self::assign_owned_ustring(&mut self.ai_script_name_rec, raw);
     }
 
     /// Length of `mAIScriptName`.
@@ -255,22 +231,6 @@ impl UnitClass {
         self.links.mAIScript = AiScriptHandle::NONE;
         for k in 0..6 {
             self.clear_related(k);
-        }
-    }
-}
-
-impl Drop for UnitClass {
-    fn drop(&mut self) {
-        // SAFETY: both handles were created with `ee_ustring_new` and are owned by `self`.
-        unsafe {
-            if self.name_rec != 0 {
-                ee_ustring_delete(self.name_ustring());
-                self.name_rec = 0;
-            }
-            if self.ai_script_name_rec != 0 {
-                ee_ustring_delete(self.ai_script_name_ustring());
-                self.ai_script_name_rec = 0;
-            }
         }
     }
 }
@@ -503,6 +463,19 @@ impl Drop for TestClassTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_records_keep_original_bytes_and_independent_text() {
+        let mut class = UnitClass::new();
+        class.set_name_bytes(b"A\xff\0unused");
+        class.set_ai_script_name_bytes(b"worker\0unused");
+        assert_eq!(class.name_ustring().as_bytes(), b"A\xff");
+        assert_eq!(class.name_str(), "A�");
+        assert_eq!(class.ai_script_name_str(), "worker");
+        class.set_name_bytes(b"");
+        assert!(class.name_ustring().as_bytes().is_empty());
+        assert_eq!(class.ai_script_name_rec.as_bytes(), b"worker");
+    }
 
     #[test]
     fn unit_class_table_insert_lookup_and_clear() {

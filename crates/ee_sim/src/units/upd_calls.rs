@@ -53,14 +53,6 @@ pub(crate) fn upd_call(x: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) 
             crate::units::uck_kinds::game::ee_units_uck_call(EE_UNITS_UCK_DO_UPDATE_EFFECTS, class, unit, 0, 0, 0, 0.0);
             0
         }
-        EE_UNITS_UPD_RELOAD_TIMER => {
-            ucp(EE_UNITS_UCP_DO_RELOAD_TIMER, null_mut(), unit, 0, 0);
-            0
-        }
-        EE_UNITS_UPD_TARGET_SEARCH_TIMER => {
-            ucp(EE_UNITS_UCP_DO_TARGET_SEARCH_TIMER, null_mut(), unit, 0, 0);
-            0
-        }
         EE_UNITS_UPD_HEAL_SEARCH_TIMER => {
             ucp(EE_UNITS_UCP_DO_HEAL_SEARCH_TIMER, null_mut(), unit, 0, 0);
             0
@@ -130,8 +122,9 @@ pub(crate) fn upd_call(x: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) 
             0
         }
         EE_UNITS_UPD_DEPLETE_MINE => {
-            let mine =
-                crate::units::rec::with_unit(uh, |u| crate::units::rec::unit_handle(u.complex.mMine)).unwrap_or(0);
+            let mine = crate::units::rec::with_units(|units| {
+                units.get_by_handle(uh).map_or(0, |u| units.handle_of_opt(u.complex.mMine))
+            });
             crate::units::eu_body::game::ee_units_eu_body(
                 EE_UNITS_EU_DO_DEPLETE_RESOURCE,
                 std::ptr::with_exposed_provenance_mut(mine as usize),

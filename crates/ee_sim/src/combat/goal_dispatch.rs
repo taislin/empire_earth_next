@@ -545,7 +545,7 @@ pub(crate) fn run_combat_goal(
     let mut texts: Vec<String> = Vec::new();
     let result = body(op, kind, goal, a, b, &mut ints, &mut point, &mut h, &mut |t: &str| texts.push(t.to_string()));
     for t in texts {
-        let mut block = EeCombatGoalIo { text: t.as_ptr(), len: t.len(), ..Default::default() };
+        let mut block = EeCombatGoalIo { text: t, ..Default::default() };
         h.call(HOST_APPEND, 0, 0, &mut block);
     }
     io.i = ints;

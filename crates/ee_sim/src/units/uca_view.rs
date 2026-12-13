@@ -1,27 +1,14 @@
 //! The air classes' host's statements answered over the world views (the units' lane, round 14):
-//! EEUnitClassAir.cpp's reads and stores of plain members, its closest tile (this thread's cell, its address passed
-//! in `a`) and the carrier's fighters (their technology ids passed in `c`). Asked by
+//! EEUnitClassAir.cpp's reads and stores of plain members, its closest tile and the carrier's fighters (their technology ids passed in `c`). Asked by
 //! [`kind_view`](super::uc_kind_view::kind_view) for the air kind after its plain reads.
 
 #![cfg(not(test))]
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::cell::Cell;
-
 use crate::units::rec::{unit_view, with_unit_mut};
-use crate::units::uc_body::game::uc_host;
 use crate::units::uc_view::Ctx;
 use crate::units::uca_air::*;
-
-thread_local! {
-    /// GetGroundHeight's closest tile's x and y (not read)
-    static TILE: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
-}
-
-fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-    uc_host(op, [x.class, x.unit, a], [b, c], f)
-}
 
 fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
     f[0] = v;
@@ -29,7 +16,7 @@ fn set_f(f: &mut [f32; 4], v: f32) -> i64 {
 }
 
 /// The air kind's statement `op` when it is one of these.
-pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
+pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, _c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let u = || x.u();
     Some(match op {
         EE_UNITS_UCA_HAS_PROJECTILE => i64::from(u()?.class()?.links().mProjectileClass.is_some()),
@@ -39,7 +26,7 @@ pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -
             0
         }
         EE_UNITS_UCA_CRUISE => set_f(f, x.cls()?.unit_class().fields.mCruiseAltitude),
-        EE_UNITS_UCA_CLOSEST_TILE => host(x, op, TILE.with(|t| t.as_ptr() as usize as u64), b, c, f),
+        EE_UNITS_UCA_CLOSEST_TILE => (crate::host::game().ee_units_map_closest_tile)(0, [f[0], f[1], f[2]]).0 as i64,
         EE_UNITS_UCA_SET_COMMANDABLE => {
             with_unit_mut(x.unit, |u| u.complex.mIsCommandable = b != 0)?;
             0

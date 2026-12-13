@@ -7,14 +7,18 @@
 //! The editor draft retains positions, alignment and text for all thirteen captions.
 //! Host calls still provide scenario resources and the underlying effect records.
 //! A host call can come back into the types (a combo box's event changes the action, the effect combo boxes rename
-//! the effect): the types are used through `&self`, their state in `Cell`s and `RefCell`s never borrowed across a
+//! the effect): the types are used through `&self`, with selections and ID lists read before each
 //! host call.
 
 // the entry's `c_ulong`/`c_long` fields are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use core::cell::{Cell, RefCell};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Mutex,
+};
 
+use super::editor_trigx::Statement;
 use ee_sim::scenario::fields::EeScenarioEffectFields;
 
 use crate::screens::editor_players::SeplHost;
@@ -22,28 +26,26 @@ pub(crate) use crate::screens::editor_tscreen::sliders::Role as SliderRole;
 
 pub(crate) use crate::screens::editor_tscreen::EffectText;
 
-// ---- the host's ops (`ee_screenscpp_seet`: p0 reserved, p1 the effect or a handle, p2 a byte buffer or an
-// out handle; i0 the array, i1 the index, i2 and i3 the arguments; f the floats)
+// The host takes the effect handle in args[1]. Text, object ids and the entry result
+// use separate fields of Statement. Integer arguments retain their original indices.
 
-/// The string i2 / the string i2 as a `sprintf` format of the number i3 / the NUL-terminated format p1 of the
-/// float f0 (passed as a double) into p2 (capacity i1) -> the length.
+/// The string i2 / the string i2 as a `sprintf` format of the number i3 into the output slice -> the length.
 pub const EE_SCREENS_SEET_OP_STRING: u32 = 53;
 pub const EE_SCREENS_SEET_OP_FORMAT_NUMBER: u32 = 54;
-pub const EE_SCREENS_SEET_OP_FORMAT_FLOAT: u32 = 55;
-/// The trigger tab's name box set to the i2 bytes at p2 / its name (`GetName`) into p2 (capacity i1).
+/// The trigger tab's name box set to the input text / its name (`GetName`) into the output slice.
 pub const EE_SCREENS_SEET_OP_SET_NAME_BOX: u32 = 56;
 pub const EE_SCREENS_SEET_OP_NAME_BOX: u32 = 57;
-/// The effect p1's text i2 (`EE_SCREENS_SEET_S_*`) into p2 (capacity i1) / set to the i3 bytes at p2.
+/// The effect p1's text i2 (`EE_SCREENS_SEET_S_*`) into the output slice / set to the input text.
 pub const EE_SCREENS_SEET_OP_EFFECT_TEXT: u32 = 58;
 pub const EE_SCREENS_SEET_OP_SET_EFFECT_TEXT: u32 = 59;
-/// The effect p1's objects: -> their count / the object i2 / set to the i2 words at p2.
+/// The effect p1's objects: -> their count / the object i2 / set to the borrowed id list.
 pub const EE_SCREENS_SEET_OP_OBJECT_COUNT: u32 = 60;
 pub const EE_SCREENS_SEET_OP_OBJECT: u32 = 61;
 pub const EE_SCREENS_SEET_OP_SET_OBJECTS: u32 = 62;
-/// The scenario's names of the kind i2 kept by the host -> their count / the kept name i2 into p2 (capacity i1).
+/// The scenario's names of the kind i2 kept by the host -> their count / the kept name i2 into the output slice.
 pub const EE_SCREENS_SEET_OP_NAMES: u32 = 63;
 pub const EE_SCREENS_SEET_OP_NAME: u32 = 64;
-/// The scenario object / trigger i2's name into p2 (capacity i1) -> its length, -1 when there is none.
+/// The scenario object / trigger i2's name into the output slice -> its length, -1 when there is none.
 pub const EE_SCREENS_SEET_OP_OBJECT_NAME: u32 = 65;
 pub const EE_SCREENS_SEET_OP_TRIGGER_NAME: u32 = 66;
 /// -> the calamity class count / whether the class i2 exists (its id into i2, its name into i3).
@@ -62,20 +64,19 @@ pub const EE_SCREENS_SEET_OP_UNIT_TYPE: u32 = 74;
 /// -> the unit type i2's name string.
 pub const EE_SCREENS_SEET_OP_UNIT_NAME: u32 = 75;
 /// The editor's technologies kept by the host (the tree's nodes shown in the editor and the epochs, sorted by
-/// name; i2 = 1: only those making no unit, the condition types') -> their count / the kept technology i2 / the technology i2's line into p2 (capacity i1).
+/// name; i2 = 1: only those making no unit, the condition types') -> their count / the kept technology i2 / the technology i2's line into the output slice.
 pub const EE_SCREENS_SEET_OP_TECHS: u32 = 76;
 pub const EE_SCREENS_SEET_OP_TECH: u32 = 77;
 pub const EE_SCREENS_SEET_OP_TECH_LINE: u32 = 78;
-/// The technology i2's name (the unit class's for a unit-making node, "" for none) into p2 (capacity i1).
+/// The technology i2's name (the unit class's for a unit-making node, "" for none) into the output slice.
 pub const EE_SCREENS_SEET_OP_TECH_NAME: u32 = 82;
-/// The scenario's condition / effect i2 (`GetCondition` / `GetEffect`) -> its pointer and its numbers' into p2's two
-/// words (0: none).
+/// Look up the scenario condition or effect at i2 and return its packed store id in Statement::object.
 pub const EE_SCREENS_SEET_OP_ENTRY: u32 = 85;
 /// The conditions' / effects' list operation i2 (`EE_SCREENS_SEOB_SM_*`) on the entry i3.
 pub const EE_SCREENS_SEET_OP_LIST: u32 = 86;
 /// The trigger tab's i2 (`EE_SCREENS_SEET_TS_*`).
 pub const EE_SCREENS_SEET_OP_TSCREEN: u32 = 88;
-/// The trigger tab's description box's whole text into p2 (capacity i1) / set to the i2 bytes at p2.
+/// The trigger tab's description box's whole text into the output slice / set to the input text.
 pub const EE_SCREENS_SEET_OP_TEXT_BOX: u32 = 89;
 pub const EE_SCREENS_SEET_OP_SET_TEXT_BOX: u32 = 90;
 /// The player count from the player tab.
@@ -154,7 +155,7 @@ pub struct Fx<'a, H: SeplHost + ?Sized, F = EeScenarioEffectFields> {
     pub(crate) model: crate::screens::editor_form::SharedEditorModel,
     pub h: &'a mut H,
     pub effect: usize,
-    pub fields: *mut F,
+    pub fields: F,
 }
 
 impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
@@ -197,22 +198,14 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         self.model.lock().trigger_draft.effect_amount.visible = false;
     }
 
-    /// The entry's numbers (never held across a host call).
-    #[allow(clippy::mut_from_ref)]
-    pub(crate) fn e(&self) -> &mut F {
-        // SAFETY: the screen passes its selected entry's numbers for the slots that take an effect; the
-        // reference lives for one field access
-        unsafe { &mut *self.fields }
-    }
-
-    fn call(&mut self, op: u32, p: [usize; 2], i: [i32; 4], f: [f32; 4]) -> (i32, [i32; 4], [f32; 4]) {
+    fn call(&mut self, op: u32, entry: usize, i: [i32; 4], f: [f32; 4]) -> (i32, [i32; 4], [f32; 4]) {
         let (mut i, mut f) = (i, f);
-        let r = self.h.op(op, [0, p[0], p[1]], &mut i, &mut f);
+        let r = self.h.op(op, [0, entry, 0], &mut i, &mut f);
         (r, i, f)
     }
 
     pub(crate) fn op(&mut self, op: u32, a: u32, k: u32, x: i32, y: i32) -> i32 {
-        self.call(op, [self.effect, 0], [a as i32, k as i32, x, y], [0.0; 4]).0
+        self.call(op, self.effect, [a as i32, k as i32, x, y], [0.0; 4]).0
     }
 
     /// A text the host writes into a buffer (capacity in `i[cap]`), grown and asked again when short.
@@ -220,7 +213,8 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         let mut buf = vec![0u8; 256];
         loop {
             i[cap] = buf.len() as i32;
-            let (n, _, _) = self.call(op, [p1, buf.as_mut_ptr() as usize], i, [0.0; 4]);
+            let mut request = Statement { args: [0, p1, 0], output: &mut buf, ..Default::default() };
+            let n = self.h.trigger(op, &mut request, &mut i, &mut [0.0; 4]);
             if n < 0 {
                 return None;
             }
@@ -503,26 +497,9 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     pub(crate) fn format_number(&mut self, id: u32, n: i32) -> Vec<u8> {
         self.read(EE_SCREENS_SEET_OP_FORMAT_NUMBER, 0, [0, 0, id as i32, n], 1).unwrap_or_default()
     }
-    /// `sprintf` of the NUL-terminated `format` of the float `v` (passed as a double).
-    pub(crate) fn format_float(&mut self, format: &'static [u8], v: f32) -> Vec<u8> {
-        let mut buf = vec![0u8; 64];
-        loop {
-            let (n, _, _) = self.call(
-                EE_SCREENS_SEET_OP_FORMAT_FLOAT,
-                [format.as_ptr() as usize, buf.as_mut_ptr() as usize],
-                [0, buf.len() as i32, 0, 0],
-                [v, 0.0, 0.0, 0.0],
-            );
-            let n = n.max(0) as usize;
-            if n <= buf.len() {
-                buf.truncate(n);
-                return buf;
-            }
-            buf = vec![0u8; n];
-        }
-    }
     pub(crate) fn set_name_box(&mut self, text: &[u8]) {
-        self.call(EE_SCREENS_SEET_OP_SET_NAME_BOX, [0, text.as_ptr() as usize], [0, 0, text.len() as i32, 0], [0.0; 4]);
+        let mut request = Statement { input: text, ..Default::default() };
+        self.h.trigger(EE_SCREENS_SEET_OP_SET_NAME_BOX, &mut request, &mut [0, 0, text.len() as i32, 0], &mut [0.0; 4]);
     }
     pub(crate) fn name_box(&mut self) -> Vec<u8> {
         self.read(EE_SCREENS_SEET_OP_NAME_BOX, 0, [0; 4], 1).unwrap_or_default()
@@ -531,11 +508,12 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         self.read(EE_SCREENS_SEET_OP_EFFECT_TEXT, self.effect, [0, 0, which, 0], 1).unwrap_or_default()
     }
     pub(crate) fn set_effect_text(&mut self, which: i32, text: &[u8]) {
-        self.call(
+        let mut request = Statement { args: [0, self.effect, 0], input: text, ..Default::default() };
+        self.h.trigger(
             EE_SCREENS_SEET_OP_SET_EFFECT_TEXT,
-            [self.effect, text.as_ptr() as usize],
-            [0, 0, which, text.len() as i32],
-            [0.0; 4],
+            &mut request,
+            &mut [0, 0, which, text.len() as i32],
+            &mut [0.0; 4],
         );
     }
     pub(crate) fn objects(&mut self) -> Vec<u32> {
@@ -543,11 +521,12 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         (0..n).map(|k| self.op(EE_SCREENS_SEET_OP_OBJECT, 0, 0, k as i32, 0) as u32).collect()
     }
     pub(crate) fn set_objects(&mut self, objects: &[u32]) {
-        self.call(
+        let mut request = Statement { args: [0, self.effect, 0], ids: objects, ..Default::default() };
+        self.h.trigger(
             EE_SCREENS_SEET_OP_SET_OBJECTS,
-            [self.effect, objects.as_ptr() as usize],
-            [0, 0, objects.len() as i32, 0],
-            [0.0; 4],
+            &mut request,
+            &mut [0, 0, objects.len() as i32, 0],
+            &mut [0.0; 4],
         );
     }
     pub(crate) fn names(&mut self, kind: i32) -> Vec<Vec<u8>> {
@@ -565,7 +544,7 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         let n = self.op(EE_SCREENS_SEET_OP_CALAMITY_COUNT, 0, 0, 0, 0).max(0) as u32;
         let mut out = Vec::new();
         for k in 0..=n {
-            let (r, i, _) = self.call(EE_SCREENS_SEET_OP_CALAMITY, [0, 0], [0, 0, k as i32, 0], [0.0; 4]);
+            let (r, i, _) = self.call(EE_SCREENS_SEET_OP_CALAMITY, 0, [0, 0, k as i32, 0], [0.0; 4]);
             if r != 0 {
                 out.push((i[2] as u32, i[3] as u32));
             }
@@ -577,7 +556,7 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         let n = self.op(EE_SCREENS_SEET_OP_GRAPHIC_COUNT, 0, 0, 0, 0).max(0) as u32;
         let mut out = Vec::new();
         for k in 0..n {
-            let (r, i, _) = self.call(EE_SCREENS_SEET_OP_GRAPHIC, [0, 0], [0, 0, k as i32, 0], [0.0; 4]);
+            let (r, i, _) = self.call(EE_SCREENS_SEET_OP_GRAPHIC, 0, [0, 0, k as i32, 0], [0.0; 4]);
             if r != 0 {
                 out.push((i[2] as u32, i[3] as u32));
             }
@@ -589,7 +568,7 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     }
     /// The unit type list's entry `k`: (its domain or -1 when it is not scenario selectable, its unit type).
     pub(crate) fn unit_type(&mut self, k: u32) -> (i32, i32) {
-        let (r, i, _) = self.call(EE_SCREENS_SEET_OP_UNIT_TYPE, [0, 0], [0, 0, k as i32, 0], [0.0; 4]);
+        let (r, i, _) = self.call(EE_SCREENS_SEET_OP_UNIT_TYPE, 0, [0, 0, k as i32, 0], [0.0; 4]);
         (r, i[2])
     }
     /// The editor's technologies (the host's sorted list).
@@ -614,9 +593,9 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
 
     /// The scenario's entry `k`: its packed store id.
     pub(crate) fn entry(&mut self, k: i32) -> Option<usize> {
-        let mut out = 0usize;
-        self.call(EE_SCREENS_SEET_OP_ENTRY, [0, &mut out as *mut usize as usize], [0, 0, k, 0], [0.0; 4]);
-        (out != 0).then_some(out)
+        let mut request = Statement::default();
+        self.h.trigger(EE_SCREENS_SEET_OP_ENTRY, &mut request, &mut [0, 0, k, 0], &mut [0.0; 4]);
+        (request.object != 0).then_some(request.object)
     }
     /// The list operation `op` (`EE_SCREENS_SEOB_SM_*`) on the entry `k`.
     pub(crate) fn list(&mut self, op: i32, k: i32) {
@@ -629,7 +608,8 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
         self.read(EE_SCREENS_SEET_OP_TEXT_BOX, 0, [0; 4], 1).unwrap_or_default()
     }
     pub(crate) fn set_text_box(&mut self, text: &[u8]) {
-        self.call(EE_SCREENS_SEET_OP_SET_TEXT_BOX, [0, text.as_ptr() as usize], [0, 0, text.len() as i32, 0], [0.0; 4]);
+        let mut request = Statement { input: text, ..Default::default() };
+        self.h.trigger(EE_SCREENS_SEET_OP_SET_TEXT_BOX, &mut request, &mut [0, 0, text.len() as i32, 0], &mut [0.0; 4]);
     }
     pub(crate) fn player_count(&mut self) -> i32 {
         self.op(EE_SCREENS_SEET_OP_PLAYER_COUNT, 0, 0, 0, 0)
@@ -698,7 +678,7 @@ pub(crate) fn player_name<H: SeplHost + ?Sized, F>(c: &mut Fx<H, F>, p: u32) -> 
 /// The currently loaded action within one family.
 #[derive(Debug, Default)]
 pub struct Family {
-    pub current: Cell<u32>,
+    pub current: AtomicU32,
 }
 
 /// Every effect type (`EESETSEffect::mTypes`): no effect, object, player, trigger, media, game, AI.
@@ -743,10 +723,10 @@ fn trigger<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
         }
         EE_SCREENS_SEET_STORE => {
             if let Some(s) = c.target(0).selected {
-                c.e().mTrigger = s as u32;
+                c.fields.mTrigger = s as u32;
             }
             if let Some(s) = c.choice(5).selected {
-                c.e().mTriggerState = s as u32;
+                c.fields.mTriggerState = s as u32;
             }
         }
         EE_SCREENS_SEET_HIDE => {
@@ -757,7 +737,7 @@ fn trigger<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             c.hide_choice(5);
         }
         EE_SCREENS_SEET_LOAD => {
-            let (t, s) = (c.e().mTrigger, c.e().mTriggerState);
+            let (t, s) = (c.fields.mTrigger, c.fields.mTriggerState);
             c.select_target(0, t as u32);
             c.select_choice(5, s as u32);
         }
@@ -770,7 +750,7 @@ fn trigger<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
             c.show_choice_ids(5, [x, 666.0], 200, IDS_TRIGGER_SWITCH_STATE_FIRST..=IDS_NOT_FIRED);
         }
         EE_SCREENS_SEET_UPDATE_NAME if default_named(c) => {
-            let t = c.e().mTrigger;
+            let t = c.fields.mTrigger;
             let name = match c.trigger_name(t as u32) {
                 Some(n) => n,
                 None => c.string(IDS_NONE),
@@ -801,18 +781,58 @@ pub(crate) fn show_actions<H: SeplHost + ?Sized>(c: &mut Fx<H>, title: u32, titl
 
 /// Loading a saved action changes the choice without dispatching another user action.
 pub(crate) fn load_action<H: SeplHost + ?Sized>(c: &mut Fx<H>, family: &Family, action: u32) {
-    family.current.set(action);
+    family.current.store(action, Ordering::Relaxed);
     c.select_choice(0, action);
 }
 
-/// A copy of the `RefCell`'d list (never borrowed across a host call).
-pub(crate) fn snapshot<T: Clone>(v: &RefCell<Vec<T>>) -> Vec<T> {
-    v.borrow().clone()
+/// The combo row to scenario identifier mapping. Return copies so that a host
+/// callback can rebuild a list even while a caller is using its previous value.
+#[derive(Debug, Default)]
+pub struct ChoiceIds(Mutex<Vec<i32>>);
+impl ChoiceIds {
+    fn ids(&self) -> std::sync::MutexGuard<'_, Vec<i32>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn get(&self, row: usize) -> Option<i32> {
+        self.ids().get(row).copied()
+    }
+    pub(crate) fn position(&self, id: i32) -> Option<usize> {
+        self.ids().iter().position(|&value| value == id)
+    }
+    pub(crate) fn clear(&self) {
+        self.ids().clear();
+    }
+    pub(crate) fn push(&self, id: i32) {
+        self.ids().push(id);
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ids().is_empty()
+    }
+    pub(crate) fn replace(&self, ids: Vec<i32>) {
+        *self.ids() = ids;
+    }
+    pub(crate) fn snapshot(&self) -> Vec<i32> {
+        self.ids().clone()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_snapshot_survives_reentrant_repopulation() {
+        let choices = ChoiceIds::default();
+        choices.replace(vec![7, 5, 5]);
+        let visible = choices.snapshot();
+        assert_eq!(choices.position(5), Some(1));
+        for id in visible.iter().copied() {
+            choices.replace(vec![id]);
+        }
+        assert_eq!(visible, [7, 5, 5]);
+        assert_eq!(choices.get(0), Some(5));
+        assert_eq!(choices.get(1), None);
+    }
 
     #[test]
     fn first_word_stops_at_a_space_past_the_start() {

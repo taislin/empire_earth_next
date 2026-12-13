@@ -102,11 +102,11 @@ fn the_step_blockers_at_sea_and_in_space() {
 
 #[test]
 fn a_quiet_view_notes_nothing_a_loud_one_notes_its_answer() {
-    crate::astar::search_note::TEST_NOTES.with(|n| n.borrow_mut().clear());
-    let quiet = EeAStarWorldView { map: std::ptr::null_mut(), quiet: true };
-    let loud = EeAStarWorldView { map: std::ptr::null_mut(), quiet: false };
+    let quiet = EeAStarWorldView { map: 0, quiet: true, ..Default::default() };
+    let loud = EeAStarWorldView { map: 0, quiet: false, ..Default::default() };
     assert_eq!(note(&quiet, Q_TERRAIN, 1, 2, 5, 0, 0), 5);
     assert_eq!(note(&loud, Q_FIRST_BLOCKER, 3, 4, 1, 9, 2), 1);
-    let notes = crate::astar::search_note::TEST_NOTES.with(|n| n.borrow().clone());
+    assert!(quiet.notes.take().is_empty());
+    let notes = loud.notes.take();
     assert_eq!(notes, vec![(EV_VIEW, [Q_FIRST_BLOCKER, 3, 4, 9, 2], 1)]);
 }

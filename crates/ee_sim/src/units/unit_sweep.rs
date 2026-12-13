@@ -23,7 +23,7 @@
 use crate::world::{ClassView, PlayerView, UnitView, WorldRead, WorldView};
 
 // The sweeps' host operations (`ee_units_sweep_host(op, a, b, c, d, point)`: each one C++ call; the point is the
-// four floats a call reads or writes, [`set_point`] and [`point`]):
+// four floats a call reads or writes, [`SweepHost::point`]):
 
 /// class `a`'s `IsBuilding()`
 pub const EE_UNITS_SWEEP_OP_IS_BUILDING: i32 = 10;
@@ -91,11 +91,16 @@ pub const EE_UNITS_SWEEP_OP_GOAL_PATROL: i32 = 47;
 
 /// The host (sweep_game.rs `sweep`).
 pub trait SweepHost {
+    /// Arguments and results passed between this sweep and its host. No other sweep observes them.
+    fn point(&mut self) -> &mut [f32; 4];
     fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64;
 }
 
 /// The game's host.
-pub struct Game;
+#[derive(Default)]
+pub struct Game {
+    point: [f32; 4],
+}
 
 #[cfg(not(test))]
 use crate::units::sweep_game::sweep as ee_units_sweep_host;
@@ -106,28 +111,19 @@ fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: &mut [f
 }
 
 impl SweepHost for Game {
-    fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
-        let mut p = point();
-        let r = ee_units_sweep_host(op, a, b, c, d, &mut p);
-        set_point(p);
-        r
+    fn point(&mut self) -> &mut [f32; 4] {
+        &mut self.point
     }
-}
 
-/// Sets the point the next host call reads.
-pub fn set_point(p: [f32; 4]) {
-    crate::world::game_hooks::with_world_mut(|w| w.sweep_point = p);
-}
-
-/// The point the last host call left.
-pub fn point() -> [f32; 4] {
-    crate::world::game_hooks::with_world(|w| w.sweep_point)
+    fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
+        ee_units_sweep_host(op, a, b, c, d, &mut self.point)
+    }
 }
 
 /// A unit's `GetPosition` (the point's first three floats).
 pub fn unit_position(h: &mut dyn SweepHost, unit: u64) -> [f32; 3] {
     h.op(EE_UNITS_SWEEP_OP_POSITION, unit, 0, 0, 0);
-    let p = point();
+    let p = h.point();
     [p[0], p[1], p[2]]
 }
 
@@ -257,9 +253,9 @@ fn create(h: &mut dyn SweepHost, t: &WorldRead, class: u64, player: u64, x: i64,
 }
 
 /// Producer `from` produces class `class`, its player's pending units added, the queued placements flushed -> done.
-fn produce(h: &mut dyn SweepHost, t: &WorldRead, from: u64, class: u64) -> bool {
+fn produce(h: &mut dyn SweepHost, from: u64, class: u64) -> bool {
     let done = h.op(EE_UNITS_SWEEP_OP_PRODUCE_UNIT, from, class, 0, 0) != 0;
-    let player = crate::units::rec::unit_view(t, from).and_then(|u| u.player()).map_or(0, |p| p.handle());
+    let player = crate::units::rec::unit_player_handle(from);
     h.op(EE_UNITS_SWEEP_OP_ADD_PENDING, player, 0, 0, 0);
     h.op(EE_UNITS_SWEEP_OP_FLUSH_PLACEMENTS, 0, 0, 0, 0);
     done
@@ -271,7 +267,7 @@ fn order(h: &mut dyn SweepHost, unit: u64, target: u64, attack: bool) {
         h.op(EE_UNITS_SWEEP_OP_NEW_ATTACK_ORDER, unit, target, 0, 0)
     } else {
         let at = unit_position(h, target);
-        set_point([at[0], at[1], at[2], 0.0]);
+        *h.point() = [at[0], at[1], at[2], 0.0];
         h.op(EE_UNITS_SWEEP_OP_NEW_LOCATION_ORDER, 0, 0, 0, 0)
     };
     h.op(EE_UNITS_SWEEP_OP_SET_GOAL, unit, goal as u64, 0, 0);
@@ -351,96 +347,117 @@ fn make_producers(
     }
 }
 
-/// `EEPhysicsUnitSweep(call)`: one call of the sweep -> (made, failed).
-pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
-    let t = crate::units::rec::read_token();
-    let Some(world) = WorldView::global(&t) else { return (0, 0) };
-    let n = world.num_players() as usize;
-    // the producers out of the World for the sweep (its host calls make and order units through the World): no
-    // nested access can miss them, as `World::sweep_producers` has no reader or writer but this function, and the
-    // sweep (EESim's, every five game minutes) never runs inside itself
-    let mut producers = crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.sweep_producers));
-    if producers.len() < n {
-        producers.resize(n, [0; 5]);
-    }
-    let mut anchors = vec![0u64; n];
-    for (p, a) in anchors.iter_mut().enumerate().skip(1) {
-        let Some(player) = world.player(p) else { continue };
-        *a = anchor(h, &player);
-        if *a != 0 {
-            make_producers(h, &t, &mut producers, p, player.handle(), *a);
+/// Production may have inserted several units or changed the list head. The sweep
+/// picks the last matching new complex unit in list order, not the highest ID.
+fn produced_unit(world: &crate::World, player: PlayerView<'_>, class: u64, before: u32) -> Option<(u64, bool)> {
+    let mut product = None;
+    for unit in player.units_in(world) {
+        if unit.id() > before && unit.class_in(world).is_some_and(|c| c.handle() == class) {
+            if let Some(complex) = unit.complex_unit_in(world) {
+                product = Some(complex);
+            }
         }
     }
-    let (mut made, mut failed) = (0, 0);
-    let classes = ClassView::count(&t);
-    for p in 1..n {
-        if anchors[p] == 0 {
-            continue;
-        }
-        let Some(player) = world.player(p) else { continue };
-        let mut q = p;
-        loop {
-            q = if q + 1 < n { q + 1 } else { 1 };
-            if q == p || anchors[q] != 0 {
-                break;
-            }
-        }
-        if q == p {
-            continue;
-        }
-        let town = anchors[q];
-        let carrier = producer(&t, &producers, q, CARRIER);
-        let dock = producer(&t, &producers, q, DOCK);
-        let space = producer(&t, &producers, q, SPACE_CARRIER);
-        for c in 0..classes {
-            let Some(class) = ClassView::by_index(&t, c) else { continue };
-            let f = &class.unit_class().fields;
-            let info = class_info(h, class.handle());
-            if !swept(info, class.category()) || (c + p + call as usize) & 1 != 0 {
-                continue;
-            }
-            let traffic: i32 = f.mAirTrafficType;
-            let domains: u8 = f.mDomains;
-            let from = match producer_for(info & 4 != 0, i64::from(traffic), domains) {
-                None => anchors[p],
-                Some(Some(i)) => producer(&t, &producers, p, i),
-                Some(None) => 0,
-            };
-            if from == 0 {
-                failed += 1;
-                continue;
-            }
-            let before = player.units().map(|u| u.id()).max().unwrap_or(0);
-            let done = produce(h, &t, from, class.handle());
-            let mut new = 0;
-            for u in player.units() {
-                if u.id() > before
-                    && u.complex_unit_handle() != 0
-                    && u.class().map(|k| k.handle()) == Some(class.handle())
-                {
-                    new = u.complex_unit_handle();
-                }
-            }
-            if !done || new == 0 {
-                failed += 1;
-                continue;
-            }
-            made += 1;
-            let target = target_of(domains, c, space, carrier, dock, town);
-            let attack = crate::units::rec::unit_view(&t, new)
-                .and_then(|u| u.stats())
-                .is_some_and(|s| s.upgrade().fields.mAttack > 0.0f32);
-            order(h, new, target, attack);
-        }
-    }
-    crate::world::game_hooks::with_world_mut(|w| w.sweep_producers = producers);
-    (made, failed)
+    let product = product?;
+    let stats = crate::ids::StatsHandle::opt_u64(product.unit_fields().mStats);
+    let attack = world.upgrade(stats).is_some_and(|s| s.fields.mAttack > 0.0);
+    Some((product.handle(), attack))
 }
 
-/// `EEPhysicsUnitSweep(call)` (EESim.cpp's every five game minutes).
-pub fn ee_units_unit_sweep(call: i64) {
-    let (made, failed) = sweep(&mut Game, call);
-    eprintln!("EE-UNIT-SWEEP {call} made {made} failed {failed}");
+/// Producer IDs persist between invocations on the simulation driver's five-minute schedule.
+/// Host calls may access the world while this state is borrowed.
+#[derive(Default)]
+pub struct UnitSweep {
+    calls: i32,
+    producers: Vec<[u32; 5]>,
+}
+
+impl UnitSweep {
+    pub fn run(&mut self) {
+        let call = i64::from(self.calls);
+        self.calls += 1;
+        let (made, failed) = self.sweep(&mut Game::default(), call);
+        eprintln!("EE-UNIT-SWEEP {call} made {made} failed {failed}");
+    }
+
+    /// One call of the sweep -> (made, failed).
+    pub fn sweep(&mut self, h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
+        let t = crate::units::rec::read_token();
+        let Some(world) = WorldView::global(&t) else { return (0, 0) };
+        let n = world.num_players() as usize;
+        let producers = &mut self.producers;
+        if producers.len() < n {
+            producers.resize(n, [0; 5]);
+        }
+        let mut anchors = vec![0u64; n];
+        for (p, a) in anchors.iter_mut().enumerate().skip(1) {
+            let Some(player) = world.player(p) else { continue };
+            *a = anchor(h, &player);
+            if *a != 0 {
+                make_producers(h, &t, producers, p, player.handle(), *a);
+            }
+        }
+        let (mut made, mut failed) = (0, 0);
+        let classes = ClassView::count(&t);
+        for p in 1..n {
+            if anchors[p] == 0 {
+                continue;
+            }
+            let Some(player) = world.player(p) else { continue };
+            let mut q = p;
+            loop {
+                q = if q + 1 < n { q + 1 } else { 1 };
+                if q == p || anchors[q] != 0 {
+                    break;
+                }
+            }
+            if q == p {
+                continue;
+            }
+            let town = anchors[q];
+            let carrier = producer(&t, producers, q, CARRIER);
+            let dock = producer(&t, producers, q, DOCK);
+            let space = producer(&t, producers, q, SPACE_CARRIER);
+            for c in 0..classes {
+                let Some(class) = ClassView::by_index(&t, c) else { continue };
+                let f = &class.unit_class().fields;
+                let info = class_info(h, class.handle());
+                if !swept(info, class.category()) || (c + p + call as usize) & 1 != 0 {
+                    continue;
+                }
+                let traffic: i32 = f.mAirTrafficType;
+                let domains: u8 = f.mDomains;
+                let from = match producer_for(info & 4 != 0, i64::from(traffic), domains) {
+                    None => anchors[p],
+                    Some(Some(i)) => producer(&t, producers, p, i),
+                    Some(None) => 0,
+                };
+                if from == 0 {
+                    failed += 1;
+                    continue;
+                }
+                // Read each list in a single borrow. Production and placement may mutate both
+                // the list and the arena, so only a copied ID crosses the host calls.
+                let before =
+                    crate::world::game_hooks::with_world(|w| player.units_in(w).map(|u| u.id()).max().unwrap_or(0));
+                let handle = class.handle();
+                if !produce(h, from, handle) {
+                    failed += 1;
+                    continue;
+                }
+                let Some((new, attack)) =
+                    crate::world::game_hooks::with_world(|w| produced_unit(w, player, handle, before))
+                else {
+                    failed += 1;
+                    continue;
+                };
+                made += 1;
+                let target = target_of(domains, c, space, carrier, dock, town);
+                order(h, new, target, attack);
+            }
+        }
+        (made, failed)
+    }
 }
 
 #[cfg(test)]

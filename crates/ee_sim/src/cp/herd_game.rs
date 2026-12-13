@@ -40,13 +40,25 @@ fn world_op(herd: u64, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> Option<i64
     let cm = crate::astar::world_view::cm();
     let (x, y) = (io.v[0], io.v[1]);
     Some(match op {
-        EE_CP_HERD_RESOLVE => {
-            let id = io.v[0] as u32;
-            if id == u32::MAX {
-                0
-            } else {
-                crate::units::ffi::ee_units_resolve(id) as i64
-            }
+        EE_CP_HERD_RESOLVE | EE_CP_HERD_PLAYER | EE_CP_HERD_PLAYER_ID | EE_CP_HERD_PLAYER_HERDS => {
+            crate::cp::cp_world(|w| match op {
+                EE_CP_HERD_RESOLVE => {
+                    crate::units::ffi::resolve_unit_in(w, x as u32).map_or(0, |u| u.as_handle() as i64)
+                }
+                EE_CP_HERD_PLAYER => crate::ids::PlayerId::from_index(x as u32 as usize)
+                    .and_then(|id| w.player(id))
+                    .map_or(0, |p| p.as_handle() as i64),
+                EE_CP_HERD_PLAYER_ID => w.player_by_handle(a).map_or(0, |p| i64::from(p.raw_id())),
+                EE_CP_HERD_PLAYER_HERDS => {
+                    if let Some(p) = crate::world::PlayerView::from_world_handle(w, a) {
+                        for i in (0..p.herds_len()).rev() {
+                            io.list.push([p.herd_handle(i) as i64, 0, 0, 0]);
+                        }
+                    }
+                    0
+                }
+                _ => unreachable!(),
+            })
         }
         EE_CP_HERD_AREA_POINT => {
             // area `a`'s `GetRandomPoint()`, x high, y low
@@ -55,25 +67,21 @@ fn world_op(herd: u64, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> Option<i64
         }
         EE_CP_HERD_GAME_TIME => crate::cp::cp_world_read(|t| {
             crate::world::WorldView::global(t)
-                .and_then(|w| w.physics().map(|_| w.game_time()))
+                .and_then(|w| w.physics().map(|record| record.get().mGameTime))
                 .map_or(-1, |g| g as i32 as i64)
         }),
         EE_CP_HERD_CONTINENT_OF | EE_CP_HERD_PHYSICAL => {
             if op == EE_CP_HERD_CONTINENT_OF && cm.is_none() {
                 return Some(0);
             }
-            let (ux, uy, px, py) = crate::cp::cp_world(|w| {
-                crate::cp::unit_id_in(w, a).and_then(|id| w.units().get(id)).map_or((0i64, 0i64, 0.0f32, 0.0f32), |u| {
-                    let m = u.physical_model.location.m;
-                    (i64::from(u.rts.mTileX), i64::from(u.rts.mTileY), m[0][3], m[1][3])
-                })
-            });
             if op == EE_CP_HERD_PHYSICAL {
+                let [px, py, _] = crate::cp::read_unit(a, |_, u| u.location()).unwrap_or_default();
                 io.f[0] = px;
                 io.f[1] = py;
                 0
             } else {
                 let r = cm.expect("checked above");
+                let (ux, uy) = crate::cp::read_unit(a, |_, u| u.tile_xy()).unwrap_or_default();
                 if (ux as u32) < r.width && (uy as u32) < r.height {
                     i64::from(r.continent_id_at(ux as i32, uy as i32))
                 } else {
@@ -134,22 +142,6 @@ fn world_op(herd: u64, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> Option<i64
                 io.list.push([i64::from(q.x), i64::from(q.y), 0, 0]);
             }
             0
-        }
-        EE_CP_HERD_PLAYER_HERDS => {
-            crate::cp::cp_world_read(|t| {
-                if let Some(p) = crate::cp::cp_player_view(t, a) {
-                    for i in (0..p.herds_len()).rev() {
-                        io.list.push([p.herd_handle(i) as i64, 0, 0, 0]);
-                    }
-                }
-            });
-            0
-        }
-        EE_CP_HERD_MAP_TILE => crate::cp::cp_world_read(|t| {
-            i64::from(crate::world::WorldView::global(t).and_then(|w| w.map()).and_then(|m| m.tile(x, y)).is_some())
-        }),
-        EE_CP_HERD_PLAYER_ID => {
-            crate::cp::cp_world_read(|t| crate::cp::cp_player_view(t, a).map_or(0, |p| i64::from(p.id())))
         }
         _ => return super::herd_world::herd_op(herd, op, a, b, io),
     })
@@ -213,11 +205,7 @@ pub fn ee_cp_herd_record(h: u64) -> *mut EeHerdFields {
 /// # Safety
 /// `unit` a live complex unit with a herd.
 pub fn unit_herd_act(unit: u64, attack_back: bool) {
-    let h = crate::cp::cp_world(|w| {
-        crate::cp::unit_id_in(w, unit)
-            .and_then(|id| w.units().get(id))
-            .map_or(0, |u| crate::ids::HerdHandle::opt_u64(u.complex.mHerd))
-    });
+    let h = crate::cp::read_unit(unit, |_, u| u.herd_handle()).unwrap_or(0);
     if attack_back {
         with_herd(h, |x| x.attack_back(unit, true));
     } else {

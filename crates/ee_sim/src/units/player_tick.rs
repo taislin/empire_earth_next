@@ -23,8 +23,6 @@
 
 use std::ops::Bound::{Excluded, Unbounded};
 
-use crate::units::player::EeUnitsPlayerFields;
-
 use crate::units::player_save::{EeUnitsPlayerSaveIo, EeUnitsPlayerSaved};
 
 /// the viewed units released when only the player holds them, the active, selected, saved and running groups
@@ -423,13 +421,8 @@ impl PlayerTickHost for FnHost {
     }
 }
 
-/// `EEPlayer::UpdatePlayer` (see [`update_player`]).
-///
-/// # Safety
-/// `rec` is the player's record (as [`update_player`]), `fields` the same player's.
-pub fn ee_units_player_update(_rec: *mut EeUnitsPlayerSaved, fields: *mut EeUnitsPlayerFields) {
-    let at = std::mem::offset_of!(crate::world::player_fields::EePlayerHead, fields);
-    let player = (fields as usize).wrapping_sub(at) as u64;
+/// `EEPlayer::UpdatePlayer` resolves each member as needed during callbacks.
+pub fn ee_units_player_update(player: u64) {
     update_player(&mut FnHost { player });
 }
 

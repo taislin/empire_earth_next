@@ -40,13 +40,21 @@ pub(crate) fn dispatch(event: u32) -> bool {
     dispatch_on(event, 0)
 }
 
+pub(crate) fn answer_boot(player: LobbyPlayer, accepted: bool) {
+    let event = if accepted { EE_SCREENS_LE_BOOT_YES } else { EE_SCREENS_LE_BOOT_NO };
+    let mut host = LobbyFormHost::new(0);
+    host.boot = Some(player);
+    host.page = LobbyPage::for_event(event);
+    on_model(host, |h| crate::screens::lobby_form::dispatch(h, &LOBBY, event));
+}
+
 /// A control event names its screen by event type and the control by index.
 pub(crate) fn dispatch_on(event: u32, entity: u32) -> bool {
     if event == EE_SCREENS_LE_OPEN_FORM {
         open(true);
         return true;
     }
-    if !is_lobby_event(event) {
+    if !is_lobby_event(event) || matches!(event, EE_SCREENS_LE_BOOT_YES | EE_SCREENS_LE_BOOT_NO) {
         return false;
     }
     let mut host = LobbyFormHost::new(entity);
@@ -120,16 +128,27 @@ pub(crate) struct LobbyFormHost {
     game: Form,
     entity: u32,
     page: LobbyPage,
+    boot: Option<LobbyPlayer>,
 }
 
 impl LobbyFormHost {
     pub(crate) fn new(entity: u32) -> Self {
-        Self { game: Form(core::ptr::null_mut(), core::ptr::null_mut()), entity, page: LobbyPage::Setup }
+        Self { game: Form(core::ptr::null_mut(), core::ptr::null_mut()), entity, boot: None, page: LobbyPage::Setup }
     }
 }
 
 impl LobbyHost for LobbyFormHost {
     fn call(&mut self, form: u32, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+        if op == EE_SCREENS_GAME_LE_BOOT_FREE {
+            self.boot = None;
+            return 0;
+        }
+        if op == EE_SCREENS_GAME_LE_BOOT_REFUSE {
+            if let Some(player) = self.boot.as_ref() {
+                game_calls::boot_refuse(&mut Ffi, player);
+            }
+            return 0;
+        }
         if matches!(op, EE_SCREENS_OP_LE_FORM_VISIBLE | EE_SCREENS_OP_CURRENT_FORM_IS) {
             return (crate::iced_ui::nav_top_form() == Some(a)) as u32;
         }
@@ -153,6 +172,16 @@ impl LobbyHost for LobbyFormHost {
         self.game.get_checked(which, arg)
     }
     fn put_text(&mut self, form: u32, which: u32, arg: u32, text: &[u8]) -> u32 {
+        if which == EE_SCREENS_TEXT_LE_BOOT_QUESTION {
+            if let Some(player) = self.boot.take() {
+                super::dialog_inputs_ffi::show(
+                    super::dialog::EE_SCREENS_DIALOG_QUESTION,
+                    super::dialog::request::Request::boot(text, player),
+                    false,
+                );
+            }
+            return 0;
+        }
         if self.page.on_lobby(form) {
             let put = |m: &mut crate::screens::lobby_model::LobbyControls| match which {
                 EE_SCREENS_TEXT_LABEL => m.control(arg).text = text.to_vec(),
@@ -178,9 +207,16 @@ impl LobbyHost for LobbyFormHost {
         (false, 0)
     }
     fn player(&mut self, source: u32, index: u32) -> LobbyPlayer {
+        if source == EE_SCREENS_LE_SOURCE_BOOT {
+            return self.boot.clone().unwrap_or_default();
+        }
         crate::screens::lobby_calls::player(&mut Ffi, source, index)
     }
     fn put_player(&mut self, source: u32, index: u32, player: &LobbyPlayer) {
+        if source == EE_SCREENS_LE_SOURCE_BOOT {
+            self.boot = Some(player.clone());
+            return;
+        }
         crate::screens::lobby_calls::put_player(&mut Ffi, source, index, player)
     }
     fn options(&mut self, source: u32) -> EeScreensLobbyOptionsRecord {

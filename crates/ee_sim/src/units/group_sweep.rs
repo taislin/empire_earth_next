@@ -9,6 +9,9 @@
 //! and the tech tree's views by [`ee_units_group_command_sweep`]) by [`player_cases`], in the C++ sweep's order and
 //! with its field carry-over between cases (each case's record holds the fields its body reads).
 
+use crate::units::dry::DryHost;
+use crate::units::host::{Host, HostRef};
+
 /// The bodies (the record's first word).
 pub const SWEEP_ATTACK_GROUND: u32 = 1;
 pub const SWEEP_PATROL: u32 = 2;
@@ -540,16 +543,70 @@ pub fn record(c: &SweepCase, player_index: u32, units: &[u32], log: &[u32], mism
     r
 }
 
+/// Execute the same typed bodies as the live entry points, but require a case-owned dry host.
+fn run_body(c: &SweepCase, player: HostRef, host: &mut DryHost<impl Host>) {
+    use crate::units::{boarding, commands, group, hack, rally, research};
+    let selection = host.selection();
+    let (x, y) = (c.x, c.y);
+    match c.body {
+        SWEEP_ATTACK_GROUND => group::attack_ground(host, player, selection, x, y),
+        SWEEP_PATROL => group::patrol(host, player, selection, c.target),
+        SWEEP_GATHER => group::gather(host, player, selection, c.target as u32, c.queued),
+        SWEEP_ADD_PATROL_POINT => group::add_patrol_point(host, player, selection, x, y),
+        SWEEP_ATTACK_UNIT => group::attack_unit(host, player, selection, c.target as u32, c.queued, c.convert),
+        SWEEP_HEAL_UNIT => group::heal_unit(host, player, selection, c.target as u32),
+        SWEEP_PATH_TO => {
+            let options = group::PathToOptions {
+                facing: c.facing,
+                forced: c.flags & 1 != 0,
+                rotating: c.flags & 2 != 0,
+                queued: c.flags & 4 != 0,
+                group_movement: c.flags & 8 != 0,
+            };
+            let _ = group::path_to(host, player, selection, x, y, options);
+        }
+        SWEEP_BUILD_WALL => group::build_wall(host, player, selection, c.target, (x, y), (c.end_x, c.end_y)),
+        SWEEP_UNLOAD_TRANSPORT => group::unload_transport(host, player, selection, x as i64, y as i64),
+        SWEEP_BUILD_UNIT => commands::build_unit(host, player, selection, c.technology, x as i64, y as i64, c.queued),
+        SWEEP_SMART_FARMERS => commands::smart_farmers(host, player, selection, c.target as u32),
+        SWEEP_CAST_CALAMITY => commands::cast_calamity(
+            host,
+            player,
+            selection,
+            c.caster as u32,
+            c.target,
+            x as i32,
+            y as i32,
+            c.technology,
+        ),
+        SWEEP_DROPOFF_RESOURCE => group::dropoff_resource(host, player, selection, c.target as u32),
+        SWEEP_REPAIR => group::repair(host, player, selection, c.target as u32, c.queued),
+        SWEEP_SET_AIRPORT_COMMAND => {
+            rally::set_airport_command(host, player, selection, x, y, c.command, c.target, c.queued)
+        }
+        // the building owner's selection is the sweep's (the dry host's player_selection)
+        SWEEP_SET_RALLY_GOAL => rally::set_rally_goal(host, player, c.caster as u32, x, y, c.target, c.queued),
+        SWEEP_CLEAR_AIRPORT_COMMANDS => rally::clear_airport_commands(host, selection),
+        SWEEP_STOP_ACTIVE_GROUP => rally::stop_active_group(host, selection),
+        SWEEP_LOAD_GARRISON => boarding::load_garrison(host, player, selection, c.target as u32),
+        SWEEP_LOAD_TRANSPORT => boarding::load_transport(host, player, selection, c.target as u32, c.caster),
+        SWEEP_RESEARCH_TECHNOLOGY => {
+            research::research_technology(host, player, selection, c.target as u32, c.technology, c.queued)
+        }
+        SWEEP_HACK_A_NEW_UNIT => {
+            hack::hack_new_unit(host, player, c.technology, x, y, i64::from(c.target));
+        }
+        _ => {}
+    }
+}
+
 #[cfg(not(test))]
 pub mod game {
     use std::ffi::c_void;
 
     use super::*;
     use crate::units::cls_dispatch::{EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
-    use crate::units::dry;
-    use crate::units::ffi::*;
-    use crate::units::host::game::GameHost;
-    use crate::units::host::{Host, HostRef};
+    use crate::units::host::GameHost;
     use crate::world::view::{ClassView, PlayerView, UnitView, WorldRead, WorldView};
 
     const AI_KIND_HERO: u64 = 0x1b;
@@ -614,7 +671,7 @@ pub mod game {
         let build_techs = [find(UNIT_TYPE_GRANARY), find(UNIT_TYPE_HOUSE), find(UNIT_TYPE_CAPITOL)];
         // the calamity technologies: the first of each class kind (0x12, cast by all the selected, any other), then
         // Teleport when the tree has it
-        let mut host = GameHost;
+        let mut host = GameHost::live();
         let mut slots = [NONE; 3];
         for (id, d) in &nodes {
             let Some(d) = d else { continue };
@@ -659,70 +716,9 @@ pub mod game {
         Some(PlayerFacts { index: index as u32, id: p.id(), own, next_first, build_techs, calamities, research })
     }
 
-    fn run_body(c: &SweepCase, player: *mut c_void, selection: *mut c_void) {
-        let (x, y) = (c.x, c.y);
-        match c.body {
-            SWEEP_ATTACK_GROUND => ee_units_attack_ground(player, selection, x, y),
-            SWEEP_PATROL => ee_units_patrol(player, selection, c.target),
-            SWEEP_GATHER => ee_units_gather(player, selection, c.target as u32, c.queued),
-            SWEEP_ADD_PATROL_POINT => ee_units_add_patrol_point(player, selection, x, y),
-            SWEEP_ATTACK_UNIT => ee_units_attack_unit(player, selection, c.target as u32, c.queued, c.convert),
-            SWEEP_HEAL_UNIT => ee_units_heal_unit(player, selection, c.target as u32),
-            SWEEP_PATH_TO => {
-                let (mut x, mut y) = (x, y);
-                let f = c.flags;
-                ee_units_path_to(
-                    player,
-                    selection,
-                    &mut x,
-                    &mut y,
-                    c.facing,
-                    f & 1 != 0,
-                    f & 2 != 0,
-                    f & 4 != 0,
-                    f & 8 != 0,
-                );
-            }
-            SWEEP_BUILD_WALL => ee_units_build_wall(player, selection, c.target, x, y, c.end_x, c.end_y),
-            SWEEP_UNLOAD_TRANSPORT => ee_units_unload_transport(player, selection, x as i64, y as i64),
-            SWEEP_BUILD_UNIT => ee_units_build_unit(player, selection, c.technology, x as i64, y as i64, c.queued),
-            SWEEP_SMART_FARMERS => ee_units_smart_farmers(player, selection, c.target as u32),
-            SWEEP_CAST_CALAMITY => {
-                ee_units_cast_calamity(player, selection, c.caster as u32, c.target, x as i32, y as i32, c.technology)
-            }
-            SWEEP_DROPOFF_RESOURCE => ee_units_dropoff_resource(player, selection, c.target as u32),
-            SWEEP_REPAIR => ee_units_repair(player, selection, c.target as u32, c.queued),
-            SWEEP_SET_AIRPORT_COMMAND => {
-                ee_units_set_airport_command(player, selection, x, y, c.command, c.target, u8::from(c.queued))
-            }
-            // the building owner's selection is the sweep's (the dry host's player_selection)
-            SWEEP_SET_RALLY_GOAL => {
-                ee_units_set_rally_goal(player, c.caster as u32, x, y, c.target, u8::from(c.queued))
-            }
-            SWEEP_CLEAR_AIRPORT_COMMANDS => ee_units_clear_airport_commands(selection),
-            SWEEP_STOP_ACTIVE_GROUP => ee_units_stop_active_group(selection),
-            SWEEP_LOAD_GARRISON => ee_units_load_garrison(player, selection, c.target as u32),
-            SWEEP_LOAD_TRANSPORT => ee_units_load_transport(player, selection, c.target as u32, c.caster),
-            SWEEP_RESEARCH_TECHNOLOGY => {
-                ee_units_research_technology(player, selection, c.target as u32, c.technology, u8::from(c.queued))
-            }
-            SWEEP_HACK_A_NEW_UNIT => {
-                ee_units_hack_new_unit(player, c.technology, x, y, i64::from(c.target));
-            }
-            _ => {}
-        }
-    }
-
-    /// TEST ONLY: the sweep (EE-SIM, every five game minutes, while the capture runs), inside a geometry capture
-    /// scope: its towns' hull reads are the sweep's, not the game's (the HULL/AREA records skip them; units round 20:
-    /// was EEGroup.cpp's `EEGroupCommandSweep`).
+    /// EE-SIM runs this sweep every five game minutes. Only the dry command
+    /// cases suppress their nested town geometry.
     pub fn ee_units_group_command_sweep() {
-        crate::app::capture_record::ee_sim_capture_geom_enter();
-        sweep();
-        crate::app::capture_record::ee_sim_capture_geom_leave();
-    }
-
-    fn sweep() {
         if !crate::app::capture::ee_app_capture_active() {
             return;
         }
@@ -741,9 +737,9 @@ pub mod game {
                 let player = w.player(index).map_or(std::ptr::null_mut(), |v| v.handle() as *mut c_void);
                 let on_map = |x: i64, y: i64| w.map().is_some_and(|m| m.tile(x, y).is_some());
                 player_cases(&p, &facts, on_map, |c, units| {
-                    let selection: HostRef = dry::begin(units);
-                    run_body(c, player, selection.0);
-                    let (log, mismatches) = dry::end();
+                    let mut host = DryHost::new(GameHost::for_sweep(), units);
+                    run_body(c, HostRef(player), &mut host);
+                    let (log, mismatches) = host.finish();
                     crate::app::capture::commit(SWEEP_TAG, &record(c, p.index, units, &log, mismatches));
                     if mismatches != 0 {
                         eprintln!(

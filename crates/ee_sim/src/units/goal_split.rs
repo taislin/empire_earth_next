@@ -465,7 +465,6 @@ pub fn split<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: 
         ),
         EE_UNITS_GOAL_HOST_RENDEZVOUS => {
             if io.i[4] == 0 {
-                crate::units::goal_more::complexes_in(h, io);
                 with_tiles(h, EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS, a, 0, io, 2);
             } else {
                 // the transport base's rendezvous: its own tile for both

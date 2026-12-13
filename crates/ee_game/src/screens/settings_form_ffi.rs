@@ -228,11 +228,11 @@ impl SettingsHost for Form {
     }
     fn settings(&mut self, defaults: bool) -> EeScreensSettingsRecord {
         let mut out = EeScreensSettingsRecord::default();
-        // SAFETY: the game's live settings (read here)
+        // The default settings object's plain fields are constructor values.
         let s = if defaults {
-            unsafe { &*crate::gamecpp::records::default_settings() }
+            crate::app::settings::EeAppSettingsFields::default()
         } else {
-            crate::gamecpp::records::settings()
+            *crate::gamecpp::records::settings()
         };
         macro_rules! get {
             ($($field:ident $member:ident)*) => { $(out.$field = s.$member;)* };
@@ -246,6 +246,7 @@ impl SettingsHost for Form {
             ($($field:ident $member:ident)*) => { $(s.$member = settings.$field;)* };
         }
         settings_fields!(put);
+        crate::gamecpp::preferences::publish_background_audio(s);
     }
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
         self.get(which, arg)

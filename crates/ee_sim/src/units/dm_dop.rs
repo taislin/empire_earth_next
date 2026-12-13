@@ -112,7 +112,10 @@ pub fn initialize_copy<H: DmHost + ?Sized>(h: &mut H, d: u64, other: u64, player
 /// `Load(major, minor, file)`: the unit's id and the player's index, kept for `RepairPointers`; the second read's
 /// result.
 pub fn load<H: DmHost + ?Sized>(h: &mut H, d: u64, file: u64) -> i64 {
-    q(h, EE_UNITS_DM_SET_FILE, file);
+    let status = q(h, EE_UNITS_DM_SET_FILE, file);
+    if status != 0 {
+        return status;
+    }
     q(h, EE_UNITS_DM_READ_ULONG, 0);
     let id = q(h, EE_UNITS_DM_DG_VALUE, 0);
     qb(h, EE_UNITS_DM_DG_SET_UNIT, d, id);
@@ -160,7 +163,10 @@ pub fn repair_pointers<H: DmHost + ?Sized>(h: &mut H, d: u64) -> i64 {
 
 /// `Save(major, minor, file)`: a valid doppelganger's complex flag, unit id and player id; the last write's result.
 pub fn save<H: DmHost + ?Sized>(h: &mut H, d: u64, file: u64) -> i64 {
-    q(h, EE_UNITS_DM_SET_FILE, file);
+    let status = q(h, EE_UNITS_DM_SET_FILE, file);
+    if status != 0 {
+        return status;
+    }
     let complex = q(h, EE_UNITS_DM_IS_COMPLEX, d);
     let mut result = 0;
     if q(h, EE_UNITS_DM_DG_IS_VALID, d) != 0 {
@@ -227,7 +233,7 @@ pub mod game {
     /// # Safety
     /// The objects named are live, on the simulation thread.
     pub fn ee_units_dm_dop(what: i32, d: u64, a: *mut c_void, b: *mut c_void, c: *mut c_void) -> i64 {
-        run(&mut Game, what, d, a as usize as u64, b as usize as u64, c as usize as u64)
+        run(&mut Game::default(), what, d, a as usize as u64, b as usize as u64, c as usize as u64)
     }
 }
 

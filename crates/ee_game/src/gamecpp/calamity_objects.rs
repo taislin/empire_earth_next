@@ -23,7 +23,7 @@
 // the C++'s own tests, kept as written
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::bool_comparison)]
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um::{floor, um_cos};
@@ -180,8 +180,7 @@ fn is_none32(id: u32) -> bool {
 
 /// A file's text (the out-of-sync dumps).
 fn puts(file: P, text: &str) {
-    let t = CString::new(text).expect("no NUL");
-    crate::gamecpp::crt_fputs(file, t.as_ptr());
+    crate::gamecpp::write_dump_text(file, text);
 }
 
 // ---- EECalamity
@@ -472,8 +471,7 @@ fn active_push(m: P, c: P) {
 
 /// `new EECalamityClass`: every number 0, no effect, sound or functor (the class is its record).
 fn class_new() -> P {
-    // SAFETY: an all-zero record is the C++ constructor's (`EeCalamityClassFields()`: numbers, bools, NULLs)
-    Box::into_raw(Box::new(unsafe { super::mem_zeroed::<EeCalamityClassFields>() })) as P
+    Box::into_raw(Box::<EeCalamityClassFields>::default()) as P
 }
 
 /// `delete class` (none when NULL): the class's own releases (its media list's destroy steps), the object freed.
@@ -559,9 +557,9 @@ pub fn calamity_load_classes(m: P, file: P) -> i32 {
         mgr(m).mCalamityClasses.resize(count as usize, std::ptr::null_mut());
         for i in 0..count {
             let mut read: u32 = 0;
-            let mut data = EeCalamityData::default();
-            let size = std::mem::size_of::<EeCalamityData>() as i64;
-            result = super::db_text::file_read(file, ptr(&mut data) as usize as *mut u8, size as u32, &mut read) as i32;
+            let mut bytes = [0; std::mem::size_of::<EeCalamityData>()];
+            result = super::db_text::file_read(file, &mut bytes, &mut read) as i32;
+            let data = EeCalamityData::from_db_bytes(&bytes);
             // the class of the record's kind (none for kinds 1, 2, 5, 6, 11, 12, unknown ones or a negative id)
             let kl =
                 if data.mID >= 0 && cc::ee_calamity_class_target_kind(data.mClassEnum) != cc::EE_CALAMITY_TARGET_NONE {
@@ -862,7 +860,7 @@ pub(crate) fn create_unit(c: P, unit_class_index: i32, t: [[f32; 4]; 4], player:
 /// `gUnitPicker.PickUnit(gMouse->mPosition, 0)`: the unit under the mouse, referenced (0 if none).
 #[cfg(not(test))]
 fn pick_unit_at_mouse() -> P {
-    let position = super::records::g_mouse_rts().mPosition;
+    let position = ee_render::gfx::input_views::mouse_position().unwrap_or_default();
     super::picker::pick_default_at([position.x, position.y], 0, true)
 }
 

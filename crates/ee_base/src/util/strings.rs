@@ -35,28 +35,6 @@ pub fn resource_string_for_get(id: u16) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `UResourceFile::GetString`: string `id` handed to `assign` (the C++ `UWideString` assignment) and kErrorOK, or
-/// kErrorNativeError with native error 1814 (ERROR_RESOURCE_NAME_NOT_FOUND, as LoadStringA left) when it is missing.
-///
-/// # Safety
-/// `assign` takes `target` and a NUL-terminated text.
-pub unsafe fn ee_util_resource_string_get(
-    id: u16,
-    assign: unsafe extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char),
-    target: *mut core::ffi::c_void,
-) -> i32 {
-    match resource_string_for_get(id) {
-        Some(text) => {
-            assign(target, text.as_ptr().cast());
-            crate::lle_enums::ESError::kErrorOK as i32
-        }
-        None => {
-            crate::error::ee_error_record_native(1814);
-            crate::lle_enums::ESError::kErrorNativeError as i32
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

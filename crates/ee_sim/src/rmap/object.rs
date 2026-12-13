@@ -16,7 +16,6 @@
 #![allow(clippy::unnecessary_cast)] // `long` and `unsigned long` are 32-bit here, 64-bit on LP64
 
 use ee_base::plat_core::utf8;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 use ee_base::math::types::Ge2DPoint;
 use ee_base::random::URandom;
@@ -102,10 +101,8 @@ pub enum EeRmapCpp {
     // ---- the game (p: unused)
     /// `gStartupVolume + gStartupDirectory + "Data\\Random Map Scripts\\"` into the sink a0
     ScriptDirectory,
-    /// `ESDebugOut("%s", a0)`
-    DebugOut,
     // ---- the script search (p: the EERMFind)
-    FindNew,
+    FindNew = Self::ScriptDirectory as u32 + 2,
     FindDelete,
     /// `mDirectory.GetFirstFile("*.rmv", mFile)`
     FindFirst,
@@ -184,8 +181,13 @@ fn text(op: O, p: usize, a: &[i64]) -> Vec<u8> {
     sink.0
 }
 
-/// `gSpaceTerrain`: the terrain named "Space" (kept from one map to the next, as the C++ global).
-static SPACE_TERRAIN: AtomicI32 = AtomicI32::new(0);
+/// Preserve the last matching Space index across maps of this world.
+fn resolve_space_terrain(world: &mut crate::World, terrains: &[(Vec<u8>, i32)]) -> i32 {
+    if let Some((_, index)) = terrains.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case(b"Space")) {
+        world.rmap_space_terrain = *index;
+    }
+    world.rmap_space_terrain
+}
 
 /// `kTerrainCliff`, `kTerrainDeepWater`, `kTerrainShallowWater`, `kAIKindFortification`, the wall's mid-build
 /// animation.
@@ -229,6 +231,7 @@ pub struct RandomMap {
     pub water_points: Vec<Point>,
     pub cliff_names: Vec<(Vec<u8>, i32)>,
     pub terrain_names: Vec<(Vec<u8>, i32)>,
+    pub space_terrain: i32,
     /// Port: "Age of AI" biome texture indices (found in `initialize_values`), -1 when absent.
     pub aoi_snow: i32,
     pub aoi_grass: i32,
@@ -724,11 +727,10 @@ impl RandomMap {
                 continue;
             }
             let Some(name) = script_name(&text(O::TerrainName, table, &[])) else { continue };
-            if name.eq_ignore_ascii_case(b"Space") {
-                SPACE_TERRAIN.store(i as i32, Ordering::Relaxed);
-            }
             self.terrain_names.push((name, i as i32));
         }
+        self.space_terrain =
+            crate::world::game_hooks::with_world_mut(|world| resolve_space_terrain(world, &self.terrain_names));
         // Port: "Age of AI" biome texture indices (found by name, case-insensitive substring)
         let find = |needle: &[u8]| -> i32 {
             self.terrain_names
@@ -999,7 +1001,7 @@ impl RandomMap {
             terrain_band_offset: m.terrain_band_offset as u32,
             max_loop_count: m.max_loop_count as u32,
             tile_unit: hd(O::MapTileUnit, world.context, &[]),
-            space_terrain: SPACE_TERRAIN.load(Ordering::Relaxed),
+            space_terrain: self.space_terrain,
             random_seed: self.random.0.seed,
             random_integers_seed: self.random_integers.0.seed,
             resource_terrain_texture: std::array::from_fn(|i| m.resource_terrain_texture[i] as i32),
@@ -1160,9 +1162,7 @@ pub fn register_load_progress(f: fn(f32)) {
 }
 
 fn debug_out(line: &str) {
-    let mut bytes = line.as_bytes().to_vec();
-    bytes.push(0);
-    h(O::DebugOut, 0, &[bytes.as_ptr() as usize as i64]);
+    ee_base::error::debug_out_str(line);
 }
 
 /// `EERandomMap::Initialize`: the generator list, every `.rmv` script of `Data\Random Map Scripts` that names the
@@ -1213,7 +1213,7 @@ pub fn initialize_generators() {
     // Stage 1: it runs the Default generator (Continental's parameters) so the type is selectable and a game loads.
     // Appended after sorting so stock EE map type indices (0..N-1) remain unchanged for saved configs and tests.
     list.push(Generator::new(b"Age of AI", b"Age of AI", b"Default"));
-    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators = list);
+    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators = GeneratorCatalog(list.into()));
 }
 
 /// One random map generator (the C++'s `EERMGenerator`, 0x38 bytes): each text NUL-terminated for the C++.
@@ -1248,67 +1248,51 @@ pub fn find_generator(list: &[Generator], name: &[u8]) -> Option<usize> {
     list.iter().position(|g| utf8::compare(Generator::text(&g.name), name) == 0)
 }
 
-/// `EERMGetNumberOfGenerators` over `&World`.
-pub fn generator_count_in(w: &crate::World) -> u32 {
-    w.rmap_generators.len() as u32
-}
+/// An immutable list in script-index order. Readers retain the whole list for
+/// one operation even if the world installs another list or shuts down.
+#[derive(Debug, Clone, Default)]
+pub struct GeneratorCatalog(std::sync::Arc<[Generator]>);
 
-/// `EERMGetNumberOfGenerators`.
-pub fn ee_rmap_generator_count() -> u32 {
-    crate::world::game_hooks::with_world(generator_count_in)
-}
+impl GeneratorCatalog {
+    pub fn count(&self) -> u32 {
+        self.0.len() as u32
+    }
 
-/// Owned C string of generator `index`'s name (`display` false) or display name (`c""` past the end) over `&World`.
-pub fn generator_text_in(w: &crate::World, index: u32, display: bool) -> std::ffi::CString {
-    match w.rmap_generators.get(index as usize) {
-        Some(g) => {
-            let bytes = Generator::text(if display { &g.display } else { &g.name });
-            std::ffi::CString::new(bytes).unwrap_or_default()
-        }
-        None => std::ffi::CString::default(),
+    /// The original C string interface returns an empty string past the end.
+    pub fn text(&self, index: u32, display: bool) -> std::ffi::CString {
+        self.0
+            .get(index as usize)
+            .map(|g| {
+                std::ffi::CString::new(Generator::text(if display { &g.display } else { &g.name })).unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn display_name(&self, index: u32) -> Option<String> {
+        self.0.get(index as usize).map(|g| String::from_utf8_lossy(Generator::text(&g.display)).into_owned())
+    }
+
+    pub fn find_index(&self, name: &[u8]) -> Option<u32> {
+        find_generator(&self.0, name).map(|index| index as u32)
+    }
+
+    pub fn display_by_name(&self, name: &[u8]) -> Option<std::ffi::CString> {
+        self.find_index(name).map(|i| self.text(i, true))
+    }
+
+    /// Creating a map uses case-insensitive comparison, unlike option assignment.
+    fn script(&self, name: &[u8]) -> Option<&Generator> {
+        self.0.iter().find(|g| utf8::compare_folded(Generator::text(&g.name), name) == 0)
     }
 }
 
-/// A generator's name (`display` false) or display name, copied as a C string (`c""` past the end): the caller owns it
-/// (no pointer into the list outlives the World borrow).
-pub fn generator_text(index: u32, display: bool) -> std::ffi::CString {
-    crate::world::game_hooks::with_world(|w| generator_text_in(w, index, display))
-}
-
-/// Generator `index`'s display name as text (`None` past the end) over `&World`.
-pub fn generator_display_name_in(w: &crate::World, index: u32) -> Option<String> {
-    w.rmap_generators.get(index as usize).map(|g| String::from_utf8_lossy(Generator::text(&g.display)).into_owned())
-}
-
-/// Generator `index`'s display name as text (the lobby's map type column), `None` past the end.
-pub fn generator_display_name(index: u32) -> Option<String> {
-    crate::world::game_hooks::with_world(|w| generator_display_name_in(w, index))
-}
-
-/// `EERMFindGenerator` over `&World`: `Some(index)` if found, else `None`.
-pub fn find_generator_index_in(w: &crate::World, name: &[u8]) -> Option<u32> {
-    find_generator(&w.rmap_generators, name).map(|index| index as u32)
-}
-
-/// `EERMFindGenerator`: `Some(index)` if found, else `None`.
-pub fn find_generator_index(name: &[u8]) -> Option<u32> {
-    crate::world::game_hooks::with_world(|w| find_generator_index_in(w, name))
-}
-
-/// `EERMGetGeneratorDisplayName(name)` over `&World`: owned display-name C string, else `None`.
-pub fn generator_display_by_name_in(w: &crate::World, name: &[u8]) -> Option<std::ffi::CString> {
-    find_generator(&w.rmap_generators, name)
-        .map(|index| std::ffi::CString::new(Generator::text(&w.rmap_generators[index].display)).unwrap_or_default())
-}
-
-/// `EERMGetGeneratorDisplayName(name)`: owned display-name C string, else `None`.
-pub fn generator_display_by_name(name: &[u8]) -> Option<std::ffi::CString> {
-    crate::world::game_hooks::with_world(|w| generator_display_by_name_in(w, name))
+pub fn generator_catalog() -> GeneratorCatalog {
+    crate::world::game_hooks::with_world(|w| w.rmap_generators.clone())
 }
 
 /// `EEClearRandomMapGenerators` (the shutdown's): 0.
 pub fn ee_rmap_generators_clear() -> i32 {
-    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators.clear());
+    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators = GeneratorCatalog::default());
     0
 }
 
@@ -1320,21 +1304,15 @@ pub fn ee_rmap_initialize_generators() {
 /// The static `EERandomMap::CreateRandomMap`: the generator found by name; 7 (`kErrorNoMoreFiles`) when its script
 /// names another generator, else the map made and its start location in `out` -> 0.
 pub fn create_random_map_by_name(world: World, player: u32, generator: &[u8], seed: u32, out: &mut [f32; 3]) -> i32 {
-    let found = crate::world::game_hooks::with_world(|w| {
-        // port: "Age of AI" (mapgen.c) is registered as its own generator (stage 1) and its map is made by our own
-        // post-processing in create(); keep the name so stages 2-7 see it. The stage-1 .rmv parameter fallback is in
-        // set_up (it runs the Default generator with Continental's parameters).
-        // `PlatMbsICmp(mName, generator) == 0`
-        w.rmap_generators.iter().find(|g| utf8::compare_folded(Generator::text(&g.name), generator) == 0).cloned()
-    });
+    // Only the selected script is needed during creation. Release the catalog before any host call.
+    let found = crate::world::game_hooks::with_world(|w| w.rmap_generators.script(generator).cloned());
     h(O::Verify, 0, &[found.is_some() as i64, 1340]);
     let Some(found) = found else { return 7 };
     // `PlatStrICmp(mModuleName, "Default") == 0`
     if utf8::compare_folded(Generator::text(&found.module), b"Default") != 0 {
         return 7;
     }
-    let script = Generator::text(&found.name).to_vec();
-    *out = create_random_map(world, player, &script, seed);
+    *out = create_random_map(world, player, Generator::text(&found.name), seed);
     0
 }
 
@@ -1415,6 +1393,15 @@ mod generator_tests {
     use super::*;
 
     #[test]
+    fn space_index_is_retained_only_in_the_generating_world() {
+        let mut world = crate::World::new();
+        let names = [(b"Space".to_vec(), 2), (b"sPACE".to_vec(), 8)];
+        assert_eq!(resolve_space_terrain(&mut world, &names), 8);
+        assert_eq!(resolve_space_terrain(&mut world, &[]), 8);
+        assert_eq!(resolve_space_terrain(&mut crate::World::new(), &[]), 0);
+    }
+
+    #[test]
     fn generators_sort_by_display_name_and_keep_equal_ones_in_order() {
         let mut list = vec![
             Generator::new(b"b", b"Zulu", b"Default"),
@@ -1438,15 +1425,19 @@ mod generator_tests {
     #[test]
     fn owned_generator_queries_on_world_never_return_borrowed_pointers() {
         let mut world = crate::World::new();
-        world.rmap_generators.push(Generator::new(b"Continental", b"Continents", b"Default"));
-        assert_eq!(generator_count_in(&world), 1);
-        let name = generator_text_in(&world, 0, false);
-        let disp = generator_text_in(&world, 0, true);
-        let past = generator_text_in(&world, 5, true);
-        let by_name = generator_display_by_name_in(&world, b"Continental");
-        assert_eq!(find_generator_index_in(&world, b"Continental"), Some(0));
-        assert_eq!(generator_display_name_in(&world, 0).as_deref(), Some("Continents"));
-        world.rmap_generators.clear();
+        world.rmap_generators = GeneratorCatalog([Generator::new(b"Continental", b"Continents", b"Default")].into());
+        let catalog = world.rmap_generators.clone();
+        assert_eq!(catalog.count(), 1);
+        let name = catalog.text(0, false);
+        let disp = catalog.text(0, true);
+        let past = catalog.text(5, true);
+        let by_name = catalog.display_by_name(b"Continental");
+        assert_eq!(catalog.find_index(b"Continental"), Some(0));
+        assert_eq!(catalog.display_name(0).as_deref(), Some("Continents"));
+        world.rmap_generators = GeneratorCatalog::default();
+        assert_eq!(world.rmap_generators.count(), 0);
+        assert_eq!(catalog.find_index(b"continental"), None);
+        assert_eq!(catalog.script(b"continental").unwrap().name, b"Continental\0");
         assert_eq!(name.as_bytes(), b"Continental");
         assert_eq!(disp.as_bytes(), b"Continents");
         assert_eq!(past.as_bytes(), b"");

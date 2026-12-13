@@ -5,15 +5,37 @@ use crate::tech::civ::*;
 use crate::tech::civ_apply::*;
 use crate::tech::civ_file::*;
 use std::os::raw::c_char;
-use std::sync::Mutex;
 
-/// The tables are the process's one instance: the tests that use them run one at a time.
-static LOCK: Mutex<()> = Mutex::new(());
+/// Each worker already has a private test world. Save and restore its tables
+/// so nested fixtures are independent and no world borrow spans a test.
+pub(crate) struct CivFixture {
+    saved: CivTables,
+    // The tables must go back to the same thread's world on drop.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 
-pub(crate) fn locked() -> std::sync::MutexGuard<'static, ()> {
-    let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    with_tables_mut(|t| *t = CivTables::default());
-    g
+impl CivFixture {
+    pub(crate) fn empty() -> Self {
+        Self { saved: with_tables_mut(std::mem::take), _thread: std::marker::PhantomData }
+    }
+}
+
+impl Drop for CivFixture {
+    fn drop(&mut self) {
+        with_tables_mut(|tables| std::mem::swap(tables, &mut self.saved));
+    }
+}
+
+#[test]
+fn nested_fixtures_restore_the_outer_civilization_tables() {
+    let _outer = CivFixture::empty();
+    with_tables_mut(|tables| tables.eras.push(7));
+    {
+        let _inner = CivFixture::empty();
+        assert_eq!(ee_tech_civ_era_count(), 0);
+        with_tables_mut(|tables| tables.eras.push(9));
+    }
+    with_tables(|tables| assert_eq!(tables.eras, [7]));
 }
 
 fn category(index: i32, set: i32, cost: i32, levels: &[(f32, f32)]) -> EeTechCivCategory {
@@ -95,7 +117,7 @@ fn reader_reads_nothing_past_the_end() {
 
 #[test]
 fn load_skips_unindexed_categories_and_appends_the_powers() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     with_tables(|t| {
         assert_eq!(t.category_count(), 3);
@@ -124,7 +146,7 @@ fn load_skips_unindexed_categories_and_appends_the_powers() {
 
 #[test]
 fn load_of_a_short_count_is_its_error() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     assert_eq!(with_tables_mut(|t| t.load(&[1, 0], &rules(), 0)), CIV_END_OF_FILE);
     assert_eq!(with_tables(CivTables::category_count), 0);
     assert_eq!(with_tables_mut(|t| t.load_powers(&[])), CIV_END_OF_FILE);
@@ -132,7 +154,7 @@ fn load_of_a_short_count_is_its_error() {
 
 #[test]
 fn keys_use_the_category_ids() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     with_tables_mut(|t| {
         t.ids[0] = b"vanilla".to_vec();
@@ -153,7 +175,7 @@ fn keys_use_the_category_ids() {
 
 #[test]
 fn premade_civilizations_sort_by_index_and_match_their_checksums() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     let civs = [
         EeTechCivEntry {
             mIndex: 3,
@@ -229,7 +251,7 @@ fn legacy_ids_and_levels() {
 
 #[test]
 fn powers_by_id() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     with_tables(|t| {
         assert_eq!(t.power(0x27).map(|p| p.mTechnology), Some(7039));
@@ -341,7 +363,7 @@ fn ops(w: &World) -> Vec<u32> {
 
 #[test]
 fn an_upgrade_walks_its_category_set() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     let mut w = World::new();
     // category 0 (set 5), level 1 (attack, 0.1): types 2 and 3, a share of the base (at least 1)
@@ -357,7 +379,7 @@ fn an_upgrade_walks_its_category_set() {
 
 #[test]
 fn hit_points_scale_by_the_game_variant() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     let mut w = World::new();
     assert!(apply_upgrade(&mut w, make_upgrade(0, 2), 1));
@@ -368,7 +390,7 @@ fn hit_points_scale_by_the_game_variant() {
 
 #[test]
 fn range_takes_the_sight_off_around_it() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     let mut w = World::new();
     apply_upgrade_level(&mut w, 5, 2, 0.1, 1);
     assert_eq!(ops(&w), vec![EE_TECH_CIV_OP_SIGHT, EE_TECH_CIV_OP_SIGHT]);
@@ -380,7 +402,7 @@ fn range_takes_the_sight_off_around_it() {
 
 #[test]
 fn share_rules_per_stat() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     let mut w = World::new();
     apply_upgrade_level(&mut w, 3, 1, 0.25, 1); // reload: 1000 - (long)(250.5)
     assert_eq!(w.stats[1].up_reload_time, 750);
@@ -452,7 +474,7 @@ const K_MODE_MULTIPLY: i32 = ee_data::generated::rules_gen::K_CIV_MODE_MULTIPLY;
 
 #[test]
 fn a_power_level_applies_only_its_power() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     let mut w = World::new();
     // flaming arrows (0x26): its technology, then each upgrade whose tech is researched
@@ -514,7 +536,7 @@ fn legacy_file(name: &[u8], ids: &[u32]) -> Vec<u8> {
 
 #[test]
 fn a_legacy_file_reads_its_name_and_ids() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     with_tables(|t| {
         let f = read_file(t, &legacy_file(b"Rome\0junk", &[(1 << 6) | 2, 38]), b"Rome.civ");
         assert_eq!(
@@ -539,7 +561,7 @@ fn a_legacy_file_reads_its_name_and_ids() {
 
 #[test]
 fn a_keyed_file_reads_its_keys_until_one_is_not_an_upgrade() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     load_standard();
     with_tables_mut(|t| t.ids[0] = b"vanilla".to_vec());
     with_tables(|t| {
@@ -602,7 +624,7 @@ fn files(loads: Vec<(i64, Vec<u32>)>) -> Files {
 
 #[test]
 fn a_file_applied_buys_its_upgrades_at_no_cost() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     let civs = [EeTechCivEntry {
         mIndex: 1,
         mFileName: name("Rome"),
@@ -644,7 +666,7 @@ fn a_file_applied_buys_its_upgrades_at_no_cost() {
 
 #[test]
 fn a_request_is_granted_only_when_allowed_valid_and_affordable() {
-    let _g = locked();
+    let _fixture = CivFixture::empty();
     let civs = [EeTechCivEntry {
         mIndex: 1,
         mFileName: name("Ab"),

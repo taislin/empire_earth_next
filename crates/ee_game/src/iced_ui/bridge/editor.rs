@@ -269,7 +269,7 @@ pub(crate) fn read_scenario_editor_snapshot() -> scenario_editor::Snapshot {
 fn dispatch_editor_minimap(input: scenario_editor::EditorMinimapInput) {
     use crate::screens::editor_form::MINIMAP_BORDER;
     use crate::screens::mini_map_calls::{hud_target, HudTarget};
-    if crate::gamecpp::globals::get!(gMiniMap).is_null() {
+    if !crate::rts::minimap::installed() {
         return;
     }
     match hud_target(&mut crate::screens::game_cpp::Ffi, input.event, input.size_fraction, MINIMAP_BORDER) {

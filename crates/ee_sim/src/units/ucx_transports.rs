@@ -9,7 +9,6 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::units::uc_anim::*;
 use crate::units::uc_body::*;
 use crate::units::uc_create::*;
 use crate::units::uc_produce::*;
@@ -73,8 +72,6 @@ pub const EE_UNITS_UCX_UNLOAD_COST: i32 = 1825;
 /// `gFortressUnloadCost` (0x4c8fa4, a word never written: units round 22, was EEUnitClass.cpp's): the faith a
 /// teleporter spends per full unload
 pub const FORTRESS_UNLOAD_COST: u16 = 100;
-/// `unit->SetPower(b)`
-pub const EE_UNITS_UCX_SET_POWER: i32 = 1826;
 /// `unit->mPlayer->mEvents.AddEvent(U2DPoint<long>(b, c), 2, unit->GetPlayer(), 0x274e, false)`
 pub const EE_UNITS_UCX_UNLOAD_EVENT: i32 = 1827;
 /// goal `a`'s `GetDestination(unit, f[0..3])`
@@ -201,7 +198,7 @@ fn lift<H: UcHost + ?Sized>(s: &mut S<'_, H>, t: &mut GeTransformation) {
     let z = p[0];
     t.m[2][3] = z;
     s.a(EE_UNITS_UCX_SET_TRANSFORMATION, addr(&mut t.m));
-    s.with_float(EE_UNITS_UC_SET_HEIGHT_OF, unit, z);
+    s.h.edit_unit(unit, UnitEdit::Height(z));
 }
 
 /// `HelicopterTransportUnitCreated(unit)`: a new transport helicopter set up as a transport, lifted to its flying
@@ -270,8 +267,8 @@ pub fn fortress_has_room<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, c
 pub fn fortress_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     h.uc(EE_UNITS_UCX_SET_BUILT, class, unit, 0, 0, 0, &mut [0.0; 4]);
     base_unit_created(&mut *h, class, unit);
-    let mut s = S { h, class, unit };
-    s.b(EE_UNITS_UC_SET_REGENERATION_TIMER, 1000);
+    let s = S { h, class, unit };
+    s.h.edit_unit(s.unit, UnitEdit::RegenerationTimer(1000));
 }
 
 /// `FortressUnloadAt(transport, x, y)`: a teleporter needs its unload cost in faith and spends it in proportion to
@@ -295,7 +292,7 @@ pub fn fortress_unload_at<H: UcHost + ?Sized>(h: &mut H, class: u64, transport: 
     if before != after {
         let fraction = before.wrapping_sub(after) as f32 / capacity as f32;
         let power = s.s(EE_UNITS_UCX_POWER) as i32;
-        s.b(EE_UNITS_UCX_SET_POWER, i64::from(power.wrapping_sub(lrintf(fraction * f32::from(cost)) as i32)));
+        s.h.edit_unit(s.unit, UnitEdit::Power(power.wrapping_sub(lrintf(fraction * f32::from(cost)) as i32)));
     }
 }
 
@@ -329,7 +326,10 @@ pub(crate) mod game {
     use crate::units::uc_body::game::uc_host;
 
     /// The transports' host (`ee_units_uc_host`, EEUnitClass.cpp's since units round 14; the plain statements are the views').
-    struct GameX;
+    #[derive(Default)]
+    struct GameX {
+        pub(crate) scratch: crate::units::uc_scratch_view::Scratch,
+    }
 
     impl UcHost for GameX {
         #[allow(clippy::too_many_arguments)]
@@ -337,16 +337,24 @@ pub(crate) mod game {
             if let Some(v) = crate::units::tech_cases::uc(op, unit, a) {
                 return v;
             }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Transports, op, class, unit, a, b, c, f)
-            {
+            if let Some(v) = crate::units::uc_view::uc_view(
+                &mut self.scratch,
+                crate::units::uc_view::Kind::Transports,
+                op,
+                class,
+                unit,
+                a,
+                b,
+                c,
+                f,
+            ) {
                 return v;
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
         }
         fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
-            crate::units::uc_scratch_view::run_typed(op)
+            crate::units::uc_scratch_view::run_typed(&mut self.scratch, op)
         }
     }
 
@@ -395,12 +403,12 @@ pub(crate) mod game {
     /// The transports' body `what` (`EE_UNITS_UCX_DO_*`) of `class` on `unit`: `a` an object, `b`, `c` values; the
     /// choice, or 0.
     pub fn ee_units_ucx_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
-        run(&mut GameX, what, class as usize as u64, unit as usize as u64, a, b, c)
+        run(&mut GameX::default(), what, class as usize as u64, unit as usize as u64, a, b, c)
     }
 
     /// `TransportFindBoardingLocation(transport, cargo, location, out)` of `class`.
     pub fn ee_units_ucx_boarding(objs: [u64; 3], at: [f32; 3], out: &mut [f32; 3]) -> bool {
-        boarding_location(&mut GameX, objs[0], objs[1], objs[2], at, out)
+        boarding_location(&mut GameX::default(), objs[0], objs[1], objs[2], at, out)
     }
 }
 

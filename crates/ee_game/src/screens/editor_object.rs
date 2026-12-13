@@ -13,7 +13,7 @@ use selection::{Gesture, Pointer};
 // ---- the object screen's host ops (`ee_screenscpp_seob`)
 
 /// The class list: the scenario-selectable unit classes (no projectile or missile) after class 0, sorted by name
-/// (the original's `std::sort` and comparator), into the buffer p0 of i0 entries -> their count.
+/// (the original's `std::sort` and comparator), into the borrowed type list -> their count.
 pub const EE_SCREENS_SEOB_OP_UNIT_TYPES: u32 = 104;
 /// The scenario objects' list: i0 the operation (`EE_SCREENS_SEOB_SM_*`) on the entry i1.
 pub const EE_SCREENS_SEOB_OP_SM: u32 = 107;
@@ -34,10 +34,10 @@ pub const EE_SCREENS_SEOB_OP_NAME_TO_EDIT: u32 = 119;
 /// -> the editor's selected unit i0's id / the number of selected units.
 pub const EE_SCREENS_SEOB_OP_SELECTED_UNIT_ID: u32 = 124;
 pub const EE_SCREENS_SEOB_OP_SELECTED_COUNT: u32 = 125;
-/// A text (`EE_SCREENS_SEOB_TEXT_*` i0 with i1) into the buffer p0 of i2 bytes -> its length
+/// A text (`EE_SCREENS_SEOB_TEXT_*` i0 with i1) into the output slice -> its length
 /// (the whole length even when longer than the buffer; -1 for none).
 pub const EE_SCREENS_SEOB_OP_TEXT: u32 = 126;
-/// The scenario object i0 named the bytes p0[..i1] (`SetName`), the trigger screen's name box set to it.
+/// The scenario object i0 named from the input slice (`SetName`), the trigger screen's name box set to it.
 pub const EE_SCREENS_SEOB_OP_OBJ_SET_NAME: u32 = 127;
 /// The scenario list operations: sort, move down, move up, delete, duplicate, new.
 pub const EE_SCREENS_SEOB_SM_SORT: i32 = 0;
@@ -507,8 +507,9 @@ pub struct Object {
 fn text<H: SeplHost + ?Sized>(h: &mut H, kind: i32, arg: i32) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 256];
     loop {
-        let p = [buf.as_mut_ptr() as usize, 0, 0];
-        let n = call(h, EE_SCREENS_SEOB_OP_TEXT, p, [kind, arg, buf.len() as i32, 0]);
+        let mut i = [kind, arg, buf.len() as i32, 0];
+        let mut request = super::editor_trigx::Statement { output: &mut buf, ..Default::default() };
+        let n = h.trigger(EE_SCREENS_SEOB_OP_TEXT, &mut request, &mut i, &mut [0.0; 4]);
         if n < 0 {
             return None;
         }
@@ -616,7 +617,8 @@ impl Object {
         if self.model.lock().object_fields.classes.entries.is_empty() {
             let cap = 4096usize;
             let mut types = vec![0u32; cap];
-            let n = call(h, EE_SCREENS_SEOB_OP_UNIT_TYPES, [types.as_mut_ptr() as usize, 0, 0], [cap as i32, 0, 0, 0]);
+            let mut request = super::editor_trigx::Statement { types: &mut types, ..Default::default() };
+            let n = h.trigger(EE_SCREENS_SEOB_OP_UNIT_TYPES, &mut request, &mut [cap as i32, 0, 0, 0], &mut [0.0; 4]);
             types.truncate((n.max(0) as usize).min(cap));
             let classes: Vec<_> = types.into_iter().map(|id| (id, h.class_name(id))).collect();
             self.model.lock().object_fields.classes.entries = classes.into();
@@ -837,7 +839,13 @@ impl Object {
         let mut name = vec![b'<'];
         name.extend(type_name);
         name.push(b'>');
-        call(h, EE_SCREENS_SEOB_OP_OBJ_SET_NAME, [name.as_ptr() as usize, 0, 0], [e as i32, name.len() as i32, 0, 0]);
+        let mut request = super::editor_trigx::Statement { input: &name, ..Default::default() };
+        h.trigger(
+            EE_SCREENS_SEOB_OP_OBJ_SET_NAME,
+            &mut request,
+            &mut [e as i32, name.len() as i32, 0, 0],
+            &mut [0.0; 4],
+        );
     }
 
     pub fn is_select_on_map(&self) -> bool {
@@ -927,7 +935,17 @@ mod tests {
     }
 
     impl SeplHost for Rec {
-        fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
+        fn op(&mut self, op: u32, args: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+            self.trigger(op, &mut crate::screens::editor_trigx::Statement { args, ..Default::default() }, i, f)
+        }
+
+        fn trigger(
+            &mut self,
+            op: u32,
+            call: &mut crate::screens::editor_trigx::Statement<'_>,
+            i: &mut [i32; 4],
+            _f: &mut [f32; 4],
+        ) -> i32 {
             match op {
                 EE_SCREENS_SEOB_OP_OBJ_GET => *self.fields.get(&(i[0], i[1])).unwrap_or(&0),
                 EE_SCREENS_SEOB_OP_OBJ_SET => {
@@ -936,10 +954,7 @@ mod tests {
                 }
                 EE_SCREENS_SEOB_OP_OBJ_EXISTS => self.names.contains_key(&i[0]) as i32,
                 EE_SCREENS_SEOB_OP_UNIT_TYPES => {
-                    let out = p[0] as *mut u32;
-                    for (k, t) in [0u32, 30, 10, 20].into_iter().enumerate() {
-                        unsafe { *out.add(k) = t };
-                    }
+                    call.types[..4].copy_from_slice(&[0u32, 30, 10, 20]);
                     4
                 }
                 EE_SCREENS_SEOB_OP_SELECTED_COUNT => self.selected.len() as i32,
@@ -954,19 +969,16 @@ mod tests {
                         EE_SCREENS_SEOB_TEXT_UNIT_CLASS => self.selected[i[1] as usize].1.clone(),
                         EE_SCREENS_SEOB_TEXT_STRING if i[1] == 30481 => b"Set: %s".to_vec(),
                         EE_SCREENS_SEOB_TEXT_STRING => format!("S{}", i[1]).into_bytes(),
-                        _ => format!("L{}.{}", p[1], i[1]).into_bytes(),
+                        _ => format!("L{}.{}", call.args[1], i[1]).into_bytes(),
                     };
-                    let n = t.len().min(i[2] as usize);
-                    unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), p[0] as *mut u8, n) };
-                    t.len() as i32
+                    call.write(&t)
                 }
                 EE_SCREENS_SEOB_OP_OBJ_SET_NAME => {
-                    let s = unsafe { core::slice::from_raw_parts(p[0] as *const u8, i[1] as usize) };
-                    self.names.insert(i[0], s.to_vec());
+                    self.names.insert(i[0], call.input.to_vec());
                     0
                 }
                 _ => {
-                    self.log.push((op, p, *i));
+                    self.log.push((op, call.args, *i));
                     0
                 }
             }

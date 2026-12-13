@@ -195,3 +195,28 @@ fn the_copied_constants_match_the_headers_values() {
     assert_eq!(GOAL_BUILD_REPAIR, 4);
     assert_eq!(CATEGORY_NAVAL_CITIZEN, 0x16);
 }
+
+#[test]
+fn nested_repairs_commit_only_their_own_kept_entries() {
+    use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsProductionEntry};
+    let mut unit = EeUnitsComplexUnitFields::default();
+    let mut outer = RepairBuffers::default();
+    let kept = EeUnitsProductionEntry { mTechnology: 11, mFlag: -1 };
+    outer.research.push(kept);
+    outer.cargo.push(None);
+    outer.turrets.push(1.5);
+
+    let mut nested = RepairBuffers::default();
+    nested.research.push(EeUnitsProductionEntry::default());
+    nested.assign_research(&mut unit);
+    nested.assign_cargo(&mut unit);
+    assert_eq!(unit.mBuildQueue, [EeUnitsProductionEntry::default()]);
+    assert!(unit.mCargo.is_empty());
+
+    outer.assign_research(&mut unit);
+    outer.assign_cargo(&mut unit);
+    assert_eq!(unit.mBuildQueue, [kept]);
+    assert_eq!(unit.mCargo, [None]);
+    assert_eq!(outer.turrets, [1.5]);
+    assert!(outer.cargo.is_empty() && outer.research.is_empty());
+}

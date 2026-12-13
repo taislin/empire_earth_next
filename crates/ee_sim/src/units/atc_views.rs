@@ -76,23 +76,31 @@ mod tests {
         }
     }
 
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static REFS: AtomicI64 = AtomicI64::new(0);
+    use crate::units::rec;
 
-    fn host(_: usize, op: i32, _: [u64; 2], _: &mut EeUnitsAtcIo) -> i64 {
-        match op {
-            EE_UNITS_ATC_REFERENCE => REFS.fetch_add(1, Ordering::SeqCst),
-            EE_UNITS_ATC_DEREFERENCE => REFS.fetch_sub(1, Ordering::SeqCst),
-            _ => 0,
-        };
+    fn host(_: usize, op: i32, [unit, _]: [u64; 2], _: &mut EeUnitsAtcIo) -> i64 {
+        if matches!(op, EE_UNITS_ATC_REFERENCE | EE_UNITS_ATC_DEREFERENCE) {
+            rec::with_units_mut(|units| {
+                let id = units.id_of_handle(unit).expect("registered airport");
+                if op == EE_UNITS_ATC_REFERENCE {
+                    assert_eq!(units.add_holder(id), Some(2));
+                } else {
+                    assert_eq!(units.release_holder(id), Some(1));
+                }
+            });
+        }
         0
     }
 
     #[test]
     fn the_entry_points_call_the_registered_host() {
-        let airport = 0x1000 as Unit;
+        let (id, handle) =
+            rec::with_units_mut(|units| units.insert(Box::new(crate::world::unit::Unit::new(true)), false));
+        let airport = handle as usize as Unit;
+        let holders = || rec::with_units(|units| units.holders(id));
         let p = ee_units_atc_new(host);
         host_add_airport(p, airport);
+        assert_eq!(holders(), Some(2));
         assert_eq!(with_atc(p, |a| a.slot_count()), Some(1));
         assert_eq!(with_atc(p, |a| a.slot_airport(0)), Some(airport));
         assert_eq!(host_queue_length(p, airport), 0);
@@ -102,6 +110,7 @@ mod tests {
         delete(p);
         assert_eq!(with_atc(p, |a| a.slot_count()), None);
         // the airport's reference was taken and given back
-        assert_eq!(REFS.load(Ordering::SeqCst), 0);
+        assert_eq!(holders(), Some(1));
+        assert!(rec::with_units_mut(|units| units.remove(id)).is_some());
     }
 }

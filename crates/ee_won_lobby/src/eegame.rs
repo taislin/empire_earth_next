@@ -645,7 +645,7 @@ impl EeWonEeGame {
         if let Some(r) = game_layer(op) {
             return Some(r);
         }
-        use crate::eeglue::{ee_won_eeglue_call, EeWonEeGlueCall as GL};
+        use crate::eeglue::GLUE;
         use crate::modelobj::{self as mo, EeWonModelCall as MC, EeWonModelField as MF};
         use ee_won_net::buffer as wb;
         // `aWrite->mBuffer` (after the vtable pointer: WONBuffer.h asserts the size)
@@ -658,8 +658,6 @@ impl EeWonEeGame {
             unsafe { wb::ee_won_writer_append(w(), bytes.as_ptr(), bytes.len() as u32) };
             0
         };
-        // SAFETY (the glue's calls): the glue's own calls, as the C++ wrappers made them
-        let glue = |call: GL, x: isize, y: isize| unsafe { ee_won_eeglue_call(call, x, y, 0) };
         if ee_won_core::game::is_game() {
             if let Some(r) = self.real_game_op(op, a, b) {
                 return Some(r);
@@ -711,19 +709,19 @@ impl EeWonEeGame {
                 mo::set(a, MF::PlayerSlot, b as u8 as isize);
                 0
             }
-            Op::HostGame => (glue(GL::HostGame, 0, 0) != 0) as isize,
+            Op::HostGame => GLUE.host_game() as isize,
             Op::CancelConnectDialog => {
-                glue(GL::CancelConnectDialog, 0, 0);
+                crate::lanview::connect::host_aborted();
                 0
             }
             Op::SetSlotConnected => {
-                glue(GL::SetSlotConnected, a as u8 as isize, (b != 0) as isize);
+                GLUE.set_slot_connected(a as u8, b != 0);
                 0
             }
-            Op::ConnectDialogRunning => (glue(GL::IsConnectDialogRunning, 0, 0) != 0) as isize,
-            Op::FileTransferPort => glue(GL::FileTransferPort, 0, 0) as u16 as isize,
+            Op::ConnectDialogRunning => crate::lanview::connect::running() as isize,
+            Op::FileTransferPort => GLUE.file_transfer_port() as u16 as isize,
             Op::SetDefaultOptions => {
-                glue(GL::SetDefaultGameOptions, self.game as isize, 0);
+                GLUE.set_default_options(self.game as isize);
                 0
             }
             _ => return None,

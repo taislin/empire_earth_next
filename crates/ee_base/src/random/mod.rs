@@ -66,6 +66,12 @@ pub struct EeURandom {
     pub increment: u32,
 }
 
+impl Default for EeURandom {
+    fn default() -> Self {
+        Self { seed: 1, multiplier: MULTIPLIER, modulus: MODULUS, increment: INCREMENT }
+    }
+}
+
 impl EeURandom {
     /// `NextInSeries`.
     pub fn next_in_series(&mut self) -> u32 {
@@ -77,8 +83,11 @@ impl EeURandom {
     /// sees the generator after the draw.
     pub fn generate(&mut self) -> f32 {
         self.next_in_series();
-        if HAS_TRACE_HOOK.load(Ordering::Relaxed) {
-            if let Some(trace) = *TRACE_HOOK.read().unwrap_or_else(|e| e.into_inner()) {
+        if HAS_TRACE_HOOK.load(Ordering::Acquire) {
+            // The trace can disable itself after its last draw or an I/O error.
+            // Copy the callback before invoking it so it can take the write lock.
+            let hook = *TRACE_HOOK.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(trace) = hook {
                 trace(self);
             }
         }
@@ -111,25 +120,9 @@ static TRACE_HOOK: RwLock<EeURandomTraceHook> = RwLock::new(None);
 
 /// Sets or clears the RNG trace hook (TEST ONLY).
 pub fn set_trace_hook(hook: EeURandomTraceHook) {
-    *TRACE_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    let mut current = TRACE_HOOK.write().unwrap_or_else(|e| e.into_inner());
+    *current = hook;
     HAS_TRACE_HOOK.store(hook.is_some(), Ordering::Release);
-}
-
-/// `URandom::Generate()`: the next value in [0, 1), divided in `double` by the generator's modulus; the trace hook
-/// sees the generator after the draw.
-///
-/// # Safety
-/// `r` is a live `URandom`.
-pub unsafe fn ee_urandom_generate(r: *mut EeURandom) -> f32 {
-    (*r).generate()
-}
-
-/// `URandomIntegers::Generate(inMinimum, inMaximum)`: integers in `min..=max` (`long` arithmetic, `UMFloatToLong`).
-///
-/// # Safety
-/// `r` is a live `URandom`.
-pub unsafe fn ee_urandom_generate_int(r: *mut EeURandom, min: i32, max: i32) -> i32 {
-    (*r).generate_int(min, max)
 }
 
 #[cfg(test)]
@@ -217,6 +210,41 @@ mod tests {
             let v = r.generate_int(3, 5);
             assert!((3..=5).contains(&v));
         }
+    }
+
+    #[test]
+    fn random_record_keeps_the_four_saved_words_in_order() {
+        use std::mem::{align_of, offset_of, size_of};
+        assert_eq!(size_of::<EeURandom>(), size_of::<[u32; 4]>());
+        assert_eq!(align_of::<EeURandom>(), align_of::<[u32; 4]>());
+        assert_eq!(offset_of!(EeURandom, seed), 0);
+        assert_eq!(offset_of!(EeURandom, multiplier), 4);
+        assert_eq!(offset_of!(EeURandom, modulus), 8);
+        assert_eq!(offset_of!(EeURandom, increment), 12);
+    }
+
+    #[test]
+    fn trace_can_disable_itself_after_observing_the_advanced_seed() {
+        use std::cell::Cell;
+        thread_local! {
+            static EXPECTED: Cell<usize> = const {Cell::new(0)};
+            static SEEN: Cell<Option<u32>> = const {Cell::new(None)};
+        }
+        fn trace(r: &EeURandom) {
+            if EXPECTED.get() == std::ptr::from_ref(r) as usize {
+                SEEN.set(Some(r.seed));
+                set_trace_hook(None);
+            }
+        }
+        let mut r = EeURandom { seed: 1, multiplier: MULTIPLIER, modulus: MODULUS, increment: INCREMENT };
+        EXPECTED.set(std::ptr::from_ref(&r) as usize);
+        set_trace_hook(Some(trace));
+        r.generate();
+        let first = r.seed;
+        r.generate();
+        set_trace_hook(None);
+        assert_ne!(r.seed, first);
+        assert_eq!(SEEN.get(), Some(first));
     }
 
     #[test]

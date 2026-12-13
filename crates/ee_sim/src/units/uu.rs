@@ -22,6 +22,7 @@ use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, 
 use crate::units::uu_tiles::{
     jitter_heading, square_ring, sub_tile_steps, turn_direction, Tile, RING_ORDER_12, RING_ORDER_9,
 };
+use crate::world::{ClassView, UnitView};
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeTransformation};
 use ee_base::math::um::{floor, um_arctan2};
@@ -135,6 +136,59 @@ impl Default for EeUnitsUuUnit {
             command: 0,
         }
     }
+}
+
+/// A class's `IsLandBuilding()` and `FliesOver()` (the dispatch table's bodies, EEUnitClassKinds.cpp).
+pub(crate) fn class_flags(c: &ClassView<'_>) -> (u8, u8) {
+    use crate::units::cls_dispatch::{EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
+    let category = c.category();
+    if category >= 256 {
+        return (0, 0);
+    }
+    let land = matches!(EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING][category as usize], 1 | 3);
+    let domains: u8 = c.unit_class().fields.mDomains;
+    let flies = match EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_FLIES_OVER][category as usize] {
+        1 => true,
+        2 => domains & UU_MOVEMENT_AIR != 0,
+        _ => false,
+    };
+    (u8::from(land), u8::from(flies))
+}
+
+/// A unit's record (`ee_units_uu_host_unit` was): its records, pointers and the class's two virtuals' answers.
+pub(crate) fn unit_record(world: &crate::World, obj: u64) -> EeUnitsUuUnit {
+    let Some(u) = UnitView::from_world_handle(world, obj) else { return EeUnitsUuUnit::default() };
+    let complex = u.complex_unit_in(world);
+    let class = u.class_in(world);
+    let player = u.player_in(world);
+    let (land_building, flies_over) = class.as_ref().map_or((0, 0), class_flags);
+    let mut out = EeUnitsUuUnit {
+        obj: u.handle(),
+        rts: *u.rts_fields(),
+        unit: *u.unit_fields(),
+        cx: complex.as_ref().map(|c| UuComplexFields::from_fields(c.complex_fields())),
+        class_fields: class.as_ref().map(|c| c.unit_class().fields),
+        class_obj: class.as_ref().map_or(0, |c| c.handle()),
+        complex: complex.map_or(0, |c| c.handle()),
+        player: player.as_ref().map_or(0, |p| p.handle()),
+        tile: u.tile_in(world).map_or(0, |t| t.handle()),
+        player_id: player.as_ref().map_or(-1, |p| p.id() as i32),
+        on_map: u8::from(u.has_tile_node()),
+        land_building,
+        flies_over,
+        ..EeUnitsUuUnit::default()
+    };
+    let Some(c) = complex else { return out };
+    out.active_group = c.active_group_handle();
+    out.location = c.location_in(world);
+    if let Some(s) = world.upgrade(crate::ids::StatsHandle::opt_u64(c.unit_fields().mStats)) {
+        let sf = &s.fields;
+        out.stats_max_velocity = sf.mMaxVelocity;
+        out.stats_attack = sf.mAttack;
+        out.has_stats = 1;
+    }
+    out.command = c.command_type() as i32;
+    out
 }
 
 /// A unit class as the utilities read it: its owned record snapshot and its two virtuals' answers.

@@ -18,8 +18,8 @@ use crate::screens::ui_thread::{
     EE_SCREENS_UI_EV_POINTER_SHOWN, EE_SCREENS_UI_EV_SET_MASTER_VOLUME, EE_SCREENS_UI_EV_SET_MUSIC_VOLUME,
     EE_SCREENS_UI_GLOBAL_CONDUCTOR, EE_SCREENS_UI_GLOBAL_KEYBOARD, EE_SCREENS_UI_GLOBAL_MOUSE,
     EE_SCREENS_UI_GLOBAL_POINTER, EE_SCREENS_UI_GLOBAL_SOUND, EE_SCREENS_UI_GLOBAL_WINDOW_AND_MOUSE,
-    EE_SCREENS_UI_OP_DIALOG_LOG, EE_SCREENS_UI_OP_HOST_GONE, EE_SCREENS_UI_OP_LOCK, EE_SCREENS_UI_OP_PROCESS_EVENT,
-    EE_SCREENS_UI_OP_QUICK_LOAD, EE_SCREENS_UI_OP_UNLOCK,
+    EE_SCREENS_UI_OP_DIALOG_LOG, EE_SCREENS_UI_OP_HOST_GONE, EE_SCREENS_UI_OP_LOCK, EE_SCREENS_UI_OP_QUICK_LOAD,
+    EE_SCREENS_UI_OP_UNLOCK,
 };
 
 // the strings and forms (ee/EEStringIDs.h, ee/EEUIManager.h)
@@ -64,7 +64,7 @@ pub(crate) fn resize_game_screen<C: Cpp + ?Sized>(c: &mut C, width: u32, height:
     if was_shown {
         c.pointer_post(POINTER_SHOW);
     }
-    if c.mini_map() == 0 {
+    if !c.mini_map() {
         return;
     }
     c.world_write_lock();
@@ -238,9 +238,6 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
             // port (decision D6): game text is UTF-8, so the C runtime's character classes stay the "C" locale's
             let locale = string(STRING_ENGLISH);
             c.set_locale_all(Text::of(&locale));
-            c.set_locale_numeric_english();
-            c.set_locale_ctype_c();
-            c.query_locale();
             0
         }
         EE_SCREENS_UG_OP_CREATE_RENDER_OBJECT => {
@@ -329,8 +326,8 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         }
         EE_SCREENS_UG_OP_CIV_CHOOSE => {
             c.civ_builder_button_blinking(false);
-            c.player_civilization_chosen();
-            c.player_civilization_locked();
+            c.cbh_set_civ_chosen(true);
+            c.cbh_set_civ_locked(true);
             // the form is model-backed (civ_choice.rs): its screen pushed, its open event run
             c.civ_choice_push();
             0
@@ -340,7 +337,7 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
 }
 
 /// `ee_screenscpp_ui_message`'s case `op`, `None` for one that is not here.
-pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64) -> Option<i64> {
+pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64) -> Option<i64> {
     Some(match op {
         // (the copy lock, 0, is hud_views.rs')
         EE_SCREENS_UI_OP_LOCK => {
@@ -359,14 +356,12 @@ pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64) ->
             }
             0
         }
-        EE_SCREENS_UI_OP_PROCESS_EVENT => {
-            c.event_process(a as usize, b as usize);
-            c.event_dereference(a as usize);
-            0
-        }
         EE_SCREENS_UI_OP_QUICK_LOAD => {
-            c.quick_save_set_load(a as usize);
-            c.post_action(a as usize);
+            // The editor owns the shared quick-save file. Loading reads from
+            // disk and must not change the flags of an already queued save.
+            let load = c.new_editor_quick_load();
+            c.post_action(load);
+            c.action_dereference(load);
             c.action_dereference(a as usize);
             0
         }

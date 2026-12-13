@@ -6,7 +6,6 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::Ge2DPoint;
-use ee_base::ts::{EeTsSection, EeTsThread};
 
 use super::globals::get;
 use super::records;
@@ -16,7 +15,7 @@ use super::P;
 
 /// `gUserInterface->PostEvent(event, NULL)`.
 pub(crate) fn ui_post_event(event: P) {
-    crate::screens::ui_objects::ui_post_event(event as *mut c_void);
+    crate::screens::ui_objects::ui_post_event(event);
 }
 
 fn post(message: u32, p1: usize, p2: usize) {
@@ -91,18 +90,17 @@ pub(crate) fn main_form_set_ui_state(state: i64) {
     let _ = state;
 }
 
-/// `group->Reset()` (the main group's `mReset`: the record at the object's address).
+/// Reset the panel only if the command group is still current.
 pub(crate) fn main_group_reset(group: P) {
-    // SAFETY: a live EEUIFMGMainGroup, whose record is its base at its address
-    super::records::at_head_mut::<crate::screens::main_form_fields::EeScreensMainGroupFields>(group, 0).mReset = true;
+    crate::screens::main_form_fields::with_group(group, |g| g.fields.mReset = true);
 }
 
 /// `gEEGameUI.mShowCommands(group, the group's shown unit)` (now direct to Rust `ee_screens_mg_show_commands`).
 pub(crate) fn game_ui_show_commands(group: P) {
     #[cfg(not(test))]
     {
-        let unit = crate::screens::main_group_ffi::selected_unit(group as *mut c_void);
-        crate::screens::main_group_calls::ffi::ee_screens_mg_show_commands(group, unit as usize);
+        let unit = crate::screens::main_group_ffi::selected_unit(group);
+        crate::screens::main_group_calls::ffi::ee_screens_mg_show_commands(group, unit);
     }
     #[cfg(test)]
     let _ = group;
@@ -112,15 +110,12 @@ pub(crate) fn game_ui_show_commands(group: P) {
 
 /// `gMouse->mPosition`.
 pub(crate) fn mouse_position() -> Ge2DPoint {
-    records::g_mouse_rts().mPosition
+    ee_render::gfx::input_views::mouse_position().unwrap_or_default()
 }
 
 /// `gMouse->SetPosition(position)`: stored, then clamped to the bounds.
 pub(crate) fn mouse_set_position(position: Ge2DPoint) {
-    let m = records::g_mouse_rts();
-    m.mPosition = position;
-    // SAFETY: the mouse's own members
-    ee_render::gfx::ffi::ee_gfx_mouse_clamp(&mut m.mPosition, &m.mBounds);
+    ee_render::gfx::input_views::set_mouse_position(position);
 }
 
 /// `gMouse->Update()`.
@@ -165,32 +160,17 @@ pub(crate) fn lobby_read_unlock() {
 }
 
 /// The communications' `mFastSelectionLock` (the server's or the client's) entered or left.
-pub(crate) fn fast_selection_lock(server: bool, enter: bool) {
-    let comms = get!(gCommunications) as P;
-    let lock: *mut EeTsSection = if server {
-        super::session_objs::server_fast_lock(comms)
-    } else {
-        super::session_objs::client_fast_lock(comms)
-    };
-    // SAFETY: the live communications' lock
-    let sec = super::ts_section(lock as P);
-    if enter {
-        sec.enter(&ee_base::ts::PlatHost);
-    } else {
-        sec.leave(&ee_base::ts::PlatHost);
-    }
+pub(crate) fn fast_selection_lock(enter: bool) {
+    super::session_objs::session_lock(get!(gCommunications) as P, super::session_objs::SessionLock::Fast, enter);
 }
 
 // ---- the threads (the physics', the graphics', the data preloading's)
 
-fn thread_post(thread: *mut EeTsThread, message: u32, p1: usize, p2: usize) {
-    // SAFETY: a live thread of the game
-    super::ts_thread_post(thread.cast(), message, p1 as P, p2 as P);
-}
-
 /// `gPhysics->mThread->Post(message, NULL, NULL, true)`.
 pub(crate) fn physics_post(message: u32) {
-    thread_post(records::g_physics_rts().mThread.cast(), message, 0, 0);
+    if let Some(thread) = records::g_physics_rts().mThread.as_deref() {
+        thread.post(&ee_base::ts::PlatHost, message, core::ptr::null_mut(), core::ptr::null_mut(), true);
+    }
 }
 
 /// `gPhysics->SetSlowPlayback(slow)`: stored, then the speed set again.
@@ -210,16 +190,13 @@ pub(crate) fn physics_set_slow_playback(slow: bool) {
 
 /// `gGraphics->PostSetFlag5B(flag)` (0x40a).
 pub(crate) fn graphics_post_flag_5b(flag: bool) {
-    thread_post(records::g_graphics_rts().mThread.cast(), 0x40a, flag as usize, 0);
+    crate::rts::graphics::post_direct(get!(gGraphics) as usize, 0x40a, (flag as usize, 0));
 }
 
 /// `gDataPreLoading->Post*(player, value)`: 0x404 `PostLoadUnitClass`, 0x409 `PostUnloadUnitClass`, 0x40a
-/// `PostLoadTechnology`, 0x40b `PostUnloadTechnology`; the object's `mThread` is at its address.
+/// `PostLoadTechnology`, 0x40b `PostUnloadTechnology`.
 pub(crate) fn preload_post(post: ee_sim::host::PreloadPost) {
-    let preloading = get!(gDataPreLoading) as *const *mut EeTsThread;
-    // SAFETY: the live preloading object's first member
-    let thread = *super::records::at_head_mut(preloading as usize, 0);
-    thread_post(thread, post.message, post.player as isize as usize, post.value as isize as usize);
+    crate::preload::post(post.message, post.player as isize as usize, post.value as isize as usize);
 }
 
 /// `gWorld.mVoting.Propose(edict, 15)` (ee_sim app voting.rs).
@@ -229,16 +206,15 @@ pub(crate) fn voting_propose(edict: u16) {
     ee_sim::app::voting::propose(super::records::at_head_mut(voting, 0), edict, 15);
 }
 
-/// `gWorld.mScenarioManager->mLastChatText = text` (a live UWideString).
-pub(crate) fn scenario_set_last_chat(text: P) {
+/// Update the scenario with the received chat text.
+pub(crate) fn scenario_set_last_chat(text: &[u8]) {
     #[cfg(not(test))]
     {
         if let Some(mid) =
             ee_sim::ids::ScenarioManagerId::from_raw(records::g_fields().mScenarioManager as usize as u64)
         {
-            let bytes = super::wstr::bytes(text);
             ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
-                mgr.data.mLastChatText.assign_bytes(&bytes);
+                mgr.data.mLastChatText.assign_bytes(text);
             });
         }
     }
@@ -352,23 +328,6 @@ pub(crate) fn goal_is(goal: P, kind: ee_sim::unit_ids::EEUnitGoalKind) -> bool {
 pub(crate) fn goal_has_location(goal: P) -> bool {
     use ee_sim::unit_ids::EEUnitGoalKind::{kGoalHealUnit, kGoalLocation};
     goal_is(goal, kGoalLocation) || goal_is(goal, kGoalHealUnit)
-}
-
-/// `EEGetTradePrice(pl, resource, buy)` (EEComplexUnit.cpp): the market price from the world table's rate and the
-/// player's trade balance in the resource.
-pub(crate) fn trade_price(pl: P, resource: i32, buy: u8) -> i64 {
-    use ee_data::world_constants::EEWorldConstant::{kWorldTradeRateFoodWood, kWorldTradeRateStoneIron};
-    let entry = |c: ee_data::world_constants::EEWorldConstant| ee_data::tables::ee_data_world_entry(c as u32);
-    // SAFETY: the live player's saved record
-    let trade = records::saved(pl).mResourceTrade[(resource - 2) as usize];
-    let rate = match resource {
-        2 => entry(kWorldTradeRateFoodWood).mFloatValue,
-        3 => entry(kWorldTradeRateFoodWood).mFloatValue2,
-        4 => entry(kWorldTradeRateStoneIron).mFloatValue,
-        6 => entry(kWorldTradeRateStoneIron).mFloatValue2,
-        _ => 1.0,
-    };
-    ee_sim::netmsg::execute::ffi::ee_netmsg_trade_price(rate, trade as i64, buy) as i32 as i64
 }
 
 /// `sound->Play()` (volume 1, pan 0, pitch 1: preload_media.rs).

@@ -135,14 +135,12 @@ impl CzHost for Game {
         unit_geom::distance_squared_to_unit_of(a, b)
     }
     fn distance_to(&mut self, a: u64, b: u64) -> f32 {
-        unit_geom::with_unit(a, |x| unit_geom::with_unit(b, |y| unit_geom::distance_squared_to(x, y)))
-            .flatten()
-            .expect("live units")
+        unit_geom::complex_distance(a, b).expect("live units")
     }
     fn player_units(&mut self, player: u64) -> Vec<u64> {
         crate::units::host_fwd::with_world_read(|t| {
             crate::units::host_fwd::player_view(t, player)
-                .map_or_else(Vec::new, |p| p.units().map(|u| u.handle()).collect())
+                .map_or_else(Vec::new, |p| crate::units::player_units::player_unit_handles(p, false))
         })
     }
 }

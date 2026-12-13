@@ -18,8 +18,8 @@ impl Drop for Call<'_> {
 }
 
 impl UpgradeHost for Call<'_> {
-    fn help_buffer(&mut self) -> Option<&mut String> {
-        Some(&mut self.help)
+    fn append_help(&mut self, text: &str) {
+        self.help.push_str(text);
     }
 
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {

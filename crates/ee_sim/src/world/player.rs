@@ -32,6 +32,9 @@ impl ComputerPlayer {
 /// Owned simulation player state (replaces the old `PlayerHead` and `ComputerPlayerHead` layouts).
 #[derive(Debug)]
 pub struct Player {
+    /// Shared with the owning world on registration. Player callbacks may
+    /// already hold a world borrow when they write a decision trace.
+    pub(super) ai_session: Option<std::sync::Arc<crate::ai::Session>>,
     pub kind: EeUnitsPlayerKind,
     pub rts: EeUnitsRtsPlayerFields,
     pub saved: EeUnitsPlayerSaved,
@@ -60,6 +63,7 @@ impl Default for Player {
             ..EeUnitsPlayerStatistics::default()
         };
         Self {
+            ai_session: None,
             kind: EeUnitsPlayerKind::default(),
             rts: EeUnitsRtsPlayerFields::default(),
             saved: EeUnitsPlayerSaved::default(),
@@ -79,6 +83,10 @@ impl Default for Player {
 }
 
 impl Player {
+    pub(crate) fn ai_session(&self) -> &std::sync::Arc<crate::ai::Session> {
+        self.ai_session.as_ref().expect("AI callback on unregistered player")
+    }
+
     /// Creates a fresh default player (plain kind, no computer-player state).
     pub fn new() -> Self {
         Self::default()

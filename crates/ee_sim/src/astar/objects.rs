@@ -170,14 +170,6 @@ impl AreaPayload {
             Self::Sector(_) | Self::SubSector(_) => None,
         }
     }
-
-    fn tiles_ptr(&mut self) -> Option<*mut EeSparseArray> {
-        match self {
-            Self::Sector(_) => None,
-            Self::SubSector(b) => Some(std::ptr::from_mut(&mut b.tiles)),
-            _ => self.area_base_mut().map(|base| std::ptr::from_mut(&mut base.tiles)),
-        }
-    }
 }
 
 /// An owned continent-manager area, sector, or sub-sector stored in [`AreaTable`].
@@ -389,6 +381,62 @@ impl AreaTable {
         self.arena.get(id)
     }
 
+    pub(crate) fn path_area_mut(&mut self, id: AreaId) -> Option<&mut EeAStarPathAreaObj> {
+        match &mut self.arena.get_mut(id)?.payload {
+            AreaPayload::PathArea(area) => Some(area),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn continent_mut(&mut self, handle: u64) -> Option<&mut EeAStarContinentObj> {
+        let id = self.id_of(handle)?;
+        match &mut self.arena.get_mut(id)?.payload {
+            AreaPayload::Continent(area) => Some(area),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn forest(&self, handle: u64) -> Option<&EeAStarForestObj> {
+        match &self.get(self.id_of(handle)?)?.payload {
+            AreaPayload::Forest(area) => Some(area),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sector(&self, handle: u64) -> Option<&EeAStarSectorRecord> {
+        match &self.get(self.id_of(handle)?)?.payload {
+            AreaPayload::Sector(area) => Some(&area.rec),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sub(&self, handle: u64) -> Option<&EeAStarSubSectorRecord> {
+        match &self.get(self.id_of(handle)?)?.payload {
+            AreaPayload::SubSector(area) => Some(&area.rec),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sector_mut(&mut self, handle: u64) -> Option<&mut EeAStarSectorRecord> {
+        let id = self.id_of(handle)?;
+        match &mut self.arena.get_mut(id)?.payload {
+            AreaPayload::Sector(area) => Some(&mut area.rec),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sub_mut(&mut self, handle: u64) -> Option<&mut EeAStarSubSectorObj> {
+        let id = self.id_of(handle)?;
+        match &mut self.arena.get_mut(id)?.payload {
+            AreaPayload::SubSector(area) => Some(area),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn serial(&self, handle: u64) -> Option<u32> {
+        Some(self.get(self.id_of(handle)?)?.payload.area_base()?.area.serial)
+    }
+
     /// Number of live areas in this table.
     #[inline]
     pub fn len(&self) -> usize {
@@ -442,18 +490,6 @@ impl AreaTable {
         let obj = self.herds.get(id)?;
         Some(core::ptr::from_ref(&obj.herd).cast_mut())
     }
-
-    /// Returns the `mTiles` sparse-array pointer for any CM area or herd in this table.
-    pub fn area_tiles_ptr(&mut self, handle: u64) -> Option<*mut EeSparseArray> {
-        if let Some(&id) = self.by_handle.get(&handle) {
-            return self.arena.get_mut(id)?.payload.tiles_ptr();
-        }
-        if let Some(&id) = self.herd_by_handle.get(&handle) {
-            let obj = self.herds.get_mut(id)?;
-            return Some(std::ptr::from_mut(&mut obj.area.tiles));
-        }
-        None
-    }
 }
 
 const _: fn() = || {
@@ -470,30 +506,12 @@ pub fn new_object(t: EeAStarCmTable) -> u64 {
     crate::world::game_hooks::with_world_mut(|w| w.areas_mut().alloc(t).1)
 }
 
-/// Resolves a transitional area handle to its [`AreaId`] (allocation/slot order).
-pub fn area_id_of(handle: u64) -> Option<AreaId> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| w.areas().id_of(handle))
-}
-
-/// Resolves an [`AreaId`] back to its transitional handle.
-pub fn area_handle(id: AreaId) -> Option<u64> {
-    crate::world::game_hooks::with_world(|w| w.areas().handle_of(id))
-}
-
 /// Frees object `h` (0: nothing).
 pub fn free_object(h: u64) {
     if h == 0 {
         return;
     }
     crate::world::game_hooks::with_world_mut(|w| w.areas_mut().free_by_handle(h));
-}
-
-/// Frees object `h` of table `t`'s kind (0: nothing).
-pub fn delete_object(_t: EeAStarCmTable, h: u64) {
-    free_object(h);
 }
 
 fn with_payload<R>(handle: u64, f: impl FnOnce(&mut AreaPayload) -> Option<R>) -> Option<R> {
@@ -531,7 +549,7 @@ pub(crate) fn with_area<R>(handle: u64, f: impl FnOnce(&mut EeAStarAreaRecord, &
     })
 }
 
-fn area_ref_in<'a>(store: &'a AreaTable, towns: &'a TownTable, handle: u64) -> Option<&'a EeAStarAreaObj> {
+pub(super) fn area_ref_in<'a>(store: &'a AreaTable, towns: &'a TownTable, handle: u64) -> Option<&'a EeAStarAreaObj> {
     if handle == 0 {
         return None;
     }
@@ -727,20 +745,6 @@ pub(crate) fn with_town_fields_mut<R>(handle: u64, f: impl FnOnce(&mut EeTownFie
     crate::world::game_hooks::with_world_mut(|w| w.towns_mut().get_mut(handle).map(|obj| f(&mut obj.town)))
 }
 
-/// Resolves an area handle's `mTiles` sparse-array pointer via [`World::areas`](crate::world::World::areas) /
-/// [`World::towns`](crate::world::World::towns) (null for 0 or a handle the world does not hold).
-pub fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
-    if handle == 0 {
-        return std::ptr::null_mut();
-    }
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.areas_mut()
-            .area_tiles_ptr(handle)
-            .or_else(|| w.towns_mut().get_mut(handle).map(|obj| std::ptr::from_mut(&mut obj.area.tiles)))
-    })
-    .unwrap_or(std::ptr::null_mut())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,8 +765,12 @@ mod tests {
         for t in ALL {
             let h = new_object(t);
             assert_ne!(h, 0);
-            let id = area_id_of(h).expect("allocated handle has AreaId");
-            assert_eq!(area_handle(id), Some(h));
+            let id = crate::world::game_hooks::with_world(|world| {
+                let table = world.areas();
+                let id = table.id_of(h).expect("allocated handle has AreaId");
+                assert_eq!(table.handle_of(id), Some(h));
+                id
+            });
             if !matches!(t, EeAStarCmTable::PathSectors | EeAStarCmTable::PathSubSectors) {
                 let area_type = with_area(h, |a, _| a.area_type).expect("area record");
                 assert_eq!(area_type, 0);
@@ -770,9 +778,11 @@ mod tests {
             if t == EeAStarCmTable::PathAreas {
                 assert_eq!(with_path_area(h, |r| r.unit_id), Some(-1));
             }
-            delete_object(t, h);
-            assert_eq!(area_id_of(h), None);
-            assert_eq!(area_handle(id), None);
+            free_object(h);
+            crate::world::game_hooks::with_world(|world| {
+                assert_eq!(world.areas().id_of(h), None);
+                assert_eq!(world.areas().handle_of(id), None);
+            });
         }
     }
 
@@ -780,10 +790,10 @@ mod tests {
     fn a_sector_frees_its_sub_sectors() {
         let s = new_object(EeAStarCmTable::PathSectors);
         let sub = new_object(EeAStarCmTable::PathSubSectors);
-        let sub_id = area_id_of(sub).unwrap();
+        let sub_id = crate::world::game_hooks::with_world(|world| world.areas().id_of(sub)).unwrap();
         with_sector(s, |sec| sec.lists.insert_sub(3, sub)).expect("sector");
-        delete_object(EeAStarCmTable::PathSectors, s);
-        assert_eq!(area_handle(sub_id), None);
+        free_object(s);
+        assert_eq!(crate::world::game_hooks::with_world(|world| world.areas().handle_of(sub_id)), None);
         assert_eq!(LAYOUT.area_record, 0);
         assert_eq!(LAYOUT.sector, 0);
         assert_eq!(LAYOUT.sub_sector, 0);
@@ -821,7 +831,8 @@ mod tests {
         assert!(world.towns().contains(h_town));
         assert!(world.areas().herd_fields_ptr(h_herd).is_some());
         assert!(world.towns().get(h_town).is_some());
-        assert!(world.areas_mut().area_tiles_ptr(h_herd).is_some_and(|p| !p.is_null()));
+        assert!(area_ref_in(world.areas(), world.towns(), h_herd).is_some());
+        assert!(area_ref_in(world.areas(), world.towns(), h_town).is_some());
 
         let herd = world.areas_mut().remove_herd(h_herd).expect("herd removed");
         assert_eq!(world.areas().area_kind_of(h_herd), None);

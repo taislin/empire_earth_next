@@ -9,6 +9,22 @@ use crate::screens::editor_players::SeplHost;
 struct Host;
 
 impl EditorFormHost for Host {
+    fn new_scroll(&mut self) -> usize {
+        super::editor_sefmx::new_scroll(&mut super::editor_sefmx::cpp)
+    }
+
+    fn handle(&mut self, request: EditorHandle<'_>) -> usize {
+        super::editor_sefmx::handle(&mut super::editor_sefmx::cpp, request)
+    }
+
+    fn scenario_text(&mut self, list: i32, index: usize, description: bool) -> Vec<u8> {
+        super::editor_sefmx::scenario_text(&mut super::editor_sefmx::cpp, list, index, description).unwrap_or_default()
+    }
+
+    fn write_trigger_report(&mut self, text: &[u8]) {
+        super::editor_sefmx_direct::write_trigger_report(text);
+    }
+
     fn post_initial_tab(&mut self, tab: &EditorTab) -> bool {
         if !crate::screens::uit_globals::sh_has_user_interface() {
             return false;
@@ -47,17 +63,10 @@ impl SeplHost for Host {
     }
 
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        // SAFETY: the editor supplies the live objects and buffers for this operation.
-        unsafe {
-            if op >= 800 {
-                crate::screens::editor_sefmx::compose(&mut crate::screens::editor_sefmx::cpp, op, p, i, f)
-            } else {
-                let p = p.map(|x| x as *mut c_void);
-                crate::screens::editor_world::host(op, i, f, |i, f| {
-                    crate::screens::editor_direct::sepl(op, p.as_ptr(), i, f)
-                })
-            }
+        if op >= 800 {
+            return super::editor_sefmx::compose(&mut super::editor_sefmx::cpp, op, p, i, f);
         }
+        crate::screens::editor_world::host(op, i, f, |i, f| crate::screens::editor_direct::sepl(op, p, i, f))
     }
 }
 
@@ -443,7 +452,6 @@ pub(crate) fn editor_slot(world: &super::world_form::WorldForm, slot: super::wor
         }),
         Slot::CopyData => EDITORS.dispatch(world.address(), |editor| {
             editor.copy_data(&mut Host);
-            super::editor_sefmx_direct::update_minimap();
             0
         }),
     }

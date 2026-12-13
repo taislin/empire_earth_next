@@ -2,11 +2,10 @@
 //! to the compound operations or the direct Rust game host. The fixture reads the exposed
 //! world fields through the views in ee_sim::world.
 
-use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The operations (`EeFixtureCall::op`). The arguments and answers of each are documented on it: `h`/`h2` handles,
-/// `i` and `f` numbers in and out, `s` a text in, `ids`/`n` ids in, `sink` texts and ids out.
+/// `i` and `f` numbers in and out. The builder owns input text and IDs, and the answer owns its sink.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeFixtureOp {
@@ -89,10 +88,6 @@ pub enum EeFixtureOp {
     // one's call)
     FxMessageType,
     FxMessageLocal,
-    FxScreenCount = 52,
-    FxWindowAt,
-    FxWindowWidth,
-    FxWindowHeight,
     FxMousePresent = 58,
     FxMouseLock,
     FxMouseUnlock,
@@ -149,10 +144,6 @@ pub struct EeFixtureCall {
     pub h2: u64,
     pub i: [i64; 6],
     pub f: [f32; 6],
-    pub s: *const c_char,
-    pub ids: *const i64,
-    pub n: usize,
-    pub sink: *mut EeFixtureSink,
 }
 
 /// The texts and ids a call answers with (`ee_fixture_sink_text`, `ee_fixture_sink_id`).
@@ -188,27 +179,13 @@ impl Answer {
 /// A call being built.
 pub struct Call {
     call: EeFixtureCall,
-    text: Option<CString>,
-    ids: Vec<i64>,
+    text: String,
+    ids: Vec<i32>,
 }
 
 impl Call {
     pub fn new(op: EeFixtureOp) -> Call {
-        Call {
-            call: EeFixtureCall {
-                op,
-                h: 0,
-                h2: 0,
-                i: [0; 6],
-                f: [0.0; 6],
-                s: std::ptr::null(),
-                ids: std::ptr::null(),
-                n: 0,
-                sink: std::ptr::null_mut(),
-            },
-            text: None,
-            ids: Vec::new(),
-        }
+        Call { call: EeFixtureCall { op, h: 0, h2: 0, i: [0; 6], f: [0.0; 6] }, text: String::new(), ids: Vec::new() }
     }
     pub fn h(mut self, h: u64) -> Call {
         self.call.h = h;
@@ -227,30 +204,24 @@ impl Call {
         self
     }
     pub fn s(mut self, text: &str) -> Call {
-        self.text = Some(CString::new(text.replace('\0', "")).unwrap_or_default());
+        self.text = text.replace('\0', "");
         self
     }
     pub fn ids(mut self, ids: &[i64]) -> Call {
-        self.ids = ids.to_vec();
+        // SelectTheseUnits uses the low 32 bits of each unit ID on the wire.
+        self.ids = ids.iter().map(|&id| id as i32).collect();
         self
     }
     /// The call made (0 and nothing answered when no host is registered: a unit test).
     pub fn run(mut self) -> Answer {
         let mut sink = EeFixtureSink::default();
-        self.call.s = self.text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
-        self.call.ids = self.ids.as_ptr();
-        self.call.n = self.ids.len();
-        self.call.sink = &mut sink;
         let result = if CONFIGURED.load(Ordering::Acquire) {
-            super::compound::run(&mut self.call, &mut sink)
+            super::compound::run(&mut self.call, &self.text, &self.ids, &mut sink)
                 .or_else(|| crate::test_fixture::fixture_direct(&mut self.call))
                 .unwrap_or(0)
         } else {
             0
         };
-        self.call.s = std::ptr::null();
-        self.call.ids = std::ptr::null();
-        self.call.sink = std::ptr::null_mut();
         Answer { result, call: self.call, sink }
     }
     /// The call made, its result only.
@@ -378,4 +349,19 @@ pub fn ui_update() {
 
 pub fn sleep_ms(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_owns_clean_command_text_and_wire_ids() {
+        let command = String::from("hello\0 player");
+        let call = Call::new(EeFixtureOp::LobbyPost).s(&command);
+        drop(command);
+        assert_eq!(call.text, "hello player");
+        let call = Call::new(EeFixtureOp::Post).ids(&[-1, i64::from(u32::MAX), 0x1_0000_0002]);
+        assert_eq!(call.ids, [-1, -1, 2]);
+    }
 }

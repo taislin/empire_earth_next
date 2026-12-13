@@ -31,6 +31,41 @@ fn update_runs_a_sequence_or_a_member() {
 }
 
 #[test]
+fn stepped_updates_match_the_class_dispatch_table_and_keep_the_initial_frame() {
+    let mut u = Box::new(crate::world::Unit::new(true));
+    let mut class = crate::world::UnitClass::new();
+    u.rts.mUnitID = 83;
+    for category in 0..=256 {
+        class.fields.mCategory = category;
+        u.physical_model.frame = 0xffff_fffb;
+        let step = ClassUpdate::read(&u, &class);
+        u.physical_model.frame = 1;
+
+        let row = EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_UPDATE].get(category as usize).copied().unwrap_or(0);
+        let mut regular =
+            Mock::default().answer(EE_UNITS_UCK_BODY, i64::from(row)).answer(EE_UNITS_UCK_PRIEST_UPDATES, 1);
+        update(&mut regular, class.as_handle(), u.as_handle());
+
+        let mut stepped = Mock::default().answer(EE_UNITS_UCK_PRIEST_UPDATES, 1);
+        let mut sequence = None;
+        step.run(&mut stepped, |kind, handle, target| {
+            assert_eq!(handle, class.as_handle());
+            assert_eq!((target.unit, target.id, target.frame), (u.as_handle(), 83, 0xffff_fffb));
+            sequence = Some(kind);
+        });
+        let mut expected = regular.ops();
+        assert_eq!(expected.remove(0), EE_UNITS_UCK_BODY);
+        if let Some(kind) = sequence {
+            assert_eq!(expected, [EE_UNITS_UCK_UPDATE]);
+            assert_eq!(regular.args(EE_UNITS_UCK_UPDATE), [(0, i64::from(kind), 0)]);
+            assert!(stepped.ops().is_empty());
+        } else {
+            assert_eq!(stepped.ops(), expected);
+        }
+    }
+}
+
+#[test]
 fn effects_run_on_their_conditions() {
     let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 4).answer(EE_UNITS_UCK_RIPPLES_DUE_4, 1);
     update_effects(&mut h, 1, 2);

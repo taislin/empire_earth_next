@@ -26,7 +26,7 @@
 use crate::units::kinds::*;
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;
 use crate::units::uu::EeUnitsUuUnit;
-use ee_base::math::types::Ge3DPoint;
+use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
 /// What `EvaluateCondition` answers for a class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,22 +133,7 @@ pub const EE_UNITS_COND_CONVERSION_COST: i32 = 39;
 pub const EE_UNITS_COND_ATTACK_GOAL: i32 = 40;
 /// unit `a`'s class's `IsCrusader()`
 pub const EE_UNITS_COND_CRUSADER: i32 = 41;
-// the sunk test of the ships (`DyingAnimationFinished`: [`sunk`]), one statement each (the box and the
-// transformation are the host's locals)
-/// `unit a->GetPosition(thePosition = GE3DPoint(0, 0, 0))`
-pub const EE_UNITS_COND_SUNK_POSITION: i32 = 4000;
-/// `theTransformation = GETransformation(false)`, then unit `a`'s location `Apply`'d to its model's internal
-/// transform at its frame
-pub const EE_UNITS_COND_SUNK_LOCATE: i32 = 4001;
-/// `theTransformation.Scale(s, s, s)` with unit `a`'s model scale
-pub const EE_UNITS_COND_SUNK_SCALE: i32 = 4002;
-/// `theTransformation.SetX(thePosition.GetX())` (and Y, Z below)
-pub const EE_UNITS_COND_SUNK_SET_X: i32 = 4003;
-pub const EE_UNITS_COND_SUNK_SET_Y: i32 = 4004;
-pub const EE_UNITS_COND_SUNK_SET_Z: i32 = 4005;
-/// unit `a`'s model's bounding box at its frame `Transform`ed by `theTransformation` into `theTransformedBox`
-pub const EE_UNITS_COND_SUNK_BOX: i32 = 4006;
-/// `theTransformedBox.GetTopRightBack().GetZ()` into `f`
+/// Unit `a`'s transformed model box, top right back corner's Z into `f`.
 pub const EE_UNITS_COND_SUNK_TOP_Z: i32 = 4007;
 /// class `b`'s `SelectUnitToRelease(a)` (`c` 0), `EruptVolcano(a)` (1), `HasSunk(a)` (2), `AreEnemiesNear(a)` (3),
 /// `IsPasserNear(a)` (4)
@@ -178,10 +163,41 @@ pub struct CondUnit {
     pub class: EeUnitsUnitClassFields,
 }
 
+/// Active goals can answer a trigger directly. Otherwise the base trigger
+/// uses the flags captured before the goal ran, if it requested those flags.
+pub enum GoalAnswer {
+    Matched(u64),
+    Fallback(Option<Goal>),
+}
+
 /// The world the trigger answers ask.
 pub trait CondHost {
     /// a unit's snapshot
     fn unit_snap(&mut self, obj: u64) -> CondUnit;
+    /// Resolve the active or state goal and its flags together when the host
+    /// owns both records. Replay hosts retain the original operation order.
+    fn goal_info(&mut self, unit: u64, state: bool) -> Option<Goal> {
+        let obj = ask(self, EE_UNITS_COND_GOAL, unit, 0, i64::from(state)) as u64;
+        if obj == 0 {
+            return None;
+        }
+        let info = ask(self, EE_UNITS_COND_GOAL_INFO, unit, obj, 0);
+        Some(Goal { obj, kind: (info & 0xff) as u32, b1c: info & 0x100 != 0, forced: info & 0x200 != 0 })
+    }
+    /// Citizens ask only for a match. The base path needs goal flags as well.
+    fn evaluate_active(&mut self, unit: u64, event: u32, flags: bool) -> GoalAnswer {
+        let (active, info) = if flags {
+            let info = self.goal_info(unit, false);
+            (info.map_or(0, |g| g.obj), info)
+        } else {
+            (ask(self, EE_UNITS_COND_GOAL, unit, 0, 0) as u64, None)
+        };
+        if active != 0 && ask(self, EE_UNITS_COND_GOAL_CONDITION, unit, active, i64::from(event)) != 0 {
+            GoalAnswer::Matched(active)
+        } else {
+            GoalAnswer::Fallback(info)
+        }
+    }
     /// a class object's record
     fn class(&mut self, class: u64) -> EeUnitsUnitClassFields;
     /// unit `a`'s location (`mPhysicalModel.GetLocation()`'s x, y, z)
@@ -348,11 +364,37 @@ const MEMBER_PASSER_NEAR: i64 = 4;
 
 /// A goal's kind and flags (`EE_UNITS_COND_GOAL_INFO`).
 #[derive(Clone, Copy, Debug)]
-struct Goal {
-    obj: u64,
+pub struct Goal {
+    pub(super) obj: u64,
     kind: u32,
     b1c: bool,
     forced: bool,
+}
+
+impl Goal {
+    #[cfg(not(test))]
+    pub(crate) fn is_unforced_location(self) -> bool {
+        self.kind == GOAL_LOCATION && !self.forced
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn flags(self) -> i64 {
+        i64::from(self.kind) | (i64::from(self.b1c) << 8) | (i64::from(self.forced) << 9)
+    }
+
+    pub(crate) fn from_world(world: &crate::World, obj: u64) -> Self {
+        Self::from_record(obj, world.goals().get_raw(obj))
+    }
+
+    pub(super) fn from_record(obj: u64, record: Option<&crate::world::Goal>) -> Self {
+        let Some(goal) = record else {
+            return Self { obj, kind: 0, b1c: false, forced: false };
+        };
+        let kind = u32::from(goal.kind);
+        let forced =
+            kind == GOAL_LOCATION && matches!(&goal.state, crate::world::GoalKind::Location(l) if l.forced_move);
+        Self { obj, kind, b1c: goal.b1c, forced }
+    }
 }
 
 /// The unit, its class (the `this` the body ran on) and the event.
@@ -380,12 +422,7 @@ fn ask_f<H: CondHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, c: i64, d: i6
 }
 
 fn goal<H: CondHost + ?Sized>(h: &mut H, unit: u64, state: bool) -> Option<Goal> {
-    let obj = ask(h, EE_UNITS_COND_GOAL, unit, 0, i64::from(state)) as u64;
-    if obj == 0 {
-        return None;
-    }
-    let info = ask(h, EE_UNITS_COND_GOAL_INFO, unit, obj, 0);
-    Some(Goal { obj, kind: (info & 0xff) as u32, b1c: info & 0x100 != 0, forced: info & 0x200 != 0 })
+    h.goal_info(unit, state)
 }
 
 /// A unit's records (the complex unit's, the unit's and its class's).
@@ -551,22 +588,24 @@ fn ship<H: CondHost + ?Sized>(h: &mut H, x: &Ctx, other: fn(&mut H, &Ctx) -> i32
     i32::from(sunk(h, x.unit))
 }
 
-/// Whether the dying ship's bounding box, placed at its position with its model's internal transform and scale, is
-/// below the water (its top right back corner's z under 0).
-/// Whether the unit's transformed bounding box lies wholly below the water line (`EE_UNITS_COND_SUNK_*`, in
-/// the C++'s order): the trigger's sunk test and the naval building's `HasSunk` (uck_dispatch.rs), one body.
-pub(crate) fn sunk<H: CondHost + ?Sized>(h: &mut H, unit: u64) -> bool {
-    for op in [
-        EE_UNITS_COND_SUNK_POSITION,
-        EE_UNITS_COND_SUNK_LOCATE,
-        EE_UNITS_COND_SUNK_SCALE,
-        EE_UNITS_COND_SUNK_SET_X,
-        EE_UNITS_COND_SUNK_SET_Y,
-        EE_UNITS_COND_SUNK_SET_Z,
-        EE_UNITS_COND_SUNK_BOX,
-    ] {
-        ask(h, op, unit, 0, 0);
+/// Apply the model's internal transform in world orientation, then scale. The
+/// original ship test replaces the entire translation with GetPosition *last*.
+pub(crate) fn sunk_transform(
+    position: [f32; 3],
+    location: GeTransformation,
+    internal: GeTransformation,
+    scale: f32,
+) -> GeTransformation {
+    let mut transform = location.compose(&internal);
+    transform.scale(scale, scale, scale);
+    for (row, value) in transform.m.iter_mut().zip(position) {
+        row[3] = value;
     }
+    transform
+}
+
+/// The ship and naval building are sunk only when their whole box lies below water.
+pub(crate) fn sunk<H: CondHost + ?Sized>(h: &mut H, unit: u64) -> bool {
     ask_f(h, EE_UNITS_COND_SUNK_TOP_Z, unit, 0, 0, 0) < 0.0
 }
 
@@ -600,10 +639,7 @@ fn citizen<H: CondHost + ?Sized>(h: &mut H, x: &Ctx) -> i32 {
 
 /// The active goal's answer: 1, or 2 when it is not the current goal; None when it has none or answers false.
 fn active_goal_answer<H: CondHost + ?Sized>(h: &mut H, unit: u64, event: u32) -> Option<i32> {
-    let active = ask(h, EE_UNITS_COND_GOAL, unit, 0, 0) as u64;
-    if active == 0 || ask(h, EE_UNITS_COND_GOAL_CONDITION, unit, active, i64::from(event)) == 0 {
-        return None;
-    }
+    let GoalAnswer::Matched(active) = h.evaluate_active(unit, event, false) else { return None };
     let state = ask(h, EE_UNITS_COND_GOAL, unit, 0, 1) as u64;
     Some(if active != state { 2 } else { 1 })
 }
@@ -758,13 +794,14 @@ const RETURNS: i64 = 8;
 /// when it is not the current goal), then the unit's triggers.
 pub fn base<H: CondHost + ?Sized>(h: &mut H, class: u64, this: &EeUnitsUnitClassFields, unit: u64, event: u32) -> i32 {
     let u = unit;
-    let g = goal(h, u, false);
-    if let Some(g) = g {
-        if ask(h, EE_UNITS_COND_GOAL_CONDITION, u, g.obj, i64::from(event)) != 0 {
+    let g = match h.evaluate_active(u, event, true) {
+        GoalAnswer::Matched(active) => {
+            // The goal callback may have replaced the current goal.
             let state = ask(h, EE_UNITS_COND_GOAL, u, 0, 1) as u64;
-            return if g.obj != state { 2 } else { 1 };
+            return if active != state { 2 } else { 1 };
         }
-    }
+        GoalAnswer::Fallback(info) => info,
+    };
     let kind = g.map_or(0, |g| g.kind);
     let b1c = g.is_some_and(|g| g.b1c);
     let elapsed = |h: &mut H, ms: i64| g.is_some_and(|g| ask(h, EE_UNITS_COND_GOAL_ELAPSED, u, g.obj, ms) != 0);

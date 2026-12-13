@@ -69,40 +69,44 @@ impl EeAStarCmRecord {
 
     /// `RemoveSubSectors(sector)`.
     pub fn remove_sub_sectors(&mut self, sector: u64) {
-        let subs = objects::with_sector(sector, |sec| sec.lists.sub_sectors.clone()).unwrap_or_default();
-        let mut ids: Vec<u16> = Vec::with_capacity(subs.len());
-        let mut tiles = Vec::new();
-        for entry in &subs {
-            let s = entry.sub;
-            let Some((id, neighbors)) = objects::with_sub(s, |sub_rec, sub_tiles| {
-                sub_tiles.set.points(PointList::All(1), &mut tiles);
-                (sub_rec.id, sub_rec.lists.neighbors.clone())
-            }) else {
-                continue;
-            };
-            for &n in neighbors.iter().rev() {
-                objects::with_sub(n, |nr, _| nr.lists.remove_neighbor(s, id));
-            }
-            if let Some(slot) = self.tables_mut().tables[EeAStarCmTable::PathSubSectors as usize].get_mut(id as usize) {
-                *slot = 0;
-            }
-            let width = self.width;
-            if let Some(g) = self.sub_sector_ids.as_mut() {
-                for p in tiles.iter().rev() {
-                    let at = width.wrapping_mul(p.x as u32).wrapping_add(p.y as u32) as usize;
-                    if let Some(v) = g.get_mut(at) {
-                        *v = 0;
+        crate::astar::world_view::write_world(|world| {
+            let store = world.areas_mut();
+            let Some(sec) = store.sector_mut(sector) else { return };
+            let subs = std::mem::take(&mut sec.lists.sub_sectors);
+            let mut ids: Vec<u16> = Vec::with_capacity(subs.len());
+            let mut tiles = Vec::new();
+            for entry in &subs {
+                let s = entry.sub;
+                let Some(sub) = store.sub_mut(s) else { continue };
+                sub.tiles.set.points(PointList::All(1), &mut tiles);
+                let id = sub.rec.id;
+                let neighbors = sub.rec.lists.neighbors.clone();
+                for &n in neighbors.iter().rev() {
+                    if let Some(other) = store.sub_mut(n) {
+                        other.rec.lists.remove_neighbor(s, id);
                     }
                 }
+                if let Some(slot) =
+                    self.tables_mut().tables[EeAStarCmTable::PathSubSectors as usize].get_mut(id as usize)
+                {
+                    *slot = 0;
+                }
+                let width = self.width;
+                if let Some(g) = self.sub_sector_ids.as_mut() {
+                    for p in tiles.iter().rev() {
+                        let at = width.wrapping_mul(p.x as u32).wrapping_add(p.y as u32) as usize;
+                        if let Some(v) = g.get_mut(at) {
+                            *v = 0;
+                        }
+                    }
+                }
+                ids.push(id);
             }
-            ids.push(id);
-        }
-        // `DeleteSubSectors`: the objects, then the map
-        for entry in &subs {
-            objects::free_object(entry.sub);
-        }
-        objects::with_sector(sector, |sec| sec.lists.sub_sectors.clear());
-        self.tables_mut().free[EeAStarCmFree::SubSectors as usize].extend_from_slice(&ids);
+            for entry in &subs {
+                store.free_by_handle(entry.sub);
+            }
+            self.tables_mut().free[EeAStarCmFree::SubSectors as usize].extend_from_slice(&ids);
+        });
     }
 }
 
