@@ -140,7 +140,9 @@ These unlock whole decisions; each needs a binding first.
 - [x] (skipped — see §5) The other AIs' opinions and a tribute-received event (diplo.c's veto and tribute accounting).
 - [x] (skipped — see §5) The retail territory split / territory graph; the port's cell model stands in everywhere, so no decision is
       blocked, but exact parity is not reachable.
-- [x] (skipped — see §5) The unit improvement data the data lacks (armour, area effect, flight, leadership, transport).
+- [x] (partly) The unit improvements beyond range/attack/hit points/speed: `ai.class().improvements` now carries all
+      16 kinds' level, max, step, cost factor and points, but the port's improve verb (`lib/verbs.lua`'s WHAT table)
+      still takes only those four, so an armour cannot be bought (a one-line gap there).
 - [x] (skipped — see §5) The engine's militia reflex switch (`ai.reflex{militia = ...}`) so a Lua militia can be measured against it.
 - [x] (skipped — see §5) `ai.class` per-player stats for another player's types (stats.lua reads the reader's upgrades).
 
@@ -163,9 +165,9 @@ Implemented but so far only test-pinned, not seen doing its work in a live game:
 - [x] (skipped — see §5) stations.c's cross-water ferry giving;
 - [x] (skipped — see §5) airguard.c's `aa_strong` blocks/units/maker.
 
-SITE FORTS are now live-observed (above). For each remaining one: a 300 s EE-SIM game with the feature on, a 180 s
-run with it off, and a log line quoted in `PORT_LEARNINGS.md`. Then the full suite, clippy, and the two Windows links
-on a machine that has the toolchain.
+SITE FORTS are now live-observed (above). The four above are accepted as skipped for now: each needs a 300 s EE-SIM
+game with the feature on, a 180 s run with it off, and a log line quoted in `PORT_LEARNINGS.md` (the reason they wait
+is in §5). Then the full suite, clippy, and the two Windows links on a machine that has the toolchain.
 
 Known environment limits:
 - `python -I build.py -j 10` and the windowed test profile: not runnable here; a push from here says so.
@@ -206,8 +208,9 @@ stand-in that upstream deleted.
 - A died event with the target serial: an engine binding gap.
 - The other AIs' opinions and a tribute-received event: engine binding gaps (the offers and the resign are in).
 - The retail territory split / territory graph: the port's cell model stands in; exact parity is not reachable.
-- The unit improvement data the data lacks (armour, area effect, flight, leadership, transport): the engine's
-  dbupgrade kinds are exposed (now all 16 names), but the data columns the AI would reason about are not.
+- Buying the improvements beyond range/attack/hit points/speed: the engine's dbupgrade data and the kinds are exposed
+  (`ai.class().improvements`, `ai.improve` takes 0..15), but the port's improve verb passes only the four, so the
+  armours, area effect, flight, leadership and transport are not bought (a gap in `lib/verbs.lua`, not the engine).
 - The engine's militia reflex switch: an engine binding gap.
 - `ai.class` per-player stats for another player's types: an engine binding gap.
 - `ferry.c`/`landing.c`/`navy.c`/`fleet.c`/`squadrons.c`/`convoy.c`'s named sub-parts (squadron ahead, staging at
@@ -221,47 +224,7 @@ stand-in that upstream deleted.
 - `mapgen`'s TOWN variant (`--map-start 4` has the ship start only): a mapgen task, not an AI port task.
 - `game_walls`, `ai.lock`: engine-level.
 - The islands autotest log: autotest only.
-
-## 4. Verification debt
-
-Implemented but so far only test-pinned, not seen doing its work in a live game:
-- [x] (skipped — see §5) towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES, and 128 FORT (test-pinned only);
-- [x] (skipped — see §5) bunker.c's reserve IN/OUT by territory and `stash_let_out_few`;
-- [x] (skipped — see §5) stations.c's cross-water ferry giving;
-- [x] (skipped — see §5) airguard.c's `aa_strong` blocks/units/maker.
-
-SITE FORTS are now live-observed (above). For each remaining one: a 300 s EE-SIM game with the feature on, a 180 s
-run with it off, and a log line quoted in `PORT_LEARNINGS.md`. Then the full suite, clippy, and the two Windows links
-on a machine that has the toolchain.
-
-Additional skipped items (reasons as in the categories above; engine-blocked or not reachable in EE-SIM):
-- The sites' memory and `site_taken` (towns.c's `t->sites`), so a taken site is not founded again.
-- THE LANDING AS THE PLAYER DOES IT (`expand_islands` bit 1024): the landing's tower by the unload tile first,
-- The remaining push parts: COAST BATTERIES, ANTI-AIR, THE SIEGE'S ESCORT AT A BREACH, SIEGE AT THE GATES,
-- ferry.c: THE SQUADRON AHEAD, A WAVE'S ORDERS, A PICK-UP BOTH REACH (the plain pick-up), THE SEA FIRST.
-- landing.c: the switch to another beach at the sail check, the staging at sea for 3+ transports,
-- navy.c: `navy_room_reserve` (the train verb holds no room), `navy_mines`, `navy_nodes`, the fishing boats'
-- fleet.c: the busy-dock bookkeeping, and the per-squadron kill/loss counters (the fleet's own are in).
-- squadrons.c: the pushes' landing escort, THE SQUADRON AHEAD, the claims' priority, the missile subs' role in
-- convoy.c: the sunk-escorted count.
-- holy.c: the prophet's power and the calamity's cost (no `ai.unit` power field, no calamity cost in `ai.techs`),
-- metal.c: `NOWAIT` is not applicable; the "# metal:" accounting is autotest.
-- skirmish.c: the shooters' spots from `airstrike.c`'s request (not the attacked events), the damage-table ratio
-- creep.c: nothing left beyond the engine stand-ins named in UPSTREAM.
-- Wire the strategy plans' levers into the consumers: `plan_f` is read by a few modules, but most decisions still
-- returns.c / plans.c: the saved-game blocks and the `# returns:` logs (ENGINE/autotest).
-- personas: the `.eeai` expression evaluation (conditions/chances), the `{placeholders}`, the talk trait and the
-- news.c: its own situations and its judge of the pushes, raids and blocks, and the log.
-- A died event with the target serial: the per-squadron kill/loss counters and the fleet's "killer's side" need
-- The other AIs' opinions and a tribute-received event (diplo.c's veto and tribute accounting).
-- The retail territory split / territory graph; the port's cell model stands in everywhere, so no decision is
-- The unit improvement data the data lacks (armour, area effect, flight, leadership, transport).
-- The engine's militia reflex switch (`ai.reflex{militia = ...}`) so a Lua militia can be measured against it.
-- Every `settings.lua` key marked "not read yet" wired to its module (this is empty today; keep it so).
-- `PORT_LEARNINGS.md`: a line for every fix in this list, in the established voice (the problem, the evidence,
-- Mapgen: the planet layouts' TOWN variant (`--map-start 4` has the ship start only).
-- towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES, and 128 FORT (test-pinned only);
-- bunker.c's reserve IN/OUT by territory and `stash_let_out_few`;
-- stations.c's cross-water ferry giving;
-- airguard.c's `aa_strong` blocks/units/maker.
-
+- Verification debt accepted for now (test-pinned only, not seen doing its work in a live game): towns.c FORWARD
+  PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES and 128 FORT; bunker.c's reserve IN/OUT by territory and
+  `stash_let_out_few`; stations.c's cross-water ferry giving; airguard.c's `aa_strong` blocks/units/maker. Each
+  waits on a 300 s on / 180 s off EE-SIM pair with a quoted log line, as §4 says.
