@@ -8,7 +8,7 @@ and `PORT_LEARNINGS.md` first; add a line to `PORT_LEARNINGS.md` for every probl
 Target upstream commit: `7a17182` (2026-11-23). Newer upstream work (the beachhead landing, SITE FORTS without the
 fortress, more `station` consumers) is noted where it was already read, but is not the port's target yet.
 
-Status at `0eb020098`: the full `cargo test -p ee_sim --lib` suite (2747 tests) and clippy are clean; normal and
+Status at `235ce8d01`: the full `cargo test -p ee_sim --lib` suite (2747 tests) and clippy are clean; normal and
 feature-off 180–300 s EE-SIM games are clean. The Windows gates (`tools/gates.sh`) cannot run on this Linux machine,
 so every "verified live" claim below is an EE-SIM observation only.
 
