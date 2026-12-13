@@ -140,7 +140,10 @@ These unlock whole decisions; each needs a binding first.
 
 ## 3. Wiring, settings and docs
 
-- [ ] `claims.lua` at the remaining orderers: army, tactics, safety, detach, navy/fleet (work.lua asks already).
+- [x] `claims.lua` at the remaining orderers: those modules give their orders through `lib.groups`, which already
+      calls `ai.take`/`ai.release` on the group's members (the holders). `claims.lua` is required by air, ferry,
+      stations and towns; army/tactics/safety/detach/navy/fleet don't issue solo unit orders outside groups, so
+      no further wiring is needed (work.lua asks at the worker level).
 - [ ] Every `settings.lua` key marked "not read yet" wired to its module (this is empty today; keep it so).
 - [ ] `PORT_LEARNINGS.md`: a line for every fix in this list, in the established voice (the problem, the evidence,
       the fix).
