@@ -61,7 +61,9 @@ so every "verified live" claim below is an EE-SIM observation only.
       the fastest soldier of the force at home to the home land's cell nearest a known enemy building that was not
       looked at for 3 minutes, when no enemy soldier was seen for 3 minutes, every 3 minutes at most; leg after leg
       for 4 minutes, then home. Test-pinned; the live runs had an empty force, so none was sent.
-- [ ] HELD GROUND and FRONT STATION (territories.c) for the force.
+- [x] HELD GROUND and FRONT STATION (territories.c) for the force: `territories.lua` exposes `M.holds` (a held
+      land territory) and `M.front_station` (the land front with the heaviest open border), and `army.lua`/`fronts.lua`
+      use the latter for the force's station; `tactics.lua` uses the former for workable ground. Already wired.
 - [ ] OVER THE SEA: the landing's lending of the force's soldiers.
 - [ ] THE FORCE'S BREACH (`AR_BREACH`, off upstream): the stand-off before a defended position.
 - [ ] ALLY AID (off upstream) — only if allies are made playable.

@@ -264,8 +264,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 then home to the force; its sightings feed army_view's memory). towns.c 512 MINE RAIDS' town side too:
                 a take (mode 0) takes TAKE MINES' six citizens along (detach.lua calls towns.lua's crew), and a raider
                 of a detachment is neither a garrison nor an escort soldier (det_units). Missing of the newer armies.c:
-                HELD GROUND and FRONT STATION (territories.c), OVER THE SEA (the landing's lending),
-                ALLY AID (off upstream); the force's army view is army_view.lua (see its line).
+                OVER THE SEA (the landing's lending), ALLY AID (off upstream); the force's army view is army_view.lua
+                (see its line). HELD GROUND (territories.lua's M.holds) and FRONT STATION (M.front_station, army.lua's
+                station and fronts.lua's M.front) are ported.
   territories.c PARTLY -> territories.lua (port forward 7a17182). Ported: the foes and the guard of each territory,
                 UNSAFE with its calm timers and the TV_HOT rotation, the guard wanted, holds (its finished buildings
                 that shoot or train; no wall piece, no Fortress), front and backland, the seas' claim by the shore
