@@ -48,20 +48,21 @@
 --       HUNT - one role at a time, at what its type can hurt where its anti-air can't bring the weakest of the flight
 --              down: the most worth (an aircraft 600, a citizen 120, a land unit 400 of its cost) for the way, within
 --              its reach (SW_REACH of its flight time), one flight a cell (SW_CELL);
---       LOOK - none of them: a fighter flies over the enemy's ground not looked at in SW_LOOK_MS - the enemy's
---              building remembered longest (the engine's memory has no "looked at" time: a deviation). One a look.
---     A fighter on a sweep is its own until it is back in its Airport, idle, or out SW_RUN_MS (then called home).
+--       LOOK - none of them: a fighter flies over the enemy's ground not looked at in SW_LOOK_MS - of the enemy's
+--              buildings remembered, the one whose cell the AI looked at longest ago (ai.looked_ago, the engine's
+--              per-tile "looked at" layer; upstream weights by the way there too). One a look.
+--     A fighter on a sweep is its own until it is back in its Airport, idle, or out SW_RUN_MS (then called home
+--     with the game's EEMReturnToBase).
 --
--- ENGINE GAPS (documented in the report, not ported): the Airport commands (EEMSetAirportCommand, EEMReturnToBase,
--- EEMScrambleAircraft are not in the AI's Lua API: docs/AI_LUA_UNITS.md §3.3 has "ai.air(...) - stage L6 or later"),
--- and a unit in a container cannot be ordered at all (ai.attack / ai.move refuse an aircraft parked in its Airport:
--- EECPUnitsOwnUnits' cannot_do). The port's stand-in: the module orders the airborne planes itself and, for a flight
--- that is parked, sets the Airport's rally at the same place (ai.rally: the game's airport order, which fills the
--- Airport's queue and launches its aircraft); an Airport the bomber wing is based at is left to air.lua. So:
--- - THE AIR BASES (airbase_tick): an aircraft cannot be rebased - a forward Airport shortens the reach only of the
---   planes trained there, so the module asks for the forward Airport and trains at the one nearest the fighting;
---   the parked planes stay home;
--- - the leash is a move home to the nearest Airport instead of a rebase (the plane lands at its own base);
+-- ENGINE NOTES (docs/AI_LUA_UNITS.md §3.3): the airport messages are ai.air (the leash and the rebase here, the
+-- surrender's ai.resign); a unit in a container still cannot be ordered at all (ai.attack / ai.move refuse an
+-- aircraft parked in its Airport: EECPUnitsOwnUnits' cannot_do). The port's stand-in for a launch: the module orders
+-- the airborne planes itself and, for a flight that is parked, sets the Airport's rally at the same place
+-- (ai.rally: the game's airport order, which fills the Airport's queue and launches its aircraft); an Airport the
+-- bomber wing is based at is left to air.lua. So:
+-- - THE AIR BASES (airbase_tick): the forward Airport shortens the reach of the planes trained there; a parked
+--   plane still stays home (this port does not rebase by home; ai.air("rebase") is the game's order when it does);
+-- - the leash is the game's rebase to the nearest Airport (ai.air("rebase"), keep off: it turns for it at once);
 -- - sw_survives' picture (airstrike.c dct, the anti-air damage over the sortie) is a count of the enemy anti-air
 --   seen or remembered within AA_R of the target (2 or more: the target is too well held).
 -- Deviations of the port: the enemy's fighters known are the engine's memory of its fighter types (no dct picture);
@@ -924,8 +925,9 @@ end
 -- INTERCEPT and THE LEASH
 
 -- the order to a flight: an attack (or a move) per plane where the API takes an airborne one (ai.attack / ai.move);
--- a fighter parked in its Airport is a container unit and the unit commands refuse it (docs/AI_LUA_UNITS §3.3, the
--- missing airport commands), so its Airport's rally is set at the same place - ai.rally fills an airport's queue and
+-- a fighter parked in its Airport is a container unit and the unit commands refuse it (docs/AI_LUA_UNITS §3.3) and
+-- ai.air's airport orders are for the rebase and the leash here, so its Airport's rally is set at the same place -
+-- ai.rally fills an airport's queue and
 -- its aircraft launch (the game's own airport order, which this engine does expose). An Airport the bomber wing is
 -- based at is left alone: air.lua orders those itself.
 local function order(s, fighters, ids, tgt, x, y)
@@ -1039,7 +1041,7 @@ local function leash(s, ap, bld, now)
                         end
                     end
                     if bp ~= nil then
-                        ai.move({r.id}, bp.x, bp.y, {forced = true})
+                        ai.air("rebase", {r.id}, bp.id)
                         r.t = 0   -- once
                         s.leashed = (s.leashed or 0) + 1
                     end
@@ -1177,13 +1179,16 @@ local function sweep(s, fighters, ids, ap, now, looked)
                             best.y, best.v, hx, hy, bpct or -1, M.ROLE_NAMES[M.role(ft)]))
                     end
                 elseif not looked then
-                    -- LOOK: the enemy's ground not looked at in SW_LOOK_MS (its building remembered longest)
-                    local old, od = nil, nil
+                    -- LOOK: the enemy's ground not looked at in SW_LOOK_MS - of the buildings remembered, the one
+                    -- looked at longest ago for the way (upstream: the age capped at 30 min over 30 + the way)
+                    local old, bv = nil, nil
                     for _, m in ipairs(ai.memory{buildings = true, limit = 64}) do
-                        local ago = now - (m.seen or 0)
-                        if ago >= SW_LOOK_MS and d2(m.x, m.y, hx, hy) <= reach * reach then
-                            if od == nil or ago > od then
-                                old, od = m, ago
+                        local dd = d2(m.x, m.y, hx, hy)
+                        local ago = ai.looked_ago(m.x, m.y)
+                        if ago >= SW_LOOK_MS and dd <= reach * reach then
+                            local v = math.min(ago, 1800000) / (30 + math.sqrt(dd))
+                            if bv == nil or v > bv then
+                                old, bv = m, v
                             end
                         end
                     end
@@ -1218,7 +1223,7 @@ local function sw_watch(s, now)
             if not done and out >= SW_RUN_MS then
                 local home = w.home ~= 0 and ai.unit(w.home) or nil
                 if home ~= nil and home.x ~= nil and u.inside == nil then
-                    ai.move({w.id}, home.x, home.y, {forced = true})
+                    ai.air("rebase", {w.id}, w.home)
                 end
                 s.sw_back = (s.sw_back or 0) + 1
                 done = true

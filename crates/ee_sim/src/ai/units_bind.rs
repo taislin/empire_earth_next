@@ -618,6 +618,32 @@ fn upgrade_attack_range(g: &Game<'_>, r: &Remembered) -> Option<(i32, i32)> {
     Some((um::lrintf(attack_of(&st)) as i32, um::floor(st.range()) as i32))
 }
 
+/// `intel.c`'s "looked at": every cell within 8 tiles of a unit of the player or an ally is marked at `now`.
+fn looked_update(g: &Game<'_>, s: &mut UnitsState, now: i32) {
+    if now <= 0 {
+        return;
+    }
+    for p in 1..g.world.num_players() {
+        let Some(other) = g.world.player(p as usize) else { continue };
+        if other.handle() != g.me.handle() && !g.is_ally(&other) {
+            continue;
+        }
+        for u in other.units() {
+            if is_projectile(&u) || !Game::on_map(&u) {
+                continue;
+            }
+            if u.complex_unit().is_some_and(|c| c.container_handle() != 0) {
+                continue; // inside a transport or a building: it sees nothing
+            }
+            let (x, y) = u.tile_xy();
+            if x == NO_TILE {
+                continue;
+            }
+            s.looked_mark(x as i32, y as i32, now);
+        }
+    }
+}
+
 /// `EECPUnitsDangerBuild`: the threat layer from what the player sees and remembers and where its citizens were
 /// hurt, the lost layer, the influence layer
 fn danger_build(g: &Game<'_>, s: &mut UnitsState) {
@@ -795,6 +821,7 @@ pub(crate) fn second(me: CpHandle, now: i32) {
             if let Some(g) = Game::new(t, me) {
                 remember(&g, s);
                 danger_build(&g, s);
+                looked_update(&g, s, now);
             }
         });
     });
@@ -1076,6 +1103,23 @@ fn lua_me(l: LuaCtx<'_>) -> i32 {
 /// `ai.time()`
 fn lua_time(l: LuaCtx<'_>) -> i32 {
     l.push_integer(now() as i64);
+    1
+}
+
+/// `ai.looked_ago(x, y)`: game ms since a unit of the player or an ally was near the tile (upstream intel.c's
+/// `intel_looked_ago`, 6x6-tile cells and 8 tiles), 0xffffffff when never (and off the map).
+fn lua_looked_ago(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_CALL);
+    if !is_int(l, 1) || !is_int(l, 2) {
+        l.push_integer(i64::from(u32::MAX));
+        return 1;
+    }
+    let (x, y) = (int_at(l, 1), int_at(l, 2));
+    let t_now = now();
+    let v = s.with(|st| st.looked_ago(x, y, t_now));
+    l.push_integer(i64::from(v));
     1
 }
 
@@ -1499,9 +1543,13 @@ fn lua_tile(l: LuaCtx<'_>) -> i32 {
         return 1;
     };
     let explored = g.tile_explored(&tile);
-    l.create_table(0, 6);
+    l.create_table(0, 7);
     set_bool(l, c"explored", explored);
     set_bool(l, c"visible", g.tile_seen(&tile));
+    // game ms since a unit of the player or an ally was near (0xffffffff: never); `ai.looked_ago`
+    let looked = s.with(|st| st.looked_ago(x, y, now()));
+    l.push_number(f64::from(looked));
+    l.set_field(-2, c"looked");
     if explored {
         set_int(l, c"continent", continent(x, y, false) as i32);
         set_int(l, c"sea", continent(x, y, true) as i32);
@@ -1949,6 +1997,13 @@ pub const EE_AI_UNITS_MSG_SMART_FARMERS: i32 = 22;
 pub const EE_AI_UNITS_MSG_CAST: i32 = 23;
 pub const EE_AI_UNITS_MSG_PATROL_POINT: i32 = 24;
 pub const EE_AI_UNITS_MSG_LOCK: i32 = 25;
+/// The airport messages (EEMSetAirportCommand, EEMReturnToBase, EEMScrambleAircraft, EEMClearAirportCommands) and
+/// the resign.
+pub const EE_AI_UNITS_MSG_SET_AIRPORT_COMMAND: i32 = 31;
+pub const EE_AI_UNITS_MSG_RETURN_TO_BASE: i32 = 32;
+pub const EE_AI_UNITS_MSG_SCRAMBLE: i32 = 33;
+pub const EE_AI_UNITS_MSG_RESIGN: i32 = 34;
+pub const EE_AI_UNITS_MSG_CLEAR_AIRPORT_COMMANDS: i32 = 35;
 
 enum V {
     I(i64),
@@ -2139,8 +2194,13 @@ fn exec_plain(g: &Game<'_>, m: &EeAiUnitsMessage) {
 
 /// `EECPUnitsBegin`: the ids at 1, the charge, the own units -> Some(the result's count) when refused
 fn begin(l: LuaCtx<'_>, g: &Game<'_>, s: StateRef, inside: bool, test: Test, verb: &str) -> Option<i32> {
+    begin_at(l, g, s, 1, inside, test, verb)
+}
+
+/// `EECPUnitsBegin` with the ids at argument `at` (the airport verbs take their verb first)
+fn begin_at(l: LuaCtx<'_>, g: &Game<'_>, s: StateRef, at: i32, inside: bool, test: Test, verb: &str) -> Option<i32> {
     let ids_count = s.with_mut(|st| {
-        read_ids(l, 1, &mut st.ids);
+        read_ids(l, at, &mut st.ids);
         st.ids.len() as i64
     });
     charge(l, s, COST_COMMAND + ids_count * COST_ORDERED);
@@ -2616,6 +2676,108 @@ fn lua_pack(l: LuaCtx<'_>) -> i32 {
 /// `ai.lock(ids, on)`
 fn lua_lock(l: LuaCtx<'_>) -> i32 {
     switch(l, true)
+}
+
+/// `ai.air(verb, ...)`: the airport messages (`EEMSetAirportCommand`, `EEMReturnToBase`, `EEMScrambleAircraft`,
+/// `EEMClearAirportCommands`) as a player sends them:
+///
+/// - `ai.air("rebase", ids, base [, keep])`: each of the aircraft in the air gets `base` as its home and turns for it
+///   (its sortie kept when `keep`);
+/// - `ai.air("scramble", id, x, y)`: the parked aircraft sent to the point;
+/// - `ai.air("command", airports, x, y, command, target [, queued])`: the airports' aircraft queue the game's airport
+///   order (10/12 queue 3, 9/13 queue 2, 8/14 queue 1, 15 all four, 20 a move in queue 4; 12-14 restart the timer);
+/// - `ai.air("clear", airports)`: their airport commands cleared.
+///
+/// The result is the usual command one (the count of the airports or the one aircraft).
+fn lua_air(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_COMMAND);
+    let t = read_token();
+    let Some(g) = Game::new(&t, me_ptr) else {
+        return result(l, BAD_ARGUMENT, 0, 0);
+    };
+    if l.type_of(1) != LUA_TSTRING {
+        return result(l, BAD_ARGUMENT, 0, 0);
+    }
+    if l.str_eq(1, c"scramble") {
+        let id = if is_int(l, 2) { int_at(l, 2) } else { 0 };
+        let Some(u) = g.own(s, id) else {
+            return result(l, NOT_OWN, 0, 0);
+        };
+        let Some((x, y)) = xy_arg(l, &g, 3) else {
+            return result(l, BAD_ARGUMENT, 0, 0);
+        };
+        // the aircraft alone (not the active group): the message names it
+        let m = message(EE_AI_UNITS_MSG_SCRAMBLE, 1, &[V::I(x as i64), V::I(y as i64), V::I(u.id() as i64)]);
+        exec_plain(&g, &m);
+        trace_cmd(&g, s, "scramble", OK, 1, x, y);
+        return result(l, OK, 1, u.id() as i32);
+    }
+    if l.str_eq(1, c"clear") || l.str_eq(1, c"clear_commands") {
+        if let Some(r) = begin_at(l, &g, s, 2, false, Test::Building, "clear_airport") {
+            return r;
+        }
+        run(&g, s, &message(EE_AI_UNITS_MSG_CLEAR_AIRPORT_COMMANDS, 0, &[]), false);
+        return done(l, &g, s, "clear_airport", 0, 0);
+    }
+    if l.str_eq(1, c"command") || l.str_eq(1, c"airport") {
+        if let Some(r) = begin_at(l, &g, s, 2, false, Test::Building, "airport") {
+            return r;
+        }
+        let Some((x, y)) = xy_arg(l, &g, 3) else {
+            return result(l, BAD_ARGUMENT, 0, 0);
+        };
+        let command = if is_int(l, 5) { int_at(l, 5) } else { 0 };
+        let target = if is_int(l, 6) { int_at(l, 6) } else { -1 };
+        let queued = l.to_boolean(7);
+        let m = message(
+            EE_AI_UNITS_MSG_SET_AIRPORT_COMMAND,
+            0,
+            &[V::P(x as f32 + 0.5, y as f32 + 0.5), V::I(command as i64), V::I(target as i64), V::I(queued as i64)],
+        );
+        run(&g, s, &m, false);
+        return done(l, &g, s, "airport", command, target);
+    }
+    // "rebase" / "return" (and anything else, as the common case): the aircraft in the air, their base at 3
+    if let Some(r) = begin_at(l, &g, s, 2, false, Test::Any, "rebase") {
+        return r;
+    }
+    let base = if is_int(l, 3) { int_at(l, 3) } else { 0 };
+    if g.own(s, base).is_none() {
+        return result(l, NOT_OWN, 0, 0);
+    }
+    let keep = l.to_boolean(4);
+    run(&g, s, &message(EE_AI_UNITS_MSG_RETURN_TO_BASE, 0, &[V::I(base as i64), V::I(keep as i64)]), false);
+    done(l, &g, s, "rebase", base, keep as i32)
+}
+
+/// `ai.resign()`: the player out of the game as the game's own resign (`EEMResign`: the player removed, the others
+/// told); true when queued (an observer, or a second call, is refused). The resign runs at the next safe point
+/// between simulation steps (next_schedule.rs), as upstream's `g_resign_queue` does: `player_resign` pulls the
+/// player's units from under its caller, so it cannot run inside the AI's own step.
+fn lua_resign(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_COMMAND);
+    let t = read_token();
+    let Some(g) = Game::new(&t, me_ptr) else {
+        l.push_boolean(false);
+        return 1;
+    };
+    if g.me.observer() {
+        l.push_boolean(false);
+        return 1;
+    }
+    crate::ai::resign::push(g.me_ptr.as_ptr() as usize as u64);
+    l.push_boolean(true);
+    1
+}
+
+/// `player_resign` (diplo.c's safe point): the player out of the game as its own resign, run under the borrowed slot
+/// (the message's sender is this computer player).
+pub fn resign_now(me: CpHandle) {
+    case_ops::exec(me.as_ptr(), &message(EE_AI_UNITS_MSG_RESIGN, 2, &[]));
 }
 
 /// `ai.dropoff(ids, building)` and `ai.farm(ids, granary or farm, {queue})`
@@ -3284,7 +3446,7 @@ fn lua_let_out(l: LuaCtx<'_>) -> i32 {
 
 type Binding = fn(LuaCtx<'_>) -> i32;
 
-const UNITS_FUNCTION_COUNT: usize = 103;
+const UNITS_FUNCTION_COUNT: usize = 106;
 
 static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"me", lua_me),
@@ -3298,6 +3460,7 @@ static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"memory", lua_memory),
     (c"resources", lua_resources),
     (c"tile", lua_tile),
+    (c"looked_ago", lua_looked_ago),
     (c"class", more::lua_class),
     (c"can_hurt", more::lua_can_hurt),
     (c"can_unload", lua_can_unload),
@@ -3371,6 +3534,10 @@ static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"trade", more::lua_trade),
     (c"diplomacy", more::lua_diplomacy),
     (c"patrol", lua_patrol),
+    // the airport messages and the resign (the engine's own: EEMSetAirportCommand, EEMReturnToBase,
+    // EEMScrambleAircraft, EEMClearAirportCommands, EEMResign)
+    (c"air", lua_air),
+    (c"resign", lua_resign),
     (c"tuning", more::lua_tuning),
     (c"techs", more::lua_techs),
     (c"epoch", more::lua_epoch),
@@ -3417,12 +3584,12 @@ macro_rules! dispatch_table {
 
 static UNITS_UNTRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     untraced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105
 );
 
 static UNITS_TRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     traced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105
 );
 
 /// The ai.* functions (`EECPLuaConfig::mOpen`: the `ai` table on top of the stack; the context is the

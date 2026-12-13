@@ -50,9 +50,19 @@ fn computer(p: &PlayerView<'_>) -> u64 {
     p.computer_player_handle()
 }
 
-/// `Update` (the physics tick): the game log's tick, the sim hash, the micro step, then the computer player whose
-/// turn it is.
+/// `diplo_safe_point`'s resigns (`ai.resign`, diplo.c's `g_resign_queue`): each queued player's own `EEMResign`
+/// between simulation steps, then out of the schedule (it is out of the game; its units are gone from under it).
+fn resign_queued() {
+    for me in crate::ai::resign::take() {
+        crate::ai::units_bind::resign_now(CpHandle(me));
+        crate::ai::ai_world_mut(|w| w.ai_schedule.players.retain(|&p| p != me));
+    }
+}
+
+/// `Update` (the physics tick): the queued resigns (diplo.c's safe point), the game log's tick, the sim hash, the
+/// micro step, then the computer player whose turn it is.
 pub fn ee_ai_update() {
+    resign_queued();
     let time = now();
     host(EE_AI_NEXT_HOST_GAME_LOG_TICK, CpHandle::NULL, time as i64, 0, 0);
     let count = crate::ai::ai_world(|w| w.ai_schedule.players.len());

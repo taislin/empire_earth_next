@@ -45,6 +45,11 @@ pub const EVENT_NAMES: [&std::ffi::CStr; 11] = [
 
 /// The danger layers' and the route's cell (tiles).
 pub const DANGER_CELL: i32 = 4;
+/// The "looked at" layer's cell and grid (upstream intel.c: `INTEL_CELL` 6, the map up to 600 tiles).
+pub const LOOKED_CELL: i32 = 6;
+pub const LOOKED_NC: i32 = 600 / LOOKED_CELL + 1;
+/// The "looked at" layer's reach (tiles from the cell's middle).
+pub const LOOKED_REACH: i32 = 8;
 /// The lost layer remembers a bad trade this long (Age of AI's 20 minutes).
 pub const LOST_MS: i32 = 1_200_000;
 /// (minute, cell) records of the lost layer.
@@ -162,6 +167,8 @@ pub struct UnitsState {
     /// own citizens hurt: (x + y * 65536, game ms), 2 minutes
     pub hurt: Vec<(i32, i32)>,
     pub marks: Vec<DangerMark>,
+    /// the "looked at" layer (intel.c): (cell x, cell y) -> the game ms a unit of the player or an ally was near
+    pub looked: BTreeMap<(i32, i32), i32>,
     /// the lost layer (§4.4): (minute, cell) -> (lost, dealt), 20 minutes
     pub trades: BTreeMap<(i32, i32), (i32, i32)>,
     pub lost: Vec<i32>,
@@ -210,6 +217,7 @@ impl Default for UnitsState {
             danger_h: 0,
             hurt: Vec::new(),
             marks: Vec::new(),
+            looked: BTreeMap::new(),
             trades: BTreeMap::new(),
             lost: Vec::new(),
             influence: Vec::new(),
@@ -697,6 +705,41 @@ impl UnitsState {
         }
     }
 
+    /// `intel_looked_ago`: game ms since a unit of the player or an ally was near (x, y), 0xffffffff when never (and
+    /// off the 600-tile grid).
+    pub fn looked_ago(&self, x: i32, y: i32, now: i32) -> u32 {
+        if x < 0 || y < 0 {
+            return u32::MAX;
+        }
+        let (cx, cy) = (x / LOOKED_CELL, y / LOOKED_CELL);
+        if cx >= LOOKED_NC || cy >= LOOKED_NC {
+            return u32::MAX;
+        }
+        match self.looked.get(&(cx, cy)) {
+            Some(&t) if t != 0 => now.wrapping_sub(t) as u32,
+            _ => u32::MAX,
+        }
+    }
+
+    /// `intel_looked`: the cells within [`LOOKED_REACH`] of the eye at `(x, y)` marked at `now`.
+    pub fn looked_mark(&mut self, x: i32, y: i32, now: i32) {
+        let first = |v: i32| (v - LOOKED_REACH) / LOOKED_CELL;
+        let last = |v: i32| (v + LOOKED_REACH) / LOOKED_CELL;
+        for cx in first(x)..=last(x) {
+            for cy in first(y)..=last(y) {
+                if cx < 0 || cy < 0 || cx >= LOOKED_NC || cy >= LOOKED_NC {
+                    continue;
+                }
+                let mx = cx * LOOKED_CELL + LOOKED_CELL / 2;
+                let my = cy * LOOKED_CELL + LOOKED_CELL / 2;
+                let (dx, dy) = (i64::from(mx - x), i64::from(my - y));
+                if dx * dx + dy * dy <= i64::from(LOOKED_REACH * LOOKED_REACH) {
+                    self.looked.insert((cx, cy), now);
+                }
+            }
+        }
+    }
+
     /// The block's state (`EECPUnitsSaveState`).
     pub fn to_save(&self) -> UnitsSave {
         UnitsSave {
@@ -922,6 +965,7 @@ mod tests {
         s.hurt.push((7, 800));
         s.marks.push(DangerMark { x: 1, y: 2, r: 3, value: 4, until: 5000 });
         s.trades.insert((1, 2), (30, 4));
+        s.looked.insert((0, 0), 900); // not saved (upstream intel.c's layer is not in its save either)
         s.reflex_militia = false;
         let bytes = s.save();
         let mut t = UnitsState::default();
@@ -930,5 +974,20 @@ mod tests {
         assert_eq!(t.attacked_at.get(&3), Some(&0));
         assert!(!t.reflex_militia);
         assert!(!UnitsState::default().load(b"nope"));
+    }
+
+    #[test]
+    fn looked_at_layer_marks_and_ages() {
+        let mut s = UnitsState::default();
+        assert_eq!(s.looked_ago(5, 5, 1000), u32::MAX);
+        s.looked_mark(5, 5, 1000);
+        assert_eq!(s.looked_ago(5, 5, 6000), 5000);
+        // a cell whose middle (3, 3) is within 8 tiles of the eye is looked at too
+        assert_eq!(s.looked_ago(0, 0, 2000), 1000);
+        // a far cell is never looked at, and the map's edge is a never
+        assert_eq!(s.looked_ago(200, 200, 6000), u32::MAX);
+        assert_eq!(s.looked_ago(-1, 0, 6000), u32::MAX);
+        s.looked_mark(2, 2, 7000);
+        assert_eq!(s.looked_ago(2, 2, 7000), 0);
     }
 }

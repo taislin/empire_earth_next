@@ -41,6 +41,7 @@ pub mod next_state;
 pub mod next_value;
 pub mod offer;
 pub mod personality;
+pub mod resign;
 pub mod seat;
 pub mod switches;
 pub mod trace_line;

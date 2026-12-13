@@ -10,7 +10,8 @@
 --   - another AI's own memory of a third player (the block veto knows only my own grudges);
 --   - the `attacked`-within-a-minute PROXY below stays as a fallback for a build with no `hostile` field;
 --   - a tribute received (no event): no opinion for it, no thanks;
---   - a resign command: the surrender decides and says so, the player stays in (no ai.resign).
+--   - another AI's own decision on the game's end (only this player's resign: ai.resign queues the engine's EEMResign
+--     for the next safe point, as upstream's g_resign_queue, so the game ends as a human's resign does).
 -- Between two AIs upstream answered an offer at once with the other's opinion. Here the offer is queued (ai.offer)
 -- and the recipient answers on its next step by the same rule (its peace score + 15, or + the tribute's worth), its
 -- stance turning allied - which the offerer sees. A refusal reaches the offerer as the offer's 2-minute "no answer"
@@ -371,8 +372,8 @@ local function block_veto(M, P, by, me, j, now)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
--- SURRENDER ([ai_base] surrender): no citizens and no way to train one. The decision is upstream's; the engine
--- has no resign command (ENGINE GAP): the AI says so once and plays on
+-- SURRENDER ([ai_base] surrender): no citizens and no way to train one. The decision is upstream's: it resigns
+-- (the game's own EEMResign through ai.resign, run at the next safe point between simulation steps)
 
 local function citizen_trainable(M, view)   -- a Town Center/Capitol and enough to pay a citizen
     if M.ws.centers <= 0 then return false end
@@ -407,8 +408,10 @@ local function surrender_now(M, P, me, now, why)
     end
     local v = victor_of(M, P, now)
     M.resigned = true
-    say("surrender me=%d to=%d t=%d why=%s kills=%d (no ai.resign: the player stays in)", me, v, now // 60000, why,
-        v ~= 0 and kills_recent(M, v, now) or 0)
+    -- the game's own resign (EEMResign): queued and run at the next safe point between simulation steps
+    local sent = ai.resign()
+    say("surrender me=%d to=%d t=%d why=%s kills=%d%s", me, v, now // 60000, why,
+        v ~= 0 and kills_recent(M, v, now) or 0, sent and " (resigned)" or " (refused)")
 end
 
 local function surrender_instead(M, P, view, me, now)   -- a block split: beyond saving, it resigns rather than side

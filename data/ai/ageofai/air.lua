@@ -71,8 +71,9 @@
 --   there too; no gun's reach within AH_MARGIN (AH_AA_MIN at least) of the target or the straight way, nor where a
 --   bomber on a run was lost within AH_MEM, nor assumed by a town of an enemy not in sight; the most worth (its
 --   price, at most 800; 120 a citizen) for the way, one flight a target at a time. A bomber on a run is claimed,
---   called back to its Airport (a forced move: no EEMReturnToBase in the API) when it goes after something else, its
---   target is down, or it is AH_STRAY (6) off the way; free again back home or AH_RUN_MS (150 s) on.
+--   called back to its Airport (the game's own EEMReturnToBase through ai.air("rebase"), keep off: it turns for the
+--   base at once) when it goes after something else, its target is down, or it is AH_STRAY (6) off the way; free
+--   again back home or AH_RUN_MS (150 s) on.
 --
 -- Not ported: g_ar_breach's focus as the position (armies.c AR_BREACH, off upstream and not ported), ar_price_clear
 -- (the port keeps no price), the [autotest] variants and the measurement lines (# bombers: a summary a minute here).
@@ -80,11 +81,13 @@
 -- unit_by_id kept it as standing until off the map); a long-range unit at the shooters' spot counts only while seen
 -- (upstream let a known one count unseen). ai.class exposes no damage-class or hit tables and no armour (a shot is
 -- its attack, AD_HIT the measured share that lands - stats.lua's stand-in) and no ammunition (AD_NOAMMO 4 shots a
--- sortie); no per-tile last-seen time ("looked at" is "in sight now"); the fighters' cover time is the longest of
+-- sortie); the fighters' cover time is the longest of
 -- their buildings' disks the way crosses, not a cell grid's union; an enemy's upgrades are the reader's own class
 -- data (ai.class has no player argument); a bomber parked in its Airport is launched by its Airport's rally at the
--- target (airguard.lua's stand-in: the engine has no ai.air, and the rally launches the Airport's whole queue), and
--- called home with a forced move (the engine lands it at its own base, no rebase); the counter-fire's request is the
+-- target (airguard.lua's stand-in: the airport commands, ai.air, are the rebase and the leash here; the rally is what
+-- launches the Airport's whole queue, its aim the target), and
+-- called home with the game's EEMReturnToBase (ai.air("rebase"), keep off: it turns for its base at once); the
+-- counter-fire's request is the
 -- shooters' spots from the same attacked events, not a call into the air force; the counters are upstream's, the
 -- lines a summary a minute. THE LOOK'S COST (a Lua step, not C): the wing weighs AD_WING_TARGETS (12) targets a
 -- position and a look spends AD_WORK (4000) chords, the positions worth most first (upstream: 64 a position, every
@@ -171,6 +174,8 @@ local AH_FLAK = 16
 local AH_FLAK_R = 12
 local AH_LOOKED = 60000
 local AH_LOOK_R = 12
+-- ah_looked's ring: the middle and 8 points at 10/10 of AH_LOOK_R (upstream airstrike.c k_ring)
+local RING = {{0, 0}, {10, 0}, {7, 7}, {0, 10}, {-7, 7}, {-10, 0}, {-7, -7}, {0, -10}, {7, -7}}
 local AH_WAY_STEP = 8
 local AH_STRAY = 6
 local AH_BLD = 64            -- (upstream AH_BLD 2048: the remembered buildings read a scan)
@@ -640,10 +645,18 @@ local function reach100(k)
     return r
 end
 
--- the ground in sight now (the engine keeps no per-tile last-seen time: DEVIATION for upstream's AH_LOOKED)
+-- the ground within AH_LOOK_R of (x, y) looked at within AH_LOOKED: its middle and 8 points round it, all of them
+-- seen lately (upstream's ah_looked; a point off the map is nothing standing there)
 local function in_sight(x, y)
-    local t = ai.tile(x, y)
-    return t ~= nil and t.visible == true
+    for k = 0, 8 do
+        local px = x + math.floor(RING[k][1] * AH_LOOK_R / 10)
+        local py = y + math.floor(RING[k][2] * AH_LOOK_R / 10)
+        local t = ai.tile(px, py)
+        if t ~= nil and (ai.looked_ago(px, py) > AH_LOOKED) then
+            return false
+        end
+    end
+    return true
 end
 
 -- the ground the straight way a - b crosses, a point every AH_WAY_STEP tiles (ah_way_looked)
@@ -1182,9 +1195,9 @@ local function free_lists(s, bombers, ids, now)
 end
 
 -- the order to a flight of bombers (upstream's as_order, the claim under bomber_claim): those in the air ai.attack;
--- a bomber parked in its Airport launched by its Airport's rally at the target (the engine has no ai.air: the stand-in
--- airguard.lua uses, which launches the Airport's whole queue; a target only remembered - a fogged building - is no
--- id the rally takes, so the rally is at its tile then). One call a bomber, so the records mark only what went
+-- a bomber parked in its Airport launched by its Airport's rally at the target (the stand-in airguard.lua uses too:
+-- the rally launches the Airport's whole queue; a target only remembered - a fogged building - is no id the rally
+-- takes, so the rally is at its tile then). One call a bomber, so the records mark only what went
 local function send(view, memory, s, flight, tid, now, claim, dur, tx, ty)
     local sent, reason = 0, nil
     for _, e in ipairs(flight) do
@@ -1304,8 +1317,8 @@ end
 -- is left of its sortie - a small run's: to its target, over it and home; the wing's: to its target and half the time
 -- over it, the fire shared by the wing's bombers - with AD_MARGIN_HOME and AD_RESERVE is called back to its Airport
 -- while they still take it home (the way home's damage as expected, no margin); one that can't make it home either
--- way goes on with its bombs. DEVIATION: no rebase in the API (EEMReturnToBase): a forced move to its Airport, and
--- the engine lands the plane at its own base
+-- way goes on with its bombs. It is called back with the game's EEMReturnToBase (ai.air("rebase"), keep off): the
+-- engine turns the plane for its base at once and lands it there
 local function home_tick(view, memory, s, bombers, now)
     local pic = s.pic
     if pic == nil then
@@ -1392,7 +1405,7 @@ local function home_tick(view, memory, s, bombers, now)
                             e.nohome = 1   -- it can't make it home either way: its bombs first
                             s.doomed_on = (s.doomed_on or 0) + 1
                         else
-                            ai.move({e.id}, home.x, home.y, {forced = true})
+                            ai.air("rebase", {e.id}, home.id)
                             e.home2 = 1
                             e.tgt, e.har = 0, 0
                             s.called_home = (s.called_home or 0) + 1

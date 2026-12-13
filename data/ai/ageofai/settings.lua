@@ -192,8 +192,7 @@ return {
                                     -- it splits it (every other AI takes a side), the veto (a grudge: a war declared
                                     -- within pride/20 minutes, an opinion below -30)
     surrender = true,               -- no citizens for 60 s and none trainable (or 3 minutes at all), the army under
-                                    -- half the strongest enemy's: it gives up. ENGINE GAP: no ai.resign - the
-                                    -- decision is traced, the player stays in
+                                    -- half the strongest enemy's: it gives up (the game's own resign: ai.resign)
     vassal_tribute_every = 3,       -- minutes between a vassal's tributes to its lord ...
     vassal_tribute_share = 0,       -- ... percent of each resource at most (0: off, as upstream's rules pay only
                                     -- the capitulation's promise; the 3 minutes / a quarter are the language model's bounds)

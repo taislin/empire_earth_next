@@ -33,8 +33,8 @@
 -- hit and run; the detachment holds the cleared site until an own drop site and two towers stand within 18 tiles, or
 -- AR_DET_HOLD, and towns.lua founds the town on its own); the cavalry's kind from the class name (ai.class has no
 -- family);
--- the best kind to train by hit points x attack (no tech level in ai.class); "looked at" is the module's own record
--- of the riders' cells and what is visible now (no per-tile last-seen time); the base threatened is
+-- the best kind to train by hit points x attack (no tech level in ai.class); "looked at" is the engine's per-tile
+-- layer (ai.looked_ago: upstream armies.c's ar_look_cell reads intel_looked_ago); the base threatened is
 -- view.threat_strength > 0; a target's life from the memory (fog-honest; upstream read the unit).
 local V = require("lib.view")
 local G = require("lib.groups")
@@ -63,7 +63,7 @@ end
 
 local function st(mem)
     mem.det = mem.det or {state = 0, mode = 0, units = {}, hp = {}, foe = {}, dealt = {}, lost = {}, vis = {}, tgt = {},
-                          sites = {}, look = {}, looked = {}, known = 0,
+                          sites = {}, look = {}, known = 0,
                           sent = 0, cleared = 0, founded = 0, secured = 0, losing = 0, no_town = 0, timed_out = 0,
                           killed = 0, trained = 0, look_sent = 0, look_died = 0, look_home = 0}
     return mem.det
@@ -333,10 +333,6 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- THE RIDERS' LOOK
 
-local function cell_key(x, y)
-    return string.format("%d_%d", x, y)
-end
-
 -- the cell of AR_LOOK_CELL tiles not looked at for `stale` on the home land, no threat, not another looker's,
 -- nearest to an enemy building known (else to home); `lookers` are {tx, ty} pairs (nil: the riders' own)
 local function look_cell(view, d, self, hx, hy, stale, lookers)
@@ -350,19 +346,12 @@ local function look_cell(view, d, self, hx, hy, stale, lookers)
     stale = stale or AR_LOOK_STALE
     lookers = lookers or d.look
     local best, bx, by = nil, nil, nil
-    local now = view.time
     local half = AR_LOOK_CELL // 2
     for y = half, map.height - 1, AR_LOOK_CELL do
         for x = half, map.width - 1, AR_LOOK_CELL do
-            local key = cell_key(x, y)
             local t = ai.tile(x, y)
-            local looked = d.looked[key]
-            if t ~= nil and t.visible then   -- DEVIATION: seen now counts as looked at now
-                looked = now
-                d.looked[key] = now
-            end
             local ok = t ~= nil and t.land and (land == 0 or t.continent == land)
-                and (looked == nil or now - looked > stale) and ai.danger(x, y) == 0
+                and ai.looked_ago(x, y) > stale and ai.danger(x, y) == 0
             if ok then
                 for k, l in ipairs(lookers) do
                     if k ~= self and l.id ~= nil and d2(x, y, l.tx, l.ty) < 16 * 16 then
@@ -406,9 +395,6 @@ local function look_tick(view, memory, mem, d, force, budget)
                 d.look_died = d.look_died + 1
             else
                 busy = busy + 1
-                if d2(u.x, u.y, l.tx, l.ty) <= 16 then
-                    d.looked[cell_key(l.tx, l.ty)] = now
-                end
                 if d2(u.x, u.y, l.tx, l.ty) > 16 and now - l.leg < AR_LOOK_LEG then
                     -- on its way
                 else
@@ -511,9 +497,7 @@ function M.scout_tick(view, memory, mem, force)
             d.scout_died = (d.scout_died or 0) + 1
             return
         end
-        if d2(u.x, u.y, l.tx, l.ty) <= 16 then
-            d.looked[cell_key(l.tx, l.ty)] = now
-        elseif now - l.leg < AR_LOOK_LEG then
+        if d2(u.x, u.y, l.tx, l.ty) > 16 and now - l.leg < AR_LOOK_LEG then
             return   -- on its way
         end
         if now - l.t < AR_SCOUT_LIFE then

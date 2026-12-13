@@ -203,7 +203,8 @@ Names are proposals. Every call takes integers, strings and tables of them.
 | `ai.memory{...}` | the enemy memory's records (§2.5) | keys as `ai.seen`, plus `since` (ms) |
 | `ai.resources{...}` | ids of resource units (trees, mines, bushes, animals, fish) on explored tiles | `kind` (`food`, `wood`, `stone`, `gold`, `iron`), `source` (`bush`, `hunt`, `tree`, `mine`, `fish`, `farm`), `near`, `has_room = true` (the gatherers sent to it are fewer than its places: `EECPNextHasRoom`), `limit` |
 | `ai.resource(id)` | `id`, `kind`, `source`, `amount` (as last seen), `x`, `y`, `places` (the gatherers it holds), `workers` (sent: `EECPNextAssigned`), `drop` (the nearest own drop site id), `drop_distance` | |
-| `ai.tile(x, y)` | `explored`, `visible`, `land`, `water`, `shore`, `continent` (land id), `sea` (water id), `height`, `forest`, `danger` (§4.4) | nil off the map |
+| `ai.tile(x, y)` | `explored`, `visible`, `looked` (game ms since a unit of the player or an ally was near: the engine's per-tile "looked at" layer, upstream `intel.c`'s 6x6 cells and 8 tiles; 0xffffffff when never), `land`, `water`, `shore`, `continent` (land id), `sea` (water id), `height`, `forest`, `danger` (§4.4) | nil off the map |
+| `ai.looked_ago(x, y)` | game ms since a unit of the player or an ally was near (the same layer as `ai.tile`'s `looked`), `0xffffffff` when never and off the map | the sweeps' LOOK reads it (upstream `intel_looked_ago`) |
 | `ai.class(type)` | static class data: `category`, `family`, `cost` (per resource), `pop`, `hp`, `attack`, `range`, `sight`, `speed`, `armor` (6, by damage class: shock, arrow, pierce, gun, laser, missile), `weapon` (the damage class), `ammo` (the attack kind `ai.damage` reads), `min_range`, `area`, `reload`, `flight_time`, `epoch`, `capacity` (transport, garrison), `size` | from the db tables, never fogged; it may be cached per game |
 | `ai.damage(attacker_type, target_type)` | the hit factor (percent, an integer) | combat.yaml, which a human can read too |
 | `ai.stock()`, `ai.pop()` | the per-resource map; `{used, cap}` | also in the view |
@@ -406,7 +407,8 @@ route skips:
 | `ai.pack(ids, on)` | PackUnpack | | |
 | `ai.cast(ids, power, target or x, y)` | CastCalamity | | |
 | `ai.tribute(player, amounts)`, `ai.trade(resource, buy, n)`, `ai.request_help(player, n)`, `ai.diplomacy(player, stance)` | PayTribute, ExchangeResources, the `help_request` event, SetDiplomaticStance | | |
-| `ai.air(...)` | the airport messages | stage L6 or later |
+| `ai.air(verb, ...)` | SetAirportCommand, ReturnToBase, ClearAirportCommands | `"rebase", ids, base [, keep]`: each aircraft in the air gets `base` as its home and turns for it (EEMReturnToBase; its sortie kept with `keep`); `"scramble", id, x, y`: the parked aircraft sent to the point (EEMScrambleAircraft); `"command", airports, x, y, command, target [, queued]`: the airports' aircraft queue the game's airport order (10/12 queue 3, 9/13 queue 2, 8/14 queue 1, 15 all four, 20 a move in queue 4; 12-14 restart the 60 s timer); `"clear", airports`: their airport commands cleared (EEMClearAirportCommands). n = the airports (or the one aircraft) the order reached |
+| `ai.resign()` | Resign | the player out of the game as the game's own resign (`EEMResign`: the player removed, the others told). Queued and run at the next safe point between simulation steps, as upstream's `g_resign_queue` (`player_resign` pulls the player's units from under its caller, so it cannot run inside the AI's step). true when queued; an observer, or a second call, is refused |
 | `ai.llm(config)` / `ai.llm(prompt[, system])` / `ai.llm([seq])` | the AI's voice: a table configures the LLM transport (`url`, `api_key`, `model`, `timeout`, `enabled`, `think`); a string starts one request on a worker thread and returns the sequence to poll with (nil when disabled or busy); a number returns this AI's answer to that request or a later one, once (nil while none), with the answer's sequence as a second result; no argument returns the last answer. Each player has its own answer slot, so AIs never read each other's lines, and a caller that passes its request's sequence reads the answer once instead of at every step. Plain HTTP; never blocks the step (`ee_ai llm.rs`). | this port |
 | `ai.say(text)` | a chat line as the computer player (the game's in-game chat); false in the headless simulation. | this port |
 | `ai.chat()` | the next in-game chat line since the last call: `text, player`, or nil. The inbox keeps the last 32 lines; the AI's own lines are in it too (`voice.lua` skips by the player id). | this port | |
@@ -710,7 +712,7 @@ A script that does what the original managers do (AI_RESEARCH §2):
 | exploration | `ai.explore` or lib scouting with `ai.unexplored` |
 | diplomacy, tribute, trade | `ai.diplomacy`, `ai.tribute`, `ai.trade` |
 | civilization powers, calamities, wonders | `ai.cast`, `ai.build` |
-| air (airports, carriers) | `ai.air` (after L6) |
+| air (airports, carriers) | `ai.air` (the airport messages; built) |
 
 ## 10. Risks, open questions, effort
 
@@ -1081,7 +1083,8 @@ frigates asks the reserve for it (`memory.priority_spend`, AI_RESEARCH §8.50).
 **Not built yet:**
 - the engine pathfinder overlay (§4.3, step 2);
 - what the port's modules asked for (UPSTREAM's interface gaps): a tribute-received event, an offer channel between
-  AIs, `ai.resign`, `ai.class`'s damage class / hit factors, aircraft launched from their
+  AIs (built: `ai.offer` / `ai.offers`), `ai.resign` (built: queued, the next safe point), `ai.class`'s damage class
+  / hit factors, aircraft launched from their
   airport by `ai.attack`, `ai.resource(id)` (documented, not bound), `ai.tile`'s continent under the fog;
 - the per-step command limits are counted per game ms, so a step and a micro in the same tick share them;
 - the deletion of `EECPNextArmy.cpp` once rush and balanced run on lib.groups; the engine's unload fixes (L6's

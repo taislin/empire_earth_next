@@ -47409,3 +47409,39 @@ they mark their water by zeroing the tile (space!), not by height alone.
   while it is active and the drop site not laid); the port's `M.cit_need` is the same and econ.lua adds it to `goal`
   in `citizens_wanted`, so the economy trains citizens for the outpost as it does for a mine's slots. A 240 s run with
   expand off (the default) was clean.
+
+## Age of AI: the airport messages, the resign, the "looked at" layer (branch ageofai, 2026-12-13)
+
+- **A message type outside a test never compiled: cargo test said fine, cargo build did not.** `lua_air` used
+  `EE_AI_UNITS_MSG_CLEAR_AIRPORT_COMMANDS` before it was declared. `cargo test -p ee_sim --lib --no-run` printed
+  "Finished" from a stale fingerprint while `cargo build -p ee_sim --lib` and clippy both failed on E0425. Lesson: the
+  test profile and clippy are separate fingerprints; when a name is new, run the plain `cargo build` (or clippy) too,
+  and never trust a 0.1 s "Finished" after editing a file.
+- **Every new AI message needs its slot in `MESSAGE_TYPES`.** `case_ops::exec` reads the `EEMessageID` from that table
+  by `EE_AI_UNITS_MSG_*` number; a constant without an entry silently maps to kind 0 (`new_record(0, ..)`), and the
+  test `message_types_cover_every_message` pins the length and a few values. The airport messages are 0x80/0x90/0xa0
+  and the resign 0xa3, all already executed by `bodies.rs`; the clear (0x87) is there too. The record's member count
+  is read by `ee_game::ai_host::exec`, which allows 0..=5 and 7 only: a point is one member (two f32s), so
+  SetAirportCommand is 4 (`point, command, target, queued`) and ReturnToBase 2 (`base, keep`).
+- **The resign cannot run inside the AI's step.** `EEMResign` removes the player (`EEWorld::RemovePlayer`), which pulls
+  its units from under the caller; upstream queues it (`g_resign_queue`) and runs it at a safe point. Ported the same
+  way: `ai.resign()` queues the computer player's handle (a mutex, cleared at `EECPNewGame` like the offers), and
+  `ee_ai_update` runs the queued resigns before the schedule and drops them from it. Under the borrowed slot the
+  message's sender is the AI (`mSlot` 0xfd, put back after), as every other AI command.
+- **The "looked at" layer is kept in memory, not in the save.** The engines' intel.c layer (`looked[101][101]` at
+  6-tile cells, marked within 8 tiles of a unit of the player or an ally, `intel_looked_ago`) is 122 KB per AI at most
+  and upstream does not save it (`intel_new_game` clears it); the port's `UnitsState::looked` is updated once a game
+  second from the same rule and left out of the `EENU` block, so the save format stays version 4 and the golden block
+  is untouched. On load the layer is empty (everything "never looked at"), as upstream.
+- **`ah_looked` is a ring of 9 points, not the middle alone.** `airstrike.c` tests the middle and 8 points at 12 tiles
+  round it (`k_ring`, each at 10/10 of `AH_LOOK_R`); a dict of the middle alone would call ground looked at that its
+  owner never saw. `air.lua`'s `in_sight` is that ring now; `airguard.lua`'s LOOK sweep weighs `intel_looked_ago` by
+  the way (`min(ago, 30 min) / (30 + distance)`, upstream `airguard.c`), and `detach.lua`'s `look_cell` reads the layer
+  instead of its own cell stamps.
+- **The airport order reaches a parked plane's queue, not the plane.** `EEMSetAirportCommand` is given the Airports (a
+  human's selection) and fills each one's aircraft queue; a parked aircraft itself still cannot be `ai.move`d (it is a
+  container and `EECPUnitsOwnUnits` refuses it). `ai.air("rebase")` works on aircraft in the air (EEMReturnToBase skips
+  a unit with no flight time), so the leash and a sweep out too long use it, and a launch stays the Airport's rally.
+  Passing `take_them = true` for the airport order would put the Airports in the Lua's held set for nothing: the planes
+  are the ones ordered.
+

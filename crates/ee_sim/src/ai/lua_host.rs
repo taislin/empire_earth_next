@@ -2546,6 +2546,9 @@ mod tests {
                     return {land = true, continent = 7, visible = visible}
                 end,
                 danger = function() return 0 end,
+                -- the engine's "looked at" layer (airstrike.c ah_looked, armies.c ar_look_cell): the fake's world
+                -- is looked at only where it is in sight
+                looked_ago = function() return visible and 0 or 4294967295 end,
                 memory = function(q)
                     if q.buildings then return {{type = "b_house", x = 40, y = 10}} end
                     return {}

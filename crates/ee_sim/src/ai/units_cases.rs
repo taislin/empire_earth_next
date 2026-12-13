@@ -51,10 +51,11 @@ const MODE_BORROWED: i32 = 2;
 /// The message types of `EE_AI_UNITS_MSG_*` (ee/EEMessageID.h kMessage*: path to, attack unit, attack ground,
 /// gather, build, repair, load garrison, load transport, unload, research, behaviour, stop, explore, kill, heal,
 /// rally, remove tech, formation, pack, drop off, replant, smart farmers, cast, patrol point, lock, build wall,
-/// improve, hack a new unit, build gate, exchange).
-pub const MESSAGE_TYPES: [u8; 31] = [
+/// improve, hack a new unit, build gate, exchange, set airport command, return to base, scramble aircraft, resign,
+/// clear airport commands).
+pub const MESSAGE_TYPES: [u8; 36] = [
     0x00, 0x4d, 0x4c, 0x9f, 0x51, 0x56, 0x57, 0x7b, 0x67, 0x68, 0x52, 0x9e, 0x8a, 0x79, 0x5c, 0x92, 0x66, 0x53, 0x78,
-    0xab, 0x61, 0x81, 0x8f, 0x75, 0x72, 0x8c, 0x59, 0x77, 0x6b, 0x86, 0xae,
+    0xab, 0x61, 0x81, 0x8f, 0x75, 0x72, 0x8c, 0x59, 0x77, 0x6b, 0x86, 0xae, 0x80, 0x90, 0xa0, 0xa3, 0x87,
 ];
 
 use super::cpp_call as cpp;
@@ -261,9 +262,14 @@ mod tests {
 
     #[test]
     fn message_types_cover_every_message() {
-        assert_eq!(MESSAGE_TYPES.len() as i32, more::EE_AI_UNITS_MSG_EXCHANGE + 1);
+        assert_eq!(MESSAGE_TYPES.len() as i32, crate::ai::units_bind::EE_AI_UNITS_MSG_CLEAR_AIRPORT_COMMANDS + 1);
         assert_eq!(MESSAGE_TYPES[EE_AI_UNITS_MSG_PATH_TO as usize], 0x4d);
         assert_eq!(MESSAGE_TYPES[more::EE_AI_UNITS_MSG_EXCHANGE as usize], 0xae);
+        assert_eq!(MESSAGE_TYPES[crate::ai::units_bind::EE_AI_UNITS_MSG_SET_AIRPORT_COMMAND as usize], 0x80);
+        assert_eq!(MESSAGE_TYPES[crate::ai::units_bind::EE_AI_UNITS_MSG_RETURN_TO_BASE as usize], 0x90);
+        assert_eq!(MESSAGE_TYPES[crate::ai::units_bind::EE_AI_UNITS_MSG_SCRAMBLE as usize], 0xa0);
+        assert_eq!(MESSAGE_TYPES[crate::ai::units_bind::EE_AI_UNITS_MSG_RESIGN as usize], 0xa3);
+        assert_eq!(MESSAGE_TYPES[crate::ai::units_bind::EE_AI_UNITS_MSG_CLEAR_AIRPORT_COMMANDS as usize], 0x87);
         // every message but the empty slot 0 is a game message type (0x41..0xfd)
         assert!(MESSAGE_TYPES[1..].iter().all(|&t| (0x41..=0xfd).contains(&t)));
     }

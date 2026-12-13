@@ -68,6 +68,7 @@ pub fn ee_ai_new_game() {
     new_game_losses();
     super::reflex::new_game();
     crate::ai::offer::new_game();
+    crate::ai::resign::new_game();
 }
 
 fn counters<R>(id: u32, f: impl FnOnce(&mut Counters) -> R) -> R {

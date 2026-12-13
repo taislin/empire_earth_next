@@ -370,7 +370,8 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 (as upstream's ship list is not saved; the counters are in memory.convoy, integers).
   stage.c       PORTED -> army.lua: the staging point (the last point of the way out of the enemy's reach).
   intel.c       ENGINE -> C++ (ai.memory, ai.seen): honest vision's memory (buildings until seen gone, soldiers
-                remembered 3 minutes).
+                remembered 3 minutes), and the "looked at" layer (6x6 cells, 8 tiles round a unit of the player or
+                an ally: ai.looked_ago / ai.tile's `looked`; kept in memory, not saved, as upstream's).
   explore.c     PORTED -> explore.lua (port forward 7a17182). Ported: xp_goal (the unexplored edge of the unit's land
                 nearest the base, through ai.unexplored), off the other explorers' goals and the goals given up
                 lately, never on ai.danger; THE FOOD SEARCH (citizens explore round the town until enough food is
@@ -686,9 +687,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 bomber_come_home, bomber_value_wing and bomber_claim on under it, bomber_harass off): THE PICTURE,
                 THE SMALL RUNS, THE WAY HOME, THE VALUE WING, NO THEFT (claims.lua's CLW_BOMBERS at CLP_TASK), the
                 books and a summary a minute. Gaps: no damage/hit tables, armour or ammo (a shot is the class's
-                attack, AD_HIT 35%, AD_NOAMMO 4 shots; ai.can_hurt decides what can hit at all), no per-tile last-
-                seen time ("looked at" is in sight now), no ai.air (a parked bomber is launched by its Airport's
-                rally; the way home is ai.move home). Deviations: 12 targets a position (upstream 64), 4000 chords
+                attack, AD_HIT 35%, AD_NOAMMO 4 shots; ai.can_hurt decides what can hit at all). The way home is
+                the game's own EEMReturnToBase (ai.air("rebase"), keep off); a parked bomber is launched by its
+                Airport's rally (the airport commands order the queue, not one plane). Deviations: 12 targets a
+                position (upstream 64), 4000 chords
                 a look, the way in and out share one leg, 128 seen and 64 remembered buildings; the counter-fire's
                 request is its shooters' spots, not af_request; remembered fighters are not counted (an Airport's
                 AD_FIGHTERS stands in); no per-kind model breakdown. Missing: af_request, g_ar_breach's focus,
@@ -703,10 +705,13 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 data's names, INTERCEPT (enemy aircraft within 18 of an own building, the ready at 60%), the LEASH,
                 THE SWEEPS (a flight of 4 from the home Airport over 8-tile cells worth 600 an aircraft / 120 a
                 citizen / 400 a land unit within 40% of the flight time's reach, one flight a cell, 150 s a run, 5
-                minutes a look), and the aircraft held. GAPS (no ai.air): the airport commands (rebase, scramble,
-                return-to-base) and a parked aircraft cannot be ordered - an airborne fighter is ordered directly, a
-                parked flight launched by its Airport's rally (ai.rally), an Airport the bomber wing is based at is
-                left alone; sw_survives stands in with a count of the enemy anti-air within 14 of the target.
+                minutes a look), and the aircraft held. The airport messages are ai.air: the leash and a sweep out too
+                long are the game's EEMReturnToBase (rebase, keep off: the plane turns for its base at once), and
+                ai.air("scramble"/"command"/"clear") are there for a caller that has the airport order; a parked
+                aircraft still cannot be ordered by the unit verbs, so a parked flight is launched by its Airport's
+                rally (ai.rally), an Airport the bomber wing is based at is left alone; the sweeps' LOOK reads the
+                engine's per-tile "looked at" layer (ai.looked_ago). sw_survives stands in with a count of the enemy
+                anti-air within 14 of the target.
                 STRONG ANTI-AIR's priority part (aa_strong, off as upstream ships it; defence.c aa_strong): while
                 aircraft were seen near its towns in 10 min or an enemy Airport it knows, the AA buildings it still
                 lacks of a block (2, 4 with 8 aircraft) are published for priority.lua's first row
@@ -741,7 +746,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 is queued (ai.offer) and the other AI answers it on its next step by the rules (ai.offers: its peace
                 score +15 for an alliance, + the tribute's worth for a capitulation), its stance turning allied - which
                 the offerer sees; a refusal reaches it as the offer's 2-minute no answer. ENGINE GAPS: the other AIs'
-                opinions (the veto knows my own grudges), a tribute received (no event), ai.resign. DEVIATION: a
+                opinions (the veto knows my own grudges), a tribute received (no event). The surrender resigns as
+                the game does (ai.resign queues EEMResign for the next safe point between simulation steps, as
+                upstream's g_resign_queue). DEVIATION: a
                 vassal's tribute every 3 minutes of a quarter of each resource (the language model's bounds made a
                 rule).
   plans.c       PORTED -> plans.lua (port forward 7a17182; strategy_plans, off until the consumers are wired).

@@ -125,12 +125,18 @@ These unlock whole decisions; each needs a binding first.
       `stats.lua` now computes `st_shot_t` in full (the engine's 6 × 6 class table, `ai.damage`'s hit factor, the
       armour, at least 1), `stg_inside_min` and `st_neighbours` (a 16-unit sample), and the muster reads the estimate
       when `fight_estimate` is on. Still off by default, as at 7a17182.
-- [x] (skipped — see §5) `ai.air`: an Airport's commands (rebase, scramble, return-to-base). Today a parked bomber is launched only by
-      the Airport's rally, and a fighter's flight cannot be ordered.
-- [x] (skipped — see §5) A per-tile last-seen time for `airstrike.c`/`intel.c` ("looked at" is "in sight now").
+- [x] `ai.air`: an Airport's commands as a player sends them (`ai.air("rebase", ids, base [, keep])` =
+      EEMReturnToBase, `"scramble"`, `"command"` = EEMSetAirportCommand, `"clear"` = EEMClearAirportCommands).
+      `air.lua` calls a bomber back with the game's own rebase and `airguard.lua`'s leash and sweep recalls do the
+      same; a parked aircraft is still launched by its Airport's rally.
+- [x] A per-tile last-seen time for `airstrike.c`/`intel.c`: the engine's 6x6-cell "looked at" layer
+      (`ai.looked_ago(x, y)`, `ai.tile(x, y).looked`, marked around each unit of the player or an ally once a game
+      second; kept in memory, not saved, as upstream). `airstrike.c`'s `ah_looked`, `airguard.c`'s LOOK sweep,
+      `armies.c`'s `ar_look_cell` (detach.lua) and the riders' cells read it.
 - [x] (skipped — see §5) A died event with the target serial: the per-squadron kill/loss counters and the fleet's "killer's side" need
       it.
-- [x] (skipped — see §5) `ai.resign` (diplo.c's capitulation and the vassal rules).
+- [x] `ai.resign`: the game's own EEMResign, queued by the script and run at the next safe point between simulation
+      steps (upstream's `g_resign_queue`), so the surrender ends the game as a human's resign does.
 - [x] (skipped — see §5) The other AIs' opinions and a tribute-received event (diplo.c's veto and tribute accounting).
 - [x] (skipped — see §5) The retail territory split / territory graph; the port's cell model stands in everywhere, so no decision is
       blocked, but exact parity is not reachable.
@@ -197,10 +203,8 @@ stand-in that upstream deleted.
 - `news.c`'s situations (attack, attack_threat, landing, territory_taken/lost/held): they need the game's per-player
   holder truth and stations.c's push slots; the port is fog-honest and only sees its own builds, so its light
   stand-in (territory counts + persona lines) stays.
-- `ai.air` (Airport rebase/scramble/return-to-base): an engine binding gap.
-- A per-tile last-seen time for `airstrike.c`/`intel.c`: an engine binding gap.
 - A died event with the target serial: an engine binding gap.
-- `ai.resign` and the other AIs' opinions/tribute event: engine binding gaps.
+- The other AIs' opinions and a tribute-received event: engine binding gaps (the offers and the resign are in).
 - The retail territory split / territory graph: the port's cell model stands in; exact parity is not reachable.
 - The unit improvement data the data lacks (armour, area effect, flight, leadership, transport): the engine's
   dbupgrade kinds are exposed (now all 16 names), but the data columns the AI would reason about are not.
