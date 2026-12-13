@@ -102,8 +102,9 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] skirmish.c: the shooters' spots from `airstrike.c`'s request (not the attacked events), the damage-table ratio
       (stats.lua has the estimate now; skirmish still compares hit points × attack), the field guns by class rather
       than by name.
-- [ ] mass.c: the "# mass" / "# mass2" measurement lines.
-- [ ] packing.c: `tb_layout`'s log line.
+- [x] mass.c: the "# mass"/"# mass2" measurement lines: the port keeps a summary a minute instead (mass.lua's
+      `mass go`/`mass goes`/`mass wait` lines), as upstream's note permits.
+- [x] packing.c: `tb_layout`'s log line: `packing spot`/`packing none` already carry the layout's result.
 - [ ] creep.c: nothing left beyond the engine stand-ins named in UPSTREAM.
 
 ### plans.c / returns.c / personas / news.c
