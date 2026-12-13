@@ -47445,3 +47445,18 @@ they mark their water by zeroing the tile (space!), not by height alone.
   Passing `take_them = true` for the airport order would put the Airports in the Lua's held set for nothing: the planes
   are the ones ordered.
 
+## Age of AI: site_taken, and two TODO items that were already done (branch ageofai, 2026-12-13)
+
+- **A TODO item can be stale: grep the code before porting it.** "The sites' memory and `site_taken`" and "the unit
+  improvements" were listed as missing, but `detach.lua` already had `site_at`/`site_failed`/`site_defended`/`site_hit_ok`/
+  `site_for_det` and the tries at the send, and `lib/verbs.lua`'s WHAT already named every dbupgrade kind (the Rust
+  `ai.improve` takes 0..15). Only the forgetting was really missing. Check first; the port list drifts as the code moves.
+- **`site_taken` cannot be called from towns.lua: the modules require the other way.** `detach.lua` requires `towns.lua`
+  (TAKE MINES' crew), so `towns.lua` requiring `detach.lua` would close a Lua cycle. Upstream forgets a site when its own
+  town goes up; the port prunes on the detachments' own step instead (`sites_forget`: a record within 18 tiles of an own
+  town is dropped, the last record swapped into its place as `site_taken` does) and the fake-memory test
+  `a_taken_site_is_forgotten` pins it.
+- **The plans' anti-air lever had no consumer.** Five of the six `plans.c` levers were read (air, navy, pressure,
+  defences, spread); `LN_ANTI_AIR` was not. `airguard.c` applies it where no aircraft was seen: `AAS_AHEAD x plan_f`,
+  clamped to 1.0, so a guarded plan buys more anti-air and an air-power plan less. `aa_publish` now takes `memory` for it.
+  `metal.c`'s `NOWAIT` (the sixth place upstream reads `LN_PRESSURE`) still has no counterpart: the port has no metal plan.

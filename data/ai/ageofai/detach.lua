@@ -27,7 +27,8 @@
 -- own base); two out at a time, a new one a minute, while fewer than AR_LOOK_ENOUGH mines to raid are known; on to
 -- the next place until killed or its time is up.
 -- THE SITES' MEMORY: a site a detachment failed at is the force's (ar_site_asked in army.lua: the push goes there
--- without waiting for the attack time), tried again by a detachment after SITE_RETRY; a hit one rests 6 minutes.
+-- without waiting for the attack time), tried again by a detachment after SITE_RETRY; a hit one rests 6 minutes; one
+-- its own town went up at (within 18 tiles) is forgotten on the step (site_taken; towns.lua cannot reach this state).
 --
 -- DEVIATIONS (engine differences, each marked below): the crew is towns.lua's (six citizens behind a take, not the
 -- hit and run; the detachment holds the cleared site until an own drop site and two towers stand within 18 tiles, or
@@ -178,6 +179,25 @@ local function site_for_det(d, x, y, now)
     return s == nil or s.fails == 0 or now - s.t >= SITE_RETRY
 end
 
+-- site_taken (towns.c): a site its own town went up at is forgotten (one within 18 tiles, the claim's test). towns.lua
+-- founds the claim and cannot reach the detachments' state (detach requires towns), so it is checked here instead
+local function sites_forget(mem, d)
+    local tw = mem.towns
+    if tw == nil or #d.sites == 0 then
+        return
+    end
+    for k = #d.sites, 1, -1 do
+        local s = d.sites[k]
+        for _, t in ipairs(tw.towns) do
+            if t.state ~= 0 and d2(t.x, t.y, s.x, s.y) < 18 * 18 then
+                d.sites[k] = d.sites[#d.sites]   -- the last into its place, as site_taken's swap
+                d.sites[#d.sites] = nil
+                break
+            end
+        end
+    end
+end
+
 -- the enemy drop sites seen by a mine on the own land, nearest home first (AR_DET_TARGETS at most)
 local function drop_sites(view, hx, hy)
     local home = ai.tile(hx, hy)
@@ -219,6 +239,9 @@ function M.site_asked(view, mem, hx, hy)
     end
     return nil
 end
+
+-- TEST ONLY: the sites' memory's pruning over a fake memory (the Lua test a_taken_site_is_forgotten)
+M._sites_forget = sites_forget
 
 function M.out(mem)
     return mem.det ~= nil and mem.det.state ~= 0
@@ -1067,6 +1090,7 @@ function M.step(view, memory, mem, force, order, budget)
         return
     end
     local d = st(mem)
+    sites_forget(mem, d)
     det_tick(view, memory, mem, d, force, order, budget)
     if view.time % 60000 < 1000 then
         local riders = G.role(memory, "riders")

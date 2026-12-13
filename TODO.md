@@ -39,7 +39,9 @@ so every "verified live" claim below is an EE-SIM observation only.
       detachment is neither a garrison nor an escort soldier (`det_units`). The force's half was already detach.lua.
 - [x] `256 TAKE MINES`' crew: 6 free citizens taken when the push sets out at a drop site with a mineral within 10,
       walked 12 tiles behind the force's middle, home with the force (test-pinned; no live push reached it).
-- [x] (skipped — see §5) The sites' memory and `site_taken` (towns.c's `t->sites`), so a taken site is not founded again.
+- [x] `site_taken` (towns.c): a site the detachments failed at is forgotten once its own town went up within 18
+      tiles (`detach.lua`'s `sites_forget`, its step; the claim's test). The rest of the sites' memory was already in
+      `detach.lua` (`site_at`, `site_failed`, `site_defended`, `site_hit_ok`, `site_for_det`, tries at the send).
 - [x] (skipped — see §5) `towns_care` parts 2–16 (ported but off as upstream; turn on only with a measurement).
 - [x] (skipped — see §5) `tn_spot`: a real way kept between the town's buildings (the port uses `ai.find_site`).
 
@@ -108,8 +110,9 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [x] (skipped — see §5) creep.c: nothing left beyond the engine stand-ins named in UPSTREAM.
 
 ### plans.c / returns.c / personas / news.c
-- [x] (skipped — see §5) Wire the strategy plans' levers into the consumers: `plan_f` is read by a few modules, but most decisions still
-      use 1.0. Measure before defaulting `strategy_plans` on.
+- [x] The strategy plans' six levers are read by their upstream consumers: air (`airguard.lua`'s air force share),
+      navy (`navy.lua`), anti-air (`airguard.lua`'s AAS_AHEAD share, added), pressure (`econ.lua`'s army share),
+      defences (`territories.lua`) and spread (`build.lua`'s spread pace). `strategy_plans` stays off until measured.
 - [x] (skipped — see §5) returns.c / plans.c: the saved-game blocks and the `# returns:` logs (ENGINE/autotest).
 - [x] (skipped — see §5) personas: the `.eeai` expression evaluation (conditions/chances), the `{placeholders}`, the talk trait and the
       other situations, title/colour, style and priorities, the `mod/computer.eeai` layer, and upstream's
@@ -140,9 +143,9 @@ These unlock whole decisions; each needs a binding first.
 - [x] (skipped — see §5) The other AIs' opinions and a tribute-received event (diplo.c's veto and tribute accounting).
 - [x] (skipped — see §5) The retail territory split / territory graph; the port's cell model stands in everywhere, so no decision is
       blocked, but exact parity is not reachable.
-- [x] (partly) The unit improvements beyond range/attack/hit points/speed: `ai.class().improvements` now carries all
-      16 kinds' level, max, step, cost factor and points, but the port's improve verb (`lib/verbs.lua`'s WHAT table)
-      still takes only those four, so an armour cannot be bought (a one-line gap there).
+- [x] Every dbupgrade improvement kind: `lib/verbs.lua`'s WHAT names all of them (armours, area effect, flight,
+      leadership, transport), `ai.improve` takes 0..15, and `ai.class().improvements` carries each kind's level,
+      max, step, cost factor and points.
 - [x] (skipped — see §5) The engine's militia reflex switch (`ai.reflex{militia = ...}`) so a Lua militia can be measured against it.
 - [x] (skipped — see §5) `ai.class` per-player stats for another player's types (stats.lua reads the reader's upgrades).
 
@@ -182,8 +185,6 @@ stand-in that upstream deleted.
 - `game_walls`, `ai.lock` (defence.c): engine-level (wall manager's builders and the lock on a unit's orders).
 - `tn_spot` (towns.c): the engine's `FindTowerSite`; the port uses `ai.find_site`, which stands in.
 - `towns_care` parts 2-16: off upstream (`TN_CARE`), in but off; no measurement calls for them.
-- The sites' memory / `site_taken` (towns.c): the port's `mem.bad` loss history and the 18-tile check stand in for
-  the per-town list of enemy mines a detachment failed at.
 - `expand.c` bit 1024 THE LANDING AS THE PLAYER DOES IT: the beachhead phases 5-7 and the tower at the unload tile
   need mapgen/engine support the port does not have; phases 1-4 are ported.
 - THE LANDING'S AIR TRANSPORT (a transport helicopter): no API.
@@ -208,9 +209,6 @@ stand-in that upstream deleted.
 - A died event with the target serial: an engine binding gap.
 - The other AIs' opinions and a tribute-received event: engine binding gaps (the offers and the resign are in).
 - The retail territory split / territory graph: the port's cell model stands in; exact parity is not reachable.
-- Buying the improvements beyond range/attack/hit points/speed: the engine's dbupgrade data and the kinds are exposed
-  (`ai.class().improvements`, `ai.improve` takes 0..15), but the port's improve verb passes only the four, so the
-  armours, area effect, flight, leadership and transport are not bought (a gap in `lib/verbs.lua`, not the engine).
 - The engine's militia reflex switch: an engine binding gap.
 - `ai.class` per-player stats for another player's types: an engine binding gap.
 - `ferry.c`/`landing.c`/`navy.c`/`fleet.c`/`squadrons.c`/`convoy.c`'s named sub-parts (squadron ahead, staging at

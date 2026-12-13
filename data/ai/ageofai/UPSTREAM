@@ -658,9 +658,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 given up); a claim draws the square's walls too); TAKE MINES' CREW (tn_crew_start/follow/release: 6
                 free citizens taken when the push sets out at a drop site with a mineral within 10 (towns.lua's
                 M.crew_start), walked 12 tiles behind the force's middle on the side of home every 8 s, home with the
-                force; free, not held, and in taken_set so no town takes them). Missing: 512 MINE RAIDS (the force's
-                part in armies.c), the sites' memory and site_taken, towns_care parts 2-16 are in but off as
-                upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
+                force; free, not held, and in taken_set so no town takes them). MINE RAIDS and the sites' memory are
+                in detach.lua (site_at/failed/defended/hit_ok/for_det, the tries at the send, and site_taken as a
+                prune: a site its own town went up at within 18 tiles is forgotten); towns_care parts 2-16 are in but
+                off as upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
                 tn_spot is ai.find_site (no way kept between the town's buildings), the free places are the
                 view's sites (within the claim range), the trees of SPREAD's cells are the 1500 nearest the base.
   airstrike.c   PARTLY -> air.lua (army.lua: the target found too strong, memory.army.strong_x/y/t). Ported: HELD
@@ -712,11 +713,13 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 rally (ai.rally), an Airport the bomber wing is based at is left alone; the sweeps' LOOK reads the
                 engine's per-tile "looked at" layer (ai.looked_ago). sw_survives stands in with a count of the enemy
                 anti-air within 14 of the target.
-                STRONG ANTI-AIR's priority part (aa_strong, off as upstream ships it; defence.c aa_strong): while
-                aircraft were seen near its towns in 10 min or an enemy Airport it knows, the AA buildings it still
-                lacks of a block (2, 4 with 8 aircraft) are published for priority.lua's first row
-                (memory.airguard.aa_hold / aa_urgent). Missing: its land AA units, their maker, the block laying at
-                each place, the threat weights (aa_weight) and aa_threat_expected; the logs (a summary a minute).
+                STRONG ANTI-AIR (aa_strong, off as upstream ships it; defence.c aa_strong): while aircraft were seen
+                near its towns in 10 min or an enemy Airport it knows, the AA buildings it still lacks of a block
+                (2, 4 with 8 aircraft) are laid at the place short of them (aa_strong_blocks / aa_block_at), the land
+                AA units' maker runs, and what it lacks is published for priority.lua's first row
+                (memory.airguard.aa_hold / aa_urgent). The threat is the aircraft seen's weights (aa_weight), the
+                fighters expected of its enemies bounded by what it saw, and, before any is seen, AAS_AHEAD (a half)
+                x the plan's anti-air lever (plans.c LN_ANTI_AIR), at most all of it. The logs are a summary a minute.
   diplo.c       PARTLY -> diplo.lua. Ported: diplo_tick (the first look takes the stances as they are; a player
                 turned hostile: opinion -40, a betrayal after 2 minutes of alliance -60, x (0.5 + pride/100);
                 ANSWER WAR 3-6 s later through ai.diplomacy; a player turned allied while at war: the peace offer

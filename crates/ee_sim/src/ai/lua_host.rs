@@ -2089,6 +2089,54 @@ mod tests {
     }
 
     #[test]
+    fn a_taken_site_is_forgotten() {
+        // towns.c site_taken: a site the detachments failed at is forgotten once its own town went up at it (a town
+        // within 18 tiles). towns.lua founds the claim and cannot reach the detachments' memory (detach requires
+        // towns), so detach.lua prunes it on its step; the fake memory states the three sites and the one town.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {time = function() return 1000 end, memory = function() return {} end}
+            local D = require("ageofai.detach")
+            local mem = {towns = {towns = {{state = 1, x = 10, y = 10}}}}
+            local d = {sites = {
+                {x = 10, y = 12, tries = 2, fails = 1, t = 5000, foe_hp = 0, hit_t = 0},
+                {x = 50, y = 50, tries = 1, fails = 1, t = 5000, foe_hp = 0, hit_t = 0},
+                {x = 60, y = 60, tries = 1, fails = 0, t = 0, foe_hp = 0, hit_t = 7000},
+            }}
+            D._sites_forget(mem, d)
+            local out = {}
+            for _, s in ipairs(d.sites) do out[#out + 1] = string.format("%d,%d", s.x, s.y) end
+            table.sort(out)
+            return string.format("%d|%s", #d.sites, table.concat(out, ";"))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"taken", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        // the site under the town goes; the far failed one and the hit one stay (the swap keeps their set)
+        assert_eq!(r, Value::Str(b"2|50,50;60,60".to_vec()), "the sites' memory: {r:?}");
+    }
+
+    #[test]
     fn the_rescue_fetches_stranded_citizens() {
         // expand.c rs_look/rs_act: an idle citizen on a land with no drop site is watched 30 s, then a free transport
         // on its sea is sent, the citizen loaded, and the ship unloaded by a drop site at home. The fake sea and ship

@@ -729,7 +729,7 @@ local AAS_EXPECT = 2
 -- the air force it expects of its enemies (counted from the memory's fighter types, at most AAS_EXPECT times what it
 -- has seen), and, before any is seen, AAS_FLOOR (3) or AAS_FLOOR_PORT (6) when an enemy Airport is known; nothing
 -- seen counts as AAS_AHEAD of that
-local function aa_threat(view, s, now, air, w_near, w_all)
+local function aa_threat(view, memory, s, now, air, w_near, w_all)
     local port = #ai.memory{buildings = true, type = "b_airport", limit = 1} > 0   -- an enemy Airport it knows
     local ex = foe_fighters(now)   -- the memory's fighter types in the last 10 min
     local least = port and AAS_FLOOR_PORT or ((view.epoch or 0) >= 9 and AAS_FLOOR or 0)
@@ -749,18 +749,20 @@ local function aa_threat(view, s, now, air, w_near, w_all)
         threat = least
     end
     if (w_near or 0) <= 0 and (w_all or 0) <= 0 then
-        threat = threat * AAS_AHEAD
+        -- plans.c: its plan's anti_air - the share ahead of any aircraft, at most all of it (AAS_AHEAD)
+        local ah = AAS_AHEAD * PL.plan_f(memory, 2)
+        threat = threat * (ah > 1.0 and 1.0 or ah)
     end
     return threat, port
 end
 
-local function aa_publish(view, s, have_aa, air)
+local function aa_publish(view, memory, s, have_aa, air)
     s.aa_urgent, s.aa_hold = nil, nil
     if not S.aa_strong then
         return
     end
     local port = #ai.memory{buildings = true, type = "b_airport", limit = 1} > 0   -- an enemy Airport it knows
-    local threat, _ = aa_threat(view, s, view.time, air, s.aa_w_near or 0, s.aa_w_all or 0)
+    local threat, _ = aa_threat(view, memory, s, view.time, air, s.aa_w_near or 0, s.aa_w_all or 0)
     if threat <= 0 then
         return
     end
@@ -1307,7 +1309,7 @@ function M.step(view, memory, orders, budget, events)
     local air = (s.aa_seen_t or 0) > 0 and now - s.aa_seen_t < AG_SEEN and (s.aa_seen_n or 0) or 0
     -- STRONG ANTI-AIR: what the priority list's first row holds while the threat is real (priority.lua reads it), and
     -- the block itself laid at the place short of it
-    aa_publish(view, s, have_aa, air)
+    aa_publish(view, memory, s, have_aa, air)
     aa_strong_blocks(view, s, now)
     aa_units_tick(view, s, orders, air, now)
     aa_maker_tick(view, s, now)
