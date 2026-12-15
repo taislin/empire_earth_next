@@ -11,8 +11,7 @@ fn replays_the_golden() {
     assert!(all.len() > 50, "{} ping cases", all.len());
     let mut calls = 0;
     for (n, case) in all.iter().enumerate() {
-        let mut fields = EeScreensPingFields::default();
-        let rec = unsafe { Rec::new(&mut fields) };
+        let rec = Rec::new(EeScreensPingFields::default());
         let mut h = Replay::new(&case.init, format!("case {n} init"));
         init(&rec, &mut h, case.head[0], case.head[1]);
         h.done();
@@ -47,10 +46,9 @@ fn the_bars_step_twelve_pixels() {
             0
         }
     }
-    let mut fields = EeScreensPingFields { mNumBars: 9 };
-    let rec = unsafe { Rec::new(&mut fields) };
+    let rec = Rec::new(EeScreensPingFields { mNumBars: 9 });
     let mut h = Bars(Vec::new());
     init(&rec, &mut h, 100.0, 50.0);
     assert_eq!(h.0[4], [148.0, 50.0, 158.0, 60.0]);
-    assert_eq!(fields.mNumBars, 0);
+    assert_eq!(rec.get(|fields| fields.mNumBars), 0);
 }

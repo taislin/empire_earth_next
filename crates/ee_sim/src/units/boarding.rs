@@ -11,8 +11,8 @@
 
 use crate::units::group::{in_formation_slot, world_unit};
 use crate::units::host::{
-    EeGoalSpec, Host, HostRef, EE_GOAL_CTOR_LOCATION_2D, EE_UNITS_LOAD_CAN_GARRISON, EE_UNITS_LOAD_MOVES,
-    EE_UNITS_LOAD_TRANSPORT, EE_UNIT_ID_NONE,
+    EeGoalSpec, Host, HostRef, EE_UNITS_LOAD_CAN_GARRISON, EE_UNITS_LOAD_MOVES, EE_UNITS_LOAD_TRANSPORT,
+    EE_UNIT_ID_NONE,
 };
 use crate::units::rally::selected;
 
@@ -80,8 +80,7 @@ fn send_rejected(host: &mut impl Host, player: HostRef, rejected: &[u32], x: f32
             host.group_release(group);
             continue;
         }
-        let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_LOCATION_2D);
-        spec.point = [x, y, 0.0];
+        let spec = EeGoalSpec::Move { point: [x, y], b1c: true };
         if let Some(goal) = host.goal_new(&spec) {
             host.group_set_goal(group, goal, false);
         }
@@ -203,7 +202,7 @@ pub fn load_transport(host: &mut impl Host, player: HostRef, selection: HostRef,
         };
         let (_, x, y) = host.load_goal_fields(goal);
         board(host, goal, &units);
-        (x, y)
+        (i64::from(x), i64::from(y))
     } else {
         selected(host, transport).map_or((0, 0), |t| (t.tile_x, t.tile_y))
     };
@@ -355,7 +354,7 @@ mod tests {
         h.calls.clear();
         load_transport(&mut h, r(P), r(S), CARRIER, -1);
         let bits = [3.0f32.to_bits(), 4.0f32.to_bits(), 0];
-        assert!(h.calls.contains(&Call::Spec(EE_GOAL_CTOR_LOCATION_2D, EE_UNIT_ID_NONE, EE_UNIT_ID_NONE, bits, 0, 0)));
+        assert!(h.calls.contains(&Call::Spec(11, EE_UNIT_ID_NONE, EE_UNIT_ID_NONE, bits, 0, 0)));
         assert_eq!(h.calls.last(), Some(&Call::AcknowledgeUnit(r(P), CARRIER)));
         assert_eq!(h.live, 0);
     }

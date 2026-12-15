@@ -18,7 +18,11 @@ pub mod geval;
 pub mod gfx;
 /// The crate ee_gx before the restructure (its C ABI: abi.rs, ffi.rs; the rest is cbindgen:ignore).
 pub mod gx;
+/// The loaded models' cache (R4.5b step 6: `GEModelManager` and `GEModel` whole): models by typed handle.
+pub mod model_cache;
 /// The crate ee_openformats before the restructure.
 pub mod openformats;
 /// The records C++ classes derive from or embed (include/rust/render/records.h, declaring no function).
 pub mod records;
+/// The new renderer (docs/progress/renderer-simplification-plan.md R2): the frame description, the passes on wgpu.
+pub mod renderer;

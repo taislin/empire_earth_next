@@ -1,7 +1,7 @@
 //! The earthquake's crack (kind 0x1a) whole in Rust on `EEE3DRust` (`EEE3DEarthquake`, 0xec6e4..0xed606, deleted): a
 //! strip model from one ground point towards another (`quake.rs`'s triangles and texture rows), its front growing at
 //! the speed that covers the length in the effect's duration, held 15 s, then closing. The model is made, filled and
-//! reshaped through the raster table (`create_model`, `store_mesh`, `set_vertex_point`); the record keeps its handle
+//! reshaped through a draw list (`create_model`, `store_mesh`, `set_vertex_point`); the record keeps its handle
 //! (`quake.model`, released by the C++ with the effect). The constructor's two points arrive in the record's
 //! `shot.path.start` and `shot.location` (`EEE3DRust`'s two-point constructor).
 //!
@@ -12,13 +12,15 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{EeGfxEffectRecord, EffectFile};
 use crate::gfx::effects::EeGfxTexCoord;
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COORD, EE_GFX_MESH_POINT};
 use crate::gfx::quake::{build_rows, hold_time, queue_rows, segment_polygons, EeGfxQuakeRow, EE_GFX_QUAKE_ROW_U};
-use crate::gfx::raster::{EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{EeGfxModel, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
+use crate::renderer::built_models::ModelCounts;
 
 /// `kEffect3DEarthquake`
 pub const EE_GFX_EFFECT_KIND_EARTHQUAKE: i32 = 0x1a;
@@ -50,7 +52,7 @@ pub struct EeGfxEffectQuake {
 impl Default for EeGfxEffectQuake {
     fn default() -> EeGfxEffectQuake {
         EeGfxEffectQuake {
-            model: std::ptr::null_mut(),
+            model: EeGfxModel::NULL,
             distance: 0.0,
             speed: 0.0,
             length: 0.0,
@@ -74,12 +76,12 @@ fn ceil(value: f32) -> i32 {
 
 /// `BuildModel` (0x4ec8bc): five ground-hugging vertices across per row, eight triangles a segment, the first row on
 /// the ground and the others at the origin until the queue moves them; textured with the graphic's first texture.
-fn build<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut R) -> i32 {
+fn build<H: Effect3DHost>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut DrawList) -> i32 {
     // SAFETY: the caller's contract; no reference to the record is kept across a host call
     let (t, segments) = (r.transformation, r.quake.segment_count);
     let vertices = segments.wrapping_add(1).wrapping_mul(5);
     let polygons = segments.wrapping_mul(8);
-    let model = x.create_model(polygons, vertices, 0, "earthquake model", 1);
+    let model = x.create_model(ModelCounts { polygons, vertices, sub_models: 0 }, "earthquake model", 1);
     // SAFETY: as above
     r.quake.model = model;
     x.model_reference(model);
@@ -117,7 +119,6 @@ fn build<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &m
     x.model_normals(model);
     x.model_bounds(model);
     x.model_transform(model, &t);
-    x.model_prepare(model);
     let texture = h.texture_at(0);
     x.model_texture(model, texture);
     OK
@@ -127,12 +128,12 @@ fn build<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &m
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub fn quake<H: Effect3DHost, R: Raster>(
+pub fn quake<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     match op {

@@ -6,32 +6,36 @@
 //! never touching the world directly. Layout coordinates follow `dbuicontrols.csv` and `ui_manager.rs`'s
 //! `LOBBY_PLAYER_SHRINK` / engine column, designed at 1024 x 768 and scaled to the viewport.
 
-use ee_iced::{Element, ProbeWrap, UiRenderer};
+use ee_iced::{BevelRect, Element, FlatButton, PanelSkin, PlacedText, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{alignment, Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
+use iced_widget::{button, column, container, image, mouse_area, row, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::lobby_form::{
     LobbyHost, EE_SCREENS_GAME_LE_FIND_GENERATOR, EE_SCREENS_GAME_LE_RULE, EE_SCREENS_LE_CANCEL,
-    EE_SCREENS_LE_CHEAT_CODES, EE_SCREENS_LE_CITIZENS, EE_SCREENS_LE_COLOR_UP, EE_SCREENS_LE_CUSTOM_CIVS,
-    EE_SCREENS_LE_DIFFICULTY, EE_SCREENS_LE_ENGINE, EE_SCREENS_LE_EPOCH_END, EE_SCREENS_LE_EPOCH_START,
-    EE_SCREENS_LE_LOCK_SPEED, EE_SCREENS_LE_LOCK_TEAMS, EE_SCREENS_LE_MAP_SIZE, EE_SCREENS_LE_MAP_TYPE,
-    EE_SCREENS_LE_PLAYER_TYPE, EE_SCREENS_LE_RESOURCES, EE_SCREENS_LE_REVEAL_MAP, EE_SCREENS_LE_RULE_DIFFICULTIES,
-    EE_SCREENS_LE_RULE_DIFFICULTY_NAME, EE_SCREENS_LE_RULE_ENGINES, EE_SCREENS_LE_RULE_EPOCHS,
-    EE_SCREENS_LE_RULE_EPOCH_TITLE, EE_SCREENS_LE_RULE_GENERATORS, EE_SCREENS_LE_RULE_MAP_SIZES,
-    EE_SCREENS_LE_RULE_MAP_SIZE_NAME, EE_SCREENS_LE_RULE_RESOURCE_LEVELS, EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME,
-    EE_SCREENS_LE_RULE_SPEEDS, EE_SCREENS_LE_RULE_SPEED_NAME, EE_SCREENS_LE_RULE_UNIT_MAXIMUM,
-    EE_SCREENS_LE_RULE_UNIT_MINIMUM, EE_SCREENS_LE_RULE_UNIT_STEP, EE_SCREENS_LE_RULE_VARIANTS,
-    EE_SCREENS_LE_RULE_VARIANT_NAME, EE_SCREENS_LE_RULE_VARIANT_SELECTABLE, EE_SCREENS_LE_RULE_WONDERS_MAXIMUM,
-    EE_SCREENS_LE_SOURCE_LOBBY, EE_SCREENS_LE_SPEED, EE_SCREENS_LE_START, EE_SCREENS_LE_TEAM, EE_SCREENS_LE_UNIT_LIMIT,
-    EE_SCREENS_LE_VARIANT, EE_SCREENS_LE_WONDERS, EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY,
-    LE_FORM_LOBBY,
+    EE_SCREENS_LE_CHEAT_CODES, EE_SCREENS_LE_CITIZENS, EE_SCREENS_LE_COLOR_DOWN, EE_SCREENS_LE_COLOR_UP,
+    EE_SCREENS_LE_CUSTOM_CIVS, EE_SCREENS_LE_DIFFICULTY, EE_SCREENS_LE_ENGINE, EE_SCREENS_LE_EPOCH_END,
+    EE_SCREENS_LE_EPOCH_START, EE_SCREENS_LE_LOCK_SPEED, EE_SCREENS_LE_LOCK_TEAMS, EE_SCREENS_LE_MAP_SIZE,
+    EE_SCREENS_LE_MAP_TYPE, EE_SCREENS_LE_PLAYER_TYPE, EE_SCREENS_LE_RESOURCES, EE_SCREENS_LE_REVEAL_MAP,
+    EE_SCREENS_LE_RULE_DIFFICULTIES, EE_SCREENS_LE_RULE_DIFFICULTY_NAME, EE_SCREENS_LE_RULE_ENGINES,
+    EE_SCREENS_LE_RULE_EPOCHS, EE_SCREENS_LE_RULE_EPOCH_TITLE, EE_SCREENS_LE_RULE_GENERATORS,
+    EE_SCREENS_LE_RULE_MAP_SIZES, EE_SCREENS_LE_RULE_MAP_SIZE_NAME, EE_SCREENS_LE_RULE_RESOURCE_LEVELS,
+    EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME, EE_SCREENS_LE_RULE_SPEEDS, EE_SCREENS_LE_RULE_SPEED_NAME,
+    EE_SCREENS_LE_RULE_UNIT_MAXIMUM, EE_SCREENS_LE_RULE_UNIT_MINIMUM, EE_SCREENS_LE_RULE_UNIT_STEP,
+    EE_SCREENS_LE_RULE_VARIANTS, EE_SCREENS_LE_RULE_VARIANT_NAME, EE_SCREENS_LE_RULE_VARIANT_SELECTABLE,
+    EE_SCREENS_LE_RULE_WONDERS_MAXIMUM, EE_SCREENS_LE_SOURCE_LOBBY, EE_SCREENS_LE_SPEED, EE_SCREENS_LE_START,
+    EE_SCREENS_LE_TEAM, EE_SCREENS_LE_UNIT_LIMIT, EE_SCREENS_LE_VARIANT, EE_SCREENS_LE_WONDERS,
+    EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY, LE_FORM_LOBBY,
 };
 
 /// Number of player rows shown on the Random Map Setup screen (`lobby.rs`: `slot < 8`).
 pub const VISIBLE_SLOTS: usize = 8;
 
 /// Toolkit control indices on form 26 (`dbuicontrols.csv` + `ui_manager.rs`).
+/// The lobby form (`multi_single_setup_screen_lobby`).
+pub const FORM_RANDOM_MAP: u32 = 26;
 pub const CTL_START_GAME: u32 = 10;
 pub const CTL_CANCEL: u32 = 11;
 pub const CTL_PLAYER_TYPE_BASE: u32 = 30;
@@ -72,16 +76,9 @@ const STR_CLOSED: u32 = 30242;
 const STR_OFF: u32 = 30280;
 
 const TITLE_COLOR: Color = Color::from_rgb8(130, 20, 0);
-const PANEL_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
-const PANEL_BORDER: Color = Color::from_rgb8(170, 185, 195);
 const BOX_BG: Color = Color::BLACK;
 const BOX_READONLY_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
-const BOX_BORDER: Color = Color::from_rgb8(130, 130, 130);
 const BOX_HOVER_BORDER: Color = Color::from_rgb8(236, 201, 8);
-const BUTTON_BG: Color = Color::from_rgba8(0, 0, 0, 0.61);
-const BUTTON_HOVER_BG: Color = Color::from_rgba8(30, 30, 30, 0.76);
-const POPUP_BG: Color = Color::from_rgb8(18, 18, 18);
-const POPUP_ITEM_HOVER: Color = Color::from_rgb8(50, 75, 120);
 
 /// Probe keys for the 8 player slots (static strings for [`ProbeWrap`]).
 const TYPE_KEYS: [&str; VISIBLE_SLOTS] = [
@@ -103,6 +100,13 @@ const CITIZENS_KEYS: [&str; VISIBLE_SLOTS] =
 const ENGINE_KEYS: [&str; VISIBLE_SLOTS] =
     ["engine_0", "engine_1", "engine_2", "engine_3", "engine_4", "engine_5", "engine_6", "engine_7"];
 
+/// The toolkit's combo box drop-down at 1024 x 768 (measured): its line pitch, its sunken bevel, the lines it shows
+/// before scrolling, and the selection's colour.
+const LIST_LINE_PITCH: f32 = 17.0;
+const LIST_BEVEL: f32 = 2.0;
+const LIST_MAX_LINES: usize = 10;
+const LIST_SELECTION: Color = Color::from_rgb(0.0, 0.0, 1.0);
+
 /// Metadata for one Game Options combo box (in toolkit control order).
 #[derive(Clone, Copy, Debug)]
 pub struct ComboSpec {
@@ -120,80 +124,80 @@ pub const OPTION_COMBOS: [ComboSpec; 10] = [
         control: CTL_MAP_SIZE,
         event: EE_SCREENS_LE_MAP_SIZE,
         label_str: 30246,
-        label_rect: [540.5, 140.2, 749.7, 159.2],
-        box_rect: [540.5, 160.2, 749.7, 179.2],
+        label_rect: [540.0, 140.0, 750.0, 160.0],
+        box_rect: [540.0, 160.0, 749.0, 180.0],
     },
     ComboSpec {
         key: "map_type",
         control: CTL_MAP_TYPE,
         event: EE_SCREENS_LE_MAP_TYPE,
         label_str: 30251,
-        label_rect: [540.5, 200.3, 749.7, 219.3],
-        box_rect: [540.5, 220.3, 749.7, 239.3],
+        label_rect: [540.0, 200.0, 750.0, 220.0],
+        box_rect: [540.0, 220.0, 749.0, 240.0],
     },
     ComboSpec {
         key: "resources",
         control: CTL_RESOURCES,
         event: EE_SCREENS_LE_RESOURCES,
         label_str: 30252,
-        label_rect: [540.5, 260.3, 749.7, 279.4],
-        box_rect: [540.5, 280.4, 749.7, 299.4],
+        label_rect: [540.0, 260.0, 750.0, 280.0],
+        box_rect: [540.0, 280.0, 749.0, 300.0],
     },
     ComboSpec {
         key: "epoch_start",
         control: CTL_EPOCH_START,
         event: EE_SCREENS_LE_EPOCH_START,
         label_str: 30255,
-        label_rect: [540.5, 320.4, 749.7, 339.4],
-        box_rect: [540.5, 340.4, 749.7, 359.5],
+        label_rect: [540.0, 320.0, 750.0, 340.0],
+        box_rect: [540.0, 340.0, 749.0, 360.0],
     },
     ComboSpec {
         key: "epoch_end",
         control: CTL_EPOCH_END,
         event: EE_SCREENS_LE_EPOCH_END,
         label_str: 30256,
-        label_rect: [540.5, 380.5, 749.7, 399.5],
-        box_rect: [540.5, 400.5, 749.7, 419.5],
+        label_rect: [540.0, 380.0, 750.0, 400.0],
+        box_rect: [540.0, 400.0, 749.0, 420.0],
     },
     ComboSpec {
         key: "unit_limit",
         control: CTL_UNIT_LIMIT,
         event: EE_SCREENS_LE_UNIT_LIMIT,
         label_str: 30277,
-        label_rect: [540.5, 440.6, 749.7, 459.6],
-        box_rect: [540.5, 460.6, 749.7, 479.6],
+        label_rect: [540.0, 440.0, 750.0, 460.0],
+        box_rect: [540.0, 460.0, 749.0, 480.0],
     },
     ComboSpec {
         key: "wonders",
         control: CTL_WONDERS,
         event: EE_SCREENS_LE_WONDERS,
         label_str: 30278,
-        label_rect: [785.8, 260.3, 995.0, 279.4],
-        box_rect: [785.8, 280.4, 995.0, 299.4],
+        label_rect: [785.0, 260.0, 995.0, 280.0],
+        box_rect: [785.0, 280.0, 994.0, 300.0],
     },
     ComboSpec {
         key: "game_variant",
         control: CTL_VARIANT,
         event: EE_SCREENS_LE_VARIANT,
         label_str: 7099,
-        label_rect: [785.8, 80.1, 995.0, 99.1],
-        box_rect: [785.8, 100.1, 995.0, 119.2],
+        label_rect: [785.0, 80.0, 995.0, 100.0],
+        box_rect: [785.0, 100.0, 994.0, 120.0],
     },
     ComboSpec {
         key: "difficulty",
         control: CTL_DIFFICULTY,
         event: EE_SCREENS_LE_DIFFICULTY,
         label_str: 30279,
-        label_rect: [785.8, 140.2, 995.0, 159.2],
-        box_rect: [785.8, 160.2, 995.0, 179.2],
+        label_rect: [785.0, 140.0, 995.0, 160.0],
+        box_rect: [785.0, 160.0, 994.0, 180.0],
     },
     ComboSpec {
         key: "game_speed",
         control: CTL_SPEED,
         event: EE_SCREENS_LE_SPEED,
         label_str: 7100,
-        label_rect: [785.8, 200.3, 995.0, 219.3],
-        box_rect: [785.8, 220.3, 995.0, 239.3],
+        label_rect: [785.0, 200.0, 995.0, 220.0],
+        box_rect: [785.0, 220.0, 994.0, 240.0],
     },
 ];
 
@@ -213,72 +217,72 @@ pub const OPTION_CHECKS: [CheckSpec; 5] = [
         control: CTL_CHECK_REVEAL,
         event: EE_SCREENS_LE_REVEAL_MAP,
         label_str: 30283,
-        rect: [790.8, 340.4, 995.0, 359.5],
+        rect: [790.0, 340.0, 995.0, 360.0],
     },
     CheckSpec {
         key: "custom_civs",
         control: CTL_CHECK_CUSTOM,
         event: EE_SCREENS_LE_CUSTOM_CIVS,
         label_str: 7170,
-        rect: [790.8, 380.5, 995.0, 399.5],
+        rect: [790.0, 380.0, 995.0, 400.0],
     },
     CheckSpec {
         key: "lock_teams",
         control: CTL_CHECK_LOCK_TEAMS,
         event: EE_SCREENS_LE_LOCK_TEAMS,
         label_str: 30282,
-        rect: [790.8, 420.5, 995.0, 439.6],
+        rect: [790.0, 420.0, 995.0, 440.0],
     },
     CheckSpec {
         key: "lock_speed",
         control: CTL_CHECK_LOCK_SPEED,
         event: EE_SCREENS_LE_LOCK_SPEED,
         label_str: 7103,
-        rect: [790.8, 460.6, 995.0, 479.6],
+        rect: [790.0, 460.0, 995.0, 480.0],
     },
     CheckSpec {
         key: "cheat_codes",
         control: CTL_CHECK_CHEATS,
         event: EE_SCREENS_LE_CHEAT_CODES,
         label_str: 30284,
-        rect: [790.8, 500.7, 995.0, 519.7],
+        rect: [790.0, 500.0, 995.0, 520.0],
     },
 ];
 
 /// Design rectangles for the two bottom buttons (in toolkit control order: 10, 11).
-pub const START_GAME_RECT: [f32; 4] = [545.5, 710.9, 744.7, 750.0];
-pub const CANCEL_RECT: [f32; 4] = [790.8, 710.9, 990.0, 750.0];
+pub const START_GAME_RECT: [f32; 4] = [545.0, 710.0, 745.0, 750.0];
+pub const CANCEL_RECT: [f32; 4] = [790.0, 710.0, 990.0, 750.0];
 
 /// Design rectangle for a player row (`slot` in `0..8`).
 pub fn row_y(slot: usize) -> (f32, f32) {
-    let top = (0.104_302_48 + slot as f32 * 0.039_113_43) * DESIGN.height;
-    let bottom = top + 0.024_771_84 * DESIGN.height;
+    let top = 80.0 + slot as f32 * 30.0;
+    let bottom = top + 20.0;
     (top, bottom)
 }
 
 pub fn player_type_rect(slot: usize, size: Size) -> Rectangle {
     let (y0, y1) = row_y(slot);
-    theme::scale_rect([60.1, y0, 236.8, y1], size)
+    theme::scale_rect([60.0, y0, 236.0, y1], size)
 }
 
 pub fn team_rect(slot: usize, size: Size) -> Rectangle {
     let (y0, y1) = row_y(slot);
-    theme::scale_rect([247.8, y0, 286.8, y1], size)
+    theme::scale_rect([247.0, y0, 286.0, y1], size)
 }
 
 pub fn color_rect(slot: usize, size: Size) -> Rectangle {
     let (y0, y1) = row_y(slot);
-    theme::scale_rect([297.8, y0, 316.8, y1], size)
+    theme::scale_rect([297.0, y0, 317.0, y1], size)
 }
 
 pub fn citizens_rect(slot: usize, size: Size) -> Rectangle {
     let (y0, y1) = row_y(slot);
-    theme::scale_rect([347.8, y0, 406.9, y1], size)
+    theme::scale_rect([347.0, y0, 406.0, y1], size)
 }
 
 pub fn engine_rect(slot: usize, size: Size) -> Rectangle {
     let (y0, y1) = row_y(slot);
-    theme::scale_rect([415.9, y0, 510.0, y1], size)
+    theme::scale_rect([416.0, y0, 509.0, y1], size)
 }
 
 /// Identifies any combo box on the Random Map Setup screen.
@@ -438,7 +442,7 @@ impl Snapshot {
             } else {
                 player_type_options.get(type_selected).cloned().unwrap_or_default()
             };
-            let engine = if engine_count == 0 { 0 } else { (p.r.engine as usize).min(engine_count as usize - 1) };
+            let engine = crate::screens::lobby::engine_choice(p.r.engine, engine_count) as usize;
             slots.push(PlayerSlot {
                 slot,
                 kind,
@@ -486,12 +490,12 @@ impl Snapshot {
                 utf8(host.string(id))
             })
             .collect();
-        let epoch_ends: Vec<String> = (0..epoch_count)
-            .map(|i| {
-                let id = rule(host, EE_SCREENS_LE_RULE_EPOCH_TITLE, i);
-                utf8(host.string(id))
-            })
-            .collect();
+        // lobby_form::update_epoch_end trims earlier epochs. The lobby adds the start back to the
+        // selected line, except for a random start (the final start-only entry).
+        let epoch_start = o.epoch_start.max(0) as usize;
+        let first_end = if epoch_start < epoch_count as usize { epoch_start } else { 0 };
+        let epoch_ends = epoch_starts[first_end..epoch_count as usize].to_vec();
+        let epoch_end = (o.epoch_end.max(0) as usize).saturating_sub(first_end);
 
         let unit_min = rule(host, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0);
         let unit_max = rule(host, EE_SCREENS_LE_RULE_UNIT_MAXIMUM, 0);
@@ -544,8 +548,8 @@ impl Snapshot {
             (map_sizes, o.map_size as usize),
             (map_types, map_type_sel),
             (resources, o.resources as usize),
-            (epoch_starts, o.epoch_start.max(0) as usize),
-            (epoch_ends, o.epoch_end.max(0) as usize),
+            (epoch_starts, epoch_start),
+            (epoch_ends, epoch_end),
             (unit_limits, unit_sel),
             (wonders, o.wonders as usize),
             (variants, variant_sel),
@@ -590,35 +594,48 @@ impl Snapshot {
     }
 }
 
-/// Pictures for the Random Map Setup screen (`bkg_caesar_battle` 4x3 + `uicontrols` sprites).
+/// Pictures for the Random Map Setup screen (`bkg_caesar_battle` 4x3 + `EEGenericBack` + `uicontrols` sprites).
 #[derive(Clone)]
 pub struct Assets {
     background: iced_core::image::Handle,
+    panel: Box<PanelSkin>,
     check_on: iced_core::image::Handle,
     check_off: iced_core::image::Handle,
     combo_arrow: iced_core::image::Handle,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         let solid =
             |r: u8, g: u8, b: u8| ee_iced::Rgba { width: 20, height: 20, pixels: [r, g, b, 255].repeat(400) }.handle();
         Assets {
             background: theme::synthetic_background(60),
+            panel: Box::new(theme::synthetic_panel_skin()),
             check_on: solid(40, 200, 40),
             check_off: solid(30, 30, 30),
             combo_arrow: solid(160, 160, 170),
+            fonts: fonts(&UiDb::repo()).expect("form 26's fonts"),
         }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let background = theme::tiled_background("bkg_caesar_battle", 4, 3)?;
+        let panel = Box::new(theme::load_panel_skin()?);
         let controls = theme::texture("uicontrols")?;
-        let check_on = controls.cut(0..20, 0..20).handle();
-        let check_off = controls.cut(40..60, 0..20).handle();
-        let combo_arrow = controls.cut(80..100, 20..40).handle();
-        Ok(Assets { background, check_on, check_off, combo_arrow })
+        let s = if controls.width >= 128 && controls.width.is_multiple_of(128) { controls.width / 128 } else { 1 };
+        let check_on = controls.cut(0..20 * s, 0..20 * s).handle();
+        let check_off = controls.cut(40 * s..60 * s, 0..20 * s).handle();
+        let combo_arrow = controls.cut(100 * s..120 * s, 20 * s..40 * s).handle();
+        Ok(Assets { background, panel, check_on, check_off, combo_arrow, fonts: fonts(db)? })
     }
 }
 
@@ -629,8 +646,8 @@ pub enum Message {
     StartGame,
     /// Cancel button clicked (control 11).
     Cancel,
-    /// Player color swatch clicked (cycles color via `EE_SCREENS_LE_COLOR_UP`).
-    CycleColor(usize),
+    /// Player color swatch clicked (left advances, right goes back).
+    CycleColor { slot: usize, back: bool },
     /// Open or close a combo box dropdown.
     ToggleCombo(ComboId),
     /// Select item `index` in a combo box dropdown.
@@ -655,11 +672,86 @@ pub struct RandomMap {
     assets: Assets,
     snapshot: Snapshot,
     open_combo: Option<ComboId>,
+    /// The toolkit's fonts for the labels (`toolkit_text`).
+    fonts: FontCache,
+}
+
+/// The form's text controls (`dbuicontrols` form 26; none scaled): the title (`times_new_roman36_bold`), the column
+/// headers (`tahoma_16_bold`; the engine column's header is the port's copy of the ping label), the game options
+/// heading (`tahoma_20_bold_shadow`), the read-only game type.
+const CTL_TITLE: u32 = 0;
+const CTL_HEADER_PLAYERS: u32 = 2;
+const CTL_HEADER_TEAM: u32 = 3;
+const CTL_HEADER_CITIZENS: u32 = 4;
+const CTL_HEADER_PING: u32 = 6;
+const CTL_HEADER_GAME_OPTIONS: u32 = 7;
+const CTL_NAME_LABEL_BASE: u32 = 46;
+const CTL_GAME_TYPE_LABEL: u32 = 174;
+const CTL_GAME_TYPE_VALUE: u32 = 194;
+
+/// A combo box's control for its font: its own, or for the engine column's (added past the database, copies of the
+/// citizens combo boxes) its template's.
+fn combo_font_control(id: ComboId) -> u32 {
+    match id {
+        ComboId::Engine(s) => CTL_CITIZENS_BASE + s as u32,
+        _ => id.control_and_event().0,
+    }
+}
+
+/// A game option combo box's label: the control before it.
+fn option_label_control(spec: &ComboSpec) -> u32 {
+    spec.control - 1
+}
+
+/// The fonts of the form's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    let mut controls = vec![
+        CTL_TITLE,
+        CTL_HEADER_PLAYERS,
+        CTL_HEADER_TEAM,
+        CTL_HEADER_CITIZENS,
+        CTL_HEADER_PING,
+        CTL_HEADER_GAME_OPTIONS,
+        CTL_START_GAME,
+        CTL_CANCEL,
+        CTL_GAME_TYPE_LABEL,
+        CTL_GAME_TYPE_VALUE,
+    ];
+    for slot in 0..VISIBLE_SLOTS {
+        controls.push(CTL_NAME_LABEL_BASE + slot as u32);
+        for id in [ComboId::PlayerType(slot), ComboId::Team(slot), ComboId::Citizens(slot), ComboId::Engine(slot)] {
+            controls.push(combo_font_control(id));
+        }
+    }
+    for spec in &OPTION_COMBOS {
+        controls.extend([spec.control, option_label_control(spec)]);
+    }
+    controls.extend(OPTION_CHECKS.iter().map(|c| c.control));
+    db.screen_fonts(&[(FORM_RANDOM_MAP, &controls)])
+}
+
+/// A placed text as an element (nothing when there is no text).
+fn placed<'a, R: UiRenderer + 'static>(text: Option<PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 impl RandomMap {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> RandomMap {
-        RandomMap { assets, snapshot, open_combo: None }
+        RandomMap { assets, snapshot, open_combo: None, fonts: FontCache::default() }
     }
 
     /// Resets the screen with a fresh snapshot when (re)opened.
@@ -687,9 +779,10 @@ impl RandomMap {
                 self.open_combo = None;
                 Some(Action::LobbyEvent { control: CTL_CANCEL, event: EE_SCREENS_LE_CANCEL })
             }
-            Message::CycleColor(slot) => {
+            Message::CycleColor { slot, back } => {
                 self.open_combo = None;
-                Some(Action::LobbyEvent { control: CTL_COLOR_BASE + slot as u32, event: EE_SCREENS_LE_COLOR_UP })
+                let event = if back { EE_SCREENS_LE_COLOR_DOWN } else { EE_SCREENS_LE_COLOR_UP };
+                Some(Action::LobbyEvent { control: CTL_COLOR_BASE + slot as u32, event })
             }
             Message::ToggleCombo(id) => {
                 self.open_combo = if self.open_combo == Some(id) { None } else { Some(id) };
@@ -742,23 +835,22 @@ impl RandomMap {
         id: ComboId,
         key: &'static str,
         value: String,
-        sy: f32,
-        sx: f32,
+        rect: Rectangle,
+        size: Size,
     ) -> Element<'a, Message, R> {
+        let sy = size.height / DESIGN.height;
         let is_open = self.open_combo == Some(id);
         let arrow = image(self.assets.combo_arrow.clone())
-            .width(Length::Fixed(18.0 * sx))
+            .width(Length::Fixed((20.0 * sy).round()))
             .height(Length::Fill)
             .content_fit(ContentFit::Fill);
-        let label = text(value.clone())
-            .size(13.0 * sy)
-            .font(theme::sans(iced_core::font::Weight::Normal))
-            .color(Color::WHITE)
-            .align_y(alignment::Vertical::Center);
-        let content = row![container(label).width(Length::Fill).height(Length::Fill).padding([0.0, 4.0 * sx]), arrow,]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(alignment::Vertical::Center);
+        // the text box: a left-aligned one-line label with the combo box's 2 px border
+        let font = self.font(combo_font_control(id));
+        let label = placed(self.text_layout(size).combo(&value, rect, font, 2.0, Color::WHITE));
+        let text_bar =
+            Stack::new().push(BevelRect::new(BOX_BG, 2.0, false)).push(label).width(Length::Fill).height(Length::Fill);
+        let content =
+            row![text_bar, arrow].width(Length::Fill).height(Length::Fill).align_y(alignment::Vertical::Center);
 
         let btn = button(content)
             .on_press(Message::ToggleCombo(id))
@@ -766,55 +858,22 @@ impl RandomMap {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_theme, status| {
-                let border_color = match status {
-                    button::Status::Hovered | button::Status::Pressed => BOX_HOVER_BORDER,
-                    _ if is_open => BOX_HOVER_BORDER,
-                    _ => BOX_BORDER,
+                let border = match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Border { color: BOX_HOVER_BORDER, width: 1.0, radius: 0.0.into() }
+                    }
+                    _ if is_open => Border { color: BOX_HOVER_BORDER, width: 1.0, radius: 0.0.into() },
+                    _ => Border::default(),
                 };
-                button::Style {
-                    background: Some(BOX_BG.into()),
-                    text_color: Color::WHITE,
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }
+                button::Style { background: None, text_color: Color::WHITE, border, ..Default::default() }
             });
         ProbeWrap::new(key, value, btn).into()
-    }
-
-    fn dark_button<'a, R: UiRenderer + 'static>(
-        &self,
-        key: &'static str,
-        label: String,
-        msg: Message,
-        sy: f32,
-    ) -> Element<'a, Message, R> {
-        let txt =
-            text(label.clone()).size(16.0 * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(Color::WHITE);
-        let btn = button(container(txt).center_x(Length::Fill).center_y(Length::Fill))
-            .on_press(msg)
-            .padding(0)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_theme, status| {
-                let (bg, border_color) = match status {
-                    button::Status::Hovered | button::Status::Pressed => (BUTTON_HOVER_BG, BOX_HOVER_BORDER),
-                    _ => (BUTTON_BG, BOX_BORDER),
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: Color::WHITE,
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }
-            });
-        ProbeWrap::new(key, label, btn).into()
     }
 
     fn open_combo_popup<'a, R: UiRenderer + 'static>(
         &self,
         id: ComboId,
         size: Size,
-        sx: f32,
         sy: f32,
     ) -> Option<Element<'a, Message, R>> {
         let (rect, options, selected): (Rectangle, &[String], usize) = match id {
@@ -845,51 +904,75 @@ impl RandomMap {
         if options.is_empty() {
             return None;
         }
-        let item_h = 20.0 * sy;
-        let max_items = 10usize.min(options.len());
-        let popup_h = (max_items as f32) * item_h + 2.0;
+        // the toolkit's drop-down (UIComboBox's list, a UILBString), measured at 1024 x 768: right under the text
+        // box, one pixel in on the left, a 2 px sunken bevel around a black list, a line every 17 px from 2 px in,
+        // the selection pure blue from the line's top for 16 px, white text in the combo box's font
+        let line = LIST_LINE_PITCH * sy;
+        let border = LIST_BEVEL * sy;
+        let shown = LIST_MAX_LINES.min(options.len());
+        let popup_h = shown as f32 * line + 3.0 * border;
+        let (x, w) = (rect.x + sy, rect.width - sy);
         let y = if rect.y + rect.height + popup_h <= size.height {
             rect.y + rect.height
         } else {
             (rect.y - popup_h).max(0.0)
         };
-        let mut items: Vec<Element<'a, Message, R>> = Vec::with_capacity(options.len());
+        let font = self.font(combo_font_control(id));
+        let layout = self.text_layout(size);
+        let mut layers: Vec<Element<'a, Message, R>> = vec![BevelRect::new(Color::BLACK, border, false).into()];
+        let mut scroll_rows = Vec::new();
         for (idx, opt) in options.iter().enumerate() {
-            let is_sel = idx == selected;
-            let item = button(
-                container(
-                    text(opt.clone())
-                        .size(13.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(Color::WHITE),
-                )
-                .padding([1.0 * sy, 4.0 * sx])
+            let item_rect = Rectangle { x: 0.0, y: 0.0, width: w - border, height: line };
+            let label = placed(layout.combo(opt, item_rect, font, 0.0, Color::WHITE));
+            let mut item = Stack::new();
+            if idx == selected {
+                item = item.push(
+                    container(Space::new())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(line - sy))
+                        .style(|_| container::Style { background: Some(LIST_SELECTION.into()), ..Default::default() }),
+                );
+            }
+            let item = button(item.push(label).width(Length::Fill).height(Length::Fill))
+                .on_press(Message::SelectCombo(id, idx))
+                .padding(0)
                 .width(Length::Fill)
-                .height(Length::Fixed(item_h))
-                .align_y(alignment::Vertical::Center),
-            )
-            .on_press(Message::SelectCombo(id, idx))
-            .padding(0)
-            .width(Length::Fill)
-            .style(move |_theme, status| {
-                let bg = match status {
-                    button::Status::Hovered | button::Status::Pressed => POPUP_ITEM_HOVER,
-                    _ if is_sel => Color::from_rgb8(40, 55, 85),
-                    _ => POPUP_BG,
-                };
-                button::Style { background: Some(bg.into()), text_color: Color::WHITE, ..Default::default() }
-            });
-            items.push(item.into());
+                .height(Length::Fill)
+                .style(|_theme, _status| button::Style { background: None, ..Default::default() });
+            if shown < options.len() {
+                scroll_rows.push(item.height(Length::Fixed(line)).into());
+            } else {
+                let top = border + idx as f32 * line;
+                layers.push(theme::place(item, sy, top, Length::Fixed(w - border - sy), Length::Fixed(line)));
+            }
         }
-        let list = container(scrollable(column(items)).width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(POPUP_BG.into()),
-                border: Border { color: BOX_HOVER_BORDER, width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            });
-        Some(theme::place(list, rect.x, y, Length::Fixed(rect.width), Length::Fixed(popup_h)))
+        // Keep the bevel fixed around a long list. The whole column is in lobby order so a scrolled
+        // click still sends the original selection index (for instance, 19 for twenty starting citizens).
+        if !scroll_rows.is_empty() {
+            let list = scrollable(column(scroll_rows).width(Length::Fill)).width(Length::Fill).height(Length::Fill);
+            layers.push(theme::place(
+                list,
+                sy,
+                border,
+                Length::Fixed(w - border - sy),
+                Length::Fixed(shown as f32 * line),
+            ));
+        }
+        let list = Stack::with_children(layers).width(Length::Fixed(w)).height(Length::Fixed(popup_h));
+        // probed as `combo_popup`: the fixture tells the open drop-down from the closed screen by it
+        let list = ProbeWrap::new("combo_popup", options.get(selected).cloned().unwrap_or_default(), list);
+        Some(theme::place(list, x, y, Length::Fixed(w), Length::Fixed(popup_h)))
+    }
+
+    /// The screen's text laid out the toolkit's way at the window's `size` (the form is designed 1024 x 768).
+    fn text_layout(&self, size: Size) -> TextLayout<'_> {
+        let designed_height = self.assets.fonts.designed_height(FORM_RANDOM_MAP);
+        TextLayout { fonts: &self.fonts, window_height: size.height, designed_height }
+    }
+
+    /// The font of the form's control `control` (its `dbuicontrols` record).
+    fn font(&self, control: u32) -> ControlFont {
+        self.assets.fonts.of(FORM_RANDOM_MAP, control)
     }
 
     /// The screen laid out at `size` (`R`: the game's renderer, or a test's).
@@ -901,31 +984,28 @@ impl RandomMap {
             .content_fit(ContentFit::Fill)
             .into()];
 
-        // Game Options panel background (`m_ss_options_background`)
-        let panel_rect = theme::scale_rect([520.5, 46.1, 1016.0, 699.9], size);
-        let panel = container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
-            background: Some(PANEL_BG.into()),
-            border: Border { color: PANEL_BORDER, width: 2.0, radius: 0.0.into() },
-            ..Default::default()
-        });
+        // Game Options panel background (`m_ss_options_background`, `EEGenericBack`, opacity 0.5, ornate corners)
+        let panel_rect = theme::scale_rect([520.0, 46.0, 1016.0, 700.0], size);
         layers.push(theme::place(
-            panel,
+            SkinnedPanel::new((*self.assets.panel).clone(), 0.5, true, sx, sy),
             panel_rect.x,
             panel_rect.y,
             Length::Fixed(panel_rect.width),
             Length::Fixed(panel_rect.height),
         ));
 
-        // Title (`m_ss_screen_title_label`)
-        let title_rect = theme::scale_rect([310.3, 1.0, 709.7, 44.1], size);
-        let title = container(
-            text(self.snapshot.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(TITLE_COLOR),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        // Title (`m_ss_screen_title_label`, `times_new_roman36_bold`)
+        let tk = self.text_layout(size);
+        let title_rect = theme::scale_rect([310.0, 1.0, 710.0, 45.0], size);
+        let title = placed(tk.label(
+            &self.snapshot.title,
+            title_rect,
+            self.font(CTL_TITLE),
+            0.0,
+            Align::Center,
+            false,
+            TITLE_COLOR,
+        ));
         layers.push(theme::place(
             title,
             title_rect.x,
@@ -935,29 +1015,40 @@ impl RandomMap {
         ));
 
         // Column headers: Players, Team, Citizens, AI, Game Options
-        let headers: [(&str, [f32; 4], Color, f32); 5] = [
-            (&self.snapshot.header_players, [75.1, 45.1, 219.2, 79.1], Color::BLACK, 15.0),
-            (&self.snapshot.header_team, [202.7, 45.1, 326.8, 79.1], Color::BLACK, 15.0),
-            (&self.snapshot.header_citizens, [327.8, 45.1, 426.9, 79.1], Color::BLACK, 15.0),
-            (&self.snapshot.header_ai, [415.9, 45.1, 510.0, 79.1], Color::BLACK, 15.0),
-            (&self.snapshot.header_game_options, [512.5, 49.1, 1024.0, 79.1], Color::WHITE, 20.0),
+        let headers: [(&str, [f32; 4], Color, ControlFont); 5] = [
+            (&self.snapshot.header_players, [75.0, 45.0, 219.0, 80.0], Color::BLACK, self.font(CTL_HEADER_PLAYERS)),
+            (&self.snapshot.header_team, [202.0, 45.0, 327.0, 80.0], Color::BLACK, self.font(CTL_HEADER_TEAM)),
+            (&self.snapshot.header_citizens, [327.0, 45.0, 427.0, 80.0], Color::BLACK, self.font(CTL_HEADER_CITIZENS)),
+            (&self.snapshot.header_ai, [416.0, 45.0, 510.0, 80.0], Color::BLACK, self.font(CTL_HEADER_PING)),
+            (
+                &self.snapshot.header_game_options,
+                [512.0, 49.0, 1024.0, 80.0],
+                Color::WHITE,
+                self.font(CTL_HEADER_GAME_OPTIONS),
+            ),
         ];
-        for (label, rect, color, pt) in headers {
+        for (label, rect, color, font) in headers {
             let r = theme::scale_rect(rect, size);
-            let w = container(
-                text(label.to_owned()).size(pt * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(color),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill);
+            let w = placed(tk.label(label, r, font, 0.0, Align::Center, false, color));
             layers.push(theme::place(w, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
         // ---- Probed controls in toolkit control order ----
 
-        // Controls 10 & 11: Start Game, Cancel
+        // Controls 10 & 11: Start Game, Cancel (framed bevel buttons, opacity 0.5, `tahoma_16_bold`)
+        let mut btn_skin = theme::flat_button_skin(0.50, 16.0 * sy);
+        btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
         let start_r = theme::scale_rect(START_GAME_RECT, size);
         layers.push(theme::place(
-            self.dark_button("start_game", self.snapshot.start_game_label.clone(), Message::StartGame, sy),
+            FlatButton::new(btn_skin.clone(), "start_game", self.snapshot.start_game_label.clone())
+                .placed_label(tk.button(
+                    &self.snapshot.start_game_label,
+                    start_r,
+                    self.font(CTL_START_GAME),
+                    2.0,
+                    Color::WHITE,
+                ))
+                .on_press(Message::StartGame),
             start_r.x,
             start_r.y,
             Length::Fixed(start_r.width),
@@ -965,7 +1056,15 @@ impl RandomMap {
         ));
         let cancel_r = theme::scale_rect(CANCEL_RECT, size);
         layers.push(theme::place(
-            self.dark_button("cancel", self.snapshot.cancel_label.clone(), Message::Cancel, sy),
+            FlatButton::new(btn_skin, "cancel", self.snapshot.cancel_label.clone())
+                .placed_label(tk.button(
+                    &self.snapshot.cancel_label,
+                    cancel_r,
+                    self.font(CTL_CANCEL),
+                    2.0,
+                    Color::WHITE,
+                ))
+                .on_press(Message::Cancel),
             cancel_r.x,
             cancel_r.y,
             Length::Fixed(cancel_r.width),
@@ -976,25 +1075,21 @@ impl RandomMap {
         for slot in &self.snapshot.slots {
             let r = player_type_rect(slot.slot, size);
             if slot.is_local {
-                let box_el = container(
-                    text(slot.name.clone())
-                        .size(13.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(Color::WHITE),
-                )
-                .padding([0.0, 4.0 * sx])
-                .align_y(alignment::Vertical::Center)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(BOX_READONLY_BG.into()),
-                    border: Border { color: BOX_BORDER, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                });
+                let box_el = Stack::new()
+                    .push(BevelRect::new(BOX_READONLY_BG, 1.0, false))
+                    .push(placed(tk.combo(
+                        &slot.name,
+                        r,
+                        self.font(CTL_NAME_LABEL_BASE + slot.slot as u32),
+                        2.0,
+                        Color::WHITE,
+                    )))
+                    .width(Length::Fill)
+                    .height(Length::Fill);
                 layers.push(theme::place(box_el, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
             } else {
                 let val = self.snapshot.player_type_options.get(slot.type_selected).cloned().unwrap_or_default();
-                let combo = self.combo_box(ComboId::PlayerType(slot.slot), TYPE_KEYS[slot.slot], val, sy, sx);
+                let combo = self.combo_box(ComboId::PlayerType(slot.slot), TYPE_KEYS[slot.slot], val, r, size);
                 layers.push(theme::place(combo, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
             }
         }
@@ -1006,33 +1101,32 @@ impl RandomMap {
             }
             let r = team_rect(slot.slot, size);
             let val = self.snapshot.team_options.get(slot.team).cloned().unwrap_or_else(|| "-".into());
-            let combo = self.combo_box(ComboId::Team(slot.slot), TEAM_KEYS[slot.slot], val, sy, sx);
+            let combo = self.combo_box(ComboId::Team(slot.slot), TEAM_KEYS[slot.slot], val, r, size);
             layers.push(theme::place(combo, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
-        // Controls 78..85: Player color swatch buttons
+        // Controls 78..85: Player color swatch buttons (2px raised bevel matching toolkit)
         for slot in &self.snapshot.slots {
             if !slot.show_color {
                 continue;
             }
             let r = color_rect(slot.slot, size);
             let [cr, cg, cb] = slot.color_rgb;
-            let swatch = button(Space::new().width(Length::Fill).height(Length::Fill))
-                .on_press(Message::CycleColor(slot.slot))
+            let swatch = button(BevelRect::new(Color::from_rgb8(cr, cg, cb), 2.0, true))
+                .on_press(Message::CycleColor { slot: slot.slot, back: false })
                 .padding(0)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(move |_theme, status| {
-                    let border_color = match status {
-                        button::Status::Hovered | button::Status::Pressed => BOX_HOVER_BORDER,
-                        _ => Color::WHITE,
+                    let border = match status {
+                        button::Status::Hovered | button::Status::Pressed => {
+                            Border { color: BOX_HOVER_BORDER, width: 1.0, radius: 0.0.into() }
+                        }
+                        _ => Border::default(),
                     };
-                    button::Style {
-                        background: Some(Color::from_rgb8(cr, cg, cb).into()),
-                        border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                        ..Default::default()
-                    }
+                    button::Style { background: None, border, ..Default::default() }
                 });
+            let swatch = mouse_area(swatch).on_right_release(Message::CycleColor { slot: slot.slot, back: true });
             let probed = ProbeWrap::new(COLOR_KEYS[slot.slot], format!("Color {}", slot.slot + 1), swatch);
             layers.push(theme::place(probed, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
@@ -1044,38 +1138,39 @@ impl RandomMap {
             }
             let r = citizens_rect(slot.slot, size);
             let val = self.snapshot.citizens_options.get(slot.citizens).cloned().unwrap_or_else(|| "5".into());
-            let combo = self.combo_box(ComboId::Citizens(slot.slot), CITIZENS_KEYS[slot.slot], val, sy, sx);
+            let combo = self.combo_box(ComboId::Citizens(slot.slot), CITIZENS_KEYS[slot.slot], val, r, size);
             layers.push(theme::place(combo, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
         // Read-only Game Type row (controls 174 & 194)
-        let gt_label_r = theme::scale_rect([540.5, 80.1, 749.7, 99.1], size);
+        let gt_label_r = theme::scale_rect([540.0, 80.0, 750.0, 100.0], size);
         layers.push(theme::place(
-            text(self.snapshot.game_type_label.clone())
-                .size(13.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Normal))
-                .color(Color::WHITE),
+            placed(tk.label(
+                &self.snapshot.game_type_label,
+                gt_label_r,
+                self.font(CTL_GAME_TYPE_LABEL),
+                0.0,
+                Align::Left,
+                false,
+                Color::WHITE,
+            )),
             gt_label_r.x,
             gt_label_r.y,
             Length::Fixed(gt_label_r.width),
             Length::Fixed(gt_label_r.height),
         ));
-        let gt_val_r = theme::scale_rect([540.5, 100.1, 749.7, 119.2], size);
-        let gt_box = container(
-            text(self.snapshot.game_type_value.clone())
-                .size(13.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Normal))
-                .color(Color::WHITE),
-        )
-        .padding([0.0, 4.0 * sx])
-        .align_y(alignment::Vertical::Center)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(BOX_READONLY_BG.into()),
-            border: Border { color: BOX_BORDER, width: 1.0, radius: 0.0.into() },
-            ..Default::default()
-        });
+        let gt_val_r = theme::scale_rect([540.0, 100.0, 750.0, 120.0], size);
+        let gt_box = Stack::new()
+            .push(BevelRect::new(BOX_READONLY_BG, 1.0, false))
+            .push(placed(tk.combo(
+                &self.snapshot.game_type_value,
+                gt_val_r,
+                self.font(CTL_GAME_TYPE_VALUE),
+                2.0,
+                Color::WHITE,
+            )))
+            .width(Length::Fill)
+            .height(Length::Fill);
         layers.push(theme::place(
             gt_box,
             gt_val_r.x,
@@ -1088,10 +1183,15 @@ impl RandomMap {
         for (i, (spec, combo)) in OPTION_COMBOS.iter().zip(&self.snapshot.combos).enumerate() {
             let lr = theme::scale_rect(spec.label_rect, size);
             layers.push(theme::place(
-                text(combo.label.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(Color::WHITE),
+                placed(tk.label(
+                    &combo.label,
+                    lr,
+                    self.font(option_label_control(spec)),
+                    0.0,
+                    Align::Left,
+                    false,
+                    Color::WHITE,
+                )),
                 lr.x,
                 lr.y,
                 Length::Fixed(lr.width),
@@ -1099,7 +1199,7 @@ impl RandomMap {
             ));
             let br = theme::scale_rect(spec.box_rect, size);
             let val = combo.options.get(combo.selected).cloned().unwrap_or_default();
-            let widget = self.combo_box(ComboId::Option(i), spec.key, val, sy, sx);
+            let widget = self.combo_box(ComboId::Option(i), spec.key, val, br, size);
             layers.push(theme::place(widget, br.x, br.y, Length::Fixed(br.width), Length::Fixed(br.height)));
         }
 
@@ -1107,18 +1207,14 @@ impl RandomMap {
         for (i, (spec, check)) in OPTION_CHECKS.iter().zip(&self.snapshot.checks).enumerate() {
             let r = theme::scale_rect(spec.rect, size);
             let icon = if check.checked { self.assets.check_on.clone() } else { self.assets.check_off.clone() };
-            let content = row![
-                image(icon)
-                    .width(Length::Fixed(19.0 * sx))
-                    .height(Length::Fixed(19.0 * sy))
-                    .content_fit(ContentFit::Fill),
-                Space::new().width(6.0 * sx),
-                text(check.label.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(Color::WHITE),
-            ]
-            .align_y(alignment::Vertical::Center);
+            let content = Stack::new()
+                .push(
+                    image(icon)
+                        .width(Length::Fixed(20.0 * sx))
+                        .height(Length::Fixed(20.0 * sy))
+                        .content_fit(ContentFit::Fill),
+                )
+                .push(placed(tk.toggle(&check.label, r, self.font(spec.control), 0.0, false, Color::WHITE)));
             let btn = button(content)
                 .on_press(Message::ToggleCheck(i))
                 .padding(0)
@@ -1140,13 +1236,13 @@ impl RandomMap {
             }
             let r = engine_rect(slot.slot, size);
             let val = self.snapshot.engine_options.get(slot.engine).cloned().unwrap_or_default();
-            let combo = self.combo_box(ComboId::Engine(slot.slot), ENGINE_KEYS[slot.slot], val, sy, sx);
+            let combo = self.combo_box(ComboId::Engine(slot.slot), ENGINE_KEYS[slot.slot], val, r, size);
             layers.push(theme::place(combo, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
         // Floating dropdown popup on top of everything when a combo box is open
         if let Some(open_id) = self.open_combo {
-            if let Some(popup) = self.open_combo_popup(open_id, size, sx, sy) {
+            if let Some(popup) = self.open_combo_popup(open_id, size, sy) {
                 layers.push(popup);
             }
         }

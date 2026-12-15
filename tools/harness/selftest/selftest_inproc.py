@@ -256,6 +256,7 @@ def fixture(arch, d):
     import os
     import time
     import types
+    import exe_boot
     import fixture_driver
     out = st.BOOT / "selftest_fixture"
     if out.exists():
@@ -263,6 +264,12 @@ def fixture(arch, d):
             raise ValueError("the fixture stage must be inside build/boot")
         shutil.rmtree(out)
     (out / "root").mkdir(parents=True)
+    old_log = out / "source" / "Logs" / "game-old.log"
+    old_log.parent.mkdir(parents=True)
+    old_log.write_text("previous run")
+    exe_boot.stage_tree(out / "source", out / "root")
+    if (out / "root" / "Logs" / old_log.name).exists():
+        raise AssertionError("staging imported a previous run's game log")
     env = dict(os.environ, EE_TEST_TIME_FACTOR="32", EE_TEST_SEED="2")
     g = fixture_driver.Game(out, [sys.executable, "-I", str(HERE / "fixture_standin.py")], env, cwd=str(out / "root"),
                             deadline=time.monotonic() + 150)
@@ -337,7 +344,9 @@ def fixture(arch, d):
             fixture_driver.hold_key = held
         if not failed or not failed.startswith("SCROLL CHECK FAIL key: the camera did not move right 0.0, left 0.0"):
             problems.append(f"scroll check failure {failed!r}")
-        if tel.get("clock") != [1, 1] or tel.get("paused") != 0 or tel["players"][2].get("stock") != [1, 2, 3, 4, 5]:
+        if tel.get("clock") != [1, 1] or tel.get("paused") != 0 or tel["players"][2].get("stock") != [1, 2, 3, 4, 5] \
+                or (tel.get("tick_ms"), tel.get("pt_rate"), tel.get("per_ct")) != (1, 44, 15) \
+                or tel.get("server_pt", 0) - tel.get("ticks", 0) != 400:
             problems.append(f"telemetry {tel}")
         played = fixture_driver.play(g, types.SimpleNamespace(max_game_seconds=40, play_seconds=None, capture_every=0),
                                      ai_game=True)
@@ -351,10 +360,35 @@ def fixture(arch, d):
         problems.append(repr(error))
     finally:
         g.stop()
+    previous = out / "root" / "Logs" / old_log.name
+    shutil.copy(old_log, previous)
+    os.utime(previous, (1000000000, 1000000000))
     log = fixture_driver.copy_game_logs(out / "root", out)
+    if (out / previous.name).stat().st_mtime != previous.stat().st_mtime:
+        problems.append("log collection changed the ordering timestamp")
     if not log or [p["kind"] for p in log["players"].values()].count("computer") != 2 or 3 not in log["last_sample"]:
         problems.append(f"game log {log}")
-    return not problems, "; ".join(problems) or "commands, verdicts, frames, pre-empt, box selection, orders, scroll check, zoom captures, time cap, telemetry, game log"
+    import fixture_game
+    # Preserve the editor's pointer position when the window center already hovers Multiplayer.
+    button = (312, 328, 400, 84)
+    for window, expected in (((1024, 768), (512, 384)), ((1024, 824), (512, 370)), (None, (512, 370))):
+        actual = fixture_game.multiplayer_hover(button, window)
+        if actual != expected:
+            problems.append(f"Multiplayer hover at {window}: {actual} != {expected}")
+    # the iced exercise's HUD pace: the training check's halt follows the server's schedule; the lead's limit
+    ticks = [fixture_game.iced_check_tick(3600, due, 15) for due in (3495, 3600, 3750)]
+    if ticks != [3600, 3630, 3780]:
+        problems.append(f"iced check ticks {ticks}")
+    pace = dict(milestone="m", pt=3000, server_pt=3000 + fixture_game.ICED_MAX_LEAD, pt_rate=43, per_ct=15, tick_ms=1)
+    try:
+        fixture_game.check_iced_pace(dict(pace, lead=fixture_game.ICED_MAX_LEAD))
+        fixture_game.check_iced_pace(dict(pace, lead=fixture_game.ICED_MAX_LEAD + 1))
+        problems.append("check_iced_pace let a lead past ICED_MAX_LEAD through")
+    except RuntimeError as error:
+        if "ahead of the halted simulation" not in str(error):
+            problems.append(f"check_iced_pace {error}")
+    return not problems, "; ".join(problems) or ("commands, verdicts, frames, pre-empt, box selection, orders, scroll "
+                                                 "check, zoom captures, time cap, telemetry, game log, iced pace")
 
 
 def slot(arch, d):

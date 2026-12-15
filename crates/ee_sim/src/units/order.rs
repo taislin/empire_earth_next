@@ -1,15 +1,10 @@
 //! The units stepped every tick, in their order (RUST_PLAN R5b.4 leaf 6, the tick's first store field):
 //! `EEWorld::mUpdateUnits` as a list of unit ids.
 //!
-//! The C++ deque stays the list the tick walks (`EEPhysics::UpdateUnits`: from the last to the first); this list
-//! follows each of its changes (`EEWorld::UpdateActiveUnits`' appends at the back and erases in place,
-//! `RebuildActiveUnits`' and `Clear`'s clears and appends, a load's reorder through `reset`), and the unit store's
-//! check (USCK) compares the two at every tick. A Rust tick will walk this list, not the store's id order: one
-//! random stream serves every unit in this order (RUST_PLAN 2.1).
+//! Active list changes and save restoration write this order directly. The
+//! tick traverses it in reverse, resolving each address just before the step.
 //!
 //! Determinism: a `Vec` in the deque's order; nothing here draws, sorts or hashes.
-
-use std::sync::Mutex;
 
 /// The ids in the deque's order.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -73,16 +68,6 @@ impl UpdateOrder {
     }
 }
 
-/// The process's list. Written under the world's write lock (the physics tick, the loads, the editor); the mutex
-/// keeps a read from another thread whole.
-pub static ORDER: Mutex<UpdateOrder> = Mutex::new(UpdateOrder::new());
-
-/// Runs `f` over the process's list (a poisoned lock is taken over: the list holds plain ids only).
-pub fn with_order<R>(f: impl FnOnce(&mut UpdateOrder) -> R) -> R {
-    let mut guard = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,11 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn the_process_list_is_reachable() {
-        // the only test of this crate that touches ORDER
-        with_order(|o| o.reset(&[0xfe00_0001, 0xfe00_0002]));
-        assert!(with_order(|o| o.erase(0xfe00_0001)));
-        assert_eq!(with_order(|o| o.ids().to_vec()), vec![0xfe00_0002]);
-        with_order(|o| o.clear());
+    fn active_list_reordering_and_tick_updates_share_the_world_order() {
+        use crate::app::active::StepList;
+        use crate::app::active_ffi::{active_list_in, active_set_list_in};
+
+        let mut world = crate::World::new();
+        active_set_list_in(&mut world, StepList::Update, &[0xfe00_0001, 0xfe00_0002]);
+        assert_eq!(world.update_order.ids(), [0xfe00_0001, 0xfe00_0002]);
+        assert!(world.update_order.erase(0xfe00_0001));
+        assert_eq!(active_list_in(&world, StepList::Update), [0xfe00_0002]);
     }
 }

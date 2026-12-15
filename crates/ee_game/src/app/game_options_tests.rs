@@ -12,7 +12,9 @@ struct File {
     names: Vec<String>,
     strings: [String; 3],
     unknown_variant: Option<u32>,
-    ops: Vec<(i32, u32)>,
+    reads: usize,
+    loaded: Vec<Text>,
+    checked_variant: bool,
 }
 
 impl File {
@@ -35,54 +37,64 @@ impl File {
 
 const EOF: i32 = 9;
 
-impl SaveHost for File {
-    fn call(&mut self, op: i32, index: u32, io: &mut EeAppSaveIo) -> i32 {
-        self.ops.push((op, index));
-        match op {
-            EE_APP_SAVE_WRITE_ULONG | EE_APP_SAVE_WRITE_LONG => {
-                self.bytes.extend_from_slice(&(io.i as u32).to_le_bytes())
+impl ee_sim::units::save_prim::SaveIo for File {
+    fn transfer(&mut self, field: ee_sim::units::save_prim::Primitive<'_>) -> i32 {
+        use ee_sim::units::save_prim::Primitive::*;
+        match field {
+            ReadU32(v) => {
+                self.reads += 1;
+                let Some(bytes) = self.take(4) else { return EOF };
+                *v = u32::from_le_bytes(bytes.try_into().unwrap());
             }
-            EE_APP_SAVE_WRITE_FLOAT => self.bytes.extend_from_slice(&io.f.to_le_bytes()),
-            EE_APP_SAVE_WRITE_BOOL => self.bytes.push(io.b),
-            EE_APP_SAVE_READ_ULONG => match self.take(4) {
-                Some(b) => io.i = u32::from_le_bytes(b.try_into().unwrap()) as i64,
-                None => return EOF,
-            },
-            EE_APP_SAVE_READ_LONG => match self.take(4) {
-                Some(b) => io.i = i32::from_le_bytes(b.try_into().unwrap()) as i64,
-                None => return EOF,
-            },
-            EE_APP_SAVE_READ_FLOAT => match self.take(4) {
-                Some(b) => io.f = f32::from_le_bytes(b.try_into().unwrap()),
-                None => return EOF,
-            },
-            EE_APP_SAVE_READ_BOOL => match self.take(1) {
-                Some(b) => io.b = b[0],
-                None => return EOF,
-            },
-            EE_APP_OPTIONS_NAME_SAVE => {
-                let s = self.names[index as usize].clone();
-                self.put_string(&s)
+            WriteU32(v) => self.bytes.extend_from_slice(&v.to_le_bytes()),
+            ReadI32(v) => {
+                self.reads += 1;
+                let Some(bytes) = self.take(4) else { return EOF };
+                *v = i32::from_le_bytes(bytes.try_into().unwrap());
             }
-            EE_APP_OPTIONS_NAME_LOAD => match self.get_string() {
-                Some(s) => self.names[index as usize] = s,
-                None => return EOF,
-            },
-            EE_APP_OPTIONS_STRING_SAVE => {
-                let s = self.strings[index as usize].clone();
-                self.put_string(&s)
+            WriteI32(v) => self.bytes.extend_from_slice(&v.to_le_bytes()),
+            ReadF32(v) => {
+                self.reads += 1;
+                let Some(bytes) = self.take(4) else { return EOF };
+                *v = f32::from_le_bytes(bytes.try_into().unwrap());
             }
-            EE_APP_OPTIONS_STRING_LOAD => match self.get_string() {
-                Some(s) => self.strings[index as usize] = s,
-                None => return EOF,
-            },
-            EE_APP_OPTIONS_VARIANT_KNOWN => return i32::from(self.unknown_variant != Some(index)),
-            _ => panic!("op {op}"),
+            WriteF32(v) => self.bytes.extend_from_slice(&v.to_le_bytes()),
+            ReadBool(v) => {
+                self.reads += 1;
+                let Some(bytes) = self.take(1) else { return EOF };
+                *v = bytes[0] != 0;
+            }
+            WriteBool(v) => self.bytes.push(u8::from(v)),
+            _ => panic!("unexpected options field"),
         }
         0
     }
 }
-
+impl SaveHost for File {
+    fn save_text(&mut self, text: Text) -> i32 {
+        let s = match text {
+            Text::Slot(i) => &self.names[i as usize],
+            Text::Option(i) => &self.strings[i as usize],
+        }
+        .clone();
+        self.put_string(&s);
+        0
+    }
+    fn load_text(&mut self, text: Text) -> i32 {
+        self.reads += 1;
+        self.loaded.push(text);
+        let Some(s) = self.get_string() else { return EOF };
+        match text {
+            Text::Slot(i) => self.names[i as usize] = s,
+            Text::Option(i) => self.strings[i as usize] = s,
+        };
+        0
+    }
+    fn variant_known(&mut self, index: u32) -> bool {
+        self.checked_variant = true;
+        self.unknown_variant != Some(index)
+    }
+}
 fn limits() -> EeAppOptionsLimits {
     EeAppOptionsLimits {
         load_types: 6,
@@ -200,9 +212,9 @@ fn old_saves_renumber_the_engine_and_lack_the_map_name() {
     let mut g = File { bytes: old, names: vec![String::new(); 16], ..Default::default() };
     assert_eq!(load(&mut g, &mut o2, &mut p2, 0, 199, &limits()), 0);
     assert_eq!(g.at, g.bytes.len());
-    assert!(!g.ops.contains(&(EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_MAP_NAME)));
+    assert!(!g.loaded.contains(&Text::Option(EE_APP_OPTIONS_MAP_NAME)));
     assert_eq!((o2.mCampaignChecksum, p2[5].mEngine, p2[15].mColor), (0xdead_beef, 0, 0));
-    assert!(g.ops.contains(&(EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_SCENARIO)));
+    assert!(g.loaded.contains(&Text::Option(EE_APP_OPTIONS_SCENARIO)));
 }
 
 #[test]
@@ -224,7 +236,7 @@ fn load_falls_back_for_unknown_resources_and_variants() {
     let mut g = File { bytes: f.bytes.clone(), names: vec![String::new(); 16], ..Default::default() };
     load(&mut g, &mut o2, &mut p2, 0, 280, &limits());
     assert_eq!(o2.mVariant, 0);
-    assert!(!g.ops.iter().any(|&(op, _)| op == EE_APP_OPTIONS_VARIANT_KNOWN));
+    assert!(!g.checked_variant);
 }
 
 #[test]
@@ -237,7 +249,7 @@ fn a_read_error_stops_the_load() {
     let mut p2 = vec![player_default(); 16];
     assert_eq!(load(&mut g, &mut o2, &mut p2, 0, 280, &limits()), EOF);
     // the first slot's type read, its name failed; nothing after the failure
-    let reads = g.ops.iter().filter(|&&(op, _)| op != EE_APP_OPTIONS_VARIANT_KNOWN).count();
+    let reads = g.reads;
     assert_eq!(reads, 2);
 }
 

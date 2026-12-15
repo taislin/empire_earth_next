@@ -1,8 +1,6 @@
 //! The iced screens (docs/progress/iced-migration-plan.md): which form iced shows, its events and its frame.
 //!
-//! - `config.yaml`'s `ui_iced:` block turns screens on (`main_menu: true`, `single_player: true`, ...); the toolkit
-//!   then stops drawing those forms (`ee_ui::iced_forms`), and iced draws whichever enabled form is on top. The
-//!   toolkit's form stays: its open event runs as before, and the fixture's `click` still fires its (undrawn) controls.
+//! All screens are drawn by iced. The remaining world forms route input and own simulation state.
 //! - The UI thread ([`pump_begin`], [`offer`], from `gamecpp::window_pump`): sets the active form, reads the screen's
 //!   texts when it opens, takes the mouse buttons and the wheel while a screen is up (the pointer's moves still go
 //!   to the game: the pointer is the game's), and runs the screen events the screen sent, under the UI's lock as
@@ -17,34 +15,66 @@
 //! or a frame).
 
 pub mod campaign;
+pub mod campaign_editor;
+pub mod campaign_scenario;
+pub mod chat_input;
 pub mod chat_log;
 pub mod civ_builder;
+pub mod civ_choice;
+pub mod custom_campaign;
+pub mod debug_sound;
 pub mod diplomacy;
+mod editor_multiline;
+pub mod editor_subscreens;
+pub mod editor_triggers;
 pub mod file_picker;
 pub mod game_tools;
+#[cfg(test)]
+mod golden;
 pub mod hud;
+pub(crate) mod hud_model;
+pub mod lan_lobby;
 pub mod main_menu;
+pub(crate) mod minimap_flare;
+pub mod modal_dialog;
 pub mod pause_menu;
 pub mod post_game;
 pub mod random_map;
 pub mod save_game;
+pub mod scenario_editor;
 pub mod scenario_intro;
 pub mod settings;
 pub mod single_player;
+pub mod splash;
 pub mod theme;
+pub mod toolkit_text;
+pub mod ui_db;
+mod won;
+pub use won::lobby_covered;
+#[cfg(not(test))]
+pub use won::{drive_lobby, PumpedEvent};
+pub mod won_dialogs;
+pub mod won_internet;
+pub mod won_staging;
 
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+mod actions;
+mod bridge;
+mod mailbox;
+#[cfg(test)]
+mod mod_tests;
+pub(crate) mod nav;
+mod runtime;
 
-use ee_iced::{Element, Probed};
-#[cfg(not(test))]
-use ee_ui::direct::{self, Cpp};
-#[cfg(not(test))]
-use ee_ui::formobj::EeUiFormCall;
-#[cfg(not(test))]
-use ee_ui::managerobj::EeUiManagerCall;
-use iced_core::{Event, Point, Rectangle, Size};
+pub use runtime::draw_frame;
+pub(crate) use runtime::release_graphics_runtime;
+
+#[cfg(test)]
+use std::collections::BTreeSet;
+
+use crate::screens::{world_form::Slot, world_stack, world_stack::Handle as Cpp};
+use ee_base::plat_ui::event::{PlatKeyData, PlatMouseData, PlatTextData};
+use iced_core::{Event, Point, Rectangle};
+use mailbox::mailbox;
 
 /// The main menu's form (`dbuiforms.csv`, `main_menu_screen`).
 pub const FORM_MAIN_MENU: u32 = 12;
@@ -58,6 +88,8 @@ pub const FORM_RANDOM_MAP: u32 = 26;
 pub const FORM_CAMPAIGN: u32 = 8;
 /// The single player load game form (`dbuiforms.csv`, `single_player_load_game_screen`).
 pub const FORM_SP_LOAD: u32 = 13;
+/// The in-game load game form (`dbuiforms.csv`, `in_game_scenario_load_game_screen`).
+pub const FORM_IN_GAME_LOAD: u32 = 4;
 /// The scenario picker form (`dbuiforms.csv`, `scenario_load_screen`).
 pub const FORM_SCENARIO_LOAD: u32 = 20;
 /// The in-game pause/options menu (`dbuiforms.csv`, `in_game_options_form`).
@@ -84,6 +116,28 @@ pub const FORM_GAME_TOOLS: u32 = 9;
 pub const FORM_SCENARIO_INTRO: u32 = scenario_intro::FORM_SCENARIO_INTRO;
 /// The in-game diplomacy & tribute dialog (`dbuiforms.csv`, `diplomacy_screen`).
 pub const FORM_DIPLOMACY: u32 = diplomacy::FORM_DIPLOMACY;
+/// The scenario editor main shell (`EEUIFScenarioEditor`, `ui_make.rs`).
+pub const FORM_SCENARIO_EDITOR: u32 = scenario_editor::FORM_SCENARIO_EDITOR;
+/// The custom campaign picker dialog (`dbuiforms.csv`, `choose_custom_campaign_form`).
+pub const FORM_CUSTOM_CAMPAIGN: u32 = custom_campaign::FORM_CUSTOM_CAMPAIGN;
+/// The campaign scenario select screen (`dbuiforms.csv`, `campaign_scenario_select_form`).
+pub const FORM_CAMPAIGN_SCENARIO: u32 = campaign_scenario::FORM_CAMPAIGN_SCENARIO;
+/// The predefined civilization choice screen (`dbuiforms.csv`, `predefined_civ_form`).
+pub const FORM_CIV_CHOICE: u32 = civ_choice::FORM_CIV_CHOICE;
+/// The in-game chat input popup dialog (`dbuiforms.csv`, `chat_in_game_pop_up_dialog`).
+pub const FORM_CHAT_INPUT: u32 = chat_input::FORM_CHAT_INPUT;
+/// The selected unit’s debug sound panel.
+pub const FORM_DEBUG_SOUND: u32 = 22;
+/// The splash / loading screen (`dbuiforms.csv`, `splash_screen`).
+pub const FORM_SPLASH: u32 = splash::FORM_SPLASH;
+/// The campaign editor screen (`dbuiforms.csv`, `campaign_editor_form`).
+pub const FORM_CAMPAIGN_EDITOR: u32 = campaign_editor::FORM_CAMPAIGN_EDITOR;
+/// The LAN lobby screen (`EEFormID::kFormMultiplayer` / `ee_won_lobby` LAN mode).
+pub const FORM_LAN_LOBBY: u32 = lan_lobby::FORM_LAN_LOBBY;
+/// The WON Internet lobby & account screens (`ee_won_lobby` Internet/Login mode).
+pub const FORM_WON_INTERNET: u32 = won_internet::FORM_WON_INTERNET;
+/// The generic modal dialog (`EEUIFError`, `screens/dialog.rs`).
+pub const FORM_MODAL_DIALOG: u32 = modal_dialog::FORM_MODAL_DIALOG;
 
 /// Screens implemented in iced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +148,7 @@ pub enum ScreenId {
     RandomMap,
     Campaign,
     LoadSave,
+    InGameLoad,
     ScenarioPicker,
     PauseMenu,
     ChatLog,
@@ -107,16 +162,31 @@ pub enum ScreenId {
     GameTools,
     ScenarioIntro,
     Diplomacy,
+    ScenarioEditor,
+    CustomCampaign,
+    CampaignScenario,
+    CivChoice,
+    ChatInput,
+    Splash,
+    EditorSubscreens,
+    CampaignEditor,
+    EditorTriggers,
+    LanLobby,
+    WonInternet,
+    WonDialogs,
+    WonStaging,
+    ModalDialog,
+    DebugSound,
 }
 
-#[cfg(not(test))]
-const ALL_SCREENS: [ScreenId; 19] = [
+const ALL_SCREENS: [ScreenId; 35] = [
     ScreenId::MainMenu,
     ScreenId::SinglePlayer,
     ScreenId::Settings,
     ScreenId::RandomMap,
     ScreenId::Campaign,
     ScreenId::LoadSave,
+    ScreenId::InGameLoad,
     ScreenId::ScenarioPicker,
     ScreenId::PauseMenu,
     ScreenId::ChatLog,
@@ -130,17 +200,37 @@ const ALL_SCREENS: [ScreenId; 19] = [
     ScreenId::GameTools,
     ScreenId::ScenarioIntro,
     ScreenId::Diplomacy,
+    ScreenId::ScenarioEditor,
+    ScreenId::CustomCampaign,
+    ScreenId::CampaignScenario,
+    ScreenId::CivChoice,
+    ScreenId::ChatInput,
+    ScreenId::Splash,
+    ScreenId::EditorSubscreens,
+    ScreenId::CampaignEditor,
+    ScreenId::EditorTriggers,
+    ScreenId::LanLobby,
+    ScreenId::WonInternet,
+    ScreenId::WonDialogs,
+    ScreenId::WonStaging,
+    ScreenId::ModalDialog,
+    ScreenId::DebugSound,
 ];
 
 impl ScreenId {
-    pub const fn form_id(self) -> u32 {
-        match self {
+    /// The toolkit form iced draws in the screen's place (the toolkit then draws nothing of it), or `None` for a
+    /// screen that is no toolkit form of its own: the scenario editor's triggers dialog (drawn over the editor's form,
+    /// which the toolkit keeps drawing) and the lobbies' staging room and dialogs (no toolkit form). The editor's
+    /// sub-dialogs replace the editor's form, as its main shell does.
+    pub const fn toolkit_form(self) -> Option<u32> {
+        Some(match self {
             ScreenId::MainMenu => FORM_MAIN_MENU,
             ScreenId::SinglePlayer => FORM_SINGLE_PLAYER,
             ScreenId::Settings => FORM_SETTINGS,
             ScreenId::RandomMap => FORM_RANDOM_MAP,
             ScreenId::Campaign => FORM_CAMPAIGN,
             ScreenId::LoadSave => FORM_SP_LOAD,
+            ScreenId::InGameLoad => FORM_IN_GAME_LOAD,
             ScreenId::ScenarioPicker => FORM_SCENARIO_LOAD,
             ScreenId::PauseMenu => FORM_PAUSE_MENU,
             ScreenId::ChatLog => FORM_CHAT_LOG,
@@ -154,9 +244,23 @@ impl ScreenId {
             ScreenId::GameTools => FORM_GAME_TOOLS,
             ScreenId::ScenarioIntro => FORM_SCENARIO_INTRO,
             ScreenId::Diplomacy => FORM_DIPLOMACY,
-        }
+            ScreenId::ScenarioEditor | ScreenId::EditorSubscreens => FORM_SCENARIO_EDITOR,
+            ScreenId::CustomCampaign => FORM_CUSTOM_CAMPAIGN,
+            ScreenId::CampaignScenario => FORM_CAMPAIGN_SCENARIO,
+            ScreenId::CivChoice => FORM_CIV_CHOICE,
+            ScreenId::ChatInput => FORM_CHAT_INPUT,
+            ScreenId::DebugSound => FORM_DEBUG_SOUND,
+            ScreenId::Splash => FORM_SPLASH,
+            ScreenId::CampaignEditor => FORM_CAMPAIGN_EDITOR,
+            ScreenId::LanLobby => FORM_LAN_LOBBY,
+            ScreenId::WonInternet => FORM_WON_INTERNET,
+            ScreenId::ModalDialog => FORM_MODAL_DIALOG,
+            ScreenId::EditorTriggers | ScreenId::WonDialogs | ScreenId::WonStaging => return None,
+        })
     }
 
+    /// The screen of toolkit form `id` (the scenario editor's form names its main shell: [`screen_for`] picks among
+    /// the editor's three screens).
     pub const fn from_form(id: u32) -> Option<ScreenId> {
         match id {
             FORM_MAIN_MENU => Some(ScreenId::MainMenu),
@@ -165,6 +269,7 @@ impl ScreenId {
             FORM_RANDOM_MAP => Some(ScreenId::RandomMap),
             FORM_CAMPAIGN => Some(ScreenId::Campaign),
             FORM_SP_LOAD => Some(ScreenId::LoadSave),
+            FORM_IN_GAME_LOAD => Some(ScreenId::InGameLoad),
             FORM_SCENARIO_LOAD => Some(ScreenId::ScenarioPicker),
             FORM_PAUSE_MENU => Some(ScreenId::PauseMenu),
             FORM_CHAT_LOG => Some(ScreenId::ChatLog),
@@ -178,8 +283,34 @@ impl ScreenId {
             FORM_GAME_TOOLS => Some(ScreenId::GameTools),
             FORM_SCENARIO_INTRO => Some(ScreenId::ScenarioIntro),
             FORM_DIPLOMACY => Some(ScreenId::Diplomacy),
+            FORM_SCENARIO_EDITOR => Some(ScreenId::ScenarioEditor),
+            FORM_CUSTOM_CAMPAIGN => Some(ScreenId::CustomCampaign),
+            FORM_CAMPAIGN_SCENARIO => Some(ScreenId::CampaignScenario),
+            FORM_CIV_CHOICE => Some(ScreenId::CivChoice),
+            FORM_CHAT_INPUT => Some(ScreenId::ChatInput),
+            FORM_DEBUG_SOUND => Some(ScreenId::DebugSound),
+            FORM_SPLASH => Some(ScreenId::Splash),
+            FORM_CAMPAIGN_EDITOR => Some(ScreenId::CampaignEditor),
+            FORM_LAN_LOBBY => Some(ScreenId::LanLobby),
+            FORM_WON_INTERNET => Some(ScreenId::WonInternet),
+            FORM_MODAL_DIALOG => Some(ScreenId::ModalDialog),
             _ => None,
         }
+    }
+
+    /// The screen's layer in the overlay: the screen itself, but one for the civilization builder's four forms (one
+    /// iced screen draws the builder and its dialogs).
+    const fn layer(self) -> ScreenId {
+        match self {
+            ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => ScreenId::CivBuilder,
+            other => other,
+        }
+    }
+
+    /// Whether mouse events outside the screen's panels go on to the game (the HUD and the editors over the map:
+    /// see their `hit_rects`).
+    const fn passes_through(self) -> bool {
+        matches!(self, ScreenId::Hud | ScreenId::ScenarioEditor | ScreenId::EditorTriggers | ScreenId::EditorSubscreens)
     }
 
     #[cfg(not(test))]
@@ -187,53 +318,53 @@ impl ScreenId {
         matches!(self, ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad)
     }
 
-    fn failed_flag(self) -> &'static AtomicBool {
-        match self {
-            ScreenId::MainMenu => &FAILED_MAIN_MENU,
-            ScreenId::SinglePlayer => &FAILED_SINGLE_PLAYER,
-            ScreenId::Settings => &FAILED_SETTINGS,
-            ScreenId::RandomMap => &FAILED_RANDOM_MAP,
-            ScreenId::Campaign => &FAILED_CAMPAIGN,
-            ScreenId::LoadSave => &FAILED_LOAD_SAVE,
-            ScreenId::ScenarioPicker => &FAILED_SCENARIO_PICKER,
-            ScreenId::PauseMenu => &FAILED_PAUSE_MENU,
-            ScreenId::ChatLog => &FAILED_CHAT_LOG,
-            ScreenId::PostGame => &FAILED_POST_GAME,
-            ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => &FAILED_CIV_BUILDER,
-            ScreenId::Hud => &FAILED_HUD,
-            ScreenId::SaveGame => &FAILED_SAVE_GAME,
-            ScreenId::GameTools => &FAILED_GAME_TOOLS,
-            ScreenId::ScenarioIntro => &FAILED_SCENARIO_INTRO,
-            ScreenId::Diplomacy => &FAILED_DIPLOMACY,
+    /// Whether the screen is model-backed: its toolkit form is never created, and it lives on the screen stack
+    /// ([`nav`]). It has no off path.
+    const fn is_model_backed(self) -> bool {
+        match self.toolkit_form() {
+            Some(form) => matches!(nav::model_backed(form), Some(s) if s as u32 == self as u32),
+            None => false,
         }
     }
 
-    fn mark_failed(self) {
-        self.failed_flag().store(true, Ordering::SeqCst);
+    /// Whether the screen covers the whole frame (a menu: nothing under it shows, so it is drawn over a cleared
+    /// backdrop and a screen before it cannot show through), or lies over the game's frame (the HUD and the in-game
+    /// dialogs over the world, the editors over the map, the dialogs over a toolkit form).
+    const fn covers_frame(self) -> bool {
+        matches!(
+            self,
+            ScreenId::MainMenu
+                | ScreenId::SinglePlayer
+                | ScreenId::Settings
+                | ScreenId::RandomMap
+                | ScreenId::Campaign
+                | ScreenId::LoadSave
+                | ScreenId::InGameLoad
+                | ScreenId::ScenarioPicker
+                | ScreenId::PostGame
+                | ScreenId::CivBuilder
+                | ScreenId::CivName
+                | ScreenId::CivSave
+                | ScreenId::CivLoad
+                | ScreenId::SaveGame
+                | ScreenId::GameTools
+                | ScreenId::ScenarioIntro
+                | ScreenId::CampaignScenario
+                | ScreenId::Splash
+                | ScreenId::CampaignEditor
+                | ScreenId::LanLobby
+                | ScreenId::WonInternet
+                | ScreenId::WonStaging
+        )
     }
 
-    #[cfg(not(test))]
-    fn is_enabled(self) -> bool {
-        let s = crate::gamecpp::records::settings();
-        let flag = match self {
-            ScreenId::MainMenu => s.mIcedMainMenu,
-            ScreenId::SinglePlayer => s.mIcedSinglePlayer,
-            ScreenId::Settings => s.mIcedSettings,
-            ScreenId::RandomMap => s.mIcedRandomMap && !crate::gamecpp::records::lobby_options().mIsMultiplayer,
-            ScreenId::Campaign => s.mIcedCampaign,
-            ScreenId::LoadSave => s.mIcedLoadSave,
-            ScreenId::ScenarioPicker => s.mIcedScenarioPicker,
-            ScreenId::PauseMenu => s.mIcedPauseMenu,
-            ScreenId::ChatLog => s.mIcedChatLog,
-            ScreenId::PostGame => s.mIcedPostGame,
-            ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => s.mIcedCivBuilder,
-            ScreenId::Hud => s.mIcedHud,
-            ScreenId::SaveGame => s.mIcedSaveGame,
-            ScreenId::GameTools => s.mIcedGameTools,
-            ScreenId::ScenarioIntro => s.mIcedScenarioIntro,
-            ScreenId::Diplomacy => s.mIcedDiplomacy,
-        };
-        flag && !self.failed_flag().load(Ordering::SeqCst)
+    /// What the overlay draws the screen over.
+    fn backdrop(self) -> ee_iced::overlay::Backdrop {
+        if self.covers_frame() {
+            ee_iced::overlay::Backdrop::Clear(iced_core::Color::BLACK)
+        } else {
+            ee_iced::overlay::Backdrop::Keep
+        }
     }
 
     fn name(self) -> &'static str {
@@ -244,6 +375,7 @@ impl ScreenId {
             ScreenId::RandomMap => "random map setup",
             ScreenId::Campaign => "campaign picker",
             ScreenId::LoadSave => "load game screen",
+            ScreenId::InGameLoad => "in-game load game screen",
             ScreenId::ScenarioPicker => "scenario picker",
             ScreenId::PauseMenu => "pause menu",
             ScreenId::ChatLog => "chat log dialog",
@@ -257,1327 +389,1392 @@ impl ScreenId {
             ScreenId::GameTools => "game tools menu",
             ScreenId::ScenarioIntro => "scenario intro dialog",
             ScreenId::Diplomacy => "diplomacy dialog",
+            ScreenId::ScenarioEditor => "scenario editor",
+            ScreenId::CustomCampaign => "custom campaign picker",
+            ScreenId::CampaignScenario => "campaign scenario select",
+            ScreenId::CivChoice => "civilization choice screen",
+            ScreenId::ChatInput => "in-game chat input dialog",
+            ScreenId::DebugSound => "debug sound panel",
+            ScreenId::Splash => "splash loading screen",
+            ScreenId::EditorSubscreens => "scenario editor sub-dialogs",
+            ScreenId::CampaignEditor => "campaign editor",
+            ScreenId::EditorTriggers => "scenario editor triggers dialog",
+            ScreenId::LanLobby => "LAN lobby",
+            ScreenId::WonInternet => "WON Internet lobby",
+            ScreenId::WonDialogs => "WON multiplayer dialogs",
+            ScreenId::WonStaging => "multiplayer staging room",
+            ScreenId::ModalDialog => "modal dialog",
         }
     }
 }
 
-/// The form iced shows now (0: none): the UI thread sets it, the graphics thread reads it.
-static ACTIVE: AtomicU32 = AtomicU32::new(0);
-/// Per-screen asset load failure flags: if a screen's pictures fail to load, the toolkit draws it again.
-static FAILED_MAIN_MENU: AtomicBool = AtomicBool::new(false);
-static FAILED_SINGLE_PLAYER: AtomicBool = AtomicBool::new(false);
-static FAILED_SETTINGS: AtomicBool = AtomicBool::new(false);
-static FAILED_RANDOM_MAP: AtomicBool = AtomicBool::new(false);
-static FAILED_CAMPAIGN: AtomicBool = AtomicBool::new(false);
-static FAILED_LOAD_SAVE: AtomicBool = AtomicBool::new(false);
-static FAILED_SCENARIO_PICKER: AtomicBool = AtomicBool::new(false);
-static FAILED_PAUSE_MENU: AtomicBool = AtomicBool::new(false);
-static FAILED_CHAT_LOG: AtomicBool = AtomicBool::new(false);
-static FAILED_POST_GAME: AtomicBool = AtomicBool::new(false);
-static FAILED_CIV_BUILDER: AtomicBool = AtomicBool::new(false);
-static FAILED_HUD: AtomicBool = AtomicBool::new(false);
-static FAILED_SAVE_GAME: AtomicBool = AtomicBool::new(false);
-static FAILED_GAME_TOOLS: AtomicBool = AtomicBool::new(false);
-static FAILED_SCENARIO_INTRO: AtomicBool = AtomicBool::new(false);
-static FAILED_DIPLOMACY: AtomicBool = AtomicBool::new(false);
+/// A set of screens (by layer: the civilization builder's forms are one), one bit each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScreenSet(u64);
 
-/// Texts read on the UI thread when a screen (re)opens.
+const _: () = assert!(ALL_SCREENS.len() <= u64::BITS as usize, "a ScreenSet has a bit for every screen");
+
+impl ScreenSet {
+    const fn bit(screen: ScreenId) -> u64 {
+        1 << screen.layer() as u32
+    }
+
+    fn insert(&mut self, screen: ScreenId) {
+        self.0 |= Self::bit(screen);
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    const fn contains(self, screen: ScreenId) -> bool {
+        self.0 & Self::bit(screen) != 0
+    }
+}
+
+/// All world forms in stack order, including covered ones.
+#[cfg(not(test))]
+fn toolkit_stack() -> Vec<u32> {
+    world_stack::stack_snapshot().into_iter().map(|(form, _)| form_id_of(form)).collect()
+}
+
+#[cfg(test)]
+fn toolkit_stack() -> Vec<u32> {
+    Vec::new()
+}
+
+/// Only gameplay and the separately constructed editor shell still have
+/// native forms. Unknown database IDs have no runtime owner.
+pub(crate) fn creates_toolkit_form(id: u32) -> bool {
+    matches!(id, FORM_MAIN_GAME | FORM_SCENARIO_EDITOR)
+}
+
+#[cfg(test)]
+pub(crate) fn creates_toolkit_control(form: u32, slot: u32) -> bool {
+    form == FORM_MAIN_GAME && !hud_model::owns_control(slot)
+}
+
+/// A model-backed screen can be opened before it is on the stack. Only world
+/// forms depend on an allocated manager entry.
+pub(crate) fn form_available(id: u32) -> bool {
+    nav::model_backed(id).is_some() || (creates_toolkit_form(id) && !world_stack::form_by_id(id).is_null())
+}
+
+/// Navigate by screen ID. A swap removes exactly one layer, even when it crosses
+/// between an iced overlay and the running game or editor.
+pub(crate) fn navigate(id: u32, swap: bool) {
+    let replace_world = swap && !nav_pop_swapped();
+    if creates_toolkit_form(id) {
+        let form = world_stack::form_by_id(id);
+        if replace_world {
+            world_stack::swap(form);
+        } else {
+            world_stack::push(form);
+        }
+    } else {
+        if replace_world {
+            world_stack::pop();
+        }
+        nav_push(id);
+    }
+}
+
+/// Close the top layer and reactivate the one below.
+pub(crate) fn close_top() {
+    if !nav_pop() {
+        world_stack::pop();
+    }
+}
+
+pub(crate) fn current_form_is(id: u32) -> bool {
+    if let Some(top) = nav_top_form() {
+        return top == id;
+    }
+    // World-form lookups preserve the legacy equality of two absent handles.
+    creates_toolkit_form(id) && world_stack::current_form_ptr() == world_stack::form_by_id(id)
+}
+
+/// The screens' push of form `form` (`EE_SCREENS_OP_PUSH`): a model-backed screen goes on the screen stack, over the
+/// toolkit's forms -> true (the toolkit pushes nothing); false for a toolkit form.
+pub(crate) fn nav_push(form: u32) -> bool {
+    let Some(screen) = nav::model_backed(form) else { return false };
+    if screen == ScreenId::ModalDialog {
+        return true; // no form to push by id alone, only an owned request can open a dialog
+    }
+    push_screen(screen, None);
+    true
+}
+
+fn push_screen(screen: ScreenId, modal: Option<Box<crate::screens::dialog::model::Model>>) {
+    let toolkit = toolkit_stack();
+    // the toolkit's top form loses the input as it did under a pushed form (`UIManager::Push` deactivated it), when
+    // it is the top of all
+    if mailbox(|m| m.nav.top(&toolkit)).is_none() {
+        toolkit_top_call(Slot::Deactivate);
+    }
+    mailbox(|m| {
+        if modal.is_some() {
+            m.modal_changed = true;
+            m.nav.push_entry(screen, &toolkit, modal);
+        } else {
+            m.nav.push(screen, &toolkit);
+        }
+    });
+    sync_top_covered();
+    debug_out(&format!("iced: {} pushed (screen stack, over forms {toolkit:?})\n", screen.name()));
+    // what its form's open event did, as the toolkit's push ran it: at once, on the pusher's lock, before its row's
+    // music (`UIManager::Push` opened the form, then activated it)
+    #[cfg(not(test))]
+    bridge::menus::nav_opened(screen);
+    activate_row_music(screen);
+}
+
+/// Edit box `control`'s text in the model of the model-backed screen whose logic runs (its host has no form:
+/// `screens::menus_ffi::Form`); empty when there is none.
+#[cfg(not(test))]
+pub(crate) fn nav_edit_text(control: u32) -> Vec<u8> {
+    mailbox(|m| m.nav.model_mut().map(|model| model.edit_text(control))).unwrap_or_default()
+}
+
+/// Edit box `control`'s text set in that model.
+#[cfg(not(test))]
+pub(crate) fn nav_set_edit_text(control: u32, text: &[u8]) {
+    mailbox(|m| {
+        if let Some(model) = m.nav.model_mut() {
+            model.set_edit_text(control, text);
+        }
+    });
+}
+
+/// The model-backed top screen of all, if it is form `form`'s.
+fn nav_top_screen(form: u32) -> Option<ScreenId> {
+    let toolkit = toolkit_stack();
+    mailbox(|m| m.nav.top(&toolkit)).filter(|s| s.toolkit_form() == Some(form))
+}
+
+/// A click of control `control` of form `form` when that is the model-backed top screen of all (the fixture's
+/// `click`, EE-SIM's), as the toolkit's trigger fired it: the control's event on the navigation queue, which the
+/// UI thread's update runs (with no form). `None` when `form` is not that screen; `Some(false)` when the control has
+/// no event.
+pub(crate) fn nav_click(form: u32, control: u32) -> Option<bool> {
+    let screen = nav_top_screen(form)?;
+    let Some(event) = nav_control_event(screen, control) else { return Some(false) };
+    queue_nav_event(event);
+    Some(true)
+}
+
+/// The event of control `control` of the model-backed `screen`: the one its opener hung on the button (its model's),
+/// else the one its form's factory made, in the game's state now.
+fn nav_control_event(screen: ScreenId, control: u32) -> Option<u32> {
+    let form = screen.toolkit_form()?;
+    let hung = mailbox(|m| m.nav.model_of(form).and_then(|model| model.trigger(control, nav::Trigger::ButtonUp)));
+    hung.or_else(|| nav::control_event(screen, control, game_state()))
+}
+
+/// A button of the model-backed screen pushed last pressed (its iced press): its event queued as its trigger queued
+/// it -> whether it has one.
 #[cfg_attr(test, allow(dead_code))]
-enum OpenedTexts {
-    MainMenu(main_menu::Texts),
-    SinglePlayer(single_player::Texts),
-    Settings(Box<settings::Texts>),
-    RandomMap(Box<random_map::Snapshot>),
-    Campaign(campaign::Texts),
-    FilePicker(file_picker::FilePickerKind, file_picker::Snapshot),
-    PauseMenu(pause_menu::Texts),
-    ChatLog(chat_log::Texts),
-    PostGame(Box<post_game::Texts>),
-    CivBuilder(Box<civ_builder::Snapshot>),
-    Hud(Box<hud::Snapshot>),
-    SaveGame(save_game::Snapshot),
-    GameTools(game_tools::Texts),
-    ScenarioIntro(scenario_intro::Snapshot),
-    Diplomacy(Box<diplomacy::Snapshot>),
+pub(crate) fn nav_press(control: u32) -> bool {
+    let Some(screen) = mailbox(|m| m.nav.last_form()).and_then(nav::model_backed) else { return false };
+    let Some(event) = nav_control_event(screen, control) else { return false };
+    queue_nav_event(event);
+    true
 }
 
-/// Unified message type for [`ee_iced::Overlay`] across all iced screens.
-#[derive(Clone, Debug)]
-enum ScreenMessage {
-    MainMenu(main_menu::Message),
-    SinglePlayer(single_player::Message),
-    Settings(settings::Message),
-    RandomMap(random_map::Message),
-    Campaign(campaign::Message),
-    FilePicker(file_picker::Message),
-    PauseMenu(pause_menu::Message),
-    ChatLog(chat_log::Message),
-    PostGame(post_game::Message),
-    CivBuilder(civ_builder::Message),
-    Hud(hud::Message),
-    SaveGame(save_game::Message),
-    GameTools(game_tools::Message),
-    ScenarioIntro(scenario_intro::Message),
-    Diplomacy(diplomacy::Message),
+/// What the load and save screens' events depend on in the game now ([`nav::GameState`]).
+#[cfg(not(test))]
+fn game_state() -> nav::GameState {
+    use crate::screens::save_load::{EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_GAME_SCREEN_ACTIVE};
+    let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+    nav::GameState {
+        screen_active: host.op(EE_SCREENS_GAME_SCREEN_ACTIVE, 0, 0, 0, 0) != 0,
+        in_editor: host.op(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0, 0) != 0,
+    }
 }
 
-/// Actions sent from the graphics thread back to the UI thread.
+#[cfg(test)]
+fn game_state() -> nav::GameState {
+    nav::GameState::default()
+}
+
+/// The form of the model-backed screen pushed last: the event's form of the logic that runs without a form (its
+/// open, its controls' events), as the toolkit handed an event its form.
 #[cfg_attr(test, allow(dead_code))]
-#[derive(Debug, PartialEq, Eq)]
-enum ScreenAction {
-    Event(u32),
-    SetEditText { control: u32, text: String },
-    Settings(settings::Action),
-    LobbyEvent { control: u32, event: u32 },
-    LobbyCombo { control: u32, selection: u32, event: u32 },
-    LobbyCheckbox { control: u32, checked: bool, event: u32 },
-    SaveLoadEvent(u32),
-    ListSelect { form: u32, control: u32, line: u32 },
-    PauseMenuEvent(u32),
-    ChatEvent(u32),
-    PostGameEvent(u32),
-    CivBuilder(civ_builder::Action),
-    Hud(hud::Action),
-    ScenarioIntroEvent(u32),
-    Diplomacy(diplomacy::Action),
+pub(crate) fn nav_event_form() -> Option<u32> {
+    mailbox(|m| m.nav.last_form())
 }
 
-/// What the threads hand each other.
-#[derive(Default)]
-struct Mailbox {
-    /// to the screen: input events, each at the pointer (`None`) or at a point of its own (the fixture's clicks)
-    events: Vec<(Event, Option<Point>)>,
-    /// to the screen: its texts, when it (re)opened (it starts over)
-    opened: Option<OpenedTexts>,
-    /// to the random map screen: live lobby state refreshes without resetting dropdowns
-    updated_random_map: Option<Box<random_map::Snapshot>>,
-    /// last snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_random_map: Option<random_map::Snapshot>,
-    /// to the file picker screen: live file-list refreshes after async fill or delete
-    updated_file_picker: Option<file_picker::Snapshot>,
-    /// last file-picker snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_file_picker: Option<file_picker::Snapshot>,
-    /// to the civ builder screen: live upgrade/dialog refreshes without resetting scroll
-    updated_civ_builder: Option<Box<civ_builder::Snapshot>>,
-    /// last civ builder snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_civ_builder: Option<civ_builder::Snapshot>,
-    /// to the HUD screen: live HUD refreshes (resources, selection, command card, clock)
-    updated_hud: Option<Box<hud::Snapshot>>,
-    /// last HUD snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_hud: Option<hud::Snapshot>,
-    /// logical rectangles occupied by visible HUD panels (for center-viewport pass-through hit testing)
-    hud_hit_rects: Vec<Rectangle>,
-    /// whether a mouse press started over a HUD panel (so the matching release goes to iced, not the 3D world)
-    hud_mouse_captured: bool,
-    /// to the save game dialog: live file-list refreshes after fill or delete
-    updated_save_game: Option<save_game::Snapshot>,
-    /// last save game snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_save_game: Option<save_game::Snapshot>,
-    /// to the diplomacy dialog: live resource/tribute refreshes after clicks or clear
-    updated_diplomacy: Option<Box<diplomacy::Snapshot>>,
-    /// last diplomacy snapshot sent from the UI thread (for change detection)
-    #[cfg_attr(test, allow(dead_code))]
-    last_diplomacy: Option<diplomacy::Snapshot>,
-    /// from the screen: actions for the UI thread
-    outbox: Vec<ScreenAction>,
-    /// from the screen: its probed widgets, as of its last frame
-    probed: Vec<Probed>,
-}
-
-static MAILBOX: Mutex<Option<Mailbox>> = Mutex::new(None);
-
-fn mailbox<R>(f: impl FnOnce(&mut Mailbox) -> R) -> R {
-    let mut guard = MAILBOX.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(Mailbox::default))
-}
-
-/// The active iced screen instance on the graphics thread.
-enum Screen {
-    MainMenu(main_menu::MainMenu),
-    SinglePlayer(single_player::SinglePlayer),
-    Settings(Box<settings::SettingsScreen>),
-    RandomMap(random_map::RandomMap),
-    Campaign(Box<campaign::CampaignPicker>),
-    FilePicker(Box<file_picker::FilePicker>),
-    PauseMenu(pause_menu::PauseMenu),
-    ChatLog(chat_log::ChatLogDialog),
-    PostGame(Box<post_game::PostGameScreen>),
-    CivBuilder(Box<civ_builder::CivBuilderScreen>),
-    Hud(Box<hud::HudScreen>),
-    SaveGame(Box<save_game::SaveGameDialog>),
-    GameTools(game_tools::GameTools),
-    ScenarioIntro(Box<scenario_intro::ScenarioIntroDialog>),
-    Diplomacy(Box<diplomacy::DiplomacyDialog>),
-}
-
-impl Screen {
-    fn id(&self) -> ScreenId {
-        match self {
-            Screen::MainMenu(_) => ScreenId::MainMenu,
-            Screen::SinglePlayer(_) => ScreenId::SinglePlayer,
-            Screen::Settings(_) => ScreenId::Settings,
-            Screen::RandomMap(_) => ScreenId::RandomMap,
-            Screen::Campaign(_) => ScreenId::Campaign,
-            Screen::FilePicker(f) => match f.kind() {
-                file_picker::FilePickerKind::LoadGame => ScreenId::LoadSave,
-                file_picker::FilePickerKind::Scenario => ScreenId::ScenarioPicker,
-            },
-            Screen::PauseMenu(_) => ScreenId::PauseMenu,
-            Screen::ChatLog(_) => ScreenId::ChatLog,
-            Screen::PostGame(_) => ScreenId::PostGame,
-            Screen::CivBuilder(c) => ScreenId::from_form(c.active_form()).unwrap_or(ScreenId::CivBuilder),
-            Screen::Hud(_) => ScreenId::Hud,
-            Screen::SaveGame(_) => ScreenId::SaveGame,
-            Screen::GameTools(_) => ScreenId::GameTools,
-            Screen::ScenarioIntro(_) => ScreenId::ScenarioIntro,
-            Screen::Diplomacy(_) => ScreenId::Diplomacy,
-        }
-    }
-
-    fn view(&self, size: Size) -> Element<'_, ScreenMessage> {
-        match self {
-            Screen::MainMenu(m) => m.view::<ee_iced::Renderer>(size).map(ScreenMessage::MainMenu),
-            Screen::SinglePlayer(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::SinglePlayer),
-            Screen::Settings(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::Settings),
-            Screen::RandomMap(r) => r.view::<ee_iced::Renderer>(size).map(ScreenMessage::RandomMap),
-            Screen::Campaign(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::Campaign),
-            Screen::FilePicker(f) => f.view::<ee_iced::Renderer>(size).map(ScreenMessage::FilePicker),
-            Screen::PauseMenu(p) => p.view::<ee_iced::Renderer>(size).map(ScreenMessage::PauseMenu),
-            Screen::ChatLog(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::ChatLog),
-            Screen::PostGame(g) => g.view::<ee_iced::Renderer>(size).map(ScreenMessage::PostGame),
-            Screen::CivBuilder(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CivBuilder),
-            Screen::Hud(h) => h.view::<ee_iced::Renderer>(size).map(ScreenMessage::Hud),
-            Screen::SaveGame(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::SaveGame),
-            Screen::GameTools(g) => g.view::<ee_iced::Renderer>(size).map(ScreenMessage::GameTools),
-            Screen::ScenarioIntro(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::ScenarioIntro),
-            Screen::Diplomacy(d) => d.view::<ee_iced::Renderer>(size).map(ScreenMessage::Diplomacy),
-        }
-    }
-
-    fn update(&mut self, message: ScreenMessage) -> Vec<ScreenAction> {
-        match (self, message) {
-            (Screen::MainMenu(m), ScreenMessage::MainMenu(msg)) => {
-                m.update(msg).map(ScreenAction::Event).into_iter().collect()
-            }
-            (Screen::SinglePlayer(s), ScreenMessage::SinglePlayer(msg)) => s
-                .update(msg)
-                .map(|a| match a {
-                    single_player::Action::Event(ev) => ScreenAction::Event(ev),
-                    single_player::Action::SetEditText { control, text } => ScreenAction::SetEditText { control, text },
-                })
-                .into_iter()
-                .collect(),
-            (Screen::Settings(s), ScreenMessage::Settings(msg)) => {
-                s.update(msg).into_iter().map(ScreenAction::Settings).collect()
-            }
-            (Screen::RandomMap(r), ScreenMessage::RandomMap(msg)) => r
-                .update(msg)
-                .map(|a| match a {
-                    random_map::Action::LobbyEvent { control, event } => ScreenAction::LobbyEvent { control, event },
-                    random_map::Action::LobbyCombo { control, selection, event } => {
-                        ScreenAction::LobbyCombo { control, selection, event }
-                    }
-                    random_map::Action::LobbyCheckbox { control, checked, event } => {
-                        ScreenAction::LobbyCheckbox { control, checked, event }
-                    }
-                })
-                .into_iter()
-                .collect(),
-            (Screen::Campaign(c), ScreenMessage::Campaign(msg)) => {
-                c.update(msg).map(ScreenAction::Event).into_iter().collect()
-            }
-            (Screen::FilePicker(f), ScreenMessage::FilePicker(msg)) => f
-                .update(msg)
-                .into_iter()
-                .map(|a| match a {
-                    file_picker::Action::Event(ev) => ScreenAction::SaveLoadEvent(ev),
-                    file_picker::Action::SelectLine { form, control, line } => {
-                        ScreenAction::ListSelect { form, control, line }
-                    }
-                })
-                .collect(),
-            (Screen::PauseMenu(p), ScreenMessage::PauseMenu(msg)) => {
-                p.update(msg).map(ScreenAction::PauseMenuEvent).into_iter().collect()
-            }
-            (Screen::ChatLog(c), ScreenMessage::ChatLog(msg)) => {
-                c.update(msg).map(ScreenAction::ChatEvent).into_iter().collect()
-            }
-            (Screen::PostGame(g), ScreenMessage::PostGame(msg)) => {
-                g.update(msg).map(ScreenAction::PostGameEvent).into_iter().collect()
-            }
-            (Screen::CivBuilder(c), ScreenMessage::CivBuilder(msg)) => {
-                c.update(msg).into_iter().map(ScreenAction::CivBuilder).collect()
-            }
-            (Screen::Hud(h), ScreenMessage::Hud(msg)) => h.update(msg).map(ScreenAction::Hud).into_iter().collect(),
-            (Screen::SaveGame(s), ScreenMessage::SaveGame(msg)) => s
-                .update(msg)
-                .into_iter()
-                .map(|a| match a {
-                    save_game::Action::SetEditText { control, text } => ScreenAction::SetEditText { control, text },
-                    save_game::Action::SelectLine { form, control, line } => {
-                        ScreenAction::ListSelect { form, control, line }
-                    }
-                    save_game::Action::Event(ev) => ScreenAction::SaveLoadEvent(ev),
-                })
-                .collect(),
-            (Screen::GameTools(g), ScreenMessage::GameTools(msg)) => {
-                g.update(msg).map(ScreenAction::Event).into_iter().collect()
-            }
-            (Screen::ScenarioIntro(s), ScreenMessage::ScenarioIntro(msg)) => {
-                s.update(msg).map(ScreenAction::ScenarioIntroEvent).into_iter().collect()
-            }
-            (Screen::Diplomacy(d), ScreenMessage::Diplomacy(msg)) => {
-                d.update(msg).map(ScreenAction::Diplomacy).into_iter().collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-}
-
-/// Graphics-thread runtime: the iced overlay, cached per-screen assets, and the currently active screen.
-struct Runtime {
-    overlay: ee_iced::Overlay<ScreenMessage>,
-    fonts_loaded: bool,
-    main_menu_assets: Option<main_menu::Assets>,
-    single_player_assets: Option<single_player::Assets>,
-    settings_assets: Option<settings::Assets>,
-    random_map_assets: Option<random_map::Assets>,
-    campaign_assets: Option<campaign::Assets>,
-    file_picker_assets: Option<file_picker::Assets>,
-    pause_menu_assets: Option<pause_menu::Assets>,
-    chat_log_assets: Option<chat_log::Assets>,
-    post_game_assets: Option<post_game::Assets>,
-    civ_builder_assets: Option<civ_builder::Assets>,
-    hud_assets: Option<hud::Assets>,
-    save_game_assets: Option<save_game::Assets>,
-    game_tools_assets: Option<game_tools::Assets>,
-    scenario_intro_assets: Option<scenario_intro::Assets>,
-    diplomacy_assets: Option<diplomacy::Assets>,
-    active: Option<Screen>,
-}
-
-impl Runtime {
-    fn new() -> Self {
-        Runtime {
-            overlay: ee_iced::Overlay::new(iced_core::Font::DEFAULT, 16.0),
-            fonts_loaded: false,
-            main_menu_assets: None,
-            single_player_assets: None,
-            settings_assets: None,
-            random_map_assets: None,
-            campaign_assets: None,
-            file_picker_assets: None,
-            pause_menu_assets: None,
-            chat_log_assets: None,
-            post_game_assets: None,
-            civ_builder_assets: None,
-            hud_assets: None,
-            save_game_assets: None,
-            game_tools_assets: None,
-            scenario_intro_assets: None,
-            diplomacy_assets: None,
-            active: None,
-        }
-    }
-
-    fn ensure_fonts(&mut self) {
-        if !self.fonts_loaded {
-            for face in ee_base::plat_ui::font::builtin_sans() {
-                ee_iced::load_font(face);
-            }
-            self.fonts_loaded = true;
-        }
-    }
-
-    fn open(&mut self, texts: OpenedTexts) -> Result<(), (ScreenId, String)> {
-        self.ensure_fonts();
-        self.overlay.reset();
-        match texts {
-            OpenedTexts::MainMenu(t) => {
-                if let Some(Screen::MainMenu(m)) = self.active.as_mut() {
-                    m.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.main_menu_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = main_menu::Assets::load().map_err(|e| (ScreenId::MainMenu, e))?;
-                        self.main_menu_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::MainMenu(main_menu::MainMenu::new(assets, t)));
-                Ok(())
-            }
-            OpenedTexts::SinglePlayer(t) => {
-                if let Some(Screen::SinglePlayer(s)) = self.active.as_mut() {
-                    s.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.single_player_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = single_player::Assets::load().map_err(|e| (ScreenId::SinglePlayer, e))?;
-                        self.single_player_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::SinglePlayer(single_player::SinglePlayer::new(assets, t)));
-                Ok(())
-            }
-            OpenedTexts::Settings(t) => {
-                if let Some(Screen::Settings(s)) = self.active.as_mut() {
-                    s.set_texts(*t);
-                    return Ok(());
-                }
-                let assets = match self.settings_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = settings::Assets::load().map_err(|e| (ScreenId::Settings, e))?;
-                        self.settings_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::Settings(Box::new(settings::SettingsScreen::new(assets, *t))));
-                Ok(())
-            }
-            OpenedTexts::RandomMap(snap) => {
-                if let Some(Screen::RandomMap(r)) = self.active.as_mut() {
-                    r.set_snapshot(*snap);
-                    return Ok(());
-                }
-                let assets = match self.random_map_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = random_map::Assets::load().map_err(|e| (ScreenId::RandomMap, e))?;
-                        self.random_map_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::RandomMap(random_map::RandomMap::new(assets, *snap)));
-                Ok(())
-            }
-            OpenedTexts::Campaign(t) => {
-                if let Some(Screen::Campaign(c)) = self.active.as_mut() {
-                    c.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.campaign_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = campaign::Assets::load().map_err(|e| (ScreenId::Campaign, e))?;
-                        self.campaign_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::Campaign(Box::new(campaign::CampaignPicker::new(assets, t))));
-                Ok(())
-            }
-            OpenedTexts::FilePicker(kind, snap) => {
-                let id = match kind {
-                    file_picker::FilePickerKind::LoadGame => ScreenId::LoadSave,
-                    file_picker::FilePickerKind::Scenario => ScreenId::ScenarioPicker,
-                };
-                if let Some(Screen::FilePicker(f)) = self.active.as_mut().filter(|s| s.id() == id) {
-                    f.set_snapshot(snap);
-                    return Ok(());
-                }
-                let assets = match self.file_picker_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = file_picker::Assets::load().map_err(|e| (id, e))?;
-                        self.file_picker_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::FilePicker(Box::new(file_picker::FilePicker::new(kind, assets, snap))));
-                Ok(())
-            }
-            OpenedTexts::PauseMenu(t) => {
-                if let Some(Screen::PauseMenu(p)) = self.active.as_mut() {
-                    p.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.pause_menu_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = pause_menu::Assets::load().map_err(|e| (ScreenId::PauseMenu, e))?;
-                        self.pause_menu_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::PauseMenu(pause_menu::PauseMenu::new(assets, t)));
-                Ok(())
-            }
-            OpenedTexts::ChatLog(t) => {
-                if let Some(Screen::ChatLog(c)) = self.active.as_mut() {
-                    c.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.chat_log_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = chat_log::Assets::load().map_err(|e| (ScreenId::ChatLog, e))?;
-                        self.chat_log_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::ChatLog(chat_log::ChatLogDialog::new(assets, t)));
-                Ok(())
-            }
-            OpenedTexts::PostGame(t) => {
-                if let Some(Screen::PostGame(g)) = self.active.as_mut() {
-                    g.set_texts(*t);
-                    return Ok(());
-                }
-                let assets = match self.post_game_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = post_game::Assets::load().map_err(|e| (ScreenId::PostGame, e))?;
-                        self.post_game_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::PostGame(Box::new(post_game::PostGameScreen::new(assets, *t))));
-                Ok(())
-            }
-            OpenedTexts::CivBuilder(snap) => {
-                if let Some(Screen::CivBuilder(c)) = self.active.as_mut() {
-                    c.set_snapshot(*snap);
-                    return Ok(());
-                }
-                let assets = match self.civ_builder_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = civ_builder::Assets::load().map_err(|e| (ScreenId::CivBuilder, e))?;
-                        self.civ_builder_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::CivBuilder(Box::new(civ_builder::CivBuilderScreen::new(assets, *snap))));
-                Ok(())
-            }
-            OpenedTexts::Hud(snap) => {
-                if let Some(Screen::Hud(h)) = self.active.as_mut() {
-                    h.set_snapshot(*snap);
-                    return Ok(());
-                }
-                let assets = match self.hud_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = hud::Assets::load().map_err(|e| (ScreenId::Hud, e))?;
-                        self.hud_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::Hud(Box::new(hud::HudScreen::new(assets, *snap))));
-                Ok(())
-            }
-            OpenedTexts::SaveGame(snap) => {
-                if let Some(Screen::SaveGame(s)) = self.active.as_mut() {
-                    s.set_snapshot(snap);
-                    return Ok(());
-                }
-                let assets = match self.save_game_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = save_game::Assets::load().map_err(|e| (ScreenId::SaveGame, e))?;
-                        self.save_game_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::SaveGame(Box::new(save_game::SaveGameDialog::new(assets, snap))));
-                Ok(())
-            }
-            OpenedTexts::GameTools(t) => {
-                if let Some(Screen::GameTools(g)) = self.active.as_mut() {
-                    g.set_texts(t);
-                    return Ok(());
-                }
-                let assets = match self.game_tools_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = game_tools::Assets::load().map_err(|e| (ScreenId::GameTools, e))?;
-                        self.game_tools_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::GameTools(game_tools::GameTools::new(assets, t)));
-                Ok(())
-            }
-            OpenedTexts::ScenarioIntro(snap) => {
-                if let Some(Screen::ScenarioIntro(s)) = self.active.as_mut() {
-                    s.set_snapshot(snap);
-                    return Ok(());
-                }
-                let assets = match self.scenario_intro_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = scenario_intro::Assets::load().map_err(|e| (ScreenId::ScenarioIntro, e))?;
-                        self.scenario_intro_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active =
-                    Some(Screen::ScenarioIntro(Box::new(scenario_intro::ScenarioIntroDialog::new(assets, snap))));
-                Ok(())
-            }
-            OpenedTexts::Diplomacy(snap) => {
-                if let Some(Screen::Diplomacy(d)) = self.active.as_mut() {
-                    d.set_snapshot(*snap);
-                    return Ok(());
-                }
-                let assets = match self.diplomacy_assets.clone() {
-                    Some(a) => a,
-                    None => {
-                        let loaded = diplomacy::Assets::load().map_err(|e| (ScreenId::Diplomacy, e))?;
-                        self.diplomacy_assets = Some(loaded.clone());
-                        loaded
-                    }
-                };
-                self.active = Some(Screen::Diplomacy(Box::new(diplomacy::DiplomacyDialog::new(assets, *snap))));
-                Ok(())
-            }
-        }
-    }
-}
-
-thread_local! {
-    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+/// The requesting screen owns the list. Keep file I/O outside the mailbox lock.
+#[cfg(not(test))]
+pub(crate) fn delete_question(form: u32, control: u32) -> Option<nav::DeleteFile> {
+    mailbox(|m| m.nav.delete_question(form, control))
 }
 
 #[cfg(not(test))]
-fn ui_manager() -> Cpp {
-    crate::gamecpp::globals::get!(gUIManager) as Cpp
+pub(crate) fn confirm_delete(target: nav::DeleteFile, remove: impl FnOnce(&[u8]) -> bool) {
+    if mailbox(|m| m.nav.delete_row(&target).is_some()) && remove(&target.path()) {
+        mailbox(|m| m.nav.file_deleted(target));
+    }
+}
+
+/// The open event set on model-backed form `form` (0: none), run when it is pushed.
+pub(crate) fn set_nav_open_event(form: u32, event: u32) {
+    mailbox(|m| m.nav.set_open_event(form, event));
+}
+
+/// The open event set on model-backed form `form`, if any.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn nav_open_event(form: u32) -> Option<u32> {
+    mailbox(|m| m.nav.open_event(form))
+}
+
+/// `SwitchToForm` (`open` false) or `OpenForm` of form `form` when it is a model-backed screen's: the request queued
+/// for the UI thread's message (true; the caller posts it), else false (a toolkit form, posted with its form).
+pub(crate) fn request_screen(form: u32, open: bool) -> bool {
+    let Some(screen) = nav::model_backed(form) else { return false };
+    if screen == ScreenId::ModalDialog {
+        return false;
+    }
+    let request = if open { nav::ScreenRequest::Open(screen) } else { nav::ScreenRequest::SwitchTo(screen) };
+    mailbox(|m| m.screen_requests.push_back(request));
+    true
+}
+
+/// Queue the request and its wakeup together. A failed post must not leave an orphan
+/// for the next screen request's message to open.
+#[cfg(not(test))]
+pub(crate) fn request_modal(model: crate::screens::dialog::model::Model) {
+    use crate::screens::{ui_objects, ui_thread::EE_SCREENS_UI_MSG_SCREEN_REQUEST};
+    if ui_objects::ui().is_some() {
+        mailbox(|m| {
+            m.screen_requests.push_back(nav::ScreenRequest::Modal(Box::new(model)));
+            if ui_objects::ui_post(EE_SCREENS_UI_MSG_SCREEN_REQUEST, std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                m.screen_requests.pop_back();
+            }
+        });
+    }
+}
+
+/// The UI thread processes one queued request. A modal carries its entire model and
+/// opens directly. Ordinary form requests continue through the screen push/swap ops.
+pub(crate) fn take_screen_request() -> Option<(u32, bool)> {
+    let request = mailbox(|m| m.screen_requests.pop_front())?;
+    match request {
+        nav::ScreenRequest::Modal(model) => {
+            push_screen(ScreenId::ModalDialog, Some(model));
+            None
+        }
+        other => Some((other.form()?, matches!(other, nav::ScreenRequest::Open(_)))),
+    }
+}
+
+/// `f` on the model of the model-backed screen of form `form` (its controls' state), if one is on the stack.
+pub(crate) fn with_nav_model<R>(form: u32, f: impl FnOnce(&mut nav::Model) -> R) -> Option<R> {
+    mailbox(|m| m.nav.model_of(form).map(f))
+}
+
+/// List `control` of `screen` when it is the model-backed top screen of all: its lines and its selection, if it has
+/// one (EE-SIM's list reads); `None` when it is not.
+pub(crate) fn nav_list(screen: ScreenId, control: u32) -> Option<(Vec<Vec<u8>>, Option<u32>)> {
+    let toolkit = toolkit_stack();
+    mailbox(|m| {
+        if m.nav.top(&toolkit) != Some(screen) {
+            return None;
+        }
+        let model = m.nav.model_of(screen.toolkit_form()?)?;
+        Some((model.list_lines(control), model.list_selection_checked(control)))
+    })
+}
+
+/// List `control` of `screen`, the model-backed top screen of all, changed to line `line` as its keys changed it
+/// (`ChangeSelectionIndex(line, true, ..)`: the event hung on its selection change queued when it changed) -> whether
+/// `screen` is that screen.
+pub(crate) fn nav_list_select(screen: ScreenId, control: u32, line: u32) -> bool {
+    let toolkit = toolkit_stack();
+    let selected = mailbox(|m| {
+        if m.nav.top(&toolkit) != Some(screen) {
+            return None;
+        }
+        m.nav.model_of(screen.toolkit_form()?).map(|model| model.list_select(control, line, true))
+    });
+    match selected {
+        Some(fired) => {
+            if let Some(event) = fired {
+                queue_nav_event(event);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// Model-backed screens have no native form or originating control. Queue
+/// only the code, including when the UI thread runs without an Iced pump.
+pub(crate) fn queue_nav_event(event: u32) {
+    if event == 0 {
+        return;
+    }
+    #[cfg(not(test))]
+    if crate::screens::ui_objects::manager().is_none() {
+        return;
+    }
+    mailbox(|m| m.nav_events.push_back(event));
+}
+
+/// Release the mailbox before each callback. It can navigate and enqueue
+/// more work, which belongs after events already pending in this pass.
+pub(crate) fn dispatch_nav_events(mut dispatch: impl FnMut(u32)) {
+    while let Some(event) = mailbox(|m| m.nav_events.pop_front()) {
+        dispatch(event);
+    }
+}
+
+/// The control of the model-backed top screen of all (form `form`) whose event is `event` (the fixture's
+/// `clickevent`, EE-SIM's search): `None` when `form` is not that screen or no control has it.
+pub(crate) fn nav_event_control(form: u32, event: u32) -> Option<u32> {
+    let screen = nav_top_screen(form)?;
+    // the control its open hung the event on, else the first whose event it is
+    let hung = mailbox(|m| m.nav.model_of(form).and_then(|model| model.control_of_trigger(event)));
+    hung.or_else(|| nav::event_control(event, |control| nav_control_event(screen, control)))
+}
+
+/// The fixture's `screenevent` runs under the UI lock on the screen just published by the poll.
+/// World actions run immediately, just as a dialog answer would. Menu events use the navigation queue.
+pub(crate) fn fixture_screen_event(form: u32, event: u32) -> bool {
+    if let Some(action) = fixture_world_action(form, event) {
+        #[cfg(not(test))]
+        {
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
+            bridge::run_action(action);
+        }
+        #[cfg(test)]
+        let _ = action;
+    } else if nav_top_screen(form).is_some() {
+        queue_nav_event(event);
+    } else {
+        return false;
+    }
+    true
+}
+
+fn fixture_world_action(form: u32, event: u32) -> Option<actions::ScreenAction> {
+    use crate::screens::{main_game, main_game_options, scenario_editor as editor};
+    use actions::{EditorAction, InGameAction, ScreenAction};
+    match form {
+        FORM_MAIN_GAME if main_game::is_main_game_event(event) => {
+            Some(ScreenAction::InGame(InGameAction::Hud(hud::Action::MainGameEvent(event))))
+        }
+        FORM_MAIN_GAME if main_game_options::is_options_event(event) => {
+            Some(ScreenAction::InGame(InGameAction::Hud(hud::Action::OptionsEvent(event))))
+        }
+        FORM_SCENARIO_EDITOR
+            if (editor::EE_SCREENS_SE_SELECT_ENTRY..=editor::EE_SCREENS_SE_EXIT_WITHOUT_SAVING).contains(&event) =>
+        {
+            Some(ScreenAction::Editor(EditorAction::ScenarioEditor(scenario_editor::Action::ScenarioEvent(event))))
+        }
+        _ => None,
+    }
+}
+
+/// The screens' pop (`EE_SCREENS_OP_POP`): the top screen of all closes when it is a model-backed one -> true (the
+/// toolkit pops nothing); false when the toolkit's top form is the top.
+pub(crate) fn nav_pop() -> bool {
+    pop_screen(true)
+}
+
+/// [`nav_pop`] for a swap (`EE_SCREENS_OP_SWAP_FORM`, the UI thread's swap): the screen below is not activated, as
+/// the toolkit's `SwapForm` left the form below alone (the main game form's activation would resume the game the
+/// screen's opening paused, between the two screens).
+pub(crate) fn nav_pop_swapped() -> bool {
+    pop_screen(false)
+}
+
+/// `PopTo(form)` (the UI thread's 0x419 with a form) of the toolkit's top form: the model-backed screens over it
+/// close, the top first, as the toolkit's forms over it did. (When toolkit forms lie over it, their pops prune the
+/// screens over them.)
+pub(crate) fn nav_pop_over_toolkit() {
+    let toolkit = toolkit_stack();
+    while mailbox(|m| m.nav.top(&toolkit)).is_some() && pop_screen(true) {}
+}
+
+fn pop_screen(activate_below: bool) -> bool {
+    let toolkit = toolkit_stack();
+    match mailbox(|m| {
+        let entry = m.nav.pop_entry(&toolkit)?;
+        m.modal_changed |= entry.modal.is_some();
+        Some(entry)
+    }) {
+        Some(entry) => {
+            let screen = entry.screen;
+            #[cfg(not(test))]
+            if let Some(answer) = entry.modal.and_then(|model| model.finish()) {
+                crate::screens::dialog_inputs_ffi::post_answer(answer);
+            }
+            sync_top_covered();
+            debug_out(&format!("iced: {} popped (screen stack)\n", screen.name()));
+            // its form's close event (the toolkit's Pop closed the form)
+            #[cfg(not(test))]
+            if screen.is_civ_builder() {
+                if let Some(form) = screen.toolkit_form() {
+                    crate::screens::civ_builder_ffi::closed(form);
+                }
+            }
+            #[cfg(not(test))]
+            if screen == ScreenId::PostGame {
+                crate::screens::post_game_ffi::closed();
+                if entry.resume_lobby {
+                    crate::won_glue::post_return_from_game();
+                }
+            }
+            #[cfg(not(test))]
+            if screen == ScreenId::ScenarioIntro {
+                // its close event: the briefing's blinking and sound stopped, the backdrop dropped
+                let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+                crate::screens::scenario_screens_ffi::dispatch(
+                    &mut host,
+                    crate::screens::scenario_screens::EE_SCREENS_SI_CLOSE,
+                );
+            }
+            // the screen below activated as `UIManager::Pop` activated the form below: a model-backed one's music, or
+            // the toolkit's top form (the main game form resumes the game its leaving paused)
+            if activate_below {
+                match mailbox(|m| m.nav.top(&toolkit)) {
+                    Some(below) => activate_row_music(below),
+                    None => toolkit_top_call(Slot::Activate),
+                }
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+const INTRO_MUSIC: &[u8] = br"sounds\EEIntro.mp3";
+
+/// These forms temporarily suppress their usual track when entered from a game.
+pub(crate) fn set_row_music(screen: ScreenId, music: &[u8]) {
+    match screen {
+        ScreenId::ScenarioPicker => mailbox(|m| m.scenario_music = (music != INTRO_MUSIC).then(|| music.to_vec())),
+        ScreenId::CivBuilder => with_civ_builder(|m| m.music = music.to_vec()),
+        _ => {}
+    }
+}
+
+/// A model-backed screen's form row's music (`dbuiforms` `mMusicFile`), as `UIForm::Activate` played it: a track, or
+/// "none" to stop the music (the builder's row as the game set it: cleared while the builder opens in game).
+pub(crate) fn row_music(screen: ScreenId) -> Vec<u8> {
+    match screen {
+        ScreenId::MainMenu
+        | ScreenId::SinglePlayer
+        | ScreenId::GameTools
+        | ScreenId::Campaign
+        | ScreenId::CustomCampaign
+        | ScreenId::CampaignScenario
+        | ScreenId::CampaignEditor
+        | ScreenId::LoadSave
+        | ScreenId::RandomMap => INTRO_MUSIC.to_vec(),
+        ScreenId::ScenarioPicker => mailbox(|m| m.scenario_music.clone().unwrap_or_else(|| INTRO_MUSIC.to_vec())),
+        // The original unbound form had an empty music name. A prompt must not
+        // interrupt the track on the screen underneath.
+        ScreenId::ModalDialog => Vec::new(),
+        ScreenId::PostGame => b"sounds\\Arthurian.mp3".to_vec(),
+        ScreenId::CivBuilder => with_civ_builder(|m| m.music.clone()),
+        // its events set it while it is open (silent in a game)
+        ScreenId::Settings => with_settings(|m| m.music.clone()),
+        _ => b"none".to_vec(),
+    }
+}
+
+/// Opening a screen selects music synchronously. Remember the selection until
+/// publication, as an in-game swap may already have restored the default track.
+fn activate_row_music(screen: ScreenId) {
+    play_row_music(screen);
+    mailbox(|m| m.activated_music = Some(screen));
+}
+
+/// Play the screen's music independently of the toolkit's form stack.
+#[cfg(not(test))]
+fn play_row_music(screen: ScreenId) {
+    let sound = crate::gamecpp::globals::get!(gSoundManager) as usize;
+    ee_audio::sound::menu_music::select(sound, &row_music(screen));
+}
+
+#[cfg(test)]
+fn play_row_music(screen: ScreenId) {
+    let _ = row_music(screen);
+}
+
+/// The virtual member `member` (`EE_SCREENS_SV_*`: the form's kind's override, else `UIForm`'s) on the toolkit's top
+/// form, if any.
+#[cfg(not(test))]
+fn toolkit_top_call(member: Slot) {
+    let top = world_stack::current_form_ptr();
+    if let Some(state) = crate::screens::world_form::get(top) {
+        state.dispatch(member);
+    }
+}
+
+#[cfg(test)]
+fn toolkit_top_call(_: Slot) {}
+
+/// Borrow the campaign selection for a local read or write. Copy out any
+/// inputs before calling the host or performing file I/O.
+#[cfg(not(test))]
+pub(crate) fn with_campaign_manager<R>(f: impl FnOnce(&mut crate::screens::form_managers::CampaignManager) -> R) -> R {
+    mailbox(|m| f(m.campaign_form.get_or_insert_with(crate::screens::form_managers::CampaignManager::new)))
+}
+
+/// The scenario intro screen's manager (an `EEUISCIFormManager*`), made on first use, kept as the campaign's is.
+#[cfg(not(test))]
+pub(crate) fn sci_form_manager() -> usize {
+    mailbox(|m| m.intro_form.get_or_insert_with(crate::screens::form_managers::SciManager::new).handle())
+}
+
+/// The campaign scenario selection's and the scenario intro's managers deleted (the UI manager's destructor, which
+/// deleted the forms that held them), outside the mailbox's lock.
+#[cfg(not(test))]
+pub(crate) fn drop_form_managers() {
+    drop(mailbox(|m| {
+        m.nav_events.clear();
+        (m.campaign_form.take(), m.intro_form.take())
+    }));
+}
+
+/// What the fixture reports of model-backed form `form` when it is the top screen of all (the lobby's: its combo
+/// boxes and check boxes), else `None`.
+pub(crate) fn fixture_lobby_view(form: u32) -> Option<LobbyFixtureView> {
+    (form == FORM_RANDOM_MAP && nav_top_form() == Some(form)).then(|| with_lobby(|m| m.fixture_view()))
+}
+
+/// The fixture's combo boxes (index, selection, lines) and check boxes (index, checked) of the lobby's form.
+pub(crate) type LobbyFixtureView = crate::screens::lobby_model::FixtureView;
+
+/// The fixture's model-backed commands: a control's line picked, checked (a radio button: clicked), clicked, set to
+/// a value (a slider) or given a number as its text (an edit box).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FixtureAct {
+    Pick(u32),
+    Check(bool),
+    Click,
+    Range(i32),
+    Number(u32),
+}
+
+/// The list boxes of model-backed form `form` when it is the top screen of all and its model keeps them (the
+/// campaign editor's): each control's selection, if it has one, and lines (the fixture's `list` lines).
+pub(crate) fn fixture_nav_lists(form: u32) -> Option<nav::ListView> {
+    if nav_top_form() != Some(form) {
+        return None;
+    }
+    mailbox(|m| m.nav.model_of(form).map(|model| model.list_view()))
+}
+
+/// The fixture's act on control `control` of model-backed form `form` (the lobby's or the settings form's), queued for
+/// the UI thread as the screen's action, or on the campaign editor's model as the toolkit's list and edit box took the
+/// fixture's `lselect` and `editnum` -> whether `form` is the top screen of all and has such a control.
+pub(crate) fn fixture_model_act(form: u32, control: u32, act: FixtureAct) -> bool {
+    use crate::screens::lobby_model::LobbyAct;
+    if nav_top_form() != Some(form) {
+        return false;
+    }
+    if form == FORM_CAMPAIGN_EDITOR {
+        return match act {
+            // `ChangeSelection(line, true, ..)`: the list's event fires when the selection changed
+            FixtureAct::Pick(line) => {
+                let lines = mailbox(|m| m.nav.model_of(form).map(|model| model.list_count(control))).unwrap_or(0);
+                line < lines && nav_list_select(ScreenId::CampaignEditor, control, line)
+            }
+            FixtureAct::Number(n) => {
+                mailbox(|m| m.nav.model_of(form).map(|model| model.set_edit_text(control, n.to_string().as_bytes())))
+                    .is_some()
+            }
+            _ => false,
+        };
+    }
+    let action: actions::ScreenAction = match form {
+        FORM_RANDOM_MAP => {
+            let act = match act {
+                FixtureAct::Pick(line) => LobbyAct::Pick(line),
+                FixtureAct::Check(checked) => LobbyAct::Check(checked),
+                FixtureAct::Click => LobbyAct::Click,
+                FixtureAct::Range(_) | FixtureAct::Number(_) => return false,
+            };
+            actions::SetupAction::LobbyAct { control, act }.into()
+        }
+        FORM_SETTINGS => {
+            let Some(action) = with_settings(|m| settings::Action::from_fixture(m, control, act)) else {
+                return false;
+            };
+            actions::MenuAction::Settings(action).into()
+        }
+        _ => return false,
+    };
+    mailbox(|m| m.outbox.push(action));
+    true
+}
+
+/// The game lobby's form's model (`screens::lobby_model::LobbyControls`, the iced runtime's) for `f`, under the
+/// mailbox's lock: `f` is a leaf (it must not reach the mailbox), so the fixture's poll may read the model too.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn with_lobby<R>(f: impl FnOnce(&mut crate::screens::lobby_model::LobbyControls) -> R) -> R {
+    mailbox(|m| f(&mut m.lobby))
+}
+
+/// The game settings form's model (`screens::settings_model::SettingsControls`, the iced runtime's) for `f`, under
+/// the mailbox's lock for the one leaf op (never across a host call), so the fixture's poll may read it too.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn with_settings<R>(f: impl FnOnce(&mut crate::screens::settings_model::SettingsControls) -> R) -> R {
+    mailbox(|m| f(&mut m.settings))
+}
+
+/// The fixture's `lselect` on list `control` of the model-backed `screen`, the top screen of all -> whether it was.
+pub(crate) fn fixture_nav_list_select(screen: ScreenId, control: u32, line: u32) -> bool {
+    let has_list = screen.toolkit_form().and_then(|form| with_nav_model(form, |m| m.has_list(control)));
+    has_list == Some(true) && nav_list_select(screen, control, line)
+}
+
+/// The fixture's view of the settings form's model when it is the top screen (its form id).
+pub(crate) fn fixture_settings_view(form: u32) -> Option<crate::screens::settings_model::FixtureView> {
+    (form == FORM_SETTINGS && nav_top_form() == Some(form)).then(|| with_settings(|m| m.fixture_view()))
+}
+
+/// The civilization builder's forms' model (`screens::civ_builder_model::CivBuilderForms`, the iced runtime's) for
+/// `f`: taken out of the mailbox for the call, so that `f` may reach the mailbox (the screen stack) itself.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn with_civ_builder<R>(f: impl FnOnce(&mut crate::screens::civ_builder_model::CivBuilderForms) -> R) -> R {
+    let mut model = mailbox(|m| std::mem::take(&mut m.civ_builder));
+    let r = f(&mut model);
+    mailbox(|m| m.civ_builder = model);
+    r
+}
+
+/// The civilization choice's model (`screens::civ_choice::CivChoice`, the iced runtime's) for `f`: taken out of the
+/// mailbox for the call, so that `f` may reach the mailbox (the screen stack) itself.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn with_civ_choice<R>(f: impl FnOnce(&mut crate::screens::civ_choice::CivChoice) -> R) -> R {
+    let mut model = mailbox(|m| std::mem::take(&mut m.civ_choice));
+    let r = f(&mut model);
+    mailbox(|m| m.civ_choice = model);
+    r
+}
+
+/// HUD close queued the return. A summary installed by that swap must stay visible until Exit.
+#[cfg(not(test))]
+pub(crate) fn defer_lobby_return() -> bool {
+    let toolkit = toolkit_stack();
+    mailbox(|m| m.nav.defer_lobby_return(&toolkit))
+}
+
+/// The form id of the top screen of all when it is a model-backed one (`EE_SCREENS_OP_CURRENT_FORM_IS`, the
+/// fixture's `form` line).
+pub(crate) fn nav_top_form() -> Option<u32> {
+    let toolkit = toolkit_stack();
+    mailbox(|m| m.nav.top(&toolkit)).and_then(ScreenId::toolkit_form)
+}
+
+/// Whether the model-backed screen of form `form` is drawn (`IsFormVisible`: up, or under a form that does not cover
+/// it).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn nav_drawn(form: u32) -> bool {
+    let toolkit = toolkit_stack();
+    mailbox(|m| m.nav.drawn(&toolkit).iter().any(|(s, _)| s.toolkit_form() == Some(form)))
+}
+
+/// A loading overlay gives way to a new world. With no overlay, replace the current world.
+pub(crate) fn swap_toolkit_form(form: Cpp) {
+    if nav_pop_swapped() {
+        world_stack::push(form);
+    } else {
+        world_stack::swap(form);
+    }
+}
+
+#[cfg(not(test))]
+fn sync_top_covered() {
+    world_stack::set_top_covered(nav_top_form().is_some());
+}
+
+#[cfg(test)]
+fn sync_top_covered() {}
+
+/// Visible fixture screens, bottom to top. Call under the UI lock.
+pub(crate) fn fixture_navigation() -> Vec<u32> {
+    let stack = toolkit_stack();
+    mailbox(|m| m.nav.merged(&stack))
+}
+
+/// Reuse the HUD's panel bounds. A drag stays with the world across the edge of a panel.
+#[cfg(not(test))]
+pub(crate) fn cursor_on_map() -> bool {
+    let p = crate::gamecpp::msg_direct::mouse_position();
+    mailbox(|m| map_cursor(m, Point::new(p.x, p.y)))
+}
+
+fn map_cursor(m: &mailbox::Mailbox, point: Point) -> bool {
+    m.stack.last() == Some(&ScreenId::Hud)
+        && m.top_form == hud::FORM_MAIN_GAME
+        && !m.hud_mouse_captured
+        && (m.hud.world_capture() || !hud::is_point_in_rects(point, &m.hud_hit_rects))
+}
+
+/// Match the HUD's input routing. Reject order clicks when another screen is up,
+/// input is still starting, or the pointer is captured by the UI.
+pub(crate) fn fixture_mouseover() -> Option<i64> {
+    if crate::gamecpp::globals::get!(gMouse).is_null() {
+        return None;
+    }
+    let pointer = crate::gamecpp::msg_direct::mouse_position();
+    let point = Point::new(pointer.x, pointer.y);
+    mailbox(|m| hud_mouseover(m, point))
+}
+
+fn hud_mouseover(m: &mailbox::Mailbox, point: Point) -> Option<i64> {
+    if m.stack.last() != Some(&ScreenId::Hud)
+        || m.top_form != hud::FORM_MAIN_GAME
+        || m.hud_mouse_captured
+        || m.hud_hit_rects.is_empty()
+    {
+        return None;
+    }
+    if !hud::is_point_in_rects(point, &m.hud_hit_rects) {
+        return Some(-1);
+    }
+    let key = m.probed.iter().rev().find(|p| !p.key.is_empty() && p.bounds.contains(point)).map(|p| p.key);
+    // -1 is the game view. -2 is a HUD panel without its own numeric slot.
+    let slot =
+        key.and_then(|key| m.hud_db.as_ref()?.controls.iter().find(|c| hud::probe_key_for_control(c.index) == key));
+    Some(slot.map_or(-2, |c| i64::from(c.index)))
 }
 
 #[cfg(not(test))]
 /// The top form and its id (0 when there is none).
 fn top_form() -> (Cpp, u32) {
-    let manager = ui_manager();
-    if manager.is_null() {
-        return (std::ptr::null_mut(), 0);
-    }
-    let form = direct::manager_call(manager, EeUiManagerCall::CurrentForm, 0, 0, 0) as Cpp;
-    if form.is_null() {
-        return (form, 0);
-    }
-    (form, direct::form_call(form, EeUiFormCall::FormId, 0, 0) as u32)
+    let form = world_stack::current_form_ptr();
+    (form, form_id_of(form))
 }
 
-/// The UI thread, before each window event: the active form, and the screen actions the screen sent.
+/// The UI thread, before each window event: the iced screens up (and the forms the toolkit draws), each new one's
+/// texts, each other one's refreshes, and the screen actions the top screen sent; then the pass counted (the
+/// fixture's [`await_pump`]). Only on the window pump's thread: the pass reads the toolkit's forms and the screens'
+/// shared scratch and runs their actions, which are that thread's (a pass from another thread raced it).
 #[cfg(not(test))]
 pub fn pump_begin() {
-    for screen in ALL_SCREENS {
-        ee_ui::iced_forms::set(screen.form_id(), screen.is_enabled());
+    if !ee_base::ts::on_pump_thread() {
+        debug_out("iced: pump_begin off the UI thread ignored\n");
+        return;
     }
-    let (form, id) = top_form();
-    let active_screen = ScreenId::from_form(id).filter(|s| s.is_enabled());
-    let active = active_screen.map_or(0, ScreenId::form_id);
-    let was = ACTIVE.swap(active, Ordering::SeqCst);
-    let Some(screen) = active_screen else { return };
-    if was != active {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let mut last_rmap = None;
-        let mut last_fp = None;
-        let mut last_civ = None;
-        let mut last_hud = None;
-        let mut last_save = None;
-        let mut last_dip = None;
-        let texts = match screen {
-            ScreenId::MainMenu => OpenedTexts::MainMenu(main_menu::Texts::read(&mut host)),
-            ScreenId::SinglePlayer => OpenedTexts::SinglePlayer(single_player::Texts::read(&mut host)),
-            ScreenId::Settings => OpenedTexts::Settings(Box::new(settings::Texts::read(
-                &mut host,
-                crate::screens::settings_form_ffi::is_in_game(),
-            ))),
-            ScreenId::RandomMap => {
-                let snap = read_random_map_snapshot(&mut host);
-                last_rmap = Some(snap.clone());
-                OpenedTexts::RandomMap(Box::new(snap))
+    pump_pass();
+    mailbox(|m| m.pumps = m.pumps.wrapping_add(1));
+}
+
+/// Waits up to `timeout` for the UI thread to finish a pump of the iced screens begun after this call (a thread's
+/// wait for the screens to follow a change it made, the fixture's) -> whether one finished.
+pub fn await_pump(timeout: std::time::Duration) -> bool {
+    let start = mailbox(|m| m.pumps);
+    let end = std::time::Instant::now() + timeout;
+    loop {
+        // two passes: the one under way at the call may have begun before the change
+        if mailbox(|m| m.pumps).wrapping_sub(start) >= 2 {
+            return true;
+        }
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(not(test))]
+fn pump_pass() {
+    hud_model::dialog::pump();
+    if let Some(copied) = mailbox(|m| m.clipboard_out.take()) {
+        ee_base::plat_winit::exports::set_clipboard_text(&copied);
+    }
+    let (stack, ids, top_form, was, opened, modal_changed) = crate::gamecpp::with_world_read_lock(|| {
+        let stack = iced_stack();
+        let ids: Vec<ScreenId> = stack.iter().map(|&(screen, _)| screen).collect();
+        sync_top_covered();
+        // the fixture's iclick / itype name the screen's form: a lobby screen stands in for the lobby's own window (its
+        // stack entry carries the toolkit's form under the lobby), so it names its own
+        let top_form = stack.last().map_or(0, |&(screen, form)| {
+            if won::is_lobby_screen(screen) {
+                screen.toolkit_form().unwrap_or(lan_lobby::FORM_LAN_LOBBY)
+            } else if screen.is_model_backed() {
+                screen.toolkit_form().unwrap_or(0)
+            } else {
+                form_id_of(form)
             }
-            ScreenId::Campaign => OpenedTexts::Campaign(campaign::Texts::read(&mut host)),
-            ScreenId::LoadSave => {
-                let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
-                last_fp = Some(snap.clone());
-                OpenedTexts::FilePicker(file_picker::FilePickerKind::LoadGame, snap)
+        });
+        // The stack already contains each visible form above the HUD in draw order. Only
+        // toolkit forms have a clipping rectangle. Model-backed dialogs supply a null form.
+        if let Some(hud) = ids.iter().position(|&id| id == ScreenId::Hud) {
+            let covers = stack[hud + 1..]
+                .iter()
+                .filter_map(|&(_, form)| crate::screens::world_form::get(form).map(|f| f.rectangle()))
+                .map(|r| [r.left, r.top, r.right, r.bottom])
+                .collect();
+            mailbox(|m| m.hud.covering_rects = covers);
+        }
+        let (was, modal_changed) = mailbox(|m| (m.stack.clone(), std::mem::take(&mut m.modal_changed)));
+        let mut opened = Vec::new();
+        for &screen in &ids {
+            if was.contains(&screen) && !(modal_changed && screen == ScreenId::ModalDialog) {
+                bridge::menus::poll_screen(screen);
+            } else {
+                opened.push(bridge::menus::read_opened(screen));
             }
-            ScreenId::ScenarioPicker => {
-                let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::Scenario);
-                last_fp = Some(snap.clone());
-                OpenedTexts::FilePicker(file_picker::FilePickerKind::Scenario, snap)
-            }
-            ScreenId::PauseMenu => OpenedTexts::PauseMenu(pause_menu::Texts::read(&mut host)),
-            ScreenId::ChatLog => OpenedTexts::ChatLog(chat_log::Texts::read(&mut host)),
-            ScreenId::PostGame => OpenedTexts::PostGame(Box::new(post_game::Texts::read(&mut host))),
-            ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => {
-                let snap = read_civ_builder_snapshot(screen.form_id());
-                last_civ = Some(snap.clone());
-                OpenedTexts::CivBuilder(Box::new(snap))
-            }
-            ScreenId::Hud => {
-                let snap = read_hud_snapshot(form);
-                last_hud = Some(snap.clone());
-                OpenedTexts::Hud(Box::new(snap))
-            }
-            ScreenId::SaveGame => {
-                let snap = save_game::Snapshot::read(&mut host);
-                last_save = Some(snap.clone());
-                OpenedTexts::SaveGame(snap)
-            }
-            ScreenId::GameTools => OpenedTexts::GameTools(game_tools::Texts::read(&mut host)),
-            ScreenId::ScenarioIntro => OpenedTexts::ScenarioIntro(scenario_intro::Snapshot::read(&mut host)),
-            ScreenId::Diplomacy => {
-                let snap = diplomacy::Snapshot::read(&mut host);
-                last_dip = Some(snap.clone());
-                OpenedTexts::Diplomacy(Box::new(snap))
-            }
-        };
-        mailbox(|m| {
+        }
+        (stack, ids, top_form, was, opened, modal_changed)
+    });
+    let top_changed = was.last() != ids.last() || (modal_changed && ids.last() == Some(&ScreenId::ModalDialog));
+    if ids != was {
+        // the UI thread's half of a screen change (the graphics thread logs its layers as it draws them): a screen
+        // that never shows has this line and not the other
+        debug_out(&format!("iced: stack {ids:?} published\n"));
+    }
+    if let Some(top) = mailbox(|m| m.uncovered_music(ids.last().copied())) {
+        // uncovered (a toolkit form over it closed): its form's activation, the row's music
+        play_row_music(top);
+    }
+    let redraw = !opened.is_empty() || ids.len() < was.len();
+    mailbox(|m| {
+        if top_changed {
+            // the input and the actions were the old top screen's
             m.events.clear();
             m.outbox.clear();
             m.probed.clear();
-            m.updated_random_map = None;
-            m.last_random_map = last_rmap;
-            m.updated_file_picker = None;
-            m.last_file_picker = last_fp;
-            m.updated_civ_builder = None;
-            m.last_civ_builder = last_civ;
-            m.updated_hud = None;
-            m.last_hud = last_hud;
             m.hud_hit_rects.clear();
             m.hud_mouse_captured = false;
-            m.updated_save_game = None;
-            m.last_save_game = last_save;
-            m.updated_diplomacy = None;
-            m.last_diplomacy = last_dip;
-            m.opened = Some(texts);
-        });
-    } else if screen == ScreenId::RandomMap {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let snap = read_random_map_snapshot(&mut host);
-        mailbox(|m| {
-            if m.last_random_map.as_ref() != Some(&snap) {
-                m.last_random_map = Some(snap.clone());
-                m.updated_random_map = Some(Box::new(snap));
-            }
-        });
-    } else if matches!(screen, ScreenId::LoadSave | ScreenId::ScenarioPicker) {
-        let kind = match screen {
-            ScreenId::LoadSave => file_picker::FilePickerKind::LoadGame,
-            _ => file_picker::FilePickerKind::Scenario,
-        };
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let snap = file_picker::Snapshot::read(&mut host, kind);
-        mailbox(|m| {
-            if m.last_file_picker.as_ref() != Some(&snap) {
-                m.last_file_picker = Some(snap.clone());
-                m.updated_file_picker = Some(snap);
-            }
-        });
-    } else if screen.is_civ_builder() {
-        let snap = read_civ_builder_snapshot(screen.form_id());
-        mailbox(|m| {
-            if m.last_civ_builder.as_ref() != Some(&snap) {
-                m.last_civ_builder = Some(snap.clone());
-                m.updated_civ_builder = Some(Box::new(snap));
-            }
-        });
-    } else if screen == ScreenId::Hud {
-        let snap = read_hud_snapshot(form);
-        mailbox(|m| {
-            if m.last_hud.as_ref() != Some(&snap) {
-                m.last_hud = Some(snap.clone());
-                m.updated_hud = Some(Box::new(snap));
-            }
-        });
-    } else if screen == ScreenId::SaveGame {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let snap = save_game::Snapshot::read(&mut host);
-        mailbox(|m| {
-            if m.last_save_game.as_ref() != Some(&snap) {
-                m.last_save_game = Some(snap.clone());
-                m.updated_save_game = Some(snap);
-            }
-        });
-    } else if screen == ScreenId::Diplomacy {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let snap = diplomacy::Snapshot::read(&mut host);
-        mailbox(|m| {
-            if m.last_diplomacy.as_ref() != Some(&snap) {
-                m.last_diplomacy = Some(snap.clone());
-                m.updated_diplomacy = Some(Box::new(snap));
-            }
-        });
-    }
-    let actions = mailbox(|m| std::mem::take(&mut m.outbox));
-    let manager = ui_manager();
-    for action in actions {
-        // under the UI's lock, as the toolkit runs its own events (`UpdateUI`)
-        direct::manager_call(manager, EeUiManagerCall::LockForCopy, 0, 0, 0);
-        match action {
-            ScreenAction::Event(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::menus::dispatch(&mut host, &crate::screens::menus_ffi::MENUS, event);
-            }
-            ScreenAction::SetEditText { control, text } => {
-                use crate::screens::menus::MenuHost;
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                host.set_edit_text(control, text.as_bytes());
-            }
-            ScreenAction::Settings(act) => {
-                use crate::screens::settings_form::{SettingsHost, EE_SCREENS_GAME_MASTER_VOLUME};
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                match act {
-                    settings::Action::Event(event) => {
-                        crate::screens::settings_form_ffi::dispatch(&mut host, event);
-                    }
-                    settings::Action::SetCheckbox { control, checked } => host.set_checkbox(control, checked),
-                    settings::Action::CheckRadio { control } => host.check_radio(control),
-                    settings::Action::SetRange { control, value } => host.set_range(control, value),
-                    settings::Action::ComboSelect { control, line } => host.combo_select(control, line),
-                    settings::Action::SetSoundVolume(v) => {
-                        let vol = v as u32 as f32 * 0.01f32;
-                        host.call_with(EE_SCREENS_GAME_MASTER_VOLUME, vol.to_bits(), 0);
-                    }
-                }
-            }
-            ScreenAction::LobbyEvent { control, event } => {
-                let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                let mut host = crate::screens::menus_ffi::Form(form, entity);
-                crate::screens::lobby_form_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::LobbyCombo { control, selection, event } => {
-                let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                let mut host = crate::screens::menus_ffi::Form(form, entity);
-                host.op(crate::screens::lobby_form::EE_SCREENS_OP_LE_TYPE_SELECT, control, 1, selection, 0);
-                crate::screens::lobby_form_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::LobbyCheckbox { control, checked, event } => {
-                let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                let mut host = crate::screens::menus_ffi::Form(form, entity);
-                host.op(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
-                crate::screens::lobby_form_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::SaveLoadEvent(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::save_load_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::ListSelect { form: form_id, control, line } => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                host.op(file_picker::OP_FORM_LIST_SELECT, form_id, control, line, 0);
-            }
-            ScreenAction::PauseMenuEvent(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::main_game_options_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::ChatEvent(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::chat_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::PostGameEvent(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::post_game_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::CivBuilder(act) => dispatch_civ_builder_action(form, act),
-            ScreenAction::Hud(act) => dispatch_hud_action(form, act),
-            ScreenAction::ScenarioIntroEvent(event) => {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::scenario_screens_ffi::dispatch(&mut host, event);
-            }
-            ScreenAction::Diplomacy(act) => match act {
-                diplomacy::Action::ToggleCheckbox { control, checked, event } => {
-                    let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                    let mut host = crate::screens::menus_ffi::Form(form, entity);
-                    host.op(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
-                    crate::screens::diplomacy_ffi::dispatch(&mut host, event);
-                }
-                diplomacy::Action::TributeClick { control, event } => {
-                    let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                    let mut host = crate::screens::menus_ffi::Form(form, entity);
-                    crate::screens::diplomacy_ffi::dispatch(&mut host, event);
-                }
-                diplomacy::Action::Event(event) => {
-                    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                    crate::screens::diplomacy_ffi::dispatch(&mut host, event);
-                }
-            },
+            m.text_focused = false;
+            m.focusable_bounds.clear();
         }
-        direct::manager_call(manager, EeUiManagerCall::LockForCopy, 1, 0, 0);
+        if ids.is_empty() {
+            m.sound_cache.clear();
+        }
+        for texts in &opened {
+            m.remember_opened(texts);
+        }
+        m.opened.extend(opened);
+        m.stack = ids;
+        m.top_form = top_form;
+    });
+    if redraw {
+        crate::frame::request_redraw();
     }
+    let Some(&sender) = stack.last() else { return };
+    bridge::dispatch_actions(sender, || crate::gamecpp::with_world_read_lock(iced_stack).last().copied());
 }
 
+/// The toolkit id of `form` (0 for none).
 #[cfg(not(test))]
-fn read_random_map_snapshot(host: &mut crate::screens::menus_ffi::Form) -> random_map::Snapshot {
-    use crate::screens::lobby_form::{
-        LobbyHost, EE_SCREENS_GAME_LE_LOCK, EE_SCREENS_LE_READ_LOCK, EE_SCREENS_LE_READ_UNLOCK, LE_FORM_LOBBY,
-    };
-    host.call(LE_FORM_LOBBY, EE_SCREENS_GAME_LE_LOCK, EE_SCREENS_LE_READ_LOCK, 0, 0, 0);
-    let snap = random_map::Snapshot::read(host);
-    host.call(LE_FORM_LOBBY, EE_SCREENS_GAME_LE_LOCK, EE_SCREENS_LE_READ_UNLOCK, 0, 0, 0);
-    snap
+fn form_id_of(form: Cpp) -> u32 {
+    crate::screens::world_form::get(form).map_or(0, |f| f.id())
 }
 
+/// Visible layers, bottom first. Lobby layers replace the underlying world forms.
 #[cfg(not(test))]
-struct LiveCivHost;
-
-#[cfg(not(test))]
-impl civ_builder::CivUiHost for LiveCivHost {
-    fn string(&mut self, id: u32) -> String {
-        use crate::screens::civ_whole::Cb;
-        let (_, bytes) = crate::screens::civ_whole_ffi::Host.string(id as i64);
-        String::from_utf8_lossy(&bytes).into_owned()
+fn iced_stack() -> Vec<(ScreenId, Cpp)> {
+    if let Some(lobby) = won::lobby_screens() {
+        let (top, _) = top_form();
+        return lobby.into_iter().map(|screen| (screen, top)).collect();
     }
-
-    fn label_text(&mut self, form: u32, control: u32) -> String {
-        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_LABEL_TEXT};
-        let (r, bytes) =
-            crate::screens::civ_whole_ffi::Host.t(EE_SCREENS_CBW_LABEL_TEXT, 0, form as i64, control as i64, 0);
-        if r == 0 {
-            String::from_utf8_lossy(&bytes).into_owned()
-        } else {
-            String::new()
-        }
+    if crate::screens::ui_objects::manager().is_none() {
+        return Vec::new();
     }
-
-    fn edit_text(&mut self, form: u32, control: u32) -> String {
-        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_EDIT_TEXT};
-        let (r, bytes) =
-            crate::screens::civ_whole_ffi::Host.t(EE_SCREENS_CBW_EDIT_TEXT, 0, form as i64, control as i64, 0);
-        if r == 0 {
-            String::from_utf8_lossy(&bytes).into_owned()
-        } else {
-            String::new()
-        }
-    }
-
-    fn is_visible(&mut self, form_id: u32, control_id: u32) -> bool {
-        let mgr = ui_manager();
-        if mgr.is_null() {
-            return false;
-        }
-        let form = direct::form_by_id(mgr, form_id);
+    let stack = world_stack::stack_snapshot();
+    let mut toolkit = Vec::with_capacity(stack.len());
+    let mut visible = Vec::new();
+    for (index, (form, shown)) in stack.into_iter().enumerate() {
         if form.is_null() {
-            return false;
+            continue;
         }
-        let ctl = direct::form_call(form, EeUiFormCall::ControlById, control_id as isize, 0) as Cpp;
-        if ctl.is_null() {
-            return false;
+        let id = form_id_of(form);
+        toolkit.push(id);
+        if shown {
+            visible.push((id, form, index));
         }
-        direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
     }
+    let layers = visible_layers(&visible, |&(id, _, _)| screen_for(id));
+    let toolkit_iced: Vec<(ScreenId, Cpp, usize)> =
+        layers.into_iter().map(|(screen, (_, form, index))| (screen, form, index)).collect();
+    // the model-backed screens drawn, each under the toolkit's forms stacked over it: no toolkit form (a null one;
+    // their hosts reach the manager without it)
+    let drawn = mailbox(|m| {
+        m.nav.prune(&toolkit);
+        m.nav.drawn(&toolkit)
+    });
+    nav::merge(&toolkit_iced, &drawn, std::ptr::null_mut())
+}
 
-    fn upgrade_list_lines(&mut self, form: u32, control: u32) -> (Vec<Vec<u8>>, Option<u32>, bool) {
-        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_FLAG_SHOW_POINTS, EE_SCREENS_CBW_L_FLAG};
-        let h = &mut crate::screens::civ_whole_ffi::Host;
-        let list = crate::screens::civ_whole::upgrade_list(h, form as i64, control as i64);
-        if list == 0 {
-            return (Vec::new(), None, false);
-        }
-        let lines = crate::screens::civ_list::lines(h, list);
-        let selected = crate::screens::civ_list::current_selection(h, list);
-        let show_points = h.v(EE_SCREENS_CBW_L_FLAG, list, EE_SCREENS_CBW_FLAG_SHOW_POINTS, 0, 0) != 0;
-        (lines, selected, show_points)
+/// The active scenario editor tab selects the shell, a sub-dialog, or the trigger page.
+#[cfg(not(test))]
+fn screen_for(id: u32) -> Option<ScreenId> {
+    if id == FORM_SCENARIO_EDITOR {
+        let tab = crate::screens::editor_form_ffi::editor_snapshot().current_tab;
+        return Some(editor_screen(tab == 4, editor_subscreens::is_subscreen_tab(tab)));
     }
+    ScreenId::from_form(id)
+}
 
-    fn is_power_level(&mut self, level: u32) -> bool {
-        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_IS_POWER_LEVEL};
-        crate::screens::civ_whole_ffi::Host.v(EE_SCREENS_CBW_IS_POWER_LEVEL, 0, level as i64, 0, 0) != 0
-    }
-
-    fn file_list(&mut self, form_id: u32, control_id: u32) -> (Vec<String>, Option<usize>) {
-        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_FILE_SELECTION};
-        let mgr = ui_manager();
-        let mut files = Vec::new();
-        if !mgr.is_null() {
-            let form = direct::form_by_id(mgr, form_id);
-            if !form.is_null() {
-                let ctl = direct::form_call(form, EeUiFormCall::ControlById, control_id as isize, 0) as Cpp;
-                if !ctl.is_null() {
-                    let mut i = 0isize;
-                    while let Some(line) = direct::list_line(ctl, i) {
-                        files.push(String::from_utf8_lossy(&line).into_owned());
-                        i += 1;
-                    }
-                }
-            }
-        }
-        let (r, vals) =
-            crate::screens::civ_whole_ffi::Host.vs(EE_SCREENS_CBW_FILE_SELECTION, 0, form_id as i64, control_id as i64);
-        let selected = if r == 0 { vals.first().copied().map(|v| v as usize) } else { None };
-        (files, selected)
-    }
-
-    fn is_locked(&mut self) -> bool {
-        crate::screens::civ_whole::state().locked
+/// Map-editing tabs leave clicks over the map to the editor shell.
+const fn editor_screen(triggers_tab: bool, sub_dialog_tab: bool) -> ScreenId {
+    if triggers_tab {
+        ScreenId::EditorTriggers
+    } else if sub_dialog_tab {
+        ScreenId::EditorSubscreens
+    } else {
+        ScreenId::ScenarioEditor
     }
 }
 
-#[cfg(not(test))]
-fn read_civ_builder_snapshot(active_form: u32) -> civ_builder::Snapshot {
-    civ_builder::Snapshot::read(&mut LiveCivHost, active_form)
+/// Resolve the visible top segment. Dialogs sharing a layer use the uppermost form.
+fn visible_layers<T: Copy>(visible: &[T], screen_of: impl Fn(&T) -> Option<ScreenId>) -> Vec<(ScreenId, T)> {
+    let mut layers: Vec<(ScreenId, T)> = Vec::new();
+    for form in visible.iter().rev() {
+        let Some(screen) = screen_of(form) else { break };
+        if !layers.iter().any(|(s, _)| s.layer() == screen.layer()) {
+            layers.push((screen, *form));
+        }
+    }
+    layers.reverse();
+    layers
 }
 
-#[cfg(not(test))]
-fn dispatch_civ_builder_action(form: Cpp, action: civ_builder::Action) {
-    use crate::screens::civ_builder::{
-        EE_SCREENS_CB_POTENTIAL_SELECTED, EE_SCREENS_CB_PURCHASE, EE_SCREENS_CB_PURCHASED_SELECTED,
-        EE_SCREENS_CB_RETURNED,
+/// Whether the top screen takes a mouse `event` (the game then does not see it). A screen over the whole of the
+/// game takes them all; one that passes through (the HUD, the editors) takes those over its panels (`over_panel`),
+/// and the release of a press it took (`captured`, kept across events).
+fn takes_mouse(passes_through: bool, event: &Event, over_panel: bool, captured: &mut bool) -> bool {
+    if !passes_through {
+        return true;
+    }
+    match event {
+        Event::Mouse(iced_core::mouse::Event::ButtonPressed(_)) => {
+            *captured = over_panel;
+            over_panel
+        }
+        Event::Mouse(iced_core::mouse::Event::ButtonReleased(_)) => {
+            let took = *captured || over_panel;
+            *captured = false;
+            took
+        }
+        _ => over_panel,
+    }
+}
+
+/// Where a keyboard, text or window event goes while an iced screen is up: the top screen gets it (`deliver`), and
+/// the game does not (`consume`) only while a text input of the screen holds the focus. Escape always goes on as
+/// well: the toolkit's form under the screen closes the dialog as its cancel button would, as it did when the
+/// toolkit drew it (Enter in a text input is the input's: its submit sends the form's default event). A
+/// model-backed screen on top (`owns_keys`) has no toolkit form under it: every key is the screen's (the form below
+/// it is another screen's, whose hotkeys must not fire), Escape included; the window's events still go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyRoute {
+    deliver: bool,
+    consume: bool,
+}
+
+fn key_route(screen_up: bool, text_focused: bool, owns_keys: bool, event: &Event) -> KeyRoute {
+    let keyboard = matches!(event, Event::Keyboard(_) | Event::InputMethod(_));
+    KeyRoute {
+        deliver: screen_up,
+        consume: screen_up && keyboard && (owns_keys || text_focused && !ee_iced::events::is_escape(event)),
+    }
+}
+
+/// The UI thread: a window event for the top screen; true when the screen took it (the game does not see it).
+/// Mouse buttons and the wheel by [`takes_mouse`]; keys, text (and the IME's composition) and the window's focus by
+/// [`key_route`]. The pointer's moves stay the game's (the pointer is the game's).
+pub fn offer(event_type: u32, key: &PlatKeyData, mouse: &PlatMouseData, text: &PlatTextData) -> bool {
+    use ee_iced::events::{self, KeyInput, TextInput};
+    // A modifier key alone need not map to an iced key. Also refresh the HUD from each mouse
+    // button's own modifier snapshot when the key was pressed before the HUD opened.
+    let modifiers = match event_type {
+        events::PLAT_EVENT_KEY_DOWN | events::PLAT_EVENT_KEY_UP => Some(key.modifiers),
+        events::PLAT_EVENT_MOUSE_DOWN | events::PLAT_EVENT_MOUSE_UP => Some(mouse.modifiers),
+        _ => None,
     };
-    use crate::screens::civ_whole::{
-        Cb, EE_SCREENS_CBW_L_SELECT, EE_SCREENS_CBW_SET_EDIT_TEXT, FORM_BUILDER, LIST_AVAILABLE, LIST_BOUGHT,
-    };
-    match action {
-        civ_builder::Action::Event(event) => {
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::civ_builder_ffi::dispatch(&mut host, event);
-        }
-        civ_builder::Action::BuyUpgrade { line } => {
-            let h = &mut crate::screens::civ_whole_ffi::Host;
-            let list = crate::screens::civ_whole::upgrade_list(h, FORM_BUILDER, LIST_AVAILABLE);
-            if list != 0 {
-                h.v(EE_SCREENS_CBW_L_SELECT, list, line as i64, 0, 0);
+    if let Some(bits) = modifiers {
+        mailbox(|m| {
+            if m.stack.last() == Some(&ScreenId::Hud) {
+                let changed = iced_core::keyboard::Event::ModifiersChanged(events::modifiers(bits));
+                m.events.push((Event::Keyboard(changed), None));
             }
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::civ_builder_ffi::dispatch(&mut host, EE_SCREENS_CB_POTENTIAL_SELECTED);
-            crate::screens::civ_builder_ffi::dispatch(&mut host, EE_SCREENS_CB_PURCHASE);
-        }
-        civ_builder::Action::ReturnUpgrade { line } => {
-            let h = &mut crate::screens::civ_whole_ffi::Host;
-            let list = crate::screens::civ_whole::upgrade_list(h, FORM_BUILDER, LIST_BOUGHT);
-            if list != 0 {
-                h.v(EE_SCREENS_CBW_L_SELECT, list, line as i64, 0, 0);
-            }
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::civ_builder_ffi::dispatch(&mut host, EE_SCREENS_CB_PURCHASED_SELECTED);
-            crate::screens::civ_builder_ffi::dispatch(&mut host, EE_SCREENS_CB_RETURNED);
-        }
-        civ_builder::Action::SetEditText { form: form_id, control, text } => {
-            crate::screens::civ_whole_ffi::Host.vt(
-                EE_SCREENS_CBW_SET_EDIT_TEXT,
-                0,
-                form_id as i64,
-                control as i64,
-                text.as_bytes(),
-            );
-        }
-        civ_builder::Action::SelectFile { form: form_id, control, line, event } => {
-            let mgr = ui_manager();
-            if !mgr.is_null() {
-                let target_form = direct::form_by_id(mgr, form_id);
-                if !target_form.is_null() {
-                    let ctl = direct::form_call(target_form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
-                    if !ctl.is_null() {
-                        direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
-                    }
-                }
-            }
-            if let Some(ev) = event {
-                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-                crate::screens::civ_builder_ffi::dispatch(&mut host, ev);
-            }
-        }
+        });
     }
-}
-
-#[cfg(not(test))]
-struct LiveHudHost(Cpp);
-
-#[cfg(not(test))]
-impl hud::HudHost for LiveHudHost {
-    fn string(&mut self, id: u32) -> String {
-        crate::screens::hud_direct::resource_string(id as i64)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default()
+    if let Some(event) = events::mouse_event(event_type, mouse.button, mouse.wheel) {
+        return offer_mouse(event);
     }
-
-    fn label_text(&mut self, control: u32) -> String {
-        let ctl = direct::control(self.0, control);
-        if ctl.is_null() {
-            return String::new();
-        }
-        String::from_utf8_lossy(&crate::screens::hud_direct::label_text(ctl)).into_owned()
-    }
-
-    fn is_visible(&mut self, control: u32) -> bool {
-        let ctl = direct::control(self.0, control);
-        if ctl.is_null() {
-            return false;
-        }
-        direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false)
-    }
-
-    fn status_bar(&mut self, control: u32) -> Option<(i32, i32)> {
-        let ctl = direct::control(self.0, control);
-        if ctl.is_null() || !direct::with_fields(ctl, |f| f.mDisplayMode != 0).unwrap_or(false) {
-            return None;
-        }
-        let mut f = [0.0f32; 4];
-        let cur = direct::status_call(ctl, ee_ui::statusobj::EeUiStatusBarCall::CurrentRangeValue, 0, 0, &mut f)?;
-        let max = direct::status_call(ctl, ee_ui::statusobj::EeUiStatusBarCall::MaxRange, 0, 0, &mut f)?;
-        Some((cur as i32, max as i32))
-    }
-
-    fn control_help_id(&mut self, control: u32) -> u32 {
-        let ctl = direct::control(self.0, control);
-        if ctl.is_null() {
-            return 0;
-        }
-        direct::with_fields(ctl, |f| f.mStringTableID).unwrap_or(0)
-    }
-}
-
-#[cfg(not(test))]
-fn read_hud_snapshot(form: Cpp) -> hud::Snapshot {
-    hud::Snapshot::read(&mut LiveHudHost(form))
-}
-
-#[cfg(not(test))]
-fn dispatch_hud_action(form: Cpp, action: hud::Action) {
-    match action {
-        hud::Action::MainGameEvent(event) => {
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::main_game_ffi::dispatch(&mut host, event);
-        }
-        hud::Action::OptionsEvent(event) => {
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::main_game_options_ffi::dispatch(&mut host, event);
-        }
-        hud::Action::TriggerControl(control) => {
-            let ctl = direct::control(form, control);
-            if !ctl.is_null() {
-                let mut f = [0.0f32; 4];
-                direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
-            }
-        }
-    }
-}
-
-/// The UI thread: a window event for the screen; true when the screen took it (the game does not see it).
-pub fn offer(event_type: u32, button: u32, wheel: f32) -> bool {
-    let active = ACTIVE.load(Ordering::SeqCst);
-    if active == 0 {
+    let input = events::key_event(KeyInput {
+        event_type,
+        virtual_key: key.virtual_key,
+        modifiers: key.modifiers,
+        repeat: key.repeat != 0,
+    })
+    .or_else(|| {
+        events::text_event(TextInput { event_type, bytes: &text.text, cursor: text.cursor, length: text.length })
+    })
+    .or_else(|| events::window_event(event_type));
+    let Some(event) = input else { return false };
+    let (screen_up, focused, owns_keys) =
+        mailbox(|m| (!m.stack.is_empty(), m.text_focused, m.stack.last().is_some_and(|s| s.is_model_backed())));
+    let route = key_route(screen_up, focused, owns_keys, &event);
+    if !route.deliver {
         return false;
     }
-    let Some(event) = ee_iced::events::mouse_event(event_type, button, wheel) else { return false };
-    if active == FORM_MAIN_GAME {
-        let pointer = crate::gamecpp::msg_direct::mouse_position();
-        let point = Point::new(pointer.x, pointer.y);
-        return mailbox(|m| {
-            let over_hud = hud::is_point_in_rects(point, &m.hud_hit_rects);
-            match event {
-                Event::Mouse(iced_core::mouse::Event::ButtonPressed(_)) => {
-                    if over_hud {
-                        m.hud_mouse_captured = true;
-                        m.events.push((event, None));
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Event::Mouse(iced_core::mouse::Event::ButtonReleased(_)) => {
-                    if m.hud_mouse_captured || over_hud {
-                        m.hud_mouse_captured = false;
-                        m.events.push((event, None));
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => {
-                    if over_hud {
-                        m.events.push((event, None));
-                        true
-                    } else {
-                        false
-                    }
-                }
-            }
-        });
+    if owns_keys {
+        let top = mailbox(|m| m.stack.last().copied());
+        if let Some(action) = top.and_then(|top| hot_key_action(top, &event, focused)) {
+            // a hot key of its form's: its event in the key's slot (press or release), as the toolkit's hot keys
+            mailbox(|m| m.outbox.push(action));
+            return true;
+        }
     }
-    mailbox(|m| m.events.push((event, None)));
-    true
+    deliver_key(event, focused);
+    route.consume
 }
 
-/// A line to the debugger (`!`: past the debug filters).
-fn debug_out(text: &str) {
-    ee_base::error::debug_out_str(&format!("!{text}"));
-}
-
-/// The graphics thread, after the game's frame and before its pointer: the active screen drawn into the frame.
-pub fn draw_frame() {
-    let Some(active_id) = ScreenId::from_form(ACTIVE.load(Ordering::SeqCst)) else { return };
-    let pointer = crate::gamecpp::msg_direct::mouse_position();
-    let (events, opened, updated_rmap, updated_fp, updated_civ, updated_hud, updated_save, updated_dip) =
-        mailbox(|m| {
-            (
-                std::mem::take(&mut m.events),
-                m.opened.take(),
-                m.updated_random_map.take(),
-                m.updated_file_picker.take(),
-                m.updated_civ_builder.take(),
-                m.updated_hud.take(),
-                m.updated_save_game.take(),
-                m.updated_diplomacy.take(),
-            )
-        });
-    RUNTIME.with_borrow_mut(|slot| {
-        let rt = slot.get_or_insert_with(Runtime::new);
-        if let Some(texts) = opened {
-            if let Err((id, problem)) = rt.open(texts) {
-                debug_out(&format!(
-                    "iced: the {}'s pictures did not load ({problem}); the toolkit draws it\n",
-                    id.name()
-                ));
-                id.mark_failed();
-                return;
-            }
+/// The action of a hot key of the model-backed screen `screen` (what its form's hot keys did) for a key event, with
+/// a text input of the screen focused or not (`focused`: the main menu's keys and Enter are the input's then).
+fn hot_key_action(screen: ScreenId, event: &Event, focused: bool) -> Option<actions::ScreenAction> {
+    use actions::{InGameAction, ScreenAction};
+    use iced_core::keyboard::{key::Named, Event as Key, Key as K};
+    match (screen, event) {
+        (ScreenId::MainMenu, Event::Keyboard(Key::KeyReleased { key, modifiers, .. })) if !focused => {
+            main_menu::hot_key_event(key, *modifiers)
+                .map(|code| ScreenAction::Menu(actions::MenuAction::MainGameEvent(code)))
         }
-        if let Some(snap) = updated_rmap {
-            if let Some(Screen::RandomMap(r)) = rt.active.as_mut() {
-                r.refresh_snapshot(*snap);
-            }
-        }
-        if let Some(snap) = updated_fp {
-            if let Some(Screen::FilePicker(f)) = rt.active.as_mut() {
-                f.set_snapshot(snap);
-            }
-        }
-        if let Some(snap) = updated_civ {
-            if let Some(Screen::CivBuilder(c)) = rt.active.as_mut() {
-                c.refresh_snapshot(*snap);
-            }
-        }
-        if let Some(snap) = updated_hud {
-            if let Some(Screen::Hud(h)) = rt.active.as_mut() {
-                h.set_snapshot(*snap);
-            }
-        }
-        if let Some(snap) = updated_save {
-            if let Some(Screen::SaveGame(s)) = rt.active.as_mut() {
-                s.refresh_list(snap);
-            }
-        }
-        if let Some(snap) = updated_dip {
-            if let Some(Screen::Diplomacy(d)) = rt.active.as_mut() {
-                d.set_snapshot(*snap);
-            }
-        }
-        let Some(screen) = rt.active.as_mut().filter(|s| s.id() == active_id) else { return };
-        for (event, at) in events {
-            match at {
-                Some(point) => rt.overlay.push_at([event], point),
-                None => rt.overlay.push(event),
-            }
-        }
-        let mut messages = Vec::new();
-        let mut logical_size = Size::ZERO;
-        ee_render::gx::ffi::draw_overlay(&mut |t| {
-            let target = ee_iced::Target {
-                adapter: t.adapter,
-                device: t.device,
-                queue: t.queue,
-                view: t.view,
-                format: t.format,
-                physical: t.physical,
-                logical: t.logical,
+        // the hot keys its open added on the screen's model, which fire on the key's press: the pause menu's Escape
+        // (Return to Game), the chat input's Escape, Tab and Shift+Tab (the recipients) and Enter (sent)
+        (
+            ScreenId::PauseMenu | ScreenId::ChatInput,
+            Event::Keyboard(Key::KeyPressed { key: K::Named(named), modifiers, repeat: false, .. }),
+        ) => {
+            let key = match named {
+                Named::Escape => nav::HotKey::KEY_ESCAPE,
+                Named::Tab => nav::HotKey::KEY_TAB,
+                // a focused input's Enter is its submit (the line it holds sent with it)
+                Named::Enter if !focused => nav::HotKey::KEY_RETURN,
+                _ => return None,
             };
-            logical_size = Size::new(t.logical.0 as f32, t.logical.1 as f32);
-            messages = rt.overlay.frame(&target, Point::new(pointer.x, pointer.y), |size| screen.view(size));
-        });
-        let sent: Vec<ScreenAction> = messages.into_iter().flat_map(|m| screen.update(m)).collect();
-        let probed = rt.overlay.probed().to_vec();
-        let hud_hit_rects = match screen {
-            Screen::Hud(h) => h.hit_rects(logical_size),
-            _ => Vec::new(),
-        };
-        mailbox(|m| {
-            m.outbox.extend(sent);
-            m.probed = probed;
-            m.hud_hit_rects = hud_hit_rects;
-        });
+            let modifier = if modifiers.shift() { nav::HotKey::KEY_SHIFT } else { nav::HotKey::NO_MODIFIER };
+            let code = nav_hot_key(screen, key, modifier)?;
+            Some(match screen {
+                ScreenId::PauseMenu => ScreenAction::InGame(InGameAction::PauseMenuEvent(code)),
+                _ => ScreenAction::InGame(InGameAction::ChatInput(chat_input::Action::Event(code))),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The event of model-backed `screen`'s hot key on `key` with `modifier`, if the screen is up and has one.
+fn nav_hot_key(screen: ScreenId, key: u32, modifier: u32) -> Option<u32> {
+    let form = screen.toolkit_form()?;
+    mailbox(|m| m.nav.model_of(form).and_then(|model| model.hot_key(key, modifier)))
+}
+
+/// A keyboard, text or window event to the top screen; for a paste into its focused input (`focused`), the
+/// platform's clipboard is read here, on the window's thread.
+fn deliver_key(event: Event, focused: bool) {
+    let pasted =
+        (focused && ee_iced::events::is_paste(&event)).then(ee_base::plat_winit::exports::clipboard_text).flatten();
+    mailbox(|m| {
+        if pasted.is_some() {
+            m.clipboard_in = pasted;
+        }
+        m.events.push((event, None));
     });
 }
 
-/// The fixture's `ui-state.txt` lines for the screen: `iced <n> <key> <x> <y> <width> <height>` (the game's pixels).
-pub fn fixture_lines() -> String {
-    if ACTIVE.load(Ordering::SeqCst) == 0 {
-        return String::new();
+/// Updates `text_focused` synchronously when a left mouse press is delivered to the top iced screen,
+/// so the very first keystroke after clicking into a text input in the same frame is consumed by iced
+/// instead of leaking to a game hotkey.
+fn update_focus_on_mouse(event: &Event, point: Point, focusable_bounds: &[Rectangle], text_focused: &mut bool) {
+    if matches!(event, Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left))) {
+        *text_focused = focusable_bounds.iter().any(|r| r.contains(point));
     }
+}
+
+pub(crate) fn offer_mouse(event: Event) -> bool {
+    let pointer = crate::gamecpp::msg_direct::mouse_position();
+    let point = Point::new(pointer.x, pointer.y);
     mailbox(|m| {
-        m.probed
-            .iter()
-            .enumerate()
-            .map(|(n, p)| {
-                let b = p.bounds;
-                format!("iced {n} {} {} {} {} {}\n", p.key, b.x.round(), b.y.round(), b.width.round(), b.height.round())
-            })
-            .collect()
+        let Some(top) = m.stack.last().copied() else { return false };
+        // A drag that starts on the map keeps its release even if the pointer crosses a panel.
+        if top == ScreenId::Hud && m.hud.world_capture() {
+            return false;
+        }
+        let over_panel = hud::is_point_in_rects(point, &m.hud_hit_rects);
+        let took = takes_mouse(top.passes_through(), &event, over_panel, &mut m.hud_mouse_captured);
+        if took {
+            update_focus_on_mouse(&event, point, &m.focusable_bounds, &mut m.text_focused);
+            m.events.push((event, None));
+        }
+        took
     })
 }
 
-/// The fixture's `iclick <form> <n>`: a left click at the centre of the screen's probed widget `n`.
-pub fn fixture_click(form: u32, n: usize) -> bool {
-    if form == 0 || ACTIVE.load(Ordering::SeqCst) != form {
-        return false;
+/// A line to the debugger (`!`: past the debug filters).
+pub(crate) fn debug_out(text: &str) {
+    ee_base::error::debug_out_str(&format!("!{text}"));
+}
+
+/// Extended iced probed editor state: `(tab, trigger_sub, players_page, ui_hidden)`.
+///
+/// - `tab`: `0=Map, 1=Elevation, 2=Terrain, 3=Units, 4=Triggers, 5=Players, 6=Instructions`.
+/// - `trigger_sub`: `0..=4` when on Triggers, else `-1`.
+/// - `players_page`: `0=Page1, 1=Page2, 2=AI, 3=Tech, 4=Options` when on Players, else `-1`.
+/// - `ui_hidden`: `1` when the editor workbench is hidden via Hide UI, else `0`.
+pub fn probed_editor_state_ext(probed: &[ee_iced::Probed]) -> Option<(i32, i32, i32, i32)> {
+    let has = |key: &str| probed.iter().any(|p| p.key == key);
+
+    // 1. EditorTriggers screen (`et_*` body widgets — always editor tab 4).
+    if has("et_entry_tree") || has("et_btn_new") || has("et_chk_hide_ui") {
+        let ui_hidden = i32::from(has("et_chk_hide_ui") && !has("et_entry_tree") && !has("et_btn_new"));
+        let sub = if ui_hidden != 0 {
+            -1
+        } else if has("et_cond_type_combo") {
+            1
+        } else if has("et_eff_type_combo") || has("et_action_palette") || has("et_effect_props") {
+            2
+        } else if has("et_obj_mode_map")
+            || has("et_obj_mode_spec")
+            || has("et_object_props")
+            || has("et_object_unit_list")
+        {
+            3
+        } else if has("et_area_mode_combo") || has("et_area_center_cam") || has("et_area_props") {
+            4
+        } else {
+            0
+        };
+        return Some((4, sub, -1, ui_hidden));
     }
+
+    // 2. EditorSubscreens full-view tabs (`esub_*` body widgets).
+    if has("esub_map_mode_blank")
+        || has("esub_map_mode_random")
+        || has("esub_map_mode_elev")
+        || has("esub_map_props")
+        || has("esub_map_create_btn")
+    {
+        return Some((0, -1, -1, 0));
+    }
+    if has("esub_tech_player_label") || has("esub_tech_enabled_list") {
+        return Some((5, -1, 3, 0));
+    }
+    if has("esub_players_general")
+        || has("esub_players_diplomacy")
+        || has("esub_players_ai")
+        || has("esub_players_options")
+        || has("esub_players_set_all")
+        || has("esub_players_page_general")
+    {
+        let pp = if has("esub_players_page2_body") {
+            1
+        } else if has("esub_players_ai_body") {
+            2
+        } else if has("esub_players_options_body") {
+            4
+        } else {
+            0
+        };
+        return Some((5, -1, pp, 0));
+    }
+    if has("esub_instr_media") || has("esub_instr_texts") || has("esub_instr_import") {
+        return Some((6, -1, -1, 0));
+    }
+    if has("esub_areas_tree") || has("esub_area_props") {
+        return Some((4, 4, -1, 0));
+    }
+    if has("esub_groups_tree") || has("esub_group_props") {
+        return Some((3, -1, -1, 0));
+    }
+
+    // 3. ScenarioEditor bottom-panel tabs (`se_*` body widgets — never the always-present bottom tab strip).
+    if has("se_chk_hide_ui") && !has("se_tab_map") {
+        return Some((0, -1, -1, 1));
+    }
+    if has("se_btn_create_map") {
+        return Some((0, -1, -1, 0));
+    }
+    if has("se_elev_hills") || has("se_elev_cliffs") || has("se_elev_cliff_paths") || has("se_elevation_props") {
+        return Some((1, -1, -1, 0));
+    }
+    if has("se_terrain_mode_paint") || has("se_terrain_mode_bulldozer") || has("se_terrain_palette") {
+        return Some((2, -1, -1, 0));
+    }
+    if has("se_unit_palette") || has("se_unit_props") {
+        return Some((3, -1, -1, 0));
+    }
+    if has("se_trigger_tree") || has("se_trigger_props") {
+        return Some((4, -1, -1, 0));
+    }
+    if has("se_player_props") {
+        return Some((5, -1, -1, 0));
+    }
+
+    None
+}
+
+/// Derives iced's own drawn editor tab and trigger sub-screen `(tab, trigger_sub)` purely from iced's rendered
+/// widget probe tree (`probed`), independent of any toolkit slot.
+pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
+    probed_editor_state_ext(probed).map(|(tab, sub, _, _)| (tab, sub))
+}
+
+/// The fixture's `ui-state.txt` lines for the screen: `iced <n> <key> <x> <y> <width> <height>` (the game's pixels),
+/// `iced_lan selected <0|1> joinable <0|1>` while the LAN lobby is the top screen (its selection and Join),
+/// `checked <0|1>` after the bounds for Players page checkboxes,
+/// plus `iced_editor_tab <tab> iced_trigger_sub <sub>` derived from iced's own probed widget tree on editor screens.
+pub fn fixture_lines() -> String {
+    #[cfg(not(test))]
+    let live_form = nav_top_form().unwrap_or_else(|| top_form().1);
     mailbox(|m| {
-        let Some(centre) = m.probed.get(n).map(|p| p.bounds.center()) else { return false };
+        if m.stack.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("iced_top_form {}\n", m.top_form);
+        out.push_str(&format!("iced_drawn {}", m.drawn_frames));
+        for screen in &m.drawn {
+            out.push_str(&format!(" {screen:?}"));
+        }
+        out.push('\n');
+        out.push_str(&format!("iced_help {}\n", u8::from(m.help_shown)));
+        out.push_str(&format!("iced_pumps {}\n", m.pumps));
+        if let Some((selected, joinable)) = m.lan_selection {
+            out.push_str(&format!("iced_lan selected {} joinable {}\n", u8::from(selected), u8::from(joinable)));
+        }
+        #[cfg(not(test))]
+        if m.top_form != live_form && !m.stack.last().is_some_and(|&s| won::is_lobby_screen(s)) {
+            return out;
+        }
+        if let Some((tab, sub, pp, hidden)) = probed_editor_state_ext(&m.probed) {
+            out.push_str(&format!(
+                "iced_editor_tab {tab} iced_trigger_sub {sub} iced_players_page {pp} iced_ui_hidden {hidden}\n"
+            ));
+        }
+        for (n, p) in m.probed.iter().enumerate() {
+            let b = p.bounds;
+            out.push_str(&format!(
+                "iced {n} {} {} {} {} {}",
+                p.key,
+                b.x.round(),
+                b.y.round(),
+                b.width.round(),
+                b.height.round()
+            ));
+            if matches!(p.key, "esub_players_ai_check" | "esub_players_option_check")
+                && matches!(p.label.as_str(), "0" | "1")
+            {
+                out.push_str(" checked ");
+                out.push_str(&p.label);
+            }
+            out.push('\n');
+        }
+        out
+    })
+}
+
+/// The foremost box's mode for the live fixture.
+#[cfg(not(test))]
+pub fn fixture_modal_dialog_mode() -> Option<modal_dialog::DialogMode> {
+    mailbox(|m| m.nav.modal().map(|model| model.snapshot.mode))
+}
+
+/// The loading screen (`FORM_SPLASH`, model-backed), read from its model as the iced screen reads it: the fixture's
+/// `splash` line ([`splash::fixture_line`]).
+#[cfg(not(test))]
+pub fn fixture_splash_line() -> String {
+    splash::fixture_line(&bridge::menus::read_splash_snapshot())
+}
+
+/// The chat input's fixture line, while it is the top screen: `chat_input observer <0|1> radios <n>` (the observer
+/// answer the screens read, and how many of the four recipient radios its open left shown on its model).
+#[cfg(not(test))]
+pub fn fixture_chat_input_line() -> Option<String> {
+    if nav_top_form() != Some(FORM_CHAT_INPUT) {
+        return None;
+    }
+    mailbox(|m| chat_input_line(m.nav.model_of(FORM_CHAT_INPUT)?))
+}
+
+// The poll holds the UI lock. Reading the game view here would require the world lock in the opposite order.
+fn chat_input_line(model: &nav::Model) -> Option<String> {
+    let observer = model.chat_observer?;
+    let radios = [chat_input::CTL_ALLY, chat_input::CTL_ALL, chat_input::CTL_ENEMY, chat_input::CTL_CUSTOM];
+    let shown = radios.into_iter().filter(|&c| model.shown(c) != Some(false)).count();
+    Some(format!("chat_input observer {} radios {shown}\n", u8::from(observer)))
+}
+
+/// The fixture's `iclick <form> <n>`: a left click at the centre of the top screen's probed widget `n`.
+pub fn fixture_click(form: u32, n: usize) -> bool {
+    click_probe(form, |probes| probes.get(n))
+}
+
+/// The numeric `click` command on the HUD must hit a widget actually shown for this selection.
+pub(crate) fn fixture_hud_click(form: u32, slot: u32) -> bool {
+    let key = hud::probe_key_for_control(slot);
+    form == hud::FORM_MAIN_GAME && !key.is_empty() && click_probe(form, |probes| probes.iter().find(|p| p.key == key))
+}
+
+/// Read the action binding and its last rendered position in the same mailbox transaction.
+pub(crate) fn fixture_command_center(button: u32) -> Option<(f32, f32)> {
+    mailbox(|m| {
+        if m.stack.last() != Some(&ScreenId::Hud) || m.top_form != hud::FORM_MAIN_GAME {
+            return None;
+        }
+        m.hud.fixture_command_center(button, &m.probed)
+    })
+}
+
+fn click_probe(form: u32, find: impl FnOnce(&[ee_iced::Probed]) -> Option<&ee_iced::Probed>) -> bool {
+    let ok = mailbox(|m| {
+        if form == 0 || m.stack.is_empty() || m.top_form != form {
+            return false;
+        }
+        let Some(centre) = find(&m.probed).map(|p| p.bounds.center()) else { return false };
         m.events.extend(ee_iced::events::click_at(centre).into_iter().map(|e| (e, Some(centre))));
         true
-    })
+    });
+    #[cfg(not(test))]
+    if ok {
+        crate::frame::request_redraw();
+    }
+    ok
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The characters the fixture's `itype` clear deletes (more than any input takes).
+const MAX_FIXTURE_CLEAR: usize = 64;
 
-    #[test]
-    fn screen_ids_round_trip_with_form_ids() {
-        assert_eq!(ScreenId::from_form(FORM_MAIN_MENU), Some(ScreenId::MainMenu));
-        assert_eq!(ScreenId::from_form(FORM_SINGLE_PLAYER), Some(ScreenId::SinglePlayer));
-        assert_eq!(ScreenId::from_form(FORM_SETTINGS), Some(ScreenId::Settings));
-        assert_eq!(ScreenId::from_form(FORM_RANDOM_MAP), Some(ScreenId::RandomMap));
-        assert_eq!(ScreenId::from_form(FORM_CAMPAIGN), Some(ScreenId::Campaign));
-        assert_eq!(ScreenId::from_form(FORM_SP_LOAD), Some(ScreenId::LoadSave));
-        assert_eq!(ScreenId::from_form(FORM_SCENARIO_LOAD), Some(ScreenId::ScenarioPicker));
-        assert_eq!(ScreenId::from_form(FORM_PAUSE_MENU), Some(ScreenId::PauseMenu));
-        assert_eq!(ScreenId::from_form(FORM_CHAT_LOG), Some(ScreenId::ChatLog));
-        assert_eq!(ScreenId::from_form(FORM_POST_GAME), Some(ScreenId::PostGame));
-        assert_eq!(ScreenId::from_form(FORM_CIV_BUILDER), Some(ScreenId::CivBuilder));
-        assert_eq!(ScreenId::from_form(FORM_CIV_NAME), Some(ScreenId::CivName));
-        assert_eq!(ScreenId::from_form(FORM_CIV_SAVE), Some(ScreenId::CivSave));
-        assert_eq!(ScreenId::from_form(FORM_CIV_LOAD), Some(ScreenId::CivLoad));
-        assert_eq!(ScreenId::from_form(FORM_MAIN_GAME), Some(ScreenId::Hud));
-        assert_eq!(ScreenId::from_form(FORM_SAVE_GAME), Some(ScreenId::SaveGame));
-        assert_eq!(ScreenId::from_form(FORM_GAME_TOOLS), Some(ScreenId::GameTools));
-        assert_eq!(ScreenId::from_form(FORM_SCENARIO_INTRO), Some(ScreenId::ScenarioIntro));
-        assert_eq!(ScreenId::from_form(FORM_DIPLOMACY), Some(ScreenId::Diplomacy));
-        assert_eq!(ScreenId::from_form(0), None);
-        assert_eq!(ScreenId::from_form(999), None);
-        assert_eq!(ScreenId::MainMenu.form_id(), FORM_MAIN_MENU);
-        assert_eq!(ScreenId::SinglePlayer.form_id(), FORM_SINGLE_PLAYER);
-        assert_eq!(ScreenId::Settings.form_id(), FORM_SETTINGS);
-        assert_eq!(ScreenId::RandomMap.form_id(), FORM_RANDOM_MAP);
-        assert_eq!(ScreenId::Campaign.form_id(), FORM_CAMPAIGN);
-        assert_eq!(ScreenId::LoadSave.form_id(), FORM_SP_LOAD);
-        assert_eq!(ScreenId::ScenarioPicker.form_id(), FORM_SCENARIO_LOAD);
-        assert_eq!(ScreenId::PauseMenu.form_id(), FORM_PAUSE_MENU);
-        assert_eq!(ScreenId::ChatLog.form_id(), FORM_CHAT_LOG);
-        assert_eq!(ScreenId::PostGame.form_id(), FORM_POST_GAME);
-        assert_eq!(ScreenId::CivBuilder.form_id(), FORM_CIV_BUILDER);
-        assert_eq!(ScreenId::CivName.form_id(), FORM_CIV_NAME);
-        assert_eq!(ScreenId::CivSave.form_id(), FORM_CIV_SAVE);
-        assert_eq!(ScreenId::CivLoad.form_id(), FORM_CIV_LOAD);
-        assert_eq!(ScreenId::Hud.form_id(), FORM_MAIN_GAME);
-        assert_eq!(ScreenId::SaveGame.form_id(), FORM_SAVE_GAME);
-        assert_eq!(ScreenId::GameTools.form_id(), FORM_GAME_TOOLS);
-        assert_eq!(ScreenId::ScenarioIntro.form_id(), FORM_SCENARIO_INTRO);
-        assert_eq!(ScreenId::Diplomacy.form_id(), FORM_DIPLOMACY);
-    }
+/// The fixture's `itype`: a character typed into the focused input of the top screen `form` (a key press with its
+/// text), or, for `None`, the input's text deleted (End, then Backspace); false when `form` is not on top.
+pub fn fixture_type(form: u32, ch: Option<char>) -> bool {
+    use iced_core::keyboard::{self, key, Key, Location, Modifiers};
+    let press = |key: Key, text: Option<&str>| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    };
+    let events: Vec<Event> = match ch {
+        Some(c) => {
+            let s = c.to_string();
+            vec![press(Key::Character(s.as_str().into()), Some(&s))]
+        }
+        // the cursor to the end, then the text deleted back to its start (a select-all's Ctrl+A needs the key's
+        // physical code, which a typed event has not)
+        None => std::iter::once(press(Key::Named(key::Named::End), None))
+            .chain((0..MAX_FIXTURE_CLEAR).map(|_| press(Key::Named(key::Named::Backspace), None)))
+            .collect(),
+    };
+    mailbox(|m| {
+        if form == 0 || m.stack.is_empty() || m.top_form != form {
+            return false;
+        }
+        m.events.extend(events.into_iter().map(|e| (e, None)));
+        true
+    })
 }

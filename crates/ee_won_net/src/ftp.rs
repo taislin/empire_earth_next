@@ -6,7 +6,41 @@
 //! `tests/won/won_ftp_msg.h`, the original's statements the drivers keep. Reached by nothing in the game (the WON
 //! patch servers are gone).
 
-use crate::http::{c_str, scan_int};
+/// The bytes of a C string: up to the first NUL.
+pub(crate) fn c_str(s: &[u8]) -> &[u8] {
+    match s.iter().position(|&c| c == 0) {
+        Some(n) => &s[..n],
+        None => s,
+    }
+}
+
+/// `sscanf`'s `%d` at `i`: white space, optional sign, at least one decimal digit.
+fn scan_int(s: &[u8], mut i: usize) -> Option<(i32, usize)> {
+    while i < s.len() && (s[i] == b' ' || (9..=13).contains(&s[i])) {
+        i += 1;
+    }
+    let mut negative = false;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        negative = s[i] == b'-';
+        i += 1;
+    }
+    let start = i;
+    let mut v: Option<u64> = Some(0);
+    while let Some(d) = s.get(i).and_then(|&c| (c as char).to_digit(10)) {
+        v = v.and_then(|acc| acc.checked_mul(10)).and_then(|acc| acc.checked_add(u64::from(d)));
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    let signed: i64 = match (v, negative) {
+        (Some(m), false) if m <= i64::MAX as u64 => m as i64,
+        (_, false) => i64::MAX,
+        (Some(m), true) if m <= 1u64 << 63 => (m as i64).wrapping_neg(),
+        (_, true) => i64::MIN,
+    };
+    Some((signed as i32, i))
+}
 
 fn find(s: &[u8], what: &[u8]) -> Option<usize> {
     s.windows(what.len()).position(|w| w == what)

@@ -14,6 +14,7 @@ mod chunk;
 pub mod cppfile;
 pub mod cppobj;
 pub mod ffi;
+pub mod field_io;
 mod file;
 mod memfile;
 pub mod path;

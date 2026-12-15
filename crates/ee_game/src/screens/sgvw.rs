@@ -45,7 +45,7 @@ pub(crate) const EDITOR_WORLD_OPS: [u32; 35] = [
     EE_SCREENS_SEPL_OP_CIV_APPLY,
     EE_SCREENS_SEPL_OP_NAME_TO_EDIT,
     EE_SCREENS_SEPL_OP_NAME_FROM_EDIT,
-    EE_SCREENS_SEPL_OP_NAME_TO_LABEL,
+    EE_SCREENS_SEPL_OP_DIPLOMACY_NAME,
     EE_SCREENS_SEPL_OP_EPOCH_RANGE,
     EE_SCREENS_SEPL_OP_APPLY_COLOR,
     EE_SCREENS_SEPL_OP_ENEMY,
@@ -167,8 +167,7 @@ mod game {
     /// A read begins: `None` when the trace is off.
     pub(crate) fn begin() -> Option<Begun> {
         sink()?;
-        let lock = crate::gamecpp::records::world_rts(crate::gamecpp::records::g_world()).mLock;
-        let held = if lock.is_null() { (0, 0) } else { ee_base::ts::held::held(lock as usize) };
+        let held = if crate::sim_world::is_lock_ready() { crate::sim_world::held_depths() } else { (0, 0) };
         Some(Begun(held, THREAD.with(|t| *t)))
     }
 

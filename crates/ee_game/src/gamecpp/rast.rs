@@ -4,32 +4,26 @@
 //! functions here. [`rast`] asks the host once for the current rasterizer's two objects and the screen
 //! (`gRasterizer`, `gScreenIndex`); each method is the member's one statement. Only a game with a window draws (the
 //! tour). The textures' stage setters and `Reference` likewise (`tex_*`), and the
-//! terrain mesh's reads (`mesh_*`).
+//! terrain render state's reads.
 
 use std::ffi::c_void;
 
 use ee_base::math::types::GeRectangle;
-use ee_render::dx7::draw_ffi::{
-    ee_dx7r_draw_grid_lines, ee_dx7r_draw_terrain, ee_dx7r_draw_terrain_grid, ee_dx7r_draw_terrain_highlight,
-    ee_dx7r_draw_water, ee_dx7r_light_terrain, ee_dx7r_transform_to_camera,
-};
-use ee_render::dx7::rastobj::{
-    ee_dx7r_card_flag, ee_dx7r_clear, ee_dx7r_deactivate, ee_dx7r_set, ee_dx7r_set_blending, ee_dx7r_set_color,
-    ee_dx7r_set_culling, ee_dx7r_set_float, ee_dx7r_set_fog_range, ee_dx7r_set_viewport, ee_dx7r_show_scene,
-    ee_dx7r_video_memory, EeDx7RastColor, EeDx7RastSet, EeDx7Rasterizer,
-};
+use ee_render::dx7::rastobj::{ee_dx7r_deactivate, ee_dx7r_video_memory, EeDx7Rasterizer};
 use ee_render::ge::cppobj;
 use ee_render::ge::rastobj::{
-    ee_ge_rast_get, ee_ge_rast_ripple_values, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set, EeGeRastColor,
-    EeGeRastScreen, EeGeRastState, EeGeRastVal, EeGeRasterizer,
+    ee_ge_rast_get, ee_ge_rast_set, EeGeRastColor, EeGeRastScreen, EeGeRastState, EeGeRastVal, EeGeRasterizer,
 };
 pub(crate) use ee_render::ge::texobj_tex::EeGeTexStageField as TexStage;
 use ee_render::ge::texobj_tex::{ee_ge_tex_set_stage, ee_ge_tex_set_stage_bias, EeGeTexture};
-use ee_render::ge::tmobj::{ee_ge_tm_get, ee_ge_tm_mesh_z, ee_ge_tm_visible_row_parts, EeGeTerrainMesh, EeGeTmVal};
 use ee_render::gestate::{GEBlendFactor, GECompareFunction, GECullMode, GEZBufferMode};
 use ee_render::geval::viewport::GeViewport;
+use ee_render::renderer::scene_state::SceneState;
+use ee_render::renderer::terrain_state::TerrainRender;
+use ee_sim::terrain::TerrainField;
 
 /// `kZBufferDisabled`.
+#[cfg(test)]
 pub(crate) const Z_BUFFER_DISABLED: u32 = GEZBufferMode::kZBufferDisabled as u32;
 /// `kZBufferTestOnly`.
 pub(crate) const Z_BUFFER_TEST_ONLY: u32 = GEZBufferMode::kZBufferTestOnly as u32;
@@ -67,13 +61,12 @@ pub(crate) fn rasterizer_objects() -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer
 }
 
 /// A `GERasterizer*`'s two Rust objects (null for null).
-fn objects_of(rasterizer: *mut c_void) -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer) {
-    let cxx = rasterizer as *const GeRasterizerCxx;
-    if cxx.is_null() {
+pub(crate) fn objects_of(rasterizer: *mut c_void) -> (*mut EeGeRasterizer, *mut EeDx7Rasterizer) {
+    if rasterizer.is_null() {
         return (std::ptr::null_mut(), std::ptr::null_mut());
     }
-    // SAFETY: the live GERasterizer's two pointer members
-    unsafe { ((*cxx).ge, (*cxx).dx7) }
+    let cxx = super::records::ref_of(rasterizer.cast::<GeRasterizerCxx>());
+    (cxx.ge, cxx.dx7)
 }
 
 /// `gScreenIndex` (a reference to the preferences' `mScreenID`: global_objects.rs).
@@ -98,437 +91,397 @@ pub(crate) fn rast_on(screen: u32) -> Rast {
     Rast { dx7, ge, screen }
 }
 
+enum RastCmd<'a> {
+    ReadScreen(Rast, &'a mut dyn FnMut(&EeGeRastScreen)),
+    SetScreenState(Rast, EeGeRastState, isize),
+    GetVal(Rast, EeGeRastVal),
+    ShowScene(Rast),
+    Activate(Rast),
+    Deactivate(Rast),
+    VideoMemory(Rast, &'a mut u32),
+    SetScreenId(Rast, u32),
+    TexStage(usize, TexStage, u32),
+    TexMipBias(usize, f32),
+}
+
+fn exec(cmd: RastCmd<'_>) -> isize {
+    // SAFETY: live rasterizer/texture/terrain-mesh objects owned by the game globals
+    unsafe {
+        match cmd {
+            RastCmd::ReadScreen(r, read) => {
+                read((*r.ge).screen(r.screen));
+                0
+            }
+            RastCmd::SetScreenState(r, state, value) => {
+                (*r.ge).screen_mut(r.screen).set_state(state, value);
+                0
+            }
+            RastCmd::GetVal(r, val) => ee_ge_rast_get(r.ge, val),
+            RastCmd::ShowScene(r) => EeDx7Rasterizer::show_scene(r.dx7, r.screen) as isize,
+            RastCmd::Activate(r) => ee_render::ge::rastobj::EeGeRasterizer::activate(r.ge) as isize,
+            RastCmd::Deactivate(r) => ee_dx7r_deactivate(r.dx7) as isize,
+            RastCmd::VideoMemory(r, out) => ee_dx7r_video_memory(r.dx7, r.screen, true, out) as isize,
+            RastCmd::SetScreenId(r, id) => {
+                ee_ge_rast_set(r.ge, EeGeRastVal::ScreenId, id as isize);
+                0
+            }
+            RastCmd::TexStage(tex, field, mode) => {
+                ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(tex), field, mode);
+                0
+            }
+            RastCmd::TexMipBias(tex, bias) => {
+                ee_ge_tex_set_stage_bias(cppobj::counted::<EeGeTexture>(tex), bias);
+                0
+            }
+        }
+    }
+}
+
 impl Rast {
-    fn screen_state(self) -> &'static EeGeRastScreen {
-        // SAFETY: the live rasterizer's screen record (read before the next state call)
-        unsafe { &*ee_ge_rast_screen(self.ge, self.screen) }
+    pub(crate) fn dx7(&self) -> &EeDx7Rasterizer {
+        assert!(!self.dx7.is_null(), "rasterizer not initialized");
+        super::records::ref_of(self.dx7)
+    }
+
+    fn update_dx7(self, update: impl FnOnce(&mut EeDx7Rasterizer)) {
+        assert!(!self.dx7.is_null(), "rasterizer not initialized");
+        update(super::records::ref_mut(self.dx7));
+    }
+    /// Copy just the requested field. A screen borrow cannot outlive the
+    /// command or be retained across a callback that deactivates the rasterizer.
+    fn read_screen<T: Copy>(self, field: fn(&EeGeRastScreen) -> T) -> T {
+        let mut value = None;
+        exec(RastCmd::ReadScreen(self, &mut |screen| value = Some(field(screen))));
+        value.expect("ReadScreen always runs its reader")
+    }
+    fn set_screen_state(self, state: EeGeRastState, value: isize) {
+        exec(RastCmd::SetScreenState(self, state, value));
+    }
+    fn get_val(self, val: EeGeRastVal) -> isize {
+        exec(RastCmd::GetVal(self, val))
+    }
+    #[cfg(not(test))]
+    pub(crate) fn frames_per_second(self) -> f32 {
+        self.read_screen(|state| state.frames_per_second)
+    }
+    pub(crate) fn window_handle(self) -> usize {
+        self.read_screen(|state| state.window as usize)
     }
     /// `GetPrimarySurface(screen)`: the screen's primary `GESurface*`.
     pub(crate) fn primary_surface(self) -> *mut c_void {
-        self.screen_state().primary_surface
+        self.read_screen(|state| state.primary_surface)
     }
     /// `GetSecondarySurface(screen)`: the screen's secondary `GESurface*`.
     #[cfg_attr(test, allow(dead_code))] // (won_glue.rs's game host, not built for the tests)
     pub(crate) fn secondary_surface(self) -> *mut c_void {
-        self.screen_state().secondary_surface
-    }
-    fn set(self, which: EeDx7RastSet, value: u32) {
-        // SAFETY: the live rasterizer, on the graphics thread
-        unsafe { ee_dx7r_set(self.dx7, which, value as u32, self.screen) }
-    }
-    fn set_color(self, which: EeDx7RastColor, rgb: &[f32]) {
-        let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
-        // SAFETY: the live rasterizer; the colour outlives the call
-        unsafe { ee_dx7r_set_color(self.dx7, which, &color, self.screen) }
+        self.read_screen(|state| state.secondary_surface)
     }
     /// `SetFog`.
     pub(crate) fn set_fog(self, state: u32) {
-        self.set(EeDx7RastSet::Fog, state)
-    }
-    /// `GetFog`.
-    pub(crate) fn fog(self) -> u32 {
-        self.screen_state().fog_state as u32
+        self.dx7().set_fog(state, self.screen);
     }
     /// `SetFogColor(GEColor(rgb))`.
     pub(crate) fn set_fog_color(self, rgb: &[f32]) {
-        self.set_color(EeDx7RastColor::Fog, rgb)
-    }
-    /// `SetFogRange`.
-    pub(crate) fn set_fog_range(self, start: f32, end: f32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_fog_range(self.dx7, start, end, self.screen) }
+        let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
+        self.update_dx7(|d| d.set_fog_color(&color, self.screen));
     }
     /// `SetFogType` (only recorded in the screen's state).
     pub(crate) fn set_fog_type(self, kind: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_screen_set(self.ge, self.screen, EeGeRastState::FogType, kind as isize) }
+        self.set_screen_state(EeGeRastState::FogType, kind as isize)
     }
     /// `SetProjectionMode` (only recorded in the screen's state).
     pub(crate) fn set_projection_mode(self, mode: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_screen_set(self.ge, self.screen, EeGeRastState::ProjectionMode, mode as isize) }
+        self.set_screen_state(EeGeRastState::ProjectionMode, mode as isize)
     }
     /// `SetAmbientColor(GEColor(rgb))`.
     pub(crate) fn set_ambient_color(self, rgb: &[f32]) {
-        self.set_color(EeDx7RastColor::Ambient, rgb)
+        let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
+        self.dx7().set_ambient(Some(&color), 0.0, self.screen);
     }
     /// `SetAmbientIntensity`.
     pub(crate) fn set_ambient_intensity(self, intensity: f32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_float(self.dx7, true, intensity, self.screen) }
+        self.dx7().set_ambient(None, intensity, self.screen);
     }
     /// `SetAlphaTestingRefValue`.
     pub(crate) fn set_alpha_ref(self, value: f32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_float(self.dx7, false, value, self.screen) }
-    }
-    /// `GetAlphaTestingRefValue`.
-    pub(crate) fn alpha_ref(self) -> f32 {
-        self.screen_state().alpha_testing_ref_value
-    }
-    /// `RemoveAllLights`.
-    pub(crate) fn remove_all_lights(self) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_render::dx7::rastobj::EeDx7Rasterizer::remove_all_lights(self.dx7, self.screen) };
+        self.dx7().set_alpha_testing_ref_value(value, self.screen);
     }
     /// `SetLighting`.
     pub(crate) fn set_lighting(self, state: u32) {
-        self.set(EeDx7RastSet::Lighting, state)
+        self.dx7().set_lighting(state, self.screen);
     }
     /// `SetColorKeying`.
     pub(crate) fn set_color_keying(self, state: u32) {
-        self.set(EeDx7RastSet::ColorKeying, state)
+        self.dx7().set_color_keying(state, self.screen);
     }
     /// `SetShading`.
     pub(crate) fn set_shading(self, state: u32) {
-        self.set(EeDx7RastSet::Shading, state)
+        self.dx7().set_shading(state, self.screen);
     }
     /// `SetSpecular`.
     pub(crate) fn set_specular(self, state: u32) {
-        self.set(EeDx7RastSet::Specular, state)
+        self.dx7().set_specular(state, self.screen);
     }
     /// `SetDithering`.
     pub(crate) fn set_dithering(self, state: u32) {
-        self.set(EeDx7RastSet::Dithering, state)
+        self.dx7().set_dithering(state, self.screen);
     }
     /// `SetAntiAliasing`.
     pub(crate) fn set_anti_aliasing(self, state: u32) {
-        self.set(EeDx7RastSet::AntiAliasing, state)
+        self.dx7().set_anti_aliasing(state, self.screen);
     }
     /// `SetAlphaTesting`.
     pub(crate) fn set_alpha_testing(self, state: u32) {
-        self.set(EeDx7RastSet::AlphaTesting, state)
+        self.dx7().set_alpha_testing(state, self.screen);
     }
     /// `SetAlphaTestingCompareState`.
     pub(crate) fn set_alpha_compare(self, compare: u32) {
-        self.set(EeDx7RastSet::AlphaTestingCompareState, compare)
+        self.dx7().set_alpha_testing_compare_state(compare, self.screen);
     }
     /// `SetWaitForVSync` (only recorded in the screen's state).
     pub(crate) fn set_wait_for_vsync(self, state: bool) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_screen_set(self.ge, self.screen, EeGeRastState::WaitForVSync, state as isize) }
-    }
-    /// `SetWaterRippleEffect`.
-    pub(crate) fn set_water_ripple(self, ripple: &[f32; 3]) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_ripple_values(self.ge, ripple[0], ripple[1], ripple[2]) }
+        self.set_screen_state(EeGeRastState::WaitForVSync, state as isize)
     }
     /// `ShowScene`.
     pub(crate) fn show_scene(self) -> i32 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_show_scene(self.dx7, self.screen) }
+        exec(RastCmd::ShowScene(self)) as i32
     }
     /// `Activate`.
     pub(crate) fn activate(self) -> i64 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_render::ge::rastobj::EeGeRasterizer::activate(self.ge) as i64 }
+        exec(RastCmd::Activate(self)) as i64
     }
     /// `Deactivate`.
     pub(crate) fn deactivate(self) -> i32 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_deactivate(self.dx7) }
+        exec(RastCmd::Deactivate(self)) as i32
     }
     /// `GetIsActivated`.
     pub(crate) fn is_activated(self) -> bool {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::IsActivated) != 0 }
+        self.get_val(EeGeRastVal::IsActivated) != 0
     }
     /// `GetScreenCount`.
     pub(crate) fn screen_count(self) -> u32 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::ScreenCount) as u32 }
+        self.get_val(EeGeRastVal::ScreenCount) as u32
     }
     /// `GetName()`: the rasterizer's name (its C++ `UString`'s bytes).
     pub(crate) fn name(self) -> Vec<u8> {
-        // SAFETY: the live rasterizer's name, a UString
-        ustring_bytes(unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::Name) } as *const c_void)
+        ustring_bytes(self.get_val(EeGeRastVal::Name) as *const c_void)
     }
     /// `GetScreen(screen)`: the screen's `GEScreen*`.
+    #[cfg(not(test))]
     pub(crate) fn screen_object(self) -> *mut c_void {
-        self.screen_state().screen
+        self.read_screen(|state| state.screen)
+    }
+    /// Borrow only the display owned by this rasterizer slot. Never retain it
+    /// after returning or across reconfiguration of the rasterizer.
+    #[cfg(not(test))]
+    pub(crate) fn with_display<R>(
+        self,
+        visit: impl FnOnce(&mut ee_render::dx7::scrobj::EeDx7Screen) -> R,
+    ) -> Option<R> {
+        let screen = self.screen_object().cast::<ee_render::ge::cppobj::CppScreen>();
+        if screen.is_null() {
+            return None;
+        }
+        super::records::ref_mut(screen).dx7.as_deref_mut().map(visit)
     }
     /// `GetRenderTarget(screen)`: the screen's render target `GESurface*`.
     pub(crate) fn render_target(self) -> *mut c_void {
-        self.screen_state().render_target
-    }
-    /// `GetIsScreenActivated(screen)`.
-    #[cfg_attr(test, allow(dead_code))] // (the editor form, screens editor_sefmx_direct.rs, not built for the tests)
-    pub(crate) fn is_screen_activated(self) -> bool {
-        self.screen_state().is_screen_activated
+        self.read_screen(|state| state.render_target)
     }
     /// `GetTotalVideoMemory(screen, out)` -> (the result, the bytes).
     pub(crate) fn total_video_memory(self) -> (i32, u32) {
         let mut bytes: u32 = 0;
-        // SAFETY: the live rasterizer; our output
-        let r = unsafe { ee_dx7r_video_memory(self.dx7, self.screen, true, &mut bytes) };
+        let r = exec(RastCmd::VideoMemory(self, &mut bytes)) as i32;
         (r, bytes)
     }
     /// `SetScreenID`.
     pub(crate) fn set_screen_id(self, id: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_set(self.ge, EeGeRastVal::ScreenId, id as isize) }
-    }
-    /// `SetShadingColorSource`.
-    pub(crate) fn set_shading_color_source(self, source: u32) {
-        self.set(EeDx7RastSet::ShadingColorSource, source)
+        exec(RastCmd::SetScreenId(self, id));
     }
     /// `SetZBuffer`.
     pub(crate) fn set_z_buffer(self, mode: u32) {
-        self.set(EeDx7RastSet::ZBuffer, mode)
+        self.update_dx7(|d| d.set_z_buffer(mode, self.screen));
     }
     /// `SetZCompare`.
     pub(crate) fn set_z_compare(self, compare: u32) {
-        self.set(EeDx7RastSet::ZCompare, compare)
+        self.dx7().set_z_compare(compare, self.screen);
     }
     /// `SetCulling` (every screen's).
     pub(crate) fn set_culling(self, mode: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_culling(self.dx7, mode as u32) }
+        self.dx7().set_culling(mode);
     }
-    /// `SetBlending`.
-    pub(crate) fn set_blending(self, source: u32, destination: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set_blending(self.dx7, source as u32, destination as u32, self.screen) }
+    /// The 3D scene's render states (`scene`) set on the rasterizer, for a draw of the 3D scene still made by the
+    /// old UI's 2D path (the effects' screen lines): it draws in the states the scene's draws set, as when the two
+    /// shared GE's record.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_scene_states(self) {
+        let s = scene(|s| s.clone());
+        self.update_dx7(|d| {
+            d.set_lighting(s.lighting, self.screen);
+            d.set_fog(s.fog_state, self.screen);
+            d.set_blending(s.blending.0, s.blending.1, self.screen);
+            d.set_z_buffer(s.z_buffer, self.screen);
+            d.set_z_compare(s.z_compare, self.screen);
+            d.set_alpha_testing(s.alpha_testing, self.screen);
+            d.set_alpha_testing_compare_state(s.alpha_compare, self.screen);
+            d.set_alpha_testing_ref_value(s.alpha_ref, self.screen);
+            d.set_shading_color_source(s.shading_color_source, self.screen);
+            d.set_color_keying(s.color_keying, self.screen);
+            d.set_culling(s.culling);
+        });
     }
     /// `ClearZBuffer(z, rectangle)`.
     pub(crate) fn clear_z(self, z: f32, rectangle: &GeRectangle) {
-        let r = rectangle as *const GeRectangle as *const [f32; 4];
-        // SAFETY: the live rasterizer; a GERectangle is four floats
-        unsafe { ee_dx7r_clear(self.dx7, r, std::ptr::null(), z, self.screen) };
+        self.dx7().clear_z(clear_rect(rectangle), z, self.screen);
     }
     /// `Clear(GEColor(0, 0, 0), rectangle)`.
     pub(crate) fn clear_black(self, rectangle: &GeRectangle) {
-        let black = EeGeRastColor { red: 0.0, green: 0.0, blue: 0.0 };
-        let r = rectangle as *const GeRectangle as *const [f32; 4];
-        // SAFETY: the live rasterizer; a GERectangle is four floats
-        unsafe { ee_dx7r_clear(self.dx7, r, &black, 0.0, self.screen) };
+        self.dx7().clear(clear_rect(rectangle), [0.0, 0.0, 0.0], self.screen);
     }
-    /// `GetDirtyRectangleSupport`.
-    pub(crate) fn dirty_rectangle_support(self) -> bool {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_card_flag(self.dx7, self.screen, true) }
-    }
-    /// `Light(mesh)`: the visible terrain's vertices lit.
-    pub(crate) fn light_terrain(self, mesh: *const EeGeTerrainMesh) {
-        // SAFETY: the live rasterizer and a live map's mesh
-        unsafe { ee_dx7r_light_terrain(self.dx7, self.screen, mesh.cast_mut()) }
-    }
-    /// `Draw(mesh, orthographic)`: the visible terrain.
-    pub(crate) fn draw_terrain(self, mesh: *const EeGeTerrainMesh, orthographic: bool) {
-        // SAFETY: the live rasterizer and a live map's mesh
-        unsafe { ee_dx7r_draw_terrain(self.dx7, self.screen, mesh.cast_mut(), orthographic) };
-    }
-    /// `DrawWater(mesh, orthographic)`.
-    pub(crate) fn draw_water(self, mesh: *const EeGeTerrainMesh, orthographic: bool) {
-        // SAFETY: the live rasterizer and a live map's mesh
-        unsafe { ee_dx7r_draw_water(self.dx7, self.screen, mesh.cast_mut(), orthographic) };
-    }
-    /// `DrawTerrainGrid(mesh, orthographic)`.
-    pub(crate) fn draw_terrain_grid(self, mesh: *const EeGeTerrainMesh, orthographic: bool) {
-        // SAFETY: the live rasterizer and a live map's mesh
-        unsafe { ee_dx7r_draw_terrain_grid(self.dx7, self.screen, mesh.cast_mut(), orthographic) };
-    }
-    /// `DrawTerrainHighlight(mesh, rectangle, orthographic, colour, opacity)`: `rectangle` is a `U2DRectangle<long>`'s
-    /// members (bottom, left, right, top).
-    pub(crate) fn draw_terrain_highlight(
-        self,
-        mesh: *const EeGeTerrainMesh,
-        rectangle: &[i32; 4],
-        color: &[f32; 3],
-        opacity: f32,
-        orthographic: bool,
-    ) {
-        // SAFETY: the live rasterizer, a live map's mesh; the rectangle and colour outlive the call
-        unsafe {
-            ee_dx7r_draw_terrain_highlight(
-                self.dx7,
-                self.screen,
-                mesh.cast_mut(),
-                rectangle.as_ptr(),
-                color.as_ptr(),
-                opacity,
-                orthographic,
-            )
-        };
-    }
-    /// `DrawGridLines(mesh, runs, texture, width, orthographic)`: each run is four longs.
-    pub(crate) fn draw_grid_lines(
-        self,
-        mesh: *const EeGeTerrainMesh,
-        runs: &[[i32; 4]],
-        texture: usize,
-        width: f32,
-        orthographic: bool,
-    ) {
-        // SAFETY: the live rasterizer, a live map's mesh; the runs outlive the call
-        unsafe {
-            ee_dx7r_draw_grid_lines(
-                self.dx7,
-                self.screen,
-                mesh.cast_mut(),
-                runs.as_ptr(),
-                runs.len(),
-                texture as *mut c_void,
-                width,
-                orthographic,
-            )
-        };
-    }
-    /// `TransformToCamera(mesh, viewport, scale, water_only, orthographic)`.
-    pub(crate) fn transform_to_camera(
-        self,
-        mesh: *const EeGeTerrainMesh,
-        viewport: *const GeViewport,
-        scale: f32,
-        water_only: bool,
-        orthographic: bool,
-    ) {
-        // SAFETY: the live rasterizer, a live map's mesh and viewport
-        unsafe {
-            ee_dx7r_transform_to_camera(self.dx7, mesh.cast_mut(), viewport.cast(), scale, water_only, orthographic)
-        }
+    /// `GetCanModulateTextureAlpha` (the card flags' first).
+    pub(crate) fn can_modulate_alpha(self) -> bool {
+        self.dx7().card_flags(self.screen).0
     }
     /// `SetViewport(viewport)`.
-    pub(crate) fn set_viewport(self, viewport: *const GeViewport) {
-        // SAFETY: the live rasterizer and viewport
-        unsafe { ee_dx7r_set_viewport(self.dx7, viewport.cast(), self.screen) }
+    pub(crate) fn set_viewport(self, viewport: &GeViewport) {
+        self.update_dx7(|d| d.set_viewport(viewport, self.screen));
     }
-    /// `GetLighting(screen)`, `GetZBuffer(screen)`, `GetZCompare(screen)`.
+    /// Copy the active screen bounds for pointer hit testing.
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn lighting(self) -> u32 {
-        self.screen_state().lighting
+    pub(crate) fn view_rectangle(self) -> GeRectangle {
+        self.read_screen(|state| state.viewport.view_rectangle)
     }
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_buffer(self) -> u32 {
-        self.screen_state().z_buffer
-    }
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_compare(self) -> u32 {
-        self.screen_state().z_compare
-    }
-    /// `GetAmbientColor()` (the set colour, not the computed one).
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn ambient_color(self) -> [f32; 3] {
-        // SAFETY: the live rasterizer's colour
-        let c = unsafe { &*ee_render::ge::rastobj::ee_ge_rast_color(self.ge, false) };
-        [c.red, c.green, c.blue]
-    }
-    /// `GetAmbientIntensity()`.
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn ambient_intensity(self) -> f32 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_render::ge::rastobj::ee_ge_rast_ambient_intensity(self.ge) }
-    }
-    /// `Draw(model, screen, opacity, orthographic)`.
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn draw_model(self, model: usize, opacity: f32, orthographic: bool) -> i32 {
-        // SAFETY: the live rasterizer and model
-        unsafe {
-            ee_render::dx7::draw_ffi::ee_dx7r_draw_model(self.dx7, self.screen, model as _, opacity, orthographic)
-        }
-    }
-    /// `Draw(bitmap, screen)` of a `GEBitmap*` (its Rust bitmap's, read in place).
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn draw_bitmap(self, bitmap: usize) -> i32 {
-        // SAFETY: the live rasterizer; a live GEBitmap (or NULL)
-        unsafe { ee_render::dx7::draw_ffi::ee_dx7r_draw_bitmap(self.dx7, self.screen, cppobj::counted(bitmap)) }
-    }
-    /// `&GetViewport()`: the screen's viewport.
-    pub(crate) fn viewport(self) -> *mut GeViewport {
-        // SAFETY: the live rasterizer's screen record
-        unsafe { &mut (*ee_ge_rast_screen(self.ge, self.screen)).viewport }
-    }
+}
+
+// ---- the 3D scene's draw state (the renderer's: R4 step 5 part 2)
+
+/// The 3D scene's draw state, to read or set: the render states, ambient, fog, viewport and water clock the 3D draws
+/// set (the lighting set-ups, the render objects' scenes, the command units' arrow) and the renderer's recorders read.
+/// The `Rast` setters above write GE's screen records and DX7's device: the old UI's 2D draws' state.
+pub(crate) fn scene<R>(f: impl FnOnce(&mut SceneState) -> R) -> R {
+    ee_render::gx::ffi::with_renderer(|r| f(r.scene_state_mut()))
+}
+
+/// A viewport set for the 3D scene (its view rectangle and depth range), as `SetViewport` sets it on the rasterizer.
+pub(crate) fn scene_viewport(viewport: &GeViewport) {
+    scene(|s| s.set_viewport(viewport.view_rectangle, viewport.near_depth, viewport.far_depth));
+}
+
+/// `Light(mesh)`: the lights the visible terrain's points are lit with (None with no visible tile row).
+pub(crate) fn light_terrain(render: &TerrainRender) -> Option<ee_render::renderer::terrain::TerrainLights> {
+    ee_render::gx::ffi::with_renderer(|r| r.gather_terrain_lights(render.visible_rows().len()))
+}
+
+/// `TransformToCamera(mesh, viewport, scale, water_only, orthographic)`: the water's ripple and its clock.
+pub(crate) fn transform_to_camera(
+    render: &TerrainRender,
+    scale: f32,
+    water_only: bool,
+) -> (ee_render::renderer::terrain::Ripple, f32) {
+    let (rows, water) = (render.visible_rows().len(), render.visible_water_percentage());
+    scene(|s| s.transform_to_camera(rows, water, scale, water_only))
 }
 
 // ---- the viewports (GEViewport's inline members over its Rust record)
 
-/// `&gViewport`: the game's viewport (its storage is Rust's: global_objects.rs).
 pub(crate) fn game_viewport() -> *mut GeViewport {
     super::global_objects::gViewport.as_mut_ptr().cast()
 }
 
-/// `&gU4E8F08`: the frame's copy of the game's viewport (the units', the picker's and the command units').
-pub(crate) fn frame_viewport() -> *mut GeViewport {
-    static FRAME_VIEWPORT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let addr = *FRAME_VIEWPORT.get_or_init(|| {
-        let ptr = Box::into_raw(Box::new(std::mem::MaybeUninit::<GeViewport>::uninit())).cast::<GeViewport>();
-        // SAFETY: one-time initialization before any caller reads FRAME_VIEWPORT.
-        ee_render::geval::viewport_ffi::ee_ge_viewport_default(unsafe { &mut *ptr });
-        ptr as usize
-    });
-    std::ptr::with_exposed_provenance_mut(addr)
+/// Copy the frame's settings without holding its lock across draw calls.
+pub(crate) fn frame_viewport() -> GeViewport {
+    crate::sim_world::shared().camera.frame.snapshot()
 }
 
-/// `viewport.GetViewRectangle()`.
-pub(crate) fn view_rectangle(viewport: *const GeViewport) -> GeRectangle {
-    // SAFETY: a live viewport
-    unsafe { (*viewport).view_rectangle }
+/// A `GERectangle` (bottom, left, right, top) as the rasterizer's clears take it: left, top, right, bottom.
+pub(crate) fn clear_rect(r: &GeRectangle) -> [f32; 4] {
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// `GERectangle(0, 0, inRight, inBottom)` as the rasterizer's clear takes it (left, top, right, bottom).
+pub(crate) fn screen_clear_rect(right: f32, bottom: f32) -> [f32; 4] {
+    clear_rect(&GeRectangle { bottom, left: 0.0, right, top: 0.0 })
+}
+
+fn viewport_ref<'a>(viewport: *const GeViewport) -> &'a GeViewport {
+    super::records::at_head_mut(viewport as usize, 0)
+}
+
+/// Publish the game viewport immediately after each change. The frame
+/// viewport is separate and can have a different projection while drawing.
+pub(crate) fn publish_projection(camera: &ee_sim::world::camera_targets::CameraTargets, viewport: &GeViewport) {
+    camera.set_projection(*viewport, super::orthographic());
+}
+
+/// `&gViewport` as a shared reference.
+pub(crate) fn game_viewport_ref() -> &'static GeViewport {
+    viewport_ref(game_viewport())
 }
 
 /// `viewport.GetRearClippingDistance()`.
 pub(crate) fn rear_clipping(viewport: *const GeViewport) -> f32 {
-    // SAFETY: a live viewport
-    unsafe { (*viewport).rear_clipping_distance }
+    viewport_ref(viewport).rear_clipping_distance
 }
 
 // ---- a texture's stage (GETexture's inline setters over its Rust object; the stage argument is unused)
 
 /// `texture->SetStage<Field>Mode(mode, -1)`.
 pub(crate) fn tex_stage(texture: usize, field: TexStage, mode: i64) {
-    // SAFETY: a live GETexture (its Rust object after the reference count)
-    unsafe { ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(texture), field, mode as u32) }
+    exec(RastCmd::TexStage(texture, field, mode as u32));
 }
 
 /// `texture->SetStageMipMapBias(bias, -1)`.
 pub(crate) fn tex_mip_bias(texture: usize, bias: f32) {
-    // SAFETY: a live GETexture
-    unsafe { ee_ge_tex_set_stage_bias(cppobj::counted::<EeGeTexture>(texture), bias) }
+    exec(RastCmd::TexMipBias(texture, bias));
 }
 
 /// `texture->Reference()`.
 pub(crate) fn tex_reference(texture: usize) {
-    // SAFETY: a live GETexture
-    unsafe { cppobj::reference(texture) }
+    super::reference_counted(texture);
 }
 
-// ---- the terrain mesh (GETerrainMesh's inline members over its Rust object)
+// ---- the terrain's render state (GETerrainMesh's drawing half: the map's render slot)
 
-/// A map's terrain mesh (`map->mTerrainMesh`'s Rust object).
-pub(crate) fn mesh_of(map: usize) -> *const EeGeTerrainMesh {
-    // SAFETY: a live map's record; its GETerrainMesh (no vtable) is the one pointer to its Rust object
-    unsafe { *(crate::rts::map::map_ref(map).terrain_mesh_handle() as *const *const EeGeTerrainMesh) }
+/// A new map's terrain render state, into its render slot (GE counts the textures' references).
+pub(crate) fn attach_render_terrain(map: &mut ee_sim::world::Map) {
+    map.render.set(TerrainRender::new());
 }
 
-/// The world's terrain mesh (`gWorld.mMap->mTerrainMesh`).
-pub(crate) fn world_mesh() -> *const EeGeTerrainMesh {
-    mesh_of(super::map::world_map())
+/// A map's terrain render state (`map->mTerrainMesh`'s drawing half).
+pub(crate) fn render_terrain_of<'a>(map: usize) -> &'a TerrainRender {
+    crate::rts::map::map(map).render.get().expect("a map's terrain render state")
 }
 
-/// `GetMeshZ(x, y)`.
-pub(crate) fn mesh_z(mesh: *const EeGeTerrainMesh, x: f32, y: f32) -> f32 {
-    // SAFETY: a live map's mesh
-    unsafe { ee_ge_tm_mesh_z(mesh, x, y) }
+/// A map's terrain render state, to change (the map's set-up, the graphics thread's frame).
+pub(crate) fn render_terrain_of_mut<'a>(map: usize) -> &'a mut TerrainRender {
+    crate::rts::map::map_mut(map).render.get_mut().expect("a map's terrain render state")
 }
 
-/// `GetNumVisibleTileRows()`.
-pub(crate) fn mesh_visible_rows(mesh: *const EeGeTerrainMesh) -> usize {
-    // SAFETY: a live map's mesh
-    unsafe { ee_ge_tm_get(mesh, EeGeTmVal::VisibleTileRows) as usize }
+/// The world's map's terrain render state.
+pub(crate) fn world_render_terrain() -> &'static TerrainRender {
+    render_terrain_of(super::map::world_map())
 }
 
-/// `GetVisibleTileRow(row)`: its y, first and last x.
-pub(crate) fn mesh_visible_row(mesh: *const EeGeTerrainMesh, row: usize) -> [i32; 3] {
-    let mut out: [i32; 3] = [0; 3];
-    let [y, first, last] = &mut out;
-    // SAFETY: a live map's mesh; row is below the count
-    unsafe { ee_ge_tm_visible_row_parts(mesh, row as u32, y, first, last) };
-    out
+/// The world's map's terrain render state, to change.
+pub(crate) fn world_render_terrain_mut<'a>() -> &'a mut TerrainRender {
+    render_terrain_of_mut(super::map::world_map())
 }
 
-/// `NumSpaceCliffTextures()`.
-pub(crate) fn mesh_cliff_textures(mesh: *const EeGeTerrainMesh) -> usize {
-    // SAFETY: a live map's mesh
-    unsafe { ee_ge_tm_get(mesh, EeGeTmVal::SpaceCliffTextureCount) as usize }
+/// A map's terrain (`map->mTerrainMesh`'s height field: the map's own).
+pub(crate) fn terrain_of(map: usize) -> &'static TerrainField {
+    // SAFETY: a live map's record (the maps' transitional handles, as `map_ref`'s other readers)
+    &crate::rts::map::map(map).terrain
+}
+
+/// A map's terrain, to edit.
+pub(crate) fn terrain_of_mut<'a>(map: usize) -> &'a mut TerrainField {
+    // SAFETY: as above; the edits run where the map's other edits run (the simulation, the editor)
+    &mut crate::rts::map::map_mut(map).terrain
+}
+
+/// The world's map's terrain (`gWorld.mMap->mTerrainMesh`).
+pub(crate) fn world_terrain() -> &'static TerrainField {
+    terrain_of(super::map::world_map())
 }
 
 /// The bytes of a C++ `UString` (none for NULL).
@@ -537,24 +490,7 @@ pub(crate) fn ustring_bytes(s: *const c_void) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a live UString record
-    unsafe { (*(s as *const ee_base::ustring::EeUString)).as_bytes().to_vec() }
-}
-
-/// `GEScreen`'s members (lle/GEScreen.h, no vtable): the texture manager, the rasterizer index, `mDX7`.
-#[repr(C)]
-struct GeScreenCxx {
-    texture_manager: *mut c_void,
-    rasterizer_index: u32,
-    dx7: *mut ee_render::dx7::scrobj::EeDx7Screen,
-}
-
-/// A `GEScreen*`'s screen object (`mDX7`; NULL for NULL).
-pub(crate) fn screen_dx7(screen: *mut c_void) -> *mut ee_render::dx7::scrobj::EeDx7Screen {
-    if screen.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: a live GEScreen
-    unsafe { (*(screen as *const GeScreenCxx)).dx7 }
+    super::records::at_head_mut::<ee_base::ustring::EeUString>(s as usize, 0).as_bytes().to_vec()
 }
 
 #[cfg(test)]
@@ -571,9 +507,18 @@ mod tests {
     }
 
     #[test]
-    fn a_rectangle_is_four_floats() {
-        // ee_dx7r_clear reads the GERectangle as float[4]
-        assert_eq!(std::mem::size_of::<GeRectangle>(), std::mem::size_of::<[f32; 4]>());
-        assert_eq!(std::mem::align_of::<GeRectangle>(), std::mem::align_of::<[f32; 4]>());
+    fn a_clear_takes_the_rectangle_as_left_top_right_bottom() {
+        // the rasterizer's Clear and ClearZBuffer (ee_render dx7 raster.rs) take [left, top, right, bottom]; a
+        // GERectangle's members are bottom, left, right, top (the editor's view was never cleared in the order of
+        // the members)
+        let r = GeRectangle { bottom: 600.0, left: 10.0, right: 1024.0, top: 20.0 };
+        assert_eq!(clear_rect(&r), [10.0, 20.0, 1024.0, 600.0]);
+    }
+
+    #[test]
+    fn the_screen_clear_is_the_whole_screen() {
+        // rts::ge_direct raster_clear_rect (the boxed WON lobby's letterbox): GERectangle(0, 0, inRight, inBottom),
+        // not the zero-height [bottom, 0, right, 0] that the direct call took after ee_dx7r_clear's reorder went
+        assert_eq!(screen_clear_rect(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
     }
 }

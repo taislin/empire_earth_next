@@ -142,8 +142,9 @@ def rust_default_expr(f, gen):
 
 def rust_mirror_type(f, gen):
     t = f['type']
-    m = {'int': 'c_long', 'float': 'f32', 'bool': 'bool', 'number': 'RuleNumberC', 'string': 'RuleTextC',
-         'int_list': 'RuleListC<c_long>', 'float_list': 'RuleListC<f32>'}
+    # Mirror the game's 32-bit rules on LP64 hosts too.
+    m = {'int': 'i32', 'float': 'f32', 'bool': 'bool', 'number': 'RuleNumberC', 'string': 'RuleTextC',
+         'int_list': 'RuleListC<i32>', 'float_list': 'RuleListC<f32>'}
     if t in m:
         return m[t]
     if t == 'float_array':
@@ -158,7 +159,7 @@ def rust_mirror_type(f, gen):
 def rust_mirror(f, gen, v):
     t = f['type']
     if t == 'int':
-        return f'{v} as c_long'
+        return f'{v} as i32'
     if t in ('float', 'bool', 'float_array'):
         return v
     if t == 'number':
@@ -166,7 +167,7 @@ def rust_mirror(f, gen, v):
     if t == 'string':
         return f's.text(&{v})'
     if t == 'int_list':
-        return f's.list({v}.iter().map(|x| *x as c_long).collect())'
+        return f's.list({v}.iter().map(|x| *x as i32).collect())'
     if t == 'float_list':
         return f's.list({v}.clone())'
     if t.startswith('list:'):
@@ -207,7 +208,6 @@ def generate_rust(gen):
          '#![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]',
          '',
          'use crate::rules::{Json, MirrorStore, RuleListC, RuleNumber, RuleNumberC, RuleTextC};',
-         'use std::os::raw::c_long;',
          '']
     for name, e in gen.s['enums'].items():
         o.append(f'pub const {name.upper()}_NAMES: &[&str] = &[' + ', '.join(f'"{n}"' for n in e['names']) + '];')

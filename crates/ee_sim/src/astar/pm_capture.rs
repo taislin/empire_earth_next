@@ -7,16 +7,15 @@
 //! length and done flag). An Update that leaves nothing and finds nothing queued writes no record.
 //!
 //! The record reads only the manager's queues and the objects, so it is the same over any implementation of them.
-//! Its scopes are a thread's stack: the manager's calls open theirs in `pm::call`, the two bounded
-//! searches open theirs through `capture_open` / `capture_close`; only the outermost records.
+//! Each caller keeps its own scope. Manager calls open theirs in `pm::call`. The two bounded
+//! searches open theirs through `bounded`. Only the outermost records.
 
-use std::cell::RefCell;
+use crate::app::capture::Recording;
+use crate::astar::world_view::read_world;
+use std::sync::{atomic::Ordering, Arc};
 
 use crate::app::capture_record::Record;
-use crate::astar::path_splice::EePathPoint;
 use crate::astar::pm::*;
-use crate::astar::pm_bounded::EE_PATH_UNIT_WAYPOINT_POINTS;
-use crate::world::WorldRead;
 
 /// "PMRQ"
 const TAG: u32 = 0x5152_4d50;
@@ -35,10 +34,6 @@ const KIND_HAS_AUTO_PATH: u32 = 13;
 const KIND_GET_PATH_GOAL: u32 = 14;
 const KIND_RESET: u32 = 15;
 
-/// A unit's goals as the record reads them (the C++ host's `EE_PATH_UNIT_CAPTURE`): the first queue's length into
-/// the answer; `i0` whether the goal is a location goal, `i1`, `i2` its location's x and y (f32 bits).
-pub const EE_PATH_UNIT_CAPTURE: i32 = 70;
-
 /// A queued search as the record writes it.
 #[derive(Clone, Copy, Debug, Default)]
 struct Entry {
@@ -53,47 +48,35 @@ impl Entry {
     }
 }
 
-/// One open scope.
-struct Scope {
-    on: bool,
+/// Only the outer manager operation owns a record. Nested callbacks
+/// receive no record, even when the queues become temporarily available.
+struct ActivePath(Arc<Recording>);
+
+impl Drop for ActivePath {
+    fn drop(&mut self) {
+        self.0.path_query.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) struct Scope {
+    active: Option<ActivePath>,
     kind: u32,
     rec: Record,
     before: Vec<Entry>,
 }
 
-thread_local! {
-    static SCOPES: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
-}
-
-fn token() -> WorldRead {
-    // SAFETY: the manager's calls run on the thread that holds the world
-    crate::astar::world_view::token()
-}
-
-fn with_top(f: impl FnOnce(&mut Record)) {
-    SCOPES.with(|s| {
-        if let Some(top) = s.borrow_mut().last_mut() {
-            if top.on {
-                f(&mut top.rec);
+impl Drop for Scope {
+    fn drop(&mut self) {
+        for e in &self.before {
+            if e.request != 0 {
+                request::dereference(e.request);
             }
         }
-    });
+    }
 }
 
-fn top_on() -> bool {
-    SCOPES.with(|s| s.borrow().last().is_some_and(|t| t.on))
-}
-
-fn request_record(host: &mut dyn PathHost, request: u64) -> RequestRecord {
-    let mut r = RequestRecord::default();
-    let mut io = EePathIo::default();
-    io.h[0] = request;
-    io.h[1] = core::ptr::from_mut(&mut r) as usize as u64;
-    host.call(EE_PATH_REQUEST_SAVE, &mut io);
-    r
-}
-
-fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
+use crate::astar::request;
+fn entries(m: &PathManager) -> Vec<Entry> {
     let mut out = Vec::new();
     for q in m.queued() {
         let mut w = [0i32; 12];
@@ -102,7 +85,7 @@ fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
         w[2] = q.x;
         w[3] = q.y;
         w[4] = q.passes;
-        w[5] = if q.request != 0 { request_record(host, q.request).r.id } else { -1 };
+        w[5] = if q.request != 0 { request::record(q.request).r.id } else { -1 };
         if q.queue == 0 && q.machine != 0 {
             let i = crate::astar::path_search::path_search_info(q.machine, false);
             w[6..12].copy_from_slice(&[i.machine_type, i.revs, i.steps, i32::from(i.found), i.max_revs, i.rev_limit]);
@@ -122,51 +105,38 @@ fn unit_id(unit: u64) -> u32 {
 
 /// `Unit(id)`: the unit's path state as it is now.
 fn write_unit(rec: &mut Record, host: &mut dyn PathHost, id: u32) {
-    let unit = if id == u32::MAX {
-        0
-    } else {
-        let mut io = EePathIo::default();
-        io.i[0] = i64::from(id);
-        host.call(EE_PATH_UNIT_RESOLVE, &mut io) as u64
-    };
+    let unit = if id == u32::MAX { 0 } else { host.resolve_unit(id) };
     rec.u32(if unit != 0 { id } else { u32::MAX });
     if unit == 0 {
         return;
     }
-    let mut points: Vec<EePathPoint> = Vec::new();
-    let mut io = EePathIo::default();
-    io.h[0] = unit;
-    io.h[1] = core::ptr::from_mut(&mut points) as usize as u64;
-    host.call(EE_PATH_UNIT_WAYPOINT_POINTS, &mut io);
+    let points = host.waypoints(unit);
     rec.u32(points.len() as u32);
     for p in &points {
         rec.f32(p.x);
         rec.f32(p.y);
         rec.f32(p.z);
     }
-    let t = token();
-    let Some(u) = crate::astar::world_view::unit_view(&t, unit) else { return };
-    let c = u.complex_fields();
-    rec.u32(u32::from(c.mIsPathDone));
-    rec.i32(c.mNumPathRequests);
-    rec.u32(u.bounded_path_tiles().len() as u32);
-    let mut g = EePathIo::default();
-    g.h[0] = unit;
-    let goals = host.call(EE_PATH_UNIT_CAPTURE, &mut g);
-    rec.u32(goals as u32);
-    rec.i32(u.goal().map_or(-1, |(kind, _)| i32::from(kind)));
-    let (x, y) = if g.i[0] != 0 { (f32::from_bits(g.i[1] as u32), f32::from_bits(g.i[2] as u32)) } else { (0.0, 0.0) };
+    let Some(facts) = read_world(|w| super::pm_apply::capture_facts_in(w, unit)) else {
+        return;
+    };
+    rec.u32(u32::from(facts.done));
+    rec.i32(facts.requests);
+    rec.u32(facts.bounded);
+    rec.u32(facts.queued);
+    rec.i32(facts.kind);
+    let (x, y) = facts.xy;
     rec.f32(x);
     rec.f32(y);
 }
 
 /// `Request(request)`: its id, path, length and done flag (-1 alone for none).
-fn write_request(rec: &mut Record, host: &mut dyn PathHost, request: u64) {
+fn write_request(rec: &mut Record, request: u64) {
     if request == 0 {
         rec.i32(-1);
         return;
     }
-    let r = request_record(host, request);
+    let r = request::record(request);
     rec.i32(r.r.id);
     rec.u32(r.path.len() as u32);
     for t in &r.path {
@@ -177,32 +147,32 @@ fn write_request(rec: &mut Record, host: &mut dyn PathHost, request: u64) {
     rec.u32(u32::from(r.r.done));
 }
 
-fn open(m: &PathManager, host: &mut dyn PathHost, kind: u32) -> bool {
-    let outer = SCOPES.with(|s| s.borrow().is_empty());
-    let on = outer && crate::app::capture_record::active();
-    let mut scope = Scope { on, kind, rec: Record::new(TAG), before: Vec::new() };
-    if on {
-        scope.rec.u32(kind);
-        scope.before = entries(m, host);
-        for e in &scope.before {
-            if e.request != 0 {
-                // read after the call, whoever else let go of it
-                let mut io = EePathIo::default();
-                io.h[0] = e.request;
-                host.call(EE_PATH_REQUEST_REFERENCE, &mut io);
-            }
+fn open(m: &PathManager, recording: &Arc<Recording>, kind: u32) -> Option<Scope> {
+    if !recording.active() || recording.path_query.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let active = ActivePath(recording.clone());
+    let mut rec = Record::for_recording(TAG, recording.clone());
+    rec.u32(kind);
+    let before = entries(m);
+    for e in &before {
+        if e.request != 0 {
+            // Read after the call, whoever else let go of it.
+            request::reference(e.request);
         }
     }
-    SCOPES.with(|s| s.borrow_mut().push(scope));
-    on
+    Some(Scope { active: Some(active), kind, rec, before })
 }
 
-fn close(m: &PathManager, host: &mut dyn PathHost) {
-    let Some(mut s) = SCOPES.with(|s| s.borrow_mut().pop()) else { return };
-    if !s.on {
-        return;
-    }
-    let after = entries(m, host);
+pub(super) fn open_update(m: &PathManager, host: &PathServices) -> Option<Scope> {
+    open(m, &host.recording, KIND_UPDATE)
+}
+
+pub(super) fn close(mut s: Scope, m: &PathManager, host: &mut dyn PathHost) {
+    // As with the old stack pop, callbacks resolving the results can
+    // initiate a new outer operation.
+    drop(s.active.take());
+    let after = entries(m);
     let left: Vec<Entry> = s.before.iter().filter(|b| !after.iter().any(|a| a.same(b))).copied().collect();
     if s.kind != KIND_UPDATE || !s.before.is_empty() || !after.is_empty() {
         s.rec.u32(0x2d2d_2d2d);
@@ -219,33 +189,17 @@ fn close(m: &PathManager, host: &mut dyn PathHost) {
             }
             write_unit(&mut s.rec, host, e.words[1] as u32);
             if e.request != 0 {
-                write_request(&mut s.rec, host, e.request);
+                write_request(&mut s.rec, e.request);
             }
         }
         s.rec.commit();
     }
-    for e in &s.before {
-        if e.request != 0 {
-            let mut io = EePathIo::default();
-            io.h[0] = e.request;
-            host.call(EE_PATH_REQUEST_DEREFERENCE, &mut io);
-        }
-    }
 }
 
-/// `EECPASGFlags`' layout.
-#[repr(C)]
-struct Flags {
-    player: i32,
-    flags: [bool; 17],
-}
-
-/// The scope of the manager's call `c` with its inputs; false (no scope opened, none to close) for a call the
-/// record does not cover.
-pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) -> bool {
+/// Begin the outer call's record before yielding to its implementation.
+pub(crate) fn open_call(m: &PathManager, host: &mut PathServices, c: &PathCall) -> Option<Scope> {
     use PathCall as C;
     let kind = match c {
-        C::Update => KIND_UPDATE,
         C::Reset => KIND_RESET,
         C::RequestPendingPaths => KIND_PENDING,
         C::SetRegionUpdates { .. } => KIND_REGION_UPDATES,
@@ -258,16 +212,14 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
         C::PathGoal { .. } => KIND_GET_PATH_GOAL,
         C::RequestPath { .. } => KIND_PATH,
         C::RequestUnitPath { .. } => KIND_UNIT_PATH,
-        _ => return false,
+        _ => return None,
     };
-    if !open(m, host, kind) {
-        return true;
-    }
+    let mut scope = open(m, &host.recording, kind)?;
     let tile = |r: &mut Record, t: (i32, i32)| {
         r.i32(t.0);
         r.i32(t.1);
     };
-    let mut rec = SCOPES.with(|s| std::mem::take(&mut s.borrow_mut().last_mut().expect("open").rec));
+    let rec = &mut scope.rec;
     match *c {
         C::RequestPendingPaths => {
             rec.u32(m.pending.len() as u32);
@@ -287,23 +239,19 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
             rec.u32(unit_id(unit));
             rec.u32(u32::from(auto_paths));
         }
-        C::CancelAutoPathRequest { request } | C::CompleteAutoPath { request } => {
-            write_request(&mut rec, host, request)
-        }
+        C::CancelAutoPathRequest { request } | C::CompleteAutoPath { request } => write_request(rec, request),
         C::CompletePath { unit } => {
             let id = unit_id(unit);
             rec.u32(id);
-            write_unit(&mut rec, host, id);
+            write_unit(rec, host, id);
         }
         C::HasAutoPath { unit } | C::IsPathDone { unit } | C::PathGoal { unit } => rec.u32(unit_id(unit)),
         C::RequestPath { player, from, to, flags, kind, revs, modifier, unlimited } => {
             rec.u32(player as u32);
-            tile(&mut rec, from);
-            tile(&mut rec, to);
-            // SAFETY: the call's flags (an `EECPASGFlags*`)
-            let f = unsafe { &*core::ptr::with_exposed_provenance::<Flags>(flags as usize) };
-            rec.i32(i64::from(f.player) as i32);
-            for b in f.flags {
+            tile(rec, from);
+            tile(rec, to);
+            rec.i32(i64::from(flags.player) as i32);
+            for b in flags.flags {
                 rec.u32(u32::from(b));
             }
             rec.i32(kind as i32);
@@ -314,69 +262,57 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
         C::RequestUnitPath { unit, from, to, unlimited, revs, graph, modifier, arg8 } => {
             let id = unit_id(unit);
             rec.u32(id);
-            tile(&mut rec, from);
-            tile(&mut rec, to);
+            tile(rec, from);
+            tile(rec, to);
             rec.u32(u32::from(unlimited));
             rec.i32(revs as i32);
             rec.u32(u32::from(graph));
             rec.u32(u32::from(modifier != 0));
             rec.u32(u32::from(arg8));
-            write_unit(&mut rec, host, id);
+            write_unit(rec, host, id);
         }
         _ => {}
     }
-    SCOPES.with(|s| s.borrow_mut().last_mut().expect("open").rec = rec);
-    true
+    Some(scope)
 }
 
-/// The end of the scope `open_call` opened: the call's results, then the queues.
-pub(crate) fn close_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall, reply: &PathReply) {
+pub(crate) fn close_call(mut scope: Scope, m: &PathManager, host: &mut dyn PathHost, c: &PathCall, reply: &PathReply) {
+    let r = &mut scope.rec;
     match (c, *reply) {
-        (PathCall::HasAutoPath { .. } | PathCall::IsPathDone { .. }, PathReply::Flag(f)) => {
-            with_top(|r| r.u32(u32::from(f)))
-        }
-        (PathCall::PathGoal { .. }, PathReply::Goal(goal)) => with_top(|r| {
+        (PathCall::HasAutoPath { .. } | PathCall::IsPathDone { .. }, PathReply::Flag(f)) => r.u32(u32::from(f)),
+        (PathCall::PathGoal { .. }, PathReply::Goal(goal)) => {
             let (x, y) = goal.unwrap_or((0, 0));
             r.u32(u32::from(goal.is_none()));
             r.i32(x);
             r.i32(y);
-        }),
-        (PathCall::RequestPath { .. }, PathReply::Request(request)) if top_on() => {
-            let mut rec = SCOPES.with(|s| std::mem::take(&mut s.borrow_mut().last_mut().expect("open").rec));
-            write_request(&mut rec, host, request);
-            SCOPES.with(|s| s.borrow_mut().last_mut().expect("open").rec = rec);
         }
+        (PathCall::RequestPath { .. }, PathReply::Request(request)) => write_request(r, request),
         _ => {}
     }
-    close(m, host);
+    close(scope, m, host);
 }
 
-/// Opens the record of a search the callers make (`kind`: 3 `FindPath`, 4 `FindBoundedPath`); whether it
-/// records.
-pub fn capture_open(kind: u32) -> bool {
-    with_manager(|m, host| open(m, host, kind)).unwrap_or(false)
-}
-
-/// The open record's next word (a u32, i32 or f32's bits).
-pub fn capture_word(bits: u32) {
-    with_top(|r| r.u32(bits));
-}
-
-/// Closes the record `capture_open` opened.
-pub fn capture_close() {
-    with_manager(|m, host| close(m, host));
+/// Keep the scope local while the manager remains available to callbacks.
+#[cfg(not(test))]
+pub(super) fn bounded<R>(
+    host: &mut PathServices,
+    kind: u32,
+    search: impl FnOnce(&mut dyn PathHost, Option<&mut Record>) -> R,
+) -> R {
+    if !host.recording.active() {
+        return search(host, None);
+    }
+    let Some(mut scope) = with_manager(|m, _| open(m, &host.recording, kind)).flatten() else {
+        return search(host, None);
+    };
+    let result = search(host, Some(&mut scope.rec));
+    with_manager(|m, host| close(scope, m, host));
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct NoHost;
-    impl PathHost for NoHost {
-        fn call(&mut self, _op: i32, _io: &mut EePathIo) -> i64 {
-            0
-        }
-    }
 
     #[test]
     fn entries_match_by_queue_unit_tile_and_request() {
@@ -392,20 +328,30 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_without_the_capture_records_nothing_and_nests() {
+    fn manager_callbacks_are_suppressed_only_for_their_own_recording() {
+        use crate::app::capture::{
+            record_bytes,
+            tests::{recorded, recorded_as},
+        };
         let m = PathManager::default();
-        let mut host = NoHost;
-        assert!(!open(&m, &mut host, KIND_UPDATE));
-        assert!(!open(&m, &mut host, KIND_RESET), "an inner scope is off");
-        assert!(!top_on());
-        capture_word(1);
-        close(&m, &mut host);
-        close(&m, &mut host);
-        assert!(SCOPES.with(|s| s.borrow().is_empty()));
-        assert!(!open_call(&m, &mut host, &PathCall::Clear), "Clear has no record");
-        open(&m, &mut host, 3);
-        assert!(!open_call(&m, &mut host, &PathCall::ApplyRunning), "the loaded game's put back opens none");
-        assert_eq!(SCOPES.with(|s| s.borrow().len()), 1, "and leaves the C++ scope open");
-        close(&m, &mut host);
+        let mut inner = Vec::new();
+        let bytes = recorded(|owner| {
+            let mut services = PathServices { recording: owner.clone(), closest_tile: |_, _| unreachable!() };
+            assert!(open_call(&m, &mut services, &PathCall::Clear).is_none());
+            let scope = open_call(&m, &mut services, &PathCall::Reset).unwrap();
+            assert!(open_call(&m, &mut services, &PathCall::Reset).is_none());
+            inner = recorded_as("path", |other| {
+                let mut nested = PathServices { recording: other.clone(), closest_tile: |_, _| unreachable!() };
+                let own = open_call(&m, &mut nested, &PathCall::Reset).unwrap();
+                close_call(own, &m, &mut nested, &PathCall::Reset, &PathReply::Done);
+            });
+            assert!(open(&m, owner, KIND_UPDATE).is_none());
+            close_call(scope, &m, &mut services, &PathCall::Reset, &PathReply::Done);
+            drop(open(&m, owner, 3).unwrap());
+            assert!(open(&m, owner, 4).is_some());
+        });
+        let payload = [KIND_RESET, 0x2d2d_2d2d, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        assert_eq!(bytes, record_bytes(TAG, &payload));
+        assert_eq!(inner, bytes);
     }
 }

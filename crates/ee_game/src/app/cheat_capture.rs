@@ -10,28 +10,34 @@
 //! and the camera are the C++'s ([`EeAppCheatSweepHost`]).
 #![allow(clippy::unnecessary_cast)] // c_long is 32 bits on Windows, 64 on LP64
 
-use std::ffi::c_void;
-use std::os::raw::c_char;
-
-use ee_sim::app::capture;
 use ee_sim::world::{PlayerView, WorldView};
 
 use crate::app::map_capture::{tag, Fnv, Payload};
 
-/// The C++ calls of the sweep.
-pub struct EeAppCheatSweepHost {
-    pub ctx: *mut c_void,
-    /// `gCheatCodes->ParseCheatCode(line)` -> the code and the parameter
-    pub parse: unsafe extern "C" fn(*mut c_void, *const c_char, *mut i32, *mut i32),
+/// A parsed cheat invocation.
+#[derive(Clone, Copy)]
+pub struct CheatCall {
+    pub code: i32,
+    pub player: i32,
+    pub parameter: i32,
+}
+
+/// The host calls of the cheat sweep.
+pub trait CheatSweepHost {
+    /// Use the same session for parsed lines, nested chat and post-command player snapshots.
+    fn recording_active(&self) -> bool;
+    fn record(&mut self, tag: u32, bytes: &[u8]);
+    /// `gCheatCodes->ParseCheatCode(line)` -> `(code, parameter)`
+    fn parse(&mut self, line: &str) -> (i32, i32);
     /// `gCheatCodes->ApplyCheatCode(code, player, parameter)`
-    pub apply: unsafe extern "C" fn(*mut c_void, i32, i32, i32),
-    /// `gWorld.mCheatsEnabled = on`; the value before
-    pub set_enabled: unsafe extern "C" fn(*mut c_void, bool) -> bool,
-    /// upgrade `index` of player `player` (an `EEPlayer*`): its 16 improvement levels into `out` -> 1; 0 no upgrade
-    /// there; -1 past the last
-    pub levels: unsafe extern "C" fn(*mut c_void, u64, u32, *mut i32) -> i32,
-    /// the camera's location at its fraction (x, y, z)
-    pub camera: unsafe extern "C" fn(*mut c_void, *mut f32),
+    fn apply(&mut self, cheat: CheatCall);
+    /// `gWorld.mCheatsEnabled = on`; returns the value before.
+    fn set_enabled(&mut self, on: bool) -> bool;
+    /// Upgrade `index` of player `player` (an `EEPlayer*`): `Some(Some(levels))` if present,
+    /// `Some(None)` if empty slot, `None` past the last.
+    fn levels(&mut self, player: u64, index: u32) -> Option<Option<[i32; 16]>>;
+    /// The camera's location at its fraction (x, y, z).
+    fn camera(&mut self) -> [f32; 3];
 }
 
 /// One chat line of the sweep: whether it is applied, and another player to apply it for (-1 none).
@@ -95,7 +101,7 @@ const CHEAT_LINES: [Line; 42] = [
 const RESOURCES: std::ops::RangeInclusive<usize> = 2..=6;
 
 /// A player's part of CHEF.
-fn player_state(h: &EeAppCheatSweepHost, r: &mut Payload, p: &PlayerView<'_>) {
+fn player_state(h: &mut impl CheatSweepHost, r: &mut Payload, p: &PlayerView<'_>) {
     let caps: [i32; 7] = p.player().saved.mResourceCaps;
     for i in RESOURCES {
         r.i32(caps[i]);
@@ -105,7 +111,7 @@ fn player_state(h: &EeAppCheatSweepHost, r: &mut Payload, p: &PlayerView<'_>) {
     r.i32(p.tech_tree().map_or(-1, |t| t.current_epoch() as i32));
     let mut units = Fnv::default();
     let mut count = 0u32;
-    for u in p.units() {
+    crate::gamecpp::records::visit_player_units(p, |_, u| {
         count += 1;
         units.i32(u.id() as i32);
         let hit_points: i32 = u.hit_points() as i32;
@@ -121,17 +127,13 @@ fn player_state(h: &EeAppCheatSweepHost, r: &mut Payload, p: &PlayerView<'_>) {
             units.bytes(&power.to_le_bytes());
             units.i32(i32::from(commandable));
         }
-    }
+    });
     r.u32(count).hash64(units.0);
     let mut levels = Fnv::default();
-    let mut values = [0i32; 16];
     let mut index = 0;
-    loop {
-        // SAFETY: the C++ callback; a buffer of 16
-        match unsafe { (h.levels)(h.ctx, p.handle(), index, values.as_mut_ptr()) } {
-            -1 => break,
-            1 => values.iter().for_each(|v| levels.i32(*v)),
-            _ => {}
+    while let Some(slot) = h.levels(p.handle(), index) {
+        if let Some(values) = slot {
+            values.iter().for_each(|v| levels.i32(*v));
         }
         index += 1;
     }
@@ -139,83 +141,114 @@ fn player_state(h: &EeAppCheatSweepHost, r: &mut Payload, p: &PlayerView<'_>) {
 }
 
 /// CHEF: after line `text`, every player's state and the camera.
-fn effect(h: &EeAppCheatSweepHost, text: &str) {
+fn effect(h: &mut impl CheatSweepHost, world: Option<WorldView<'_>>, text: &str) {
     let mut r = Payload::default();
     r.0.extend_from_slice(text.as_bytes());
     r.u32(0);
-    {
-        // SAFETY: the sweep runs on the simulation's thread between its steps
-        let t = crate::gamecpp::records::world_read();
-        if let Some(w) = WorldView::global(&t) {
-            for i in 0..w.num_players() as usize {
-                if let Some(p) = w.player(i) {
-                    player_state(h, &mut r, &p);
-                }
+    if let Some(w) = world {
+        for i in 0..w.num_players() as usize {
+            if let Some(p) = w.player(i) {
+                player_state(h, &mut r, &p);
             }
         }
     }
-    let mut camera = [0f32; 3];
-    // SAFETY: the C++ callback; a buffer of 3
-    unsafe { (h.camera)(h.ctx, camera.as_mut_ptr()) };
+    let camera = h.camera();
     r.f32(camera[0]).f32(camera[1]).f32(camera[2]);
-    capture::commit(tag(b"CHEF"), &r.0);
-}
-
-/// The local player's id (`gWorld.GetCurrentPlayer()->mPlayerID`).
-fn local_player() -> i32 {
-    // SAFETY: as effect
-    let t = crate::gamecpp::records::world_read();
-    WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.id() as i32)
+    h.record(tag(b"CHEF"), &r.0);
 }
 
 /// The sweep (the caller checks there are cheat codes).
-///
-/// # Safety
-/// `host` is live and its callbacks valid; the caller holds the world as the simulation's step does.
-pub unsafe fn ee_app_capture_cheat_sweep(host: *const EeAppCheatSweepHost) {
-    if !capture::ee_app_capture_active() || host.is_null() {
+pub fn capture_cheat_sweep(h: &mut impl CheatSweepHost, world: Option<WorldView<'_>>) {
+    if !h.recording_active() {
         return;
     }
-    // SAFETY: the caller's live host and valid callbacks for the duration of the sweep
-    unsafe {
-        let h = &*host;
-        let enabled = (h.set_enabled)(h.ctx, true);
-        let local = local_player();
-        for l in &CHEAT_LINES {
-            let text = std::ffi::CString::new(l.text).unwrap_or_default();
-            let (mut code, mut parameter): (i32, i32) = (0, 0);
-            (h.parse)(h.ctx, text.as_ptr(), &mut code, &mut parameter);
-            let mut r = Payload::default();
-            r.0.extend_from_slice(l.text.as_bytes());
-            r.u32(0).i32(code).i32(parameter);
-            capture::commit(tag(b"CHET"), &r.0);
-            if !l.apply || code == 0 {
-                continue;
-            }
-            (h.apply)(h.ctx, code, local, parameter);
-            if l.other >= 0 {
-                (h.apply)(h.ctx, code, l.other, parameter);
-            }
-            effect(h, l.text);
+    let enabled = h.set_enabled(true);
+    let local = world.and_then(|w| w.current_player()).map_or(0, |p| p.id() as i32);
+    for l in &CHEAT_LINES {
+        let (code, parameter) = h.parse(l.text);
+        let mut r = Payload::default();
+        r.0.extend_from_slice(l.text.as_bytes());
+        r.u32(0).i32(code).i32(parameter);
+        h.record(tag(b"CHET"), &r.0);
+        if !l.apply || code == 0 {
+            continue;
         }
-        // a code applied with cheats off does nothing
-        (h.set_enabled)(h.ctx, false);
-        (h.apply)(h.ctx, 5, local, 0);
-        effect(h, "(cheats off) atm");
-        (h.set_enabled)(h.ctx, enabled);
+        h.apply(CheatCall { code, player: local, parameter });
+        if l.other >= 0 {
+            h.apply(CheatCall { code, player: l.other, parameter });
+        }
+        effect(h, world, l.text);
     }
+    // a code applied with cheats off does nothing
+    h.set_enabled(false);
+    h.apply(CheatCall { code: 5, player: local, parameter: 0 });
+    effect(h, world, "(cheats off) atm");
+    h.set_enabled(enabled);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct Trace {
+        active: bool,
+        enabled: bool,
+        calls: Vec<(bool, i32, i32)>,
+        records: Vec<(u32, usize, Vec<u8>)>,
+    }
+    impl CheatSweepHost for Trace {
+        fn recording_active(&self) -> bool {
+            self.active
+        }
+        fn record(&mut self, tag: u32, bytes: &[u8]) {
+            self.records.push((tag, self.calls.len(), bytes.to_vec()));
+        }
+        fn parse(&mut self, text: &str) -> (i32, i32) {
+            (if text == "atm" { 5 } else { 0 }, 0)
+        }
+        fn apply(&mut self, call: CheatCall) {
+            self.calls.push((self.enabled, call.code, call.player));
+        }
+        fn set_enabled(&mut self, enabled: bool) -> bool {
+            std::mem::replace(&mut self.enabled, enabled)
+        }
+        fn levels(&mut self, _: u64, _: u32) -> Option<Option<[i32; 16]>> {
+            None
+        }
+        fn camera(&mut self) -> [f32; 3] {
+            [0.0; 3]
+        }
+    }
+
     #[test]
     fn the_lines() {
         assert_eq!(CHEAT_LINES.iter().filter(|l| !l.apply).count(), 2);
         assert_eq!(CHEAT_LINES.iter().filter(|l| l.other >= 0).count(), 9);
         assert!(CHEAT_LINES.iter().all(|l| !l.text.contains('\0')));
-        // without a capture (tests never set EE_SIM_CAPTURE) the sweep does nothing
-        unsafe { ee_app_capture_cheat_sweep(std::ptr::null()) };
+        let mut inactive = Trace::default();
+        capture_cheat_sweep(&mut inactive, None);
+        assert!(inactive.records.is_empty() && inactive.calls.is_empty());
+    }
+
+    #[test]
+    fn parsed_line_precedes_both_players_and_effect_follows_them() {
+        let mut trace = Trace { active: true, enabled: true, ..Trace::default() };
+        capture_cheat_sweep(&mut trace, None);
+        assert_eq!(trace.calls, [(true, 5, 0), (true, 5, 2), (false, 5, 0)]);
+        assert!(trace.enabled);
+        assert_eq!(trace.records.len(), CHEAT_LINES.len() + 2);
+        let mut parsed = b"atm".to_vec();
+        parsed.extend_from_slice(&[0; 4]);
+        parsed.extend_from_slice(&5i32.to_le_bytes());
+        parsed.extend_from_slice(&[0; 4]);
+        assert_eq!(trace.records[0], (tag(b"CHET"), 0, parsed));
+        let effect = |text: &str, count| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.extend_from_slice(&[0; 16]); // four zero bytes and three camera floats
+            (tag(b"CHEF"), count, bytes)
+        };
+        assert_eq!(trace.records[1], effect("atm", 2));
+        assert_eq!(trace.records.last().unwrap(), &effect("(cheats off) atm", 3));
     }
 }

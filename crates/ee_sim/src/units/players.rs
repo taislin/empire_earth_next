@@ -9,7 +9,6 @@
 //! Determinism: a `BTreeMap` by the object's address, read by key only; plain stores of the C++ values.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 /// The player ids (`gWorld.mPlayers`, `mEnemies`: 17 entries).
 pub const EE_UNITS_PLAYER_COUNT: usize = 17;
@@ -24,7 +23,7 @@ pub struct PlayerRecord {
 }
 
 /// The tables by player object.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Players {
     players: BTreeMap<u64, PlayerRecord>,
 }
@@ -42,6 +41,10 @@ impl Players {
     /// The player object goes. True when it had a table.
     pub fn drop_player(&mut self, object: u64) -> bool {
         self.players.remove(&object).is_some()
+    }
+
+    pub(super) fn hostile_to(&self, owner: u64, player: u64) -> bool {
+        hostile_to(&self.players, owner, player)
     }
 
     pub fn get(&self, object: u64) -> Option<&PlayerRecord> {
@@ -68,39 +71,41 @@ impl Players {
     }
 }
 
-/// The process's tables (written under the world's write lock, as the unit store).
-pub static PLAYERS: Mutex<Players> = Mutex::new(Players::new());
-
-/// Runs `f` over the process's tables (a poisoned lock is taken over: plain values only).
-pub fn with_players<R>(f: impl FnOnce(&mut Players) -> R) -> R {
-    let mut guard = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
-}
-
-/// Stores a player's diplomacy table: its id and 17 enemy stances.
-pub fn set_player_diplomacy(object: u64, id: u32, enemies: &[u32; EE_UNITS_PLAYER_COUNT]) {
-    with_players(|p| p.set(object, PlayerRecord { id, enemies: *enemies }));
-}
-
-/// Removes a player's diplomacy table when the player is destroyed.
-pub fn drop_player(object: u64) -> bool {
-    with_players(|p| p.drop_player(object))
-}
-
-/// TEST ONLY: compares the world's players' tables (`objects`, `ids`, `enemies` of `17 * objects.len()` words)
-/// against the stored tables and returns the count that differ.
-pub fn check_players(objects: &[u64], ids: &[u32], enemies: &[u32]) -> u32 {
-    if objects.is_empty() {
-        return 0;
+/// Publish while the same player and its saved record are still owned by
+/// the same World. No call into the selection or sight systems occurs here.
+pub(super) fn set_stance(world: &mut crate::World, player: u64, target: usize, stance: u32) {
+    let p = world.player_by_handle_mut(player).expect("player handle not in World");
+    if let Some(slot) = p.saved.mEnemies.get_mut(target) {
+        *slot = stance;
     }
-    let list: Vec<(u64, PlayerRecord)> = (0..objects.len())
-        .map(|i| {
-            let mut r = PlayerRecord { id: ids[i], ..Default::default() };
-            r.enemies.copy_from_slice(&enemies[i * EE_UNITS_PLAYER_COUNT..(i + 1) * EE_UNITS_PLAYER_COUNT]);
-            (objects[i], r)
-        })
-        .collect();
-    with_players(|p| p.check(&list))
+    super::us_fill::publish_player(world, player);
+}
+
+pub(super) fn load_stances(world: &mut crate::World, player: u64, enemies: [u32; 17], send_chat: [bool; 17]) {
+    if let Some(p) = world.player_by_handle_mut(player) {
+        p.saved.mEnemies = enemies;
+        p.saved.mSendChatMessage = send_chat;
+    }
+    super::us_fill::publish_player(world, player);
+}
+
+pub(super) fn reset_record(world: &mut crate::World, player: u64) {
+    if let Some(p) = world.player_by_handle_mut(player) {
+        let id = p.raw_id();
+        super::player_tick::reset(&mut p.saved, id);
+        super::player_objects::clear_statistics(p);
+        p.statistics.mName.assign(&p.names.mName);
+    }
+    super::us_fill::publish_player(world, player);
+    let classes = world.unit_classes().len();
+    if let Some(p) = world.player_by_handle_mut(player) {
+        p.objects.upgrades.resize(classes, 0);
+    }
+}
+
+pub(super) fn hostile_to(records: &BTreeMap<u64, PlayerRecord>, owner: u64, player: u64) -> bool {
+    let Some(me) = records.get(&player) else { return false };
+    records.get(&owner).and_then(|p| p.enemies.get(me.id as usize)).is_some_and(|&value| value != 0)
 }
 
 #[cfg(test)]
@@ -116,10 +121,36 @@ mod tests {
     }
 
     #[test]
+    fn staged_players_publish_stances_without_touching_the_installed_player() {
+        let mut w = crate::World::new();
+        let slot = crate::ids::PlayerId::new(1).unwrap();
+        let mut p = Box::new(crate::world::Player::new());
+        p.rts.mPlayerID = 1;
+        w.set_player(slot, p);
+        let live = w.player_handle(slot);
+        let mut staged = Box::new(crate::world::Player::new());
+        staged.rts.mPlayerID = 1;
+        let staged = w.register_unplaced_player(staged);
+        reset_record(&mut w, staged);
+        assert_eq!(w.unit_players.enemy(staged, 1), Some(0));
+        assert_eq!(w.unit_players.enemy(staged, 2), Some(1));
+        load_stances(&mut w, staged, [9; 17], [false; 17]);
+        set_stance(&mut w, staged, 2, 7);
+        set_stance(&mut w, staged, 17, 99);
+        assert_eq!(w.unit_players.enemy(staged, 2), Some(7));
+        assert_eq!(w.unit_players.enemy(staged, 3), Some(9));
+        assert_eq!(w.unit_players.get(staged).unwrap().enemies, w.player_by_handle(staged).unwrap().saved.mEnemies);
+        assert!(!w.player_by_handle(staged).unwrap().saved.mSendChatMessage[2]);
+        assert!(w.unit_players.get(live).is_none());
+    }
+
+    #[test]
     fn a_table_is_read_by_its_object() {
         let mut p = Players::new();
         p.set(0x100, rec(1));
         p.set(0x200, rec(2));
+        assert!(p.hostile_to(0x100, 0x200));
+        assert!(!p.hostile_to(0x100, 0x300));
         assert_eq!(p.enemy(0x100, 1), Some(0));
         assert_eq!(p.enemy(0x100, 2), Some(1));
         assert_eq!(p.enemy(0x100, 17), None);
@@ -128,6 +159,8 @@ mod tests {
         let mut allied = rec(1);
         allied.enemies[2] = 0;
         p.set(0x100, allied);
+        assert!(!p.hostile_to(0x100, 0x200));
+        assert!(p.hostile_to(0x200, 0x100));
         assert_eq!(p.enemy(0x100, 2), Some(0));
         assert_eq!(p.check(&[(0x100, allied), (0x200, rec(2))]), 0);
         assert_eq!(p.check(&[(0x100, rec(1)), (0x400, rec(4))]), 2);
@@ -139,9 +172,12 @@ mod tests {
     #[test]
     fn diplomacy_helpers_round_trip() {
         let words: [u32; EE_UNITS_PLAYER_COUNT] = std::array::from_fn(|i| i as u32);
-        set_player_diplomacy(0xfe00_0000, 5, &words);
-        assert_eq!(with_players(|p| p.enemy(0xfe00_0000, 16)), Some(16));
-        assert_eq!(check_players(&[0xfe00_0000], &[5], &words), 0);
-        assert!(drop_player(0xfe00_0000));
+        let mut w = crate::World::new();
+        let record = PlayerRecord { id: 5, enemies: words };
+        w.unit_players.set(0xfe00_0000, record);
+        assert_eq!(w.unit_players.enemy(0xfe00_0000, 16), Some(16));
+        assert_eq!(w.unit_players.check(&[(0xfe00_0000, record)]), 0);
+        assert_eq!(crate::units::us_fill::clear_player(&mut w, 0xfe00_0000), 0);
+        assert!(w.unit_players.is_empty());
     }
 }

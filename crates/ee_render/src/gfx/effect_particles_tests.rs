@@ -5,7 +5,7 @@ use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::{EeGfxParticleTick, RANDOM_TESTS};
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::GeVector;
 
 #[derive(Default)]
@@ -38,14 +38,14 @@ impl Effect3DHost for Host {
         0
     }
     fn model(&mut self) -> EeGfxModel {
-        5 as EeGfxModel
+        EeGfxModel::test_loaded(5)
     }
-    fn texture(&mut self) -> EeGfxModel {
-        6 as EeGfxModel
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::for_test(6)
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -96,7 +96,7 @@ impl Effect3DHost for Host {
 
 fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, only referenced through the pointer during the call
-    unsafe { effect3d(op, r, g, h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) }
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_particle_starts_at_its_point_with_the_clock_and_duration() {
 
 #[test]
 fn a_particle_sets_up_its_radius_and_media() {
-    let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = RANDOM_TESTS.lock();
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_PARTICLE_3D);
     let mut h = Host::default();
     let g = EeGfxGraphicFacts { size: 2.5, int_param1: 1, param2: 0.5, ..Default::default() };
@@ -167,7 +167,7 @@ fn a_particle_loads_its_position_and_duration_after_its_state() {
 
 #[test]
 fn an_emitter_draws_nothing_and_moves_itself_without_a_unit() {
-    let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = RANDOM_TESTS.lock();
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_EMITTER);
     r.aged.location = Ge3DPoint { x: 1.0, y: 1.0, z: 1.0 };
     let mut h = Host::default();

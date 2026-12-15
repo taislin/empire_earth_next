@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::screens::menus::event_for_control;
-use iced_core::{Point, Rectangle, Settings, Theme};
+use iced_core::{Point, Settings, Theme};
 use iced_test::simulator::Simulator;
 
 type Cpu = iced_tiny_skia::Renderer;
@@ -25,18 +25,8 @@ fn texts() -> Texts {
     }
 }
 
-/// The game's fonts in iced's text system (the built-in Liberation faces), once.
-fn fonts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        for face in ee_base::plat_ui::font::builtin_sans() {
-            ee_iced::load_font(face);
-        }
-    });
-}
-
 fn menu() -> MainMenu {
-    fonts();
+    theme::load_test_fonts();
     MainMenu::new(Assets::synthetic(), texts())
 }
 
@@ -45,6 +35,8 @@ fn simulator(menu: &MainMenu) -> Simulator<'_, Message, Theme, Cpu> {
 }
 
 // ---- logic
+
+const HELP_DELAY_JUST_SHORT: std::time::Duration = std::time::Duration::from_millis(1999);
 
 #[test]
 fn a_press_is_its_screen_event() {
@@ -95,13 +87,14 @@ fn texts_come_from_the_host_in_the_games_language() {
 
 #[test]
 fn the_buttons_scale_with_the_menu() {
-    assert_eq!(button_rect(&BUTTONS[0], SIZE), Rectangle { x: 312.0, y: 225.0, width: 400.0, height: 83.0 });
+    let first = button_rect(&BUTTONS[0], SIZE);
+    assert_eq!(first, Rectangle { x: 312.0, y: 225.0, width: 400.0, height: 84.0 });
     // a wide menu: the toolkit's fraction offsets stretch the buttons with the width
     let wide = button_rect(&BUTTONS[4], Size::new(1366.0, 768.0));
     assert!((wide.x - 312.0 * 1366.0 / 1024.0).abs() < 1e-3 && (wide.width - 400.0 * 1366.0 / 1024.0).abs() < 1e-3);
-    assert_eq!((wide.y, wide.height), (638.0, 83.0));
+    assert_eq!((wide.y, wide.height), (637.0, 84.0));
     let small = button_rect(&BUTTONS[2], Size::new(800.0, 600.0));
-    assert!((small.y - 432.0 * 600.0 / 768.0).abs() < 1e-3);
+    assert!((small.y - 431.0 * 600.0 / 768.0).abs() < 1e-3);
 }
 
 // ---- interaction
@@ -132,6 +125,10 @@ fn hovering_a_button_shows_its_help_line() {
     for message in messages {
         m.update(message);
     }
+    // not before the pointer has rested the form's help delay (2 s, as the toolkit's form)
+    m.set_pointer_rest(HELP_DELAY_JUST_SHORT);
+    assert!(simulator(&m).find("Help 1").is_err(), "no help before the delay");
+    m.set_pointer_rest(std::time::Duration::from_millis(2000));
     let mut ui = simulator(&m);
     ui.find("Help 1").expect("the multiplayer button's help line");
     assert!(ui.find("Help 0").is_err());
@@ -153,13 +150,7 @@ fn the_fixture_lists_the_buttons_in_the_forms_control_order() {
 // ---- pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -171,9 +162,73 @@ fn pixels_plain_and_hovered() {
     };
     let centre: Point = button_rect(&BUTTONS[0], SIZE).center();
     m.update(Message::Hover(0, true));
+    m.set_pointer_rest(std::time::Duration::from_secs(5));
     let mut ui = simulator(&m);
     ui.point_at(centre);
     ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
     let hovered = check(&mut ui, "main_menu_hovered");
     assert_ne!(plain, hovered);
+}
+
+#[test]
+fn single_player_keeps_its_focus_colour_while_another_button_is_hovered() {
+    let mut m = menu();
+    assert!(m.shows_focus(0));
+    assert!(!(1..BUTTONS.len()).any(|n| m.shows_focus(n)));
+    // Multiplayer hovered, its help up: Single Player still in its focus colour (the toolkit's form)
+    m.update(Message::Hover(1, true));
+    assert!(m.shows_focus(0));
+    assert!(!m.shows_focus(1));
+    // Single Player hovered: drawn hovered
+    m.update(Message::Hover(1, false));
+    m.update(Message::Hover(0, true));
+    assert!(!m.shows_focus(0));
+}
+
+#[test]
+fn pixels_another_button_hovered() {
+    // Multiplayer hovered with its help line, Single Player in its focus colour
+    let mut m = menu();
+    let centre: Point = button_rect(&BUTTONS[1], SIZE).center();
+    m.update(Message::Hover(1, true));
+    m.set_pointer_rest(HELP_DELAY_JUST_SHORT + std::time::Duration::from_millis(1)); // its help line: the delay passed
+    let mut ui = simulator(&m);
+    ui.point_at(centre);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
+    check(&mut ui, "main_menu_multiplayer_hovered");
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let m = menu();
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("main_menu", |size| m.view::<Cpu>(size));
+}
+
+#[test]
+fn the_help_waits_for_the_pointer_to_rest_the_forms_delay() {
+    // the toolkit's form shows a control's help after mHelpTextTimeDelay at rest: 2 s for the main menu
+    assert_eq!(HELP_DELAY, crate::iced_ui::theme::HelpDelay::ms(2000));
+    assert_eq!(HELP_DELAY.shown(Some(1), std::time::Duration::from_millis(1999)), None);
+    assert_eq!(HELP_DELAY.shown(Some(1), std::time::Duration::from_millis(2000)), Some(1));
+    assert_eq!(HELP_DELAY.shown(None::<usize>, std::time::Duration::from_secs(9)), None);
+    // hovered but not yet at rest long enough: the button lights, no banner
+    let mut m = menu();
+    m.update(Message::Hover(2, true));
+    m.set_pointer_rest(std::time::Duration::from_millis(500));
+    assert!(simulator(&m).find("Help 2").is_err());
+    m.set_pointer_rest(std::time::Duration::from_millis(2500));
+    simulator(&m).find("Help 2").expect("the banner after the delay");
+}
+
+#[test]
+fn the_help_key_names_the_hovered_button() {
+    // the runtime's help wait runs while this key stays the same (PointerRest)
+    let mut m = menu();
+    assert_eq!(m.help_key(), None);
+    m.update(Message::Hover(2, true));
+    assert_eq!(m.help_key(), Some(2));
+    m.update(Message::Hover(3, true));
+    assert_eq!(m.help_key(), Some(3));
+    m.update(Message::Hover(3, false));
+    assert_eq!(m.help_key(), None);
 }

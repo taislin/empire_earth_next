@@ -3,8 +3,6 @@
 //! `LanguageStrings.cpp`). Each string is UTF-8 (decision D6) and ends in a NUL, so the C++ caller takes the pointer
 //! as a C string; an empty rc string is missing, as LoadStringA's 0 was.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use crate::util::language_strings::{LANGUAGE, STRINGS};
 
 /// The text of string `id` (without its closing NUL), or `None` when the table has no such string.
@@ -37,35 +35,13 @@ pub fn resource_string_for_get(id: u16) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `UResourceFile::GetString`: string `id` handed to `assign` (the C++ `UWideString` assignment) and kErrorOK, or
-/// kErrorNativeError with native error 1814 (ERROR_RESOURCE_NAME_NOT_FOUND, as LoadStringA left) when it is missing.
-///
-/// # Safety
-/// `assign` takes `target` and a NUL-terminated text.
-pub unsafe fn ee_util_resource_string_get(
-    id: u16,
-    assign: unsafe extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char),
-    target: *mut core::ffi::c_void,
-) -> i32 {
-    match resource_string_for_get(id) {
-        Some(text) => {
-            // SAFETY: the function's contract
-            unsafe { assign(target, text.as_ptr().cast()) };
-            crate::lle_enums::ESError::kErrorOK as i32
-        }
-        None => {
-            crate::error::ee_error_record_native(1814);
-            crate::lle_enums::ESError::kErrorNativeError as i32
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// FNV-1a 64 over every row (the id little-endian, the bytes, the NUL), as the generated C++ table gave it
-    /// (`LanguageStrings.cpp` at 307aea23, decoded from its C literals, plus the port's Goliath line: 3,774 strings).
+    /// (`LanguageStrings.cpp` at 307aea23, decoded from its C literals: 3,773 strings), plus the port's Goliath line
+    /// and 33176 "Filter..." (the trigger editor's effect palette): 3,775 strings.
     #[test]
     fn table_equals_the_cpp_table() {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -74,8 +50,8 @@ mod tests {
                 h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
             }
         }
-        assert_eq!(STRINGS.len(), 3774);
-        assert_eq!(h, 0x8264_1e46_ae4a_6e25);
+        assert_eq!(STRINGS.len(), 3775);
+        assert_eq!(h, 0xab6f_cdb8_e24f_0442);
     }
 
     #[test]

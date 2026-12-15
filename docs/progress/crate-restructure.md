@@ -307,3 +307,23 @@ the steps' tree met the tests and tools (each its own commit):
 mechanical: `ee_x` -> its module, PORT_LEARNINGS "The crate restructure"). The bridges of F5 can now move into
 ee_sim. The two deviations above want the owner's yes. `C:\EEX-crates` (staged sources of the first phase-2 builds,
 before CLAUDE.md said not to set `EE_ORIG_SRC_ROOT`) is outside this worktree and was left in place.
+
+## ee_won_core (P3-6a, 2026-12-10)
+
+A tenth crate below the WON GUI: `ee_won_net` <- `ee_won_core` <- `ee_won_gui` <- `ee_won_lobby`. It holds what the
+lobby's logic used from `ee_won_gui` that is not a window (docs/progress/iced-phase3-plan.md, P3-6 step 1), so that
+the GUI crate can go in Phase 3's deletion:
+- `handles` (`StateCell`, `SyncCell`, the handle tables), moved whole;
+- `guistring` (the texts' comparisons, searches, case maps and conversions, with `golden_guistring.txt`) and
+  `WCHAR`; the C ABI half (`ee_won_guistring_compare_narrow`) stays in `ee_won_gui::guistring`;
+- `localize` (`get_str`, the `<sN>` tags); the GUIString shim `ee_won_gui_localize` stays in the GUI;
+- `sound` (`Sound`, `SoundCall`, `SoundHook`, the decoder); `ee_won_gui::soundobj` keeps the RefCount around it;
+- `game` (the game mark that `compobj::is_game` read from the registered component host);
+- `items` (`adapter_order`).
+
+It has no unsafe and no C forms (census: all zeros). `guistrobj` (the GUIString objects) did not move; see the
+plan's log.
+
+P3-6b added `text` (`WonText`, the logic's text value): the lobby's model, the transfers' file names and the
+directory reads hold values, and the GUI makes a `GUIString` of one where a window takes it. The lobby's logic
+modules no longer name `ee_won_gui`; `guistrobj` stays in the GUI crate with the GUI's texts.

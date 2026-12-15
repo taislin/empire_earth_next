@@ -1,6 +1,6 @@
 """TEST ONLY: every shipped campaign scenario loads and plays in EE-SIM, and a corrupt one fails cleanly.
 
-  python -I tools/scenario_check.py [--exe EXE] [--data TREE] [--seconds N] [--jobs 2] [--name NAME] [--only K ...]
+  python -I tools/scenario_check.py [--exe EXE] [--data TREE] [--seconds N] [--jobs 2] [--name NAME] [--no-corrupt | --corrupt-only]
 
 The scenarios come from the data tree's Data/Campaigns archives (retail data: extracted into build/scenario_check,
 never committed). The Art of Conquest campaigns' scenarios (AOCRoman, AOCAsian, AOCPacific) are multiplayer files
@@ -132,7 +132,7 @@ def run(name, exe, data, args, seconds, label, extract=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--exe", default=str(ROOT / "build" / "clang" / "exe" / "EE-SIM.exe"))
+    ap.add_argument("--exe", default=str(sim.default_exe()))
     ap.add_argument("--data", default="open")
     ap.add_argument("--seconds", type=int, default=120)
     ap.add_argument("--jobs", type=int, default=2)

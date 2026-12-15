@@ -4,10 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use crate::net::client::*;
-use crate::net::ffi::{EeNetQHostFn, QFfiHost};
+use crate::net::ffi::{EeNetQHostFn, MessageIo, QFfiHost};
 use crate::net::ffi_comms::{comms_of, EeNetComms};
 use crate::net::ffi_protocol::*;
-use crate::net::ffi_server::EeNetMsgExportFn;
 use crate::net::native;
 use crate::net::qhost::{Ev, FileH, Msg, QHost, Thr};
 
@@ -33,17 +32,11 @@ pub enum EeNetClOp {
     MsgType = 16,
     MsgCountsTowardsThrottle = 17,
     MsgSetOriginatingSlot = 18,
-    MsgS2awId = 19,
     MsgGet = 20,
-    MsgNew = 21,
     MsgAddInput = 22,
-    MsgExportNew = 23,
-    BytesFree = 24,
-    FsWrite = 25,
     FsClose = 26,
     FsDelete = 27,
     FsFree = 28,
-    CreateXferFile = 29,
     IsPlaybackRecordingSession = 30,
     ConnectTimeout = 31,
     ClientSlot = 32,
@@ -56,7 +49,6 @@ pub enum EeNetClOp {
     HandleStopGame = 39,
     HandleConnectionTimeoutWarning = 40,
     ProcessLocalUserInput = 41,
-    MsgImport = 42,
     MsgCanSendWhilePaused = 43,
     MsgIsAvailableToSend = 44,
     MsgSetForSpecificSlot = 45,
@@ -72,7 +64,6 @@ pub enum EeNetClMsgFlag {
 }
 
 pub type EeNetClHostFn = fn(ctx: usize, op: EeNetClOp, a: usize, b: usize, c: usize, d: usize) -> isize;
-pub type EeNetXferHeadFn = fn(msg: usize) -> (u32, u32);
 
 /// The service the game searches for
 const SERVICE: &[u8] = b"EEService";
@@ -80,8 +71,6 @@ const SERVICE: &[u8] = b"EEService";
 pub struct ClFfiHost {
     ctx: usize,
     f: EeNetClHostFn,
-    export: EeNetMsgExportFn,
-    xfer_head: EeNetXferHeadFn,
     q: QFfiHost,
     tcp: Option<AtomicUsize>,
 }
@@ -183,6 +172,18 @@ impl ClientHost for ClFfiHost {
         }
         self.call(EeNetClOp::WaitAny, events.as_ptr() as usize, events.len(), timeout as usize, 0) as i32
     }
+    fn real_time(&self) -> u32 {
+        if self.tcp.is_some() {
+            return native::real_time();
+        }
+        self.time()
+    }
+    fn wait_any_real(&self, events: &[Ev], timeout: u32) -> i32 {
+        if self.tcp.is_some() {
+            return native::wait_any_real(events, timeout);
+        }
+        self.wait_any(events, timeout)
+    }
     fn thread_priority(&self, t: Thr) {
         if self.tcp.is_some() {
             return native::thread_priority(t);
@@ -278,29 +279,30 @@ impl ClientHost for ClFfiHost {
         self.call(op, m, slot as usize, 0, 0);
     }
     fn msg_s2aw_id(&self, m: Msg, out: &mut u32) -> bool {
-        self.call(EeNetClOp::MsgS2awId, m, out as *mut u32 as usize, 0, 0) != 0
+        (self.q.io.wait_id)(m, out)
     }
     fn msg_get(&self, m: Msg, i: u32) -> usize {
         self.call(EeNetClOp::MsgGet, m, i as usize, 0, 0) as usize
     }
     fn msg_new(&self, message_type: u8, values: &[u32]) -> Msg {
-        let p = if values.is_empty() { 0 } else { values.as_ptr() as usize };
-        self.call(EeNetClOp::MsgNew, message_type as usize, p, values.len(), 0) as Msg
+        (self.q.io.make_fixed)(message_type, values)
     }
     fn msg_import(&self, data: &[u8]) -> Msg {
-        self.call(EeNetClOp::MsgImport, data.as_ptr() as usize, 0, 0, 0) as Msg
+        (self.q.io.import_transfer)(data)
     }
     fn msg_add_input(&self, response: Msg, input: Msg) -> i32 {
         self.call(EeNetClOp::MsgAddInput, response, input, 0, 0) as i32
     }
     fn msg_export_bytes(&self, m: Msg) -> Vec<u8> {
-        (self.export)(m)
+        (self.q.io.export)(m)
     }
-    fn msg_xfer_head(&self, m: Msg, _data: usize) -> (u32, u32) {
-        (self.xfer_head)(m)
+    fn msg_xfer_data(&self, m: Msg) -> Vec<u8> {
+        (self.q.io.transfer_data)(m)
     }
-    fn fsfile_write(&self, f: FileH, data: usize, size: u32, written: &mut u32) -> i32 {
-        self.call(EeNetClOp::FsWrite, f, data, size as usize, written as *mut u32 as usize) as i32
+    fn fsfile_write(&self, f: FileH, data: &[u8], written: &mut u32) -> i32 {
+        let (status, count) = (self.q.io.file_write)(f, data);
+        *written = count;
+        status
     }
     fn fsfile_close(&self, f: FileH) {
         self.call(EeNetClOp::FsClose, f, 0, 0, 0);
@@ -311,8 +313,8 @@ impl ClientHost for ClFfiHost {
     fn fsfile_free(&self, f: FileH) {
         self.call(EeNetClOp::FsFree, f, 0, 0, 0);
     }
-    fn create_xfer_file(&self, name: usize, size: u32) -> FileH {
-        self.call(EeNetClOp::CreateXferFile, name, size as usize, 0, 0) as FileH
+    fn create_xfer_file(&self, name: &[u8], size: u32) -> FileH {
+        (self.q.io.create_transfer_file)(name, size)
     }
     fn is_playback_recording_session(&self) -> bool {
         self.call(EeNetClOp::IsPlaybackRecordingSession, 0, 0, 0, 0) != 0
@@ -373,6 +375,12 @@ fn alloc_client(c: Arc<Client<ClFfiHost>>) -> EeNetClient {
     h
 }
 
+/// Bind to this exact transport. A reused numeric slot must never receive
+/// local input intended for a previous communications session.
+pub fn downgrade(handle: EeNetClient) -> std::sync::Weak<Client<ClFfiHost>> {
+    cl(handle).as_ref().map(Arc::downgrade).unwrap_or_default()
+}
+
 fn cl(c: EeNetClient) -> Option<Arc<Client<ClFfiHost>>> {
     let idx = c.checked_sub(1)?;
     CLIENT_TABLE.lock().unwrap_or_else(|e| e.into_inner()).get(idx).and_then(|slot| slot.clone())
@@ -383,14 +391,13 @@ pub fn ee_net_cl_new(
     ctx: usize,
     host: EeNetClHostFn,
     qhost: EeNetQHostFn,
-    export: EeNetMsgExportFn,
-    xfer_head: EeNetXferHeadFn,
+    io: MessageIo,
     comms: EeNetComms,
     tcp: bool,
 ) -> EeNetClient {
-    let q = QFfiHost { ctx, f: qhost, native: tcp };
+    let q = QFfiHost { ctx, f: qhost, io, native: tcp };
     let tcp = tcp.then(|| AtomicUsize::new(0));
-    let h = ClFfiHost { ctx, f: host, export, xfer_head, q, tcp };
+    let h = ClFfiHost { ctx, f: host, q, tcp };
     alloc_client(Client::new(h, comms_of(comms)))
 }
 

@@ -579,10 +579,6 @@ impl Timer {
     }
 }
 
-fn now() -> u64 {
-    ee_base::plat_core::time::PlatTimeMilliseconds64()
-}
-
 fn timers() {
     let done = P::new(make(Kind::Done, ""));
     let c = Container::new();
@@ -601,7 +597,9 @@ fn timers() {
         t.add(&b, 3_600_000);
         show("b added again", &[&b]);
         std::thread::sleep(Duration::from_millis(5));
-        let pumped = now();
+        // Measure the bound with the same wrapping clock as TimerThread::pump and add.
+        // The Windows platform clock can stay unchanged across a WON tick.
+        let pumped = ee_won_net::ops::tick();
         t.0.pump();
         show("pumped", &[&a, &b]);
         c.pump(0);
@@ -613,7 +611,7 @@ fn timers() {
         t.add(&b, 3_600_000);
         t.add(&d, 3_600_000);
         let wait = t.0.wait_time() as u64;
-        let since = now() - pumped;
+        let since = u64::from(ee_won_net::ops::tick().wrapping_sub(pumped));
         log(format!("wait time below an hour+1 -> {}", (wait >= 3_600_000 && wait <= 3_600_000 + since) as i32));
         t.0.purge();
         show("purged", &[&b, &d]);
@@ -626,7 +624,7 @@ fn timers() {
         run_async(&f, u32::MAX);
         c.pump(0);
         // SAFETY: `t.0` is boxed and stays at its address while it runs
-        unsafe { t.0.thread().start() };
+        t.0.start();
         t.add(&f, 1);
         let end = Instant::now() + PATIENCE;
         while status(f.0) == WS_PENDING as i32 && Instant::now() < end {
@@ -1014,8 +1012,7 @@ struct Game {
 }
 impl Game {
     fn new() -> Box<Game> {
-        // SAFETY: the library's static table
-        let hooks = unsafe { &*ee_won_api_socket_hooks() };
+        let hooks = ee_won_api_socket_hooks();
         let thread = hooks.host.new_socket();
         Box::new(Game { hooks, thread })
     }

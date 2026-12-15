@@ -9,8 +9,7 @@
 //! The objects a moved case held in a `SmartPtr` local are held references here (the new ops answer them with a
 //! reference added; `Release` gives it back where the local died).
 
-use crate::lobbydlg::EeWonLobbyDlgCall as Dlg;
-use crate::lobbyevt::EeWonLobbyEvtField as F;
+use crate::account_data::with_fields;
 use crate::logics::EeWonLogicOp as Op;
 use crate::resource::EeWonLobbyRes as Res;
 use crate::routelogic::EeWonRouteLogicOp as ROp;
@@ -22,7 +21,6 @@ pub(crate) type Out<'a> = &'a dyn Fn(Op, isize, isize, isize, isize) -> isize;
 /// RoutingLogic's calls out (`a`..`e`).
 pub(crate) type ROut<'a> = &'a dyn Fn(ROp, &[isize]) -> isize;
 
-const ACCOUNT_NEWSLETTER: isize = ee_won_net::reqdir::EE_WON_REQOP_ACCOUNT_NEWSLETTER as isize;
 const HTTPDOC_MOTD: isize = 0;
 const HTTPDOC_TOU: isize = 1;
 const HTTPDOC_ADV: isize = 2;
@@ -75,9 +73,6 @@ pub(crate) fn game_model_op(op: Op, a: isize, b: isize) -> Option<isize> {
             set(a, F::GamePingReplied, 1);
             0
         }
-        // the ping event's game and flag, the connection speed (PingLogicHost's cases until R6 WON round 55)
-        Op::EventGame => crate::lobbyevt::value(a, crate::lobbyevt::EeWonLobbyEvtField::Game),
-        Op::EventFlag => crate::lobbyevt::value(a, crate::lobbyevt::EeWonLobbyEvtField::Flag),
         Op::ConnectionSpeed => crate::persistobj::game_connection_speed(),
         // `GM(a)->IsPinging()`, `IsQueryingDetails()` (PingLogicHost's cases until R6 WON round 55)
         Op::GameIsPinging => crate::modelobj::call(a, crate::modelobj::EeWonModelCall::GamePinging, 0, 0, 0),
@@ -140,30 +135,20 @@ pub(crate) fn prv_op(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
                 unsafe { ee_won_net::hostop::ee_won_hostop_set(h, b as i32, c as i64, null(), 0, null(), null_mut()) };
             }
         }
-        // `ee_won_hostop_set(R(a)->GetRustOp(), EE_WON_HTTPGET_CACHE, ..., HTTPCache::GetGlobalCache())`: the
-        // global cache in the WON directory, the op's reference
+        // Pass the WON default file directory as the HTTP cache directory (sidecar `.etag` beside the file, no `cachemap.dat`)
         Op::HttpGetSetCache => {
             if let Some(h) = ee_won_net::cppcore::host_op_of(p) {
-                let mut dir: Vec<u8> = Vec::new();
-                unsafe extern "C" fn sink(v: *mut std::ffi::c_void, bytes: *const u8, n: usize) {
-                    // SAFETY: the vector below and the bytes given
-                    unsafe { (*(v as *mut Vec<u8>)).extend_from_slice(std::slice::from_raw_parts(bytes, n)) };
-                }
-                // SAFETY: the sink and its vector; the op's live Rust op and the cache's new reference
+                let dir = ee_won_net::hostnative::file_directory();
+                // SAFETY: the op's live Rust op and the directory bytes
                 unsafe {
-                    ee_won_net::hostnative::ee_won_api_file_directory(
-                        sink,
-                        &mut dir as *mut Vec<u8> as *mut std::ffi::c_void,
-                    );
-                    let cache = ee_won_net::httpcache::ee_won_http_cache_global(dir.as_ptr(), dir.len());
                     ee_won_net::hostop::ee_won_hostop_set(
                         h,
                         ee_won_net::httpget::EE_WON_HTTPGET_CACHE,
                         0,
+                        dir.as_ptr(),
+                        dir.len(),
                         null(),
-                        0,
-                        null(),
-                        cache,
+                        null_mut(),
                     );
                 }
             }
@@ -233,11 +218,6 @@ pub(crate) fn prv_op(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
     Some(0)
 }
 
-/// A status wait's flags as `RunWithStatusRes`'s `d` (the original's `(a, b)` arguments).
-fn wait(cancel_flags: isize) -> isize {
-    cancel_flags & 0xff
-}
-
 /// A wide string's UTF-16 little-endian bytes (`WideAppendUtf16LE`), from `count` `wchar_t`s at `p`.
 fn utf16le_of_wide(p: isize, count: usize) -> Vec<u8> {
     let p = p as *const std::ffi::c_void;
@@ -251,29 +231,17 @@ fn utf16le_of_wide(p: isize, count: usize) -> Vec<u8> {
     v
 }
 
+/// [`utf16le_of_wide`] of a wide string's bytes (an event's copy: `wchar_t`s in the platform's width).
+pub(crate) fn utf16le_of_wide_bytes(bytes: &[u8]) -> Vec<u8> {
+    utf16le_of_wide(bytes.as_ptr() as isize, bytes.len() / WCHAR)
+}
+
 /// The op answered here (`None`: the host's).
 pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out) -> Option<isize> {
     let on = |op: Op, x: isize| out(op, x, 0, 0, 0);
     let res = |op: Op, x: Res, y: Res| out(op, x as isize, y as isize, 0, 0);
-    let run = |op: isize, t: Res, dt: Res, flags: isize| out(Op::RunWithStatusRes, op, t as isize, dt as isize, flags);
     let r = match op {
         // ---- AccountLogic's (AccountLogic.cpp)
-        Op::OutOfDateDialog => res(
-            Op::YesNoRes,
-            Res::LobbyContainer_VersionOutOfDataTitle_String,
-            Res::LobbyContainer_VersionOutOfDataDetails_String,
-        ),
-        Op::ShowCredits => {
-            on(Op::CreditsLCall, Dlg::ResetScrolling as isize);
-            on(Op::CreditsLCall, Dlg::StartScrolling as isize);
-            on(Op::CreditsDo, 0);
-            on(Op::CreditsLCall, Dlg::StopScrolling as isize);
-            0
-        }
-        Op::ShowTOU => {
-            on(Op::TouLCall, Dlg::Reset as isize);
-            on(Op::TouDo, 0)
-        }
         Op::ShowScreen => {
             on(
                 match a {
@@ -284,56 +252,6 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
                 0,
             );
             0
-        }
-        Op::RequestPasswordEmail => {
-            // the name's UTF-16 bytes, as WideAppendUtf16LE made them
-            let name = crate::lobbyevt::with_shell(a, |e| e.bytes(F::UserName).to_vec())?;
-            let bytes = utf16le_of_wide(name.as_ptr() as isize, name.len() / WCHAR);
-            let op = out(Op::PasswordEmailNew, bytes.as_ptr() as isize, bytes.len() as isize, b, 0);
-            run(
-                op,
-                Res::LobbyContainer_RetrievePasswordTitle_String,
-                Res::LobbyContainer_RetrievePasswordDetails_String,
-                0,
-            );
-            on(Op::Release, op);
-            0
-        }
-        Op::RequestInfoEmail => {
-            let email = crate::lobbyevt::with_shell(a, |e| e.bytes(F::Email).to_vec())?;
-            let op = out(Op::InfoEmailNew, email.as_ptr() as isize, email.len() as isize, b, 0);
-            run(
-                op,
-                Res::LobbyContainer_RetrieveUsernameTitle_String,
-                Res::LobbyContainer_RetrieveUsernameDetails_String,
-                0,
-            );
-            on(Op::Release, op);
-            0
-        }
-        Op::QueryAccount => {
-            let op = out(Op::GetAccountNew, a, b, 0, 0);
-            out(Op::OpSetNum, op, ACCOUNT_NEWSLETTER, 1, 0);
-            run(
-                op,
-                Res::LobbyContainer_QueryAccountTitle_String,
-                Res::LobbyContainer_QueryAccountDetails_String,
-                wait(1),
-            );
-            op
-        }
-        Op::UpdateAccount => {
-            let newsletter = crate::lobbyevt::with_shell(c, |e| e.get(F::Newsletter) != 0)?;
-            let op = out(Op::UpdateAccountNew, a, b, c, 0);
-            out(Op::OpSetNum, op, ACCOUNT_NEWSLETTER, 1 | if newsletter { 0x10000 } else { 0 }, 0);
-            run(op, Res::LobbyContainer_UpdateAccountTitle_String, Res::LobbyContainer_UpdateAccountDetails_String, 0);
-            on(Op::Release, op);
-            0
-        }
-        Op::CreateAccount => {
-            let op = out(Op::CreateAccountNew, a, b, 0, 0);
-            run(op, Res::LobbyContainer_CreateAccountTitle_String, Res::LobbyContainer_CreateAccountDetails_String, 0);
-            op
         }
         Op::AccountCreated => {
             let user = on(Op::AddUserNamed, a);
@@ -347,16 +265,14 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
         }
         Op::LoginName => {
             // the event's own copy, live while the event is
-            let (len, ptr) =
-                crate::lobbyevt::with_shell(a, |e| (e.bytes(F::UserName).len() / WCHAR, e.get(F::UserName)))?;
+            let (len, ptr) = with_fields(a, |v| (v.username.len() / WCHAR, v.username.as_ptr() as isize))?;
             // SAFETY: the caller's slot
             unsafe { *(b as *mut usize) = len };
             ptr
         }
         Op::LoginStripAt => {
-            crate::lobbyevt::with_shell_mut(a, |e| {
-                let rest = e.bytes(F::UserName).get(WCHAR..).unwrap_or(&[]).to_vec();
-                e.set_bytes(F::UserName, &rest);
+            with_fields(a, |v| {
+                v.username.drain(..WCHAR.min(v.username.len()));
             })?;
             0
         }
@@ -385,13 +301,8 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
             on(if b != 0 { Op::AuthAddAdmin } else { Op::AuthRemoveAdmin }, a);
             0
         }
-        Op::GetCert => {
-            let op = on(Op::GetCertNew, a);
-            run(op, Res::LobbyContainer_LoginTitle_String, Res::LobbyContainer_LoginDetails_String, wait(1));
-            op
-        }
         Op::LoginSaveUser => {
-            let remember = crate::lobbyevt::with_shell(a, |e| e.get(F::Remember) != 0)?;
+            let remember = with_fields(a, |v| v.remember)?;
             let user = on(if remember { Op::AddUserWithPassword } else { Op::AddUserNoPassword }, a);
             if user != 0 {
                 on(Op::UserSetTOUNow, user);
@@ -465,14 +376,6 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
                 for name in lobbyconf::current().map(|c| c.list(which).clone()).unwrap_or_default() {
                     out(Op::ServerAddAddress, list, name.as_ptr() as isize, name.len() as isize, 0);
                 }
-            }
-            0
-        }
-        Op::PromotionImage => {
-            let image = on(Op::PromotionDecode, a);
-            on(Op::PromotionBroadcast, image);
-            if image != 0 {
-                on(Op::Release, image);
             }
             0
         }
@@ -595,61 +498,9 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
             }
             0
         }
-        Op::AdapterDialog => {
-            on(Op::AdapterReset, 0);
-            on(Op::AdapterDo, 0)
-        }
         _ => return None,
     };
     Some(r)
-}
-
-/// The lobby's control numbers (lobbyids.rs, from 200001), as the hosts pass them.
-const ID_SHOW_CREATE_ACCOUNT: isize = crate::lobbyids::ID_ShowCreateAccount as isize;
-const ID_SHOW_LOST_PASSWORD: isize = crate::lobbyids::ID_ShowLostPassword as isize;
-const ID_SHOW_LOST_USER_NAME: isize = crate::lobbyids::ID_ShowLostUserName as isize;
-const ID_LOGIN_SCREEN_BACK: isize = crate::lobbyids::ID_LoginScreenBack as isize;
-const ID_SHOW_INTERNET_SCREEN: isize = crate::lobbyids::ID_ShowInternetScreen as isize;
-const ID_CHANGE_ROOM: isize = crate::lobbyids::ID_ChangeRoom as isize;
-const ID_REFRESH_GAME_LIST: isize = crate::lobbyids::ID_RefreshGameList as isize;
-const ID_ADD_FRIEND: isize = crate::lobbyids::ID_AddFriend as isize;
-const ID_REFRESH_FRIENDS: isize = crate::lobbyids::ID_RefreshFriends as isize;
-const ID_FILTER_DIRTY_WORDS_CHECK: isize = crate::lobbyids::ID_FilterDirtyWordsCheck as isize;
-const ID_ANONYMOUS_TO_FRIENDS_CHECK: isize = crate::lobbyids::ID_AnonymousToFriendsCheck as isize;
-const ID_CHOOSE_NETWORK_ADAPTER: isize = crate::lobbyids::ID_ChooseNetworkAdapter as isize;
-
-/// AccountLogic::HandleControlEvent's choice: 1 create account, 2 lost password, 3 lost user name, 0 none.
-pub(crate) fn account_control_of(id: isize) -> isize {
-    match id {
-        ID_SHOW_CREATE_ACCOUNT => 1,
-        ID_SHOW_LOST_PASSWORD => 2,
-        ID_SHOW_LOST_USER_NAME => 3,
-        _ => 0,
-    }
-}
-
-/// InitLogic::HandleControlEvent's choice: 1 back, 2 the Internet screen, 3 the network adapter, 0 none.
-pub(crate) fn init_control_of(id: isize) -> isize {
-    match id {
-        ID_LOGIN_SCREEN_BACK => 1,
-        ID_SHOW_INTERNET_SCREEN => 2,
-        ID_CHOOSE_NETWORK_ADAPTER => 3,
-        _ => 0,
-    }
-}
-
-/// RoutingLogic::HandleControlEvent's choice: 1 change room, 2 add friend, 3 anonymous, 4 dirty words, 5 refresh
-/// friends, 6 refresh the game list, 0 none.
-pub(crate) fn route_control_of(id: isize) -> isize {
-    match id {
-        ID_CHANGE_ROOM => 1,
-        ID_ADD_FRIEND => 2,
-        ID_ANONYMOUS_TO_FRIENDS_CHECK => 3,
-        ID_FILTER_DIRTY_WORDS_CHECK => 4,
-        ID_REFRESH_FRIENDS => 5,
-        ID_REFRESH_GAME_LIST => 6,
-        _ => 0,
-    }
 }
 
 // ---- RoutingLogic's (RoutingLogic.cpp), in its model mode (the game's)
@@ -678,9 +529,6 @@ const NOTICES: [(isize, isize); 20] = [
     (50, 19),
     (49, 20),
 ];
-const LOBBY_EVENT_CREATE_ROOM: isize = 100011;
-const LOBBY_EVENT_JOIN_ROOM: isize = 100028;
-const LOBBY_EVENT_QUERY_SERVER_GROUPS: isize = 100042;
 
 /// RoutingLogic's moved op `op` with its arguments `g` (`a`..`e`), answered here (`None`: the host's). `out` is the
 /// logic's own dispatch (its model's answers, then the host).
@@ -712,42 +560,6 @@ pub(crate) fn route_op(op: ROp, g: [isize; 5], out: ROut) -> Option<isize> {
             5 => out(ROp::ConnIsConnected, &[a]),
             _ => return None,
         },
-        ROp::UserIdLookup => {
-            // GetUserIdFromNameOp: the name's UTF-16 bytes, the op behind the add-friend status box, its id read back
-            let n = out(ROp::TextUnits, &[b, 0]).max(0) as usize;
-            let mut units = vec![0u32; n];
-            if n != 0 {
-                out(ROp::TextUnits, &[b, units.as_mut_ptr() as isize]);
-            }
-            let name = crate::routelogic::utf16le(&units);
-            let op = out(ROp::UserIdOpNew, &[name.as_ptr() as isize, name.len() as isize, a]);
-            let res = |r: Res| r as isize;
-            out(
-                ROp::RunWithStatus,
-                &[op, res(Res::AddFriendDialog_StatusTitle_String), res(Res::AddFriendDialog_StatusDetails_String), 1],
-            );
-            let id = out(ROp::OpUserId, &[op]);
-            let status = out(ROp::OpStatus, &[op]) as i32;
-            // SAFETY: the logic's status slot, live for the call
-            unsafe { *(c as *mut i32) = status };
-            out(ROp::Release, &[op]);
-            id
-        }
-        ROp::DirOpRun => {
-            let dir = lobbyconf::current().map(|c| c.product_directory.clone()).unwrap_or_default();
-            let op = out(ROp::DirOpNew, &[a, dir.as_ptr() as isize, dir.len() as isize]);
-            let res = |r: Res| r as isize;
-            out(
-                ROp::RunWithStatus,
-                &[
-                    op,
-                    res(Res::LobbyContainer_GettingRoomsTitle_String),
-                    res(Res::LobbyContainer_GettingRoomsDetails_String),
-                    1,
-                ],
-            );
-            op
-        }
         ROp::ConnAdvertise => {
             let buffer = out(ROp::BufNew, &[]);
             out(ROp::GameWriteSummary, &[b, buffer]);
@@ -755,12 +567,6 @@ pub(crate) fn route_op(op: ROp, g: [isize; 5], out: ROut) -> Option<isize> {
             out(ROp::BufFree, &[buffer]);
             0
         }
-        ROp::EventServer => match out(ROp::EventType, &[a]) {
-            LOBBY_EVENT_CREATE_ROOM | LOBBY_EVENT_JOIN_ROOM | LOBBY_EVENT_QUERY_SERVER_GROUPS => {
-                out(ROp::EventFindServer, &[a])
-            }
-            _ => 0,
-        },
         ROp::StatusOpSetMap => {
             // the requested ids as the original's std::map (sorted, once each, status 0), set over the cleared map
             let ids: std::collections::BTreeSet<u32> = if b == 0 || c <= 0 {
@@ -830,13 +636,6 @@ pub(crate) fn route_op(op: ROp, g: [isize; 5], out: ROut) -> Option<isize> {
             out(ROp::Release, &[op]);
             0
         }
-        ROp::EventNum => {
-            if b == 13 {
-                out(ROp::EventComponent, &[a])
-            } else {
-                0
-            }
-        }
         ROp::Pref => match a {
             8 => out(ROp::OnInternetScreen, &[]),
             9 => out(ROp::UserCanceledLast, &[]),
@@ -891,16 +690,6 @@ mod tests {
         assert!(log[12..].iter().all(|x| x.0 == Op::Release));
         let (_, log) = run(Op::StartDocuments, 0, 0);
         assert!(log.is_empty());
-    }
-
-    #[test]
-    fn the_control_maps() {
-        assert_eq!(account_control_of(200002), 2);
-        assert_eq!(account_control_of(200004), 0);
-        assert_eq!(init_control_of(200023), 3);
-        assert_eq!(route_control_of(200016), 6);
-        assert_eq!(route_control_of(200013), 0);
-        assert_eq!(init_control_of(200006), 1);
     }
 
     #[test]

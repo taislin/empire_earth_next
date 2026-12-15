@@ -77,4 +77,20 @@ pub trait Host: Send + Sync + 'static {
     fn record_native_error(&self, error: u32);
     fn native_error(&self) -> u32;
     fn port_offset(&self) -> i32;
+
+    /// Collects incoming datagrams on `socket` for `window_ms` real milliseconds, invoking `on_datagram` for each
+    /// non-empty packet. Default implementation polls `recv_from` + `sleep_ms(1)` (used by the fake test host and
+    /// `PlatHost`); async hosts override this with a real-time `tokio::time` window and zero busy-polling.
+    fn collect_datagrams(&self, socket: Sock, window_ms: u32, on_datagram: &mut dyn FnMut(&mut [u8], SockAddr)) {
+        let deadline = self.time_ms().wrapping_add(window_ms);
+        while deadline > self.time_ms() {
+            let mut buffer = [0u8; 0x200];
+            let mut from = SockAddr::default();
+            let count = self.recv_from(socket, &mut buffer, &mut from);
+            if count > 0 {
+                on_datagram(&mut buffer[..count as usize], from);
+            }
+            self.sleep_ms(1);
+        }
+    }
 }

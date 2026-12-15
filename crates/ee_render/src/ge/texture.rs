@@ -146,35 +146,6 @@ pub fn mip_filter_mode(mode: u32, has_surface: bool, logical_shift: u32, create_
     }
 }
 
-/// `GETextureSet::GetTexture`'s and `GetTextureIndices`' slot of tile (x, y): the texture column and row.
-pub fn texture_set_slot(x: u32, y: u32, coverage: u32, width: u32, height: u32) -> (u32, u32) {
-    ((x / coverage) % width, (y / coverage) % height)
-}
-
-/// `GETextureSet::GetTextureCoordinate`: the tile's (u, v) within its texture.
-pub fn texture_set_coordinate(x: u32, y: u32, coverage: u32) -> (f32, f32) {
-    ((x % coverage) as f32 / coverage as f32, (y % coverage) as f32 / coverage as f32)
-}
-
-/// `GEMaterial::SizeOf`: the object without its name and two words, plus the name's size, a texture slot per screen
-/// and two polygon ranges per detail level.
-pub fn material_size_of(
-    object_size: usize,
-    string_size: usize,
-    name_size: u32,
-    screen_count: u32,
-    pointer_size: usize,
-    lod_count: u32,
-    ulong_size: usize,
-) -> u32 {
-    (object_size
-        .wrapping_sub(string_size)
-        .wrapping_sub(8)
-        .wrapping_add(name_size as usize)
-        .wrapping_add((screen_count as usize).wrapping_mul(pointer_size))
-        .wrapping_add((lod_count as usize).wrapping_mul(2).wrapping_mul(ulong_size))) as u32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,21 +270,5 @@ mod tests {
         assert_eq!(mip_filter_mode(MIP_FILTER_NONE, true, 2, false), MIP_FILTER_NONE);
         assert_eq!(mip_filter_mode(MIP_FILTER_NONE, false, 2, true), MIP_FILTER_NONE);
         assert_eq!(mip_filter_mode(3, true, 2, true), 3);
-    }
-
-    #[test]
-    fn texture_set_slots_tile_the_grid() {
-        assert_eq!(texture_set_slot(0, 0, 4, 2, 3), (0, 0));
-        assert_eq!(texture_set_slot(5, 13, 4, 2, 3), (1, 0));
-        assert_eq!(texture_set_slot(9, 9, 4, 2, 3), (0, 2));
-        assert_eq!(texture_set_coordinate(5, 7, 4), (0.25, 0.75));
-        assert_eq!(texture_set_coordinate(8, 0, 4), (0.0, 0.0));
-    }
-
-    #[test]
-    fn material_size_adds_the_name_and_the_arrays() {
-        // the original's 32-bit layout: sizeof 0x48, UString 0x10, 4-byte pointers and longs
-        assert_eq!(material_size_of(0x48, 0x10, 20, 1, 4, 1, 4), 0x48 - 0x10 - 8 + 20 + 4 + 8);
-        assert_eq!(material_size_of(0x60, 0x18, 0, 2, 8, 3, 4), 0x60 - 0x18 - 8 + 16 + 24);
     }
 }

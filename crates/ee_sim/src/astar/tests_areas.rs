@@ -4,9 +4,6 @@ use crate::astar::area_goals::*;
 use crate::astar::goals::{View, TERRAIN_CLIFF, TERRAIN_DEEP_WATER, TERRAIN_SPACE};
 use crate::astar::modifiers::{ModView, Skip, Unit, TERRAIN_SHALLOW_WATER};
 use crate::astar::storage::AStarRect;
-use std::ffi::c_void;
-
-const STORAGE: *const c_void = 0x30 as *const c_void;
 
 /// `rows` (x across, y down): '.' land, '~' deep water, 's' shallow water, '#' cliff, '*' space, 'f' a forest
 /// (resource 1), 'g' gold (resource 3), 'U' a unit obstacle (unit 7, player 2), 'G' a gate (unit 8, player 2), 'W'
@@ -144,8 +141,8 @@ impl AreaView for World {
         self.q.push(format!("area# {id}"));
         EeAStarPathAreaInfo { found: true, id, continent_id: 1, kind: if id == 3 { KIND_CLIFF } else { KIND_LAND } }
     }
-    fn stored_path_area_id(&mut self, storage: *const c_void, x: i32, y: i32) -> u16 {
-        assert_eq!(storage, STORAGE);
+    fn stored_path_area_id(&mut self, storage: Option<&crate::astar::flood::EeAStarFlood>, x: i32, y: i32) -> u16 {
+        assert!(storage.is_none());
         self.q.push(format!("stored {x} {y}"));
         self.stored[y as usize][x as usize]
     }
@@ -309,7 +306,7 @@ fn area_kind_pass_classifies() {
 
 fn sector_fill(classify: bool) -> EeAStarPathSectorFill {
     EeAStarPathSectorFill {
-        path_area_storage: STORAGE,
+        path_area_storage: None,
         classify_tiles: classify,
         tile_count: 0,
         tile_bounds: AStarRect::default(),

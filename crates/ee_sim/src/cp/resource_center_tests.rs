@@ -136,3 +136,24 @@ fn restore_drops_missing_and_duplicate_units() {
     h.centers.push((vec![], 999, true));
     assert_eq!(restore(&mut h, 0x1001), 3);
 }
+
+#[test]
+fn capture_load_before_listing_even_on_short_read() {
+    let mut h = Fake::default();
+    let minor = CP_ACTIVE_FLAG_VERSION;
+    let mut bytes = Bytes::default();
+    bytes.u32(2).u32(7).u32(9).u32(42).b(true);
+    let (r, c) = super::lists::load(&mut h, 0, minor, &mut test_file::file(&mut bytes));
+    assert_eq!(r, OK);
+    assert_eq!(*c, CpCenter { units: vec![7, 9], main: 42, active: true });
+    assert_eq!(h.load_words, [0, minor, 0, 2, 7, 9, 42, 1]);
+
+    h.load_words.clear();
+    let mut short = Bytes::default();
+    short.u32(2).u32(7);
+    let (r, c) = super::lists::load(&mut h, 0, minor, &mut test_file::file(&mut short));
+    assert_eq!(r, 0xa);
+    assert_eq!(*c, CpCenter { units: vec![7], ..Default::default() });
+    assert_eq!(h.load_words, [0, minor, 0xa, 1, 7, u32::MAX, 2]);
+    assert!(h.centers.is_empty());
+}

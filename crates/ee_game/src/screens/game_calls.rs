@@ -8,8 +8,6 @@
 // (the casts of the C `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
-use ee_render::ge::texobj::EeGeTextureDescription;
-
 use crate::screens::game_cpp::{
     Cpp, EeScreensShimI32Out as OutI32, EeScreensShimOut as Out, EeScreensShimPtrOut as OutPtr,
     EeScreensShimText as Text, EeScreensShimULongOut as OutUL,
@@ -21,6 +19,66 @@ use crate::screens::menus::*;
 use crate::screens::save_load::*;
 use crate::screens::scenario_screens::*;
 use crate::screens::settings_form::*;
+
+pub(crate) fn boot_refuse<C: Cpp + ?Sized>(c: &mut C, player: &LobbyPlayer) {
+    let a = player.r.kind;
+    // the boot answered yes: WON's counts, the slot's client refused (the copy, reset)
+    let server = c.server_dynamic();
+    c.won_info_reset();
+    if c.won_net() != 0 {
+        c.won_info_load();
+    }
+    if a != 0 {
+        let humans = c.won_info_humans();
+        c.won_info_set_humans(humans.wrapping_sub(1));
+    }
+    if a == 4 {
+        let players = c.won_info_players();
+        c.won_info_set_players(players.wrapping_sub(1));
+    }
+    if server != 0 {
+        c.server_refuse_boot(server, player);
+    }
+    if c.won_net() != 0 {
+        c.won_info_store();
+    }
+}
+
+/// The host can reenter while the recursive lock is held. Each acquisition owns its own release.
+pub(super) struct LobbyOptionsGuard<'a, H: ?Sized> {
+    pub(super) host: &'a mut H,
+    release: Option<fn(&mut H)>,
+}
+
+impl<'a, H: ?Sized> LobbyOptionsGuard<'a, H> {
+    pub(super) fn acquire(host: &'a mut H, acquire: fn(&mut H), release: fn(&mut H)) -> Self {
+        acquire(host);
+        Self { host, release: Some(release) }
+    }
+
+    /// Only the random-map protocol splits acquisition and release between separate host calls.
+    pub(super) fn hand_off(mut self) {
+        self.release = None;
+    }
+}
+
+impl<H: ?Sized> Drop for LobbyOptionsGuard<'_, H> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            release(self.host);
+        }
+    }
+}
+
+pub(super) fn with_lobby_options<H: ?Sized, R>(
+    host: &mut H,
+    acquire: fn(&mut H),
+    release: fn(&mut H),
+    run: impl FnOnce(&mut H) -> R,
+) -> R {
+    let guard = LobbyOptionsGuard::acquire(host, acquire, release);
+    run(guard.host)
+}
 
 /// `gResource->GetString(id, s)` (the language strings; "" for a missing id).
 pub(crate) fn string(id: u32) -> Vec<u8> {
@@ -43,21 +101,6 @@ fn in_folder(file: Vec<u8>, folder: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The map backdrops' texture description (the scenario intro's, the campaign's, the post-game screenshot's).
-pub(crate) fn backdrop_description() -> EeGeTextureDescription {
-    EeGeTextureDescription {
-        surface_volatility: 1,
-        frame_format: 0,
-        pixel_depth: 16,
-        num_mip_levels_to_drop: 0,
-        is_3d_renderable: false,
-        is_transparency_enabled: false,
-        has_alpha: true,
-        create_mipmaps: true,
-        use_texture_pack: true,
-    }
-}
-
 /// A file spec's file name (a new spec filled by `fill`, then deleted).
 fn spec_file<C: Cpp + ?Sized>(c: &mut C, fill: impl FnOnce(&mut C, usize)) -> Vec<u8> {
     let spec = c.spec_new();
@@ -68,23 +111,32 @@ fn spec_file<C: Cpp + ?Sized>(c: &mut C, fill: impl FnOnce(&mut C, usize)) -> Ve
     file
 }
 
-/// The background id -2 (`GetBackgroundByID(-2)`, `unsigned long`).
-const BACKDROP: u32 = 0xffff_fffe;
-
-/// A new map backdrop of `file` on the form at draw priority `priority`, opened between the form's background lock.
-pub(crate) fn new_backdrop<C: Cpp + ?Sized>(c: &mut C, form: usize, file: &[u8], priority: u32, load: bool) {
-    let description = backdrop_description();
-    c.form_lock_background(form);
-    let map = c.map_background_new(BACKDROP, Text::of(file), &description as *const _ as usize, form, priority);
-    c.background_open(map);
-    if load {
-        c.background_load(map);
+/// The campaign's background image (a file of Scenarios, below the scenario prefix) given to `show` when the data
+/// path has it (`EE_SCREENS_GAME_CS_MAP_BACKDROP`: the model owns it); the
+/// found spec deleted after.
+pub(crate) fn campaign_backdrop<C: Cpp + ?Sized>(c: &mut C, show: impl FnOnce(&mut C, &[u8])) {
+    let mut name = Vec::new();
+    c.campaign_background_image(Out::of(&mut name));
+    let mut prefix = Vec::new();
+    c.scenario_prefix(Out::of(&mut prefix));
+    let file = [&b"Scenarios\\"[..], &prefix, &name].concat();
+    let mut spec = 0usize;
+    if c.data_find_file(Text::of(&file), OutPtr::of(&mut spec)) == 0 {
+        show(c, &file);
+        if spec != 0 {
+            c.spec_delete(spec);
+        }
     }
-    c.form_unlock_background(form);
 }
 
-/// The colours of a lobby slot's name: loaded game, observer, normal, the local player's.
-const NAME_COLOURS: [[f32; 3]; 4] = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]];
+/// The scenario intro's map picture's file (`GetMap`'s, below Scenarios unless it names the folder):
+/// `EE_SCREENS_GAME_SI_MAP_BACKDROP`'s backdrop, the scenario model owns it.
+pub(crate) fn intro_map_file<C: Cpp + ?Sized>(c: &mut C) -> Vec<u8> {
+    let file = spec_file(c, |c, spec| {
+        c.intro_get_map(spec);
+    });
+    in_folder(file, b"Scenarios\\")
+}
 
 /// The case of `op` (its C++ arguments a..d), `None` for an op that is not here.
 pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32, cc: u32, d: u32) -> Option<u32> {
@@ -92,21 +144,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         // the lobby's (lobby_calls.rs)
         EE_SCREENS_GAME_LE_APPLY_SAVED => {
             crate::screens::lobby_calls::apply_saved(c);
-            0
-        }
-        EE_SCREENS_GAME_LE_BOOT_FREE => {
-            crate::screens::lobby_calls::boot_free(c);
-            0
-        }
-        EE_SCREENS_OP_SLIDER_LABEL => {
-            // the slider's range event on its label b (with string cc at 0.0)
-            let event = c.slider_event_new(form, b);
-            c.control_set_range_trigger(form, a, event);
-            if cc != 0 {
-                let s = string(cc);
-                c.slider_event_add_string(event, Text::of(&s));
-            }
-            c.event_dereference(event);
             0
         }
         EE_SCREENS_GAME_VIEW => {
@@ -159,8 +196,9 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_GAME_LOBBY_BEGIN => {
-            c.lobby_options_write_lock();
-            c.options_from_last_game();
+            let guard = LobbyOptionsGuard::acquire(c, Cpp::lobby_options_write_lock, Cpp::lobby_options_write_unlock);
+            guard.host.options_from_last_game();
+            guard.hand_off(); // random_map now owns the release via lobby_fill or LOBBY_END
             0
         }
         EE_SCREENS_OP_POST_EVENT => {
@@ -198,45 +236,24 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sound_register_one_shot(sample as u32, id as u32);
             id as u32
         }
-        EE_SCREENS_GAME_SI_MAP_BACKDROP => {
-            // the scenario's map picture as the form's backdrop (-2), unless it already is
-            let background = c.form_background(form, BACKDROP);
-            let file = spec_file(c, |c, spec| {
-                c.intro_get_map(spec);
-            });
-            let file = in_folder(file, b"Scenarios\\");
-            let mut current = Vec::new();
-            if background != 0 {
-                c.background_texture_file(background, Out::of(&mut current));
-            }
-            if background == 0 || current != file {
-                if background != 0 {
-                    c.form_remove_background(form, background);
-                }
-                if c.intro_open_map() {
-                    new_backdrop(c, form, &file, 2, false);
-                }
-            }
-            0
-        }
         EE_SCREENS_GAME_SI_START_GAME => {
             // a single player game of the scenario (a: the campaign's), a new local server, start loading
-            c.options_write_lock();
-            c.options_set_defaults();
-            if a != 0 {
-                c.options_set_load_type(4);
-                c.options_campaign_difficulty();
-                c.options_campaign_name();
-                c.options_campaign_checksum();
-                c.options_campaign_scenario();
-                c.options_campaign_first_map();
-            } else {
-                c.options_set_load_type(1);
-                c.load_scenario_name_from_intro();
-            }
-            c.options_map_type_from_intro();
-            c.options_set_multiplayer(false);
-            c.options_write_unlock();
+            with_lobby_options(c, Cpp::options_write_lock, Cpp::options_write_unlock, |c| {
+                c.options_set_defaults();
+                if a != 0 {
+                    c.options_set_load_type(4);
+                    c.options_campaign_difficulty();
+                    c.options_campaign_name();
+                    c.options_campaign_checksum();
+                    c.options_campaign_scenario();
+                    c.options_campaign_first_map();
+                } else {
+                    c.options_set_load_type(1);
+                    c.load_scenario_name_from_intro();
+                }
+                c.options_map_type_from_intro();
+                c.options_set_multiplayer(false);
+            });
             new_local_server(c);
             c.server_stop_ping();
             c.server_set_load_state(true);
@@ -244,29 +261,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.send_scenario_start_loading();
             0
         }
-        EE_SCREENS_GAME_CS_MAP_BACKDROP => {
-            // the campaign's background image (a file of Scenarios) as the form's backdrop (-2)
-            let mut name = Vec::new();
-            c.campaign_background_image(Out::of(&mut name));
-            let mut prefix = Vec::new();
-            c.scenario_prefix(Out::of(&mut prefix));
-            let file = [&b"Scenarios\\"[..], &prefix, &name].concat();
-            let mut spec = 0usize;
-            if c.data_find_file(Text::of(&file), OutPtr::of(&mut spec)) == 0 {
-                new_backdrop(c, form, &file, 2, false);
-                if spec != 0 {
-                    c.spec_delete(spec);
-                }
-            }
-            0
-        }
         EE_SCREENS_GAME_CS_SET_DIFFICULTY => {
             c.campaign_set_difficulty(a as i32);
             c.set_difficulty_level(a as i32);
             c.set_difficulty_level2(a as i32);
-            c.options_write_lock();
-            c.options_set_difficulty(a as i32);
-            c.options_write_unlock();
+            with_lobby_options(c, Cpp::options_write_lock, Cpp::options_write_unlock, |c| {
+                c.options_set_difficulty(a as i32);
+            });
             0
         }
         EE_SCREENS_GAME_LE_LOCK => {
@@ -283,16 +284,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.set_difficulty_level2(a as i32);
             0
         }
-        EE_SCREENS_OP_LE_NAME_COLOUR => {
-            // a slot's name colour (the type box's label too)
-            let [r, g, bl] = NAME_COLOURS[(b & 3) as usize];
-            if cc != 0 {
-                c.combo_text_colour(form, a, r, g, bl);
-            } else {
-                c.label_text_colour(form, a, r, g, bl);
-            }
-            0
-        }
         EE_SCREENS_GAME_LE_REMOVE_HOST => {
             let action = c.remove_player_new(0xfe);
             c.post_action(action);
@@ -307,12 +298,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
                 close = c.won_rejoin_room(true);
             }
             close as u32
-        }
-        EE_SCREENS_GAME_LE_WON_LEAVE => {
-            if c.won_net() != 0 {
-                c.won_leave_room();
-            }
-            0
         }
         EE_SCREENS_GAME_LE_START_SERVER => {
             // Start: the server closed to new players (WON's game told the humans and players), its transfers reset
@@ -347,29 +332,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             let found = c.find_generator(options, OutUL::of(&mut line)) == 0;
             (line as u32 & 0x7fff_ffff) | if found { 0 } else { 0x8000_0000 }
         }
-        EE_SCREENS_GAME_LE_BOOT_REFUSE => {
-            // the boot answered yes: WON's counts, the slot's client refused (the copy, reset)
-            let server = c.server_dynamic();
-            c.won_info_reset();
-            if c.won_net() != 0 {
-                c.won_info_load();
-            }
-            if a != 0 {
-                let humans = c.won_info_humans();
-                c.won_info_set_humans(humans.wrapping_sub(1));
-            }
-            if a == 4 {
-                let players = c.won_info_players();
-                c.won_info_set_players(players.wrapping_sub(1));
-            }
-            if server != 0 && c.lobby_boot() != 0 {
-                c.server_refuse_boot(server);
-            }
-            if c.won_net() != 0 {
-                c.won_info_store();
-            }
-            0
-        }
         EE_SCREENS_GAME_LE_XFER => {
             // a joined human's transfer of the loaded file: the old one aborted, the new one's id
             if !c.lobby_has_file() {
@@ -389,12 +351,10 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_GAME_GO_USER_PAUSE => {
-            // (1: our reference dropped, as the main game form's pause did; the options menu's original kept it)
+            // Both the options menu and the HUD transfer a separate reference to the queue.
             let action = c.user_pause_new();
             c.post_action(action);
-            if a != 0 {
-                c.action_dereference(action);
-            }
+            c.action_dereference(action);
             0
         }
         EE_SCREENS_GAME_GO_TO_SCENARIO_LOAD => {

@@ -279,15 +279,11 @@ impl TimerHost for PlatTimers {
     fn milliseconds(&self) -> u32 {
         plat::PlatTimeMilliseconds()
     }
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn start_callback(&self, interval: u32, periodic: bool, user: *mut c_void) -> u32 {
-        // SAFETY: the procedure takes the timer the C++ owner keeps alive until it stops the timer
-        unsafe { plat::PlatTimerStartCallback(interval, periodic as c_int, Some(ee_time_timer_proc), user) }
+        plat::start_callback(interval, periodic, Some(ee_time_timer_proc), user)
     }
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn start_event(&self, interval: u32, periodic: bool, event: *mut c_void) -> u32 {
-        // SAFETY: a live event of the Thread System (or NULL, which the platform refuses)
-        unsafe { plat::PlatTimerStartEvent(interval, periodic as c_int, event) }
+        plat::start_event(interval, periodic, event)
     }
     fn stop(&self, id: u32) -> bool {
         plat::PlatTimerStop(id) != 0
@@ -443,12 +439,15 @@ impl EeTimeTimer {
     }
 }
 
-/// The system timer's procedure (the original's `TMTimer::TimerCallback`): `user` is the timer.
-///
-/// # Safety
-/// `user` is a live [`EeTimeTimer`].
-unsafe fn ee_time_timer_proc(user: *mut c_void) {
-    (*user.cast::<EeTimeTimer>()).fire(&PlatTimers)
+/// The system timer's procedure (the original's `TMTimer::TimerCallback`): `user` is the timer's address.
+fn ee_time_timer_proc(user: *mut c_void) {
+    let timer = {
+        let slots = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+        slots.iter().flatten().find(|t| std::ptr::eq(Arc::as_ptr(t), user.cast::<EeTimeTimer>())).cloned()
+    };
+    if let Some(t) = timer {
+        t.fire(&PlatTimers);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -510,69 +509,8 @@ impl EeTimeOfDay {
 }
 
 /// `TMGetTimeOfDay`.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_time_of_day(out: *mut EeTimeOfDay) {
-    let mut local = plat::PlatDateTime::default();
-    plat::PlatGetLocalTime(&mut local);
-    *out = EeTimeOfDay::from_local(&local);
-}
-
-/// `TMPoll`'s constructor.
-///
-/// # Safety
-/// `poll` is writable.
-pub unsafe fn ee_time_poll_init(poll: *mut EeTimePoll, delay: u32, unit: u32, start: bool) {
-    *poll = EeTimePoll::new(&TIME, &PlatClock, delay, unit, start);
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_is_running(poll: *const EeTimePoll) -> bool {
-    (*poll).running
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_time_left(poll: *const EeTimePoll) -> u32 {
-    (*poll).time_left(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_set_time_delay(poll: *mut EeTimePoll, delay: u32) {
-    (*poll).set_time_delay(delay)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_start(poll: *mut EeTimePoll) {
-    (*poll).start(&PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_stop(poll: *mut EeTimePoll) {
-    (*poll).running = false;
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_pause(poll: *mut EeTimePoll) {
-    (*poll).pause(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_resume(poll: *mut EeTimePoll) {
-    (*poll).resume(&TIME, &PlatClock)
-}
-
-/// # Safety
-/// `poll` is a live poll.
-pub unsafe fn ee_time_poll_poll(poll: *mut EeTimePoll) -> u32 {
-    (*poll).poll(&TIME, &PlatClock)
+pub fn time_of_day() -> EeTimeOfDay {
+    EeTimeOfDay::from_local(&plat::local_time())
 }
 
 /// Handle id for a managed [`EeTimeTimer`].

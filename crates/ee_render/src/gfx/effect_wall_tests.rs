@@ -4,7 +4,7 @@ use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::{identity, random_seed};
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::{GeTransformation, GeVector};
 
 #[derive(Default)]
@@ -39,14 +39,14 @@ impl Effect3DHost for Host {
         0
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -114,7 +114,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, Vec<String>) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, no other reference during the call
-    let res = unsafe { effect3d(op, r, g, h, &mut x) };
+    let res = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (res, x.calls)
 }
 
@@ -178,6 +178,7 @@ fn the_wall_queues_its_alpha_colour_and_frame() {
     assert_eq!((r.wall.alpha, r.wall.gate_alpha, r.wall.offset_u), (0.0, 0.0, 5.0 * 0.14));
     // a free camera: the segments again and a random frame
     h.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     run(EeGfxEffect3DOp::Queue, &mut r, &EeGfxGraphicFacts { free_camera: true, ..facts() }, &mut h);
     assert!(h.calls.iter().any(|c| c.starts_with("piece")));

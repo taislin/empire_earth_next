@@ -6,9 +6,16 @@
 //!
 //! The form's controls: 0 Cancel, 1 Ok, 3 the civilization list (`EECBUIListBox`: lines "category/name/..."), 4 the
 //! selected civilization's statistics (its upgrades), 5 the "Please wait" label.
+//!
+//! The form is model-backed (docs/progress/iced-phase3-plan.md, "The pattern"): its toolkit form is never created.
+//! Its controls' state is [`CivChoiceForm`] (the two lists, the label), and [`FormHost`] answers the form's ops from
+//! it, handing the game's calls to the game's host; the iced screen draws it.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+
+use crate::screens::civ_list;
+use crate::screens::civ_list_state::{CivListBox, OwnList, OWN_LIST};
+use crate::screens::civ_whole::CbHost;
 
 use crate::screens::main_game_options::EE_SCREENS_OP_GO_HOT_KEY;
 use crate::screens::menus::{EE_SCREENS_OP_POP, EE_SCREENS_OP_SHOW, EE_SCREENS_TEXT_LABEL, EE_SCREENS_TEXT_MESSAGE};
@@ -95,17 +102,44 @@ const PDCS_SHOWN: u32 = 1;
 const PDCS_STYLE_SORTED: u32 = 1;
 const PDCS_STYLE_STATISTICS: u32 = 2;
 
-/// The posted loads' files by slot (the original's `EEUIEPDCSLoadCiv::mFile`, which the event carried).
+/// The civilization choice's state: the posted loads and the form's controls.
 #[derive(Debug, Default)]
 pub struct CivChoice {
+    pub loads: PostedLoads,
+    pub form: CivChoiceForm,
+}
+
+/// The form's controls' state (they held it while the form was the toolkit's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CivChoiceForm {
+    /// Control 3: the civilizations (tabbing on: its table row's start-checked flag).
+    pub civs: CivListBox,
+    /// Control 4: the selected civilization's upgrades.
+    pub stats: CivListBox,
+    /// Control 5: its text and whether it is shown (hidden at first).
+    pub label: Vec<u8>,
+    pub label_shown: bool,
+}
+
+impl Default for CivChoiceForm {
+    fn default() -> Self {
+        CivChoiceForm {
+            civs: CivListBox::new(true),
+            stats: CivListBox::new(false),
+            label: Vec::new(),
+            label_shown: false,
+        }
+    }
+}
+
+/// The posted loads' files by slot (the original's `EEUIEPDCSLoadCiv::mFile`, which the event carried).
+#[derive(Debug, Default)]
+pub struct PostedLoads {
     files: BTreeMap<u32, Vec<u8>>,
     last: u32,
 }
 
-impl CivChoice {
-    pub const fn new() -> Self {
-        CivChoice { files: BTreeMap::new(), last: 0 }
-    }
+impl PostedLoads {
     /// A posted load's code for `file`.
     fn post(&mut self, file: Vec<u8>) -> u32 {
         self.last = self.last % 255 + 1;
@@ -159,7 +193,7 @@ fn selected_file<H: CivChoiceHost + ?Sized>(h: &mut H) -> Option<Vec<u8>> {
 /// `EEUIEPDCSFormOpen`: Cancel, Ok (its button, Enter, the keypad's Enter, the list's double click), the selection
 /// and the clearing hooked up, both lists styled, the civilizations listed, the tab stop on the list, the selection's
 /// statistics shown (the selection event run on the list), the game paused.
-fn open<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>) {
+fn open<H: CivChoiceHost + ?Sized>(h: &mut H, state: &mut PostedLoads) {
     h.call(EE_SCREENS_OP_TRIGGER_HERE, PDCS_CANCEL, PDCS_TRIGGER_BUTTON_UP, EE_SCREENS_PDCS_CANCEL, 0);
     h.call(EE_SCREENS_OP_TRIGGER_HERE, PDCS_OK, PDCS_TRIGGER_BUTTON_UP, EE_SCREENS_PDCS_OK, 0);
     h.call(EE_SCREENS_OP_GO_HOT_KEY, PDCS_DIK_RETURN, EE_SCREENS_PDCS_OK, 0, 0);
@@ -185,10 +219,10 @@ fn open<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>) {
 
 /// `EEUIEPDCSSelectCiv`: the statistics cleared; for a selected civilization with a file, "Please wait" shown and its
 /// load posted.
-fn select<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>) {
+fn select<H: CivChoiceHost + ?Sized>(h: &mut H, state: &mut PostedLoads) {
     op(h, EE_SCREENS_OP_LIST_CLEAR, PDCS_STATS);
     let Some(file) = selected_file(h) else { return };
-    let code = state.lock().unwrap().post(file);
+    let code = state.post(file);
     let wait = string(h, PDCS_IDS_PLEASE_WAIT);
     h.put_text(EE_SCREENS_TEXT_LABEL, PDCS_LABEL, &wait);
     h.call(EE_SCREENS_OP_SHOW, PDCS_LABEL, PDCS_SHOWN, 0, 0);
@@ -229,7 +263,7 @@ fn ok<H: CivChoiceHost + ?Sized>(h: &mut H) {
 }
 
 /// One of the form's events; `None` for another form's, else its `ProcessEvent` result (always 0).
-pub fn dispatch<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>, event: u32) -> Option<i32> {
+pub fn dispatch<H: CivChoiceHost + ?Sized>(h: &mut H, state: &mut PostedLoads, event: u32) -> Option<i32> {
     if !is_civ_choice_event(event) {
         return None;
     }
@@ -248,15 +282,209 @@ pub fn dispatch<H: CivChoiceHost + ?Sized>(h: &mut H, state: &Mutex<CivChoice>, 
             }
         }
         _ => {
-            let file = state.lock().unwrap().files.remove(&(event >> 16)).unwrap_or_default();
+            let file = state.files.remove(&(event >> 16)).unwrap_or_default();
             load(h, &file);
         }
     }
     Some(0)
 }
 
+/// The game's side of the model-backed form: the civilization lists' lookups and strings ([`CbHost`]), the
+/// premade civilizations and the upgrades of the last civilization loaded for the form
+/// (`EE_SCREENS_TEXT_PDCS_LOAD`'s).
+pub trait CivChoiceGame: CbHost {
+    /// The eras' name ids and each premade civilization's era and name ids (the civilization manager's tables).
+    fn civilizations(&mut self) -> (Vec<i32>, Vec<(i32, i32)>);
+    fn loaded_upgrades(&mut self) -> Vec<u32>;
+}
+
+/// The game's calls the form makes (each one call of the screens' host; the form has no toolkit form, so none is on
+/// it).
+pub trait ChoiceCalls {
+    /// A string of the language (`EE_SCREENS_TEXT_STRING`; `None` when missing).
+    fn string(&mut self, id: u32) -> Option<Vec<u8>>;
+    /// The premade civilizations' count (`EE_SCREENS_GAME_PDCS_CIVS`), then civilization `i`'s name and file.
+    fn civilizations(&mut self) -> u32;
+    fn civilization_name(&mut self, i: u32) -> Option<Vec<u8>>;
+    fn civilization_file(&mut self, i: u32) -> Option<Vec<u8>>;
+    /// A civilization file loaded for the form (`EE_SCREENS_TEXT_PDCS_LOAD`) -> the loader's result.
+    fn load(&mut self, file: &[u8]) -> u32;
+    /// The loaded civilization requested for the current player (`EE_SCREENS_GAME_PDCS_REQUEST`).
+    fn request(&mut self);
+    /// `gWorld.PauseGame()`.
+    fn pause(&mut self);
+    /// The screen event `event` posted (`EE_SCREENS_OP_POST_EVENT`).
+    fn post(&mut self, event: u32);
+    /// `CloseForm(NULL)` (`EE_SCREENS_OP_CLOSE_FORM`) and the manager's `Pop` (`EE_SCREENS_OP_POP`).
+    fn close(&mut self);
+    fn pop(&mut self);
+    /// A message shown (`EE_SCREENS_TEXT_MESSAGE` with its argument).
+    fn message(&mut self, arg: u32, text: &[u8]);
+}
+
+/// The form's host when the form is model-backed: its controls' ops answered from `form`, the game's calls made on
+/// `game` and the lists' lookups on `cb`.
+pub struct FormHost<'a, G: ChoiceCalls + ?Sized, C: CivChoiceGame + ?Sized> {
+    pub game: &'a mut G,
+    pub cb: &'a mut C,
+    pub form: &'a mut CivChoiceForm,
+}
+
+impl<G: ChoiceCalls + ?Sized, C: CivChoiceGame + ?Sized> FormHost<'_, G, C> {
+    fn list(&mut self, control: u32) -> Option<&mut CivListBox> {
+        match control {
+            PDCS_CIVS => Some(&mut self.form.civs),
+            PDCS_STATS => Some(&mut self.form.stats),
+            _ => None,
+        }
+    }
+
+    /// `FillCivilizationList` on the civilization list, then its line 0 selected as the list takes tabs.
+    fn fill(&mut self) {
+        let tabable = self.form.civs.tabable;
+        let (eras, civilizations) = self.cb.civilizations();
+        let mut own = OwnList { host: Some(&mut *self.cb), list: &mut self.form.civs };
+        crate::screens::civ_manager_calls::fill_civilization_list_of(&mut own, OWN_LIST, &eras, &civilizations);
+        if tabable {
+            civ_list::change_selection(&mut own, OWN_LIST, 0, false, false);
+        }
+    }
+}
+
+impl<G: ChoiceCalls + ?Sized, C: CivChoiceGame + ?Sized> CivChoiceHost for FormHost<'_, G, C> {
+    fn call(&mut self, op: u32, a: u32, b: u32, _: u32, _: u32) -> u32 {
+        match op {
+            // the controls' triggers, the hotkeys and the tab stop are the screen's own (its widgets and keys)
+            EE_SCREENS_OP_TRIGGER_HERE | EE_SCREENS_OP_GO_HOT_KEY | EE_SCREENS_OP_TAB_STOP => 0,
+            // the colours are the screen's constants
+            EE_SCREENS_OP_PDCS_STYLE => {
+                if let Some(list) = self.list(a) {
+                    list.auto_select = false;
+                    if b & PDCS_STYLE_STATISTICS != 0 {
+                        list.show_points = false;
+                        list.upgrades_only = false;
+                    }
+                    list.sort = b & PDCS_STYLE_SORTED != 0;
+                }
+                0
+            }
+            EE_SCREENS_GAME_PDCS_FILL => {
+                self.fill();
+                0
+            }
+            EE_SCREENS_OP_PDCS_HAS_SELECTION => self.list(a).is_some_and(|l| l.has_selection) as u32,
+            EE_SCREENS_OP_LIST_CLEAR => {
+                if let Some(list) = self.list(a) {
+                    list.delete_all();
+                }
+                0
+            }
+            EE_SCREENS_OP_PDCS_CLEAR_STATS => {
+                self.form.stats.delete_all();
+                0
+            }
+            EE_SCREENS_OP_PDCS_SELECTION => self.form.civs.current().map_or(0, |s| s.wrapping_add(1)),
+            EE_SCREENS_OP_PDCS_CONTROLS => 1,
+            EE_SCREENS_OP_PDCS_SET_UPGRADES => {
+                let upgrades = self.cb.loaded_upgrades();
+                let mut own = OwnList { host: Some(&mut *self.cb), list: &mut self.form.stats };
+                civ_list::set_civilization_upgrades(&mut own, OWN_LIST, &upgrades);
+                0
+            }
+            EE_SCREENS_OP_SHOW if a == PDCS_LABEL => {
+                self.form.label_shown = b == PDCS_SHOWN;
+                0
+            }
+            EE_SCREENS_OP_PDCS_HIDE_LABEL => {
+                self.form.label_shown = false;
+                0
+            }
+            EE_SCREENS_OP_PDCS_RESET => {
+                // the list's ResetSelection: its ChangeSelectionIndex(0)
+                let mut own = OwnList { host: Some(&mut *self.cb), list: &mut self.form.civs };
+                civ_list::change_selection(&mut own, OWN_LIST, 0, false, false);
+                0
+            }
+            // the game's
+            EE_SCREENS_GAME_PDCS_PAUSE => {
+                self.game.pause();
+                0
+            }
+            EE_SCREENS_GAME_PDCS_CIVS => self.game.civilizations(),
+            EE_SCREENS_OP_POST_EVENT => {
+                self.game.post(a);
+                0
+            }
+            EE_SCREENS_GAME_PDCS_REQUEST => {
+                self.game.request();
+                0
+            }
+            EE_SCREENS_OP_CLOSE_FORM => {
+                self.game.close();
+                0
+            }
+            EE_SCREENS_OP_POP => {
+                self.game.pop();
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    fn text(&mut self, which: u32, arg: u32) -> Option<Vec<u8>> {
+        match which {
+            EE_SCREENS_TEXT_PDCS_LINE => {
+                let civs = &self.form.civs;
+                civs.current().map(|s| civs.lines.get(s as usize).cloned().unwrap_or_default())
+            }
+            crate::screens::menus::EE_SCREENS_TEXT_STRING => self.game.string(arg),
+            EE_SCREENS_TEXT_PDCS_CIV_NAME => self.game.civilization_name(arg),
+            EE_SCREENS_TEXT_PDCS_CIV_FILE => self.game.civilization_file(arg),
+            _ => None,
+        }
+    }
+
+    fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) -> u32 {
+        match which {
+            EE_SCREENS_TEXT_LABEL if arg == PDCS_LABEL => {
+                self.form.label = text.to_vec();
+                0
+            }
+            EE_SCREENS_TEXT_PDCS_LABEL => {
+                self.form.label = text.to_vec();
+                0
+            }
+            EE_SCREENS_TEXT_PDCS_LOAD => self.game.load(text),
+            EE_SCREENS_TEXT_MESSAGE => {
+                self.game.message(arg, text);
+                0
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// A click on the civilization list's line `line` (the list's `ButtonDown`): the line selected (the class's
+/// `ChangeSelectionIndex`, firing), then the list's button-down trigger. -> the events to run, in order.
+pub fn click_line<C: CbHost + ?Sized>(cb: &mut C, form: &mut CivChoiceForm, line: u32) -> Vec<u32> {
+    let mut events = Vec::new();
+    if (line as usize) < form.civs.lines.len() {
+        let mut own = OwnList { host: Some(cb), list: &mut form.civs };
+        civ_list::change_selection(&mut own, OWN_LIST, line, true, false);
+        if form.civs.take_fired() {
+            events.push(EE_SCREENS_PDCS_SELECT);
+        }
+    }
+    events.push(EE_SCREENS_PDCS_CLEAR);
+    events
+}
+
 #[cfg(test)]
 mod golden;
+
+#[cfg(test)]
+#[path = "civ_choice/model_tests.rs"]
+mod model_tests;
 
 #[cfg(test)]
 mod tests {
@@ -268,8 +496,7 @@ mod tests {
         assert!(is_civ_choice_event(EE_SCREENS_PDCS_LOAD | 7 << 16));
         assert!(!is_civ_choice_event(EE_SCREENS_PDCS_LOAD | 0x0f00_0000) && !is_civ_choice_event(0x2300));
         assert_eq!(tokens(b"//a/b//c/"), [&b"a"[..], b"b", b"c"]);
-        let mut s = CivChoice::new();
-        s.last = 254;
+        let mut s = PostedLoads { last: 254, ..PostedLoads::default() };
         assert_eq!(s.post(b"x".to_vec()) >> 16, 255);
         assert_eq!(s.post(b"y".to_vec()) >> 16, 1);
     }

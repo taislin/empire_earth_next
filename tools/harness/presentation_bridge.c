@@ -22,7 +22,7 @@ static void* ee_sym(const char* name)
 }
 /* member functions are called as plain functions: x64 has one convention (this is the first argument) */
 #ifndef EE_OFF_SCREEN_EVENT_CODE
-#define EE_OFF_SCREEN_EVENT_CODE 0x18   /* a screen event's code: UIEvent's mEventArgs[0] (ee_ui eventobj.rs), after mEventKind */
+#define EE_OFF_SCREEN_EVENT_CODE 0x18   /* Record.code in ee_game/src/screens/game_event.rs */
 #endif
 #ifndef EE_SIZE_UWIDESTRING
 #define EE_SIZE_UWIDESTRING 0x14   /* sizeof(UWideString) in the build's layout (presentation_bridge.py) */
@@ -146,9 +146,8 @@ static void ui_test(void) {
             for(unsigned long i=0;i<count && i<2000;i++)if(controls_at(i)) {
                 void* event=get(controls_at(i),0x3f0);
                 if(!event)continue;
-                /* the event's class is its kind since LLE/UI round 11 (ee_ui eventobj.rs EeUiEventKind, the word before
-                   its arguments; "event-rva" is that kind now); the game screens' one class, Screen (3), carries its
-                   code (ee/EEScreenEvent.h) */
+                /* The diagnostic kind immediately precedes the code. Keep the original
+                   event-rva column and print a screen code only for screen events (3). */
                 DWORD kind=*(DWORD*)((BYTE*)event+EE_OFF_SCREEN_EVENT_CODE-4);
                 fprintf(state,"control %lu event-rva %08lx",i,(unsigned long)kind);
                 if(kind==3)

@@ -246,6 +246,30 @@ define_generational_id! {
     AreaId;
     /// Generational key for an area/visual effect in the world's effect arena.
     EffectId;
+    /// Generational key for a tech tree (`EETechTree`) in the world's tech store.
+    TechTreeId;
+    /// Generational key for a tech tree node or epoch in the world's tech store.
+    TechNodeId;
+    /// Generational key for a tech tree node's data in the world's tech store.
+    TechDataId;
+    /// Generational key for a scenario element (`EESMTrigger`, `EESMCondition`, `EESMArea`, `EESMObject`, `EESMEffect`).
+    ScenarioElementId;
+    /// Generational key for a trigger's condition wrapper (`EeScenarioTConditionWrapper`).
+    ScenarioCondEntryId;
+    /// Generational key for a trigger's effect wrapper (`EeScenarioTEffectWrapper`).
+    ScenarioEffEntryId;
+    /// Generational key for an air traffic controller (`EeUnitsAtc`).
+    AtcId;
+    /// Generational key for a scenario dialog message (`EESMDialogMessage`).
+    ScenarioMessageId;
+    /// Generational key for a scenario manager (`ScenarioManager`) in `ScenarioStore`.
+    ScenarioManagerId;
+    /// Generational key for a path request (`EEAutoPathRequest`) in the world's path-request arena.
+    PathRequestId;
+    /// Generational key for a doppelganger (`EEDoppelganger` / `EEComplexDoppelganger`) in the world's arena.
+    DoppelgangerId;
+    /// Generational key for a placement ghost (`EEGhostUnit`) in the world's arena.
+    GhostId;
 }
 
 macro_rules! define_opaque_handle {
@@ -312,6 +336,16 @@ define_opaque_handle! {
     StatsHandle;
     /// Non-zero handle to a unit's active script action (`EEUnitAction`).
     ActionHandle;
+    /// Retained effect in a unit or manager list.
+    AreaEffectHandle;
+    /// An area effect's retained source template.
+    AreaTemplateHandle;
+    /// An area effect's retained complex unit.
+    AreaOwnerHandle;
+    /// A template's graphic effect.
+    AreaGraphicHandle;
+    /// A template's sound media.
+    AreaMediaHandle;
     /// Non-zero handle to a computer-player herd (`EEHerd`).
     HerdHandle;
     /// Non-zero handle to a sound-manager node (`SoundInstance`).

@@ -8,6 +8,8 @@ ai of its own).
 
   Windows: EE-AOC.exe, with Data beside it.
   Linux:   ee-aoc, with Data beside it (or set EE_DATA_ROOT to the folder that holds Data).
+           Use a Vulkan driver and ALSA. On Debian or Ubuntu, install libx11-6, libx11-xcb1, libxcursor1,
+           libxi6 and libxkbcommon-x11-0 for X11, or libwayland-client0 and libxkbcommon0 for Wayland.
   macOS:   Empire Earth AoC.app: its Contents/Resources holds Data (db, ai); unzip the media there, or put the
            whole data elsewhere and set EE_DATA_ROOT.
            The app is not signed: the first time, right-click it and choose Open (or run

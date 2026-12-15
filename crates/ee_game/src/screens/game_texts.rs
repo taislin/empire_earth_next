@@ -4,28 +4,23 @@
 //! [`text`] and [`put`] before the C++ host; a text that is not here goes on to it.
 
 use crate::screens::chat::EE_SCREENS_TEXT_CH_CHEAT;
-use crate::screens::civ_choice::{EE_SCREENS_TEXT_PDCS_LINE, EE_SCREENS_TEXT_PDCS_LOAD};
-use crate::screens::debug_sound::EE_SCREENS_TEXT_DSU_LABEL;
-use crate::screens::diplomacy::EE_SCREENS_TEXT_DS_BUTTON;
-use crate::screens::game_calls::{new_local_server, string};
+use crate::screens::civ_choice::EE_SCREENS_TEXT_PDCS_LOAD;
+use crate::screens::game_calls::{new_local_server, string, with_lobby_options};
 use crate::screens::game_cpp::{
     Cpp, EeScreensShimLongOut as OutL, EeScreensShimOut as Out, EeScreensShimPtrOut as OutPtr,
-    EeScreensShimText as Text, EeScreensShimULongOut as OutUL,
+    EeScreensShimText as Text,
 };
 use crate::screens::lobby_calls::{lobby_load, options_of, LobbyLoad};
 use crate::screens::lobby_form::{
-    EE_SCREENS_TEXT_LE_CHECK_LABEL, EE_SCREENS_TEXT_LE_CHECK_LOAD, EE_SCREENS_TEXT_LE_MAP_DISPLAY,
-    EE_SCREENS_TEXT_LE_OPEN_HEADER,
+    EE_SCREENS_TEXT_LE_CHECK_LOAD, EE_SCREENS_TEXT_LE_MAP_DISPLAY, EE_SCREENS_TEXT_LE_OPEN_HEADER,
 };
 use crate::screens::main_game::EE_SCREENS_TEXT_MG_QUICK_LOAD;
-use crate::screens::main_game_options::EE_SCREENS_TEXT_GO_BUTTON;
 use crate::screens::menus::{
-    EE_SCREENS_TEXT_CAMPAIGN_LOAD, EE_SCREENS_TEXT_LABEL_LINES, EE_SCREENS_TEXT_SERVER, EE_SCREENS_TEXT_STRING,
-    EE_SCREENS_TEXT_STRING_CHECKED,
+    EE_SCREENS_TEXT_CAMPAIGN_LOAD, EE_SCREENS_TEXT_SERVER, EE_SCREENS_TEXT_STRING, EE_SCREENS_TEXT_STRING_CHECKED,
 };
 use crate::screens::post_game::EE_SCREENS_TEXT_PGS_SEND;
 use crate::screens::save_load::{
-    EE_SCREENS_TEXT_FILE_EXISTS, EE_SCREENS_TEXT_FILE_LIST, EE_SCREENS_TEXT_LOAD_POST, EE_SCREENS_TEXT_LOAD_SAVED_GAME,
+    EE_SCREENS_TEXT_FILE_EXISTS, EE_SCREENS_TEXT_LOAD_POST, EE_SCREENS_TEXT_LOAD_SAVED_GAME,
     EE_SCREENS_TEXT_SCENARIO_INTRO,
 };
 use crate::screens::scenario_screens::{
@@ -52,18 +47,10 @@ fn out_text(f: impl FnOnce(Out)) -> Vec<u8> {
 }
 
 /// The text `which` (its argument `arg`): `Some(None)` for a missing one, `None` for a text that is not here.
-pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32) -> Option<Option<Vec<u8>>> {
+pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, _form: usize, which: u32, arg: u32) -> Option<Option<Vec<u8>>> {
     Some(match which {
         EE_SCREENS_TEXT_STRING => Some(string(arg)),
         EE_SCREENS_TEXT_STRING_CHECKED => crate::screens::hud_direct::resource_string(arg as i64).map(|s| s.to_vec()),
-        // the civilization choice form's (civ_choice.rs): its list's selected line
-        EE_SCREENS_TEXT_PDCS_LINE => {
-            let mut selection: u32 = 0;
-            if c.pdcs_selection(OutUL::of(&mut selection)) != 0 {
-                return Some(None);
-            }
-            Some(out_text(|o| c.pdcs_line(selection, o)))
-        }
         // the settings' (settings_form.rs): the display devices' and the rasterizers' names ("" past the lists)
         EE_SCREENS_TEXT_DISPLAY_RASTERIZER => Some(if arg < c.display_rasterizer_count() {
             out_text(|o| c.display_rasterizer_name(arg, o))
@@ -81,15 +68,6 @@ pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32
         EE_SCREENS_TEXT_RASTERIZER_NAME => {
             Some(if arg < c.rasterizer_count() { out_text(|o| c.rasterizer_name(arg, o)) } else { vec![] })
         }
-        // the lobby's (lobby_form.rs): a check box's label (missing without one)
-        EE_SCREENS_TEXT_LE_CHECK_LABEL => {
-            let check = c.form_control(form, arg);
-            if check == 0 || c.check_box_label(check) == 0 {
-                return Some(None);
-            }
-            let label = c.check_box_label(check);
-            Some(out_text(|o| c.label_text(label, o)))
-        }
         EE_SCREENS_TEXT_LE_MAP_DISPLAY => {
             // the options' map type's generator display name
             let options = options_of(c, arg);
@@ -100,7 +78,7 @@ pub(crate) fn text<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32
 }
 
 /// The texts `text` into `which` (its argument `arg`): its answer, `None` for a text that is not here.
-pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32, text: &[u8]) -> Option<u32> {
+pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, _form: usize, which: u32, arg: u32, text: &[u8]) -> Option<u32> {
     let t = Text::of(text);
     Some(match which {
         EE_SCREENS_TEXT_CS_ARCHIVE => {
@@ -159,12 +137,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             }
             0
         }
-        EE_SCREENS_TEXT_DS_BUTTON | EE_SCREENS_TEXT_GO_BUTTON => {
-            // a button's text in its own font
-            let font = c.button_font(form, arg);
-            c.button_set_text(form, arg, t, font);
-            0
-        }
         EE_SCREENS_TEXT_MG_QUICK_LOAD => {
             // the last quick save's (the auto save's when arg) load; the text shown when its file is not found
             let name = if arg != 0 { out_text(|o| c.last_auto_save(o)) } else { out_text(|o| c.last_quick_save(o)) };
@@ -180,16 +152,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             }
             0
         }
-        EE_SCREENS_TEXT_LABEL_LINES => {
-            // a closed form's label is gone (Close deletes the database controls): a page event still queued when
-            // the form closed (the scenario intro's briefing after Start) writes nothing (the original faulted)
-            let label = c.manager_form_control(arg >> 16, arg & 0xffff);
-            if label != 0 {
-                c.label_delete_array(label);
-                c.label_append_text(label, t);
-            }
-            0
-        }
         EE_SCREENS_TEXT_CAMPAIGN_LOAD => {
             let extension = out_text(|o| c.campaign_extension(o));
             let file = [&b"Campaigns\\"[..], cut(text), &extension].concat();
@@ -200,30 +162,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             // the random map's local server (the old communications deleted) and the human's connection request
             new_local_server(c);
             c.send_connection_request(t);
-            0
-        }
-        EE_SCREENS_TEXT_FILE_LIST => {
-            // a file list from a directory below the startup one with an extension, the name selected when listed
-            let p = parts(text);
-            let list = c.manager_form_control(arg >> 16, arg & 0xffff);
-            if list == 0 {
-                return Some(0);
-            }
-            let directory = c.spec_new();
-            let path = c.path_new();
-            c.file_list_add_extension(list, Text::of(p[0]));
-            c.spec_set_volume_startup(directory);
-            c.spec_set_directory_startup(directory, Text::of(p[1]));
-            c.path_add_directory(path, directory);
-            c.file_list_set_paths(list, path);
-            c.file_list_create(list);
-            let mut index: u32 = 0;
-            if c.file_list_find(list, Text::of(p[2]), OutUL::of(&mut index)) {
-                c.list_select(list, index);
-                c.list_scroll_to(list, index);
-            }
-            c.path_dereference(path);
-            c.spec_delete(directory);
             0
         }
         EE_SCREENS_TEXT_LOAD_POST => {
@@ -293,13 +231,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             let p = parts(text);
             lobby_load(c, p[0], p[1], LobbyLoad::Start)
         }
-        EE_SCREENS_TEXT_DSU_LABEL => {
-            let label = c.debug_sound_label(arg);
-            if label != 0 {
-                c.label_set_text(label, t);
-            }
-            0
-        }
         EE_SCREENS_TEXT_PGS_SEND => {
             // "host\0payload" to the stats server
             let host = text.iter().position(|b| *b == 0).unwrap_or(text.len());
@@ -333,11 +264,11 @@ fn load_saved_game<C: Cpp + ?Sized>(c: &mut C, p: &[&[u8]]) -> u32 {
             c.spec_delete(file);
             return 0;
         }
-        c.lobby_options_write_lock();
-        c.lobby_options_set_defaults();
-        c.lobby_options_set_load_type(2);
-        c.lobby_options_map_type_from_spec(file);
-        c.lobby_options_write_unlock();
+        with_lobby_options(c, Cpp::lobby_options_write_lock, Cpp::lobby_options_write_unlock, |c| {
+            c.lobby_options_set_defaults();
+            c.lobby_options_set_load_type(2);
+            c.lobby_options_map_type_from_spec(file);
+        });
         c.load_saved_game_name_from_spec(file);
         c.spec_delete(file);
         c.game_state_single();

@@ -9,20 +9,18 @@ use ee_sim::units::group_obj::EeUnitsGroup;
 
 use crate::gamecpp::records;
 use crate::screens::es_direct;
-use crate::screens::uit_direct::{rec, Rec};
 
 /// `gWorld.GetCurrentPlayer()`.
 pub(crate) fn mg_current_player() -> usize {
     es_direct::current_player()
 }
 /// `gWorld.GetCurrentPlayer()->mSelectedGroup`'s group record.
-fn selected_group() -> *mut EeUnitsGroup {
-    let group = crate::gamecpp::message::selected_group(es_direct::current_player() as _) as usize;
-    rec::<EeUnitsGroup>(group, Rec::SelectedGroup)
+fn selected_group() -> usize {
+    crate::gamecpp::message::selected_group(es_direct::current_player())
 }
 pub(crate) fn selected_count() -> u32 {
     // SAFETY: the local player's live selected group
-    ee_sim::units::group_host::ee_units_group_len(selected_group()) as u32
+    crate::gamecpp::message::group_len(selected_group())
 }
 pub(crate) fn mf_selected_count() -> i64 {
     selected_count() as i64
@@ -30,7 +28,7 @@ pub(crate) fn mf_selected_count() -> i64 {
 /// The selected group's unit `i` (its `EEComplexUnit*`).
 pub(crate) fn sbt_unit(i: i64) -> usize {
     // SAFETY: as selected_count
-    ee_sim::units::group_host::ee_units_group_unit(selected_group(), i as i32) as usize
+    crate::gamecpp::message::group_unit(selected_group(), i as i32)
 }
 pub(crate) fn selected_first_unit() -> usize {
     sbt_unit(0)

@@ -20,21 +20,24 @@ pub mod jpeg;
 /// The LLE's named constants (input codes, file origins, OS types, music transitions) for its C++ headers.
 pub mod lle_enums;
 pub mod math;
+/// Host name, IPv4 parsing/formatting, DNS resolution, reverse lookup, and local adapter enumeration.
+/// cbindgen:ignore
+pub mod net_info;
 /// The crate ee_panic before the restructure.
 /// cbindgen:ignore
 pub mod panic;
 /// The crate ee_plat_core before the restructure.
 /// cbindgen:ignore
 pub mod plat_core;
-/// The crate ee_plat_sdl before the restructure.
-/// cbindgen:ignore
-pub mod plat_sdl;
 /// The crate ee_plat_sys before the restructure.
 /// cbindgen:ignore
 pub mod plat_sys;
 /// The crate ee_plat_ui before the restructure.
 /// cbindgen:ignore
 pub mod plat_ui;
+/// Main-thread window management and input delivery.
+/// cbindgen:ignore
+pub mod plat_winit;
 pub mod png;
 /// The crate ee_random before the restructure.
 pub mod random;
@@ -43,6 +46,7 @@ pub mod random;
 pub mod record_head;
 /// The records C++ classes derive from or embed (include/rust/base/records.h, declaring no function).
 pub mod records;
+pub mod render_ids;
 pub mod shim;
 /// The sparse point set (`U2DSparseArrayPointContainer`; was ee_sim::astar's sparse.rs).
 pub mod sparse;

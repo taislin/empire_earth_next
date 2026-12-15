@@ -10,11 +10,12 @@
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{identity, EeGfxEffectRecord};
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_ONE, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{BLEND_ONE, ZBUFFER_TEST_ONLY};
 
 /// `kEffect3DAdditivePass`.
 pub const EE_GFX_EFFECT_KIND_ADDITIVE_PASS: i32 = 0x27;
@@ -67,12 +68,12 @@ fn follow_unit<H: Effect3DHost>(r: &mut EeGfxEffectRecord, h: &mut H) {
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn additive<H: Effect3DHost, R: Raster>(
+pub(crate) fn additive<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept
     match op {
@@ -121,7 +122,7 @@ pub(crate) fn additive<H: Effect3DHost, R: Raster>(
 ///
 /// # Safety
 /// As `additive`.
-fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) -> i32 {
+fn draw<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     // SAFETY (every access below): the function's contract
     let p = r.pass;
     let model = h.unit_model_at(p.model_index);
@@ -140,7 +141,6 @@ fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
     x.model_frame(model, p.frame);
     x.model_scale(model, p.draw_scale);
     x.model_transform(model, &t);
-    x.model_prepare(model);
     let result = x.model_draw(model, 1.0);
     x.set_fog(fog);
     result

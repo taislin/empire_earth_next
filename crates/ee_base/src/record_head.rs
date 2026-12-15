@@ -11,7 +11,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::ffi::{c_char, CStr};
+use std::ffi::c_char;
 
 /// A record base's place in its class: the C++ class and record names and the record's offset in the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,27 +121,6 @@ pub fn check(cpp: &[(String, String, u64)], rust: &[&[RecordBase]]) -> Result<()
     }
 }
 
-/// The C++ record bases of an FFI array.
-///
-/// # Safety
-/// `bases` points to `count` records whose names are NUL-terminated strings (or is null with `count` 0).
-pub unsafe fn from_ffi(bases: *const EeRecordBase, count: usize) -> Vec<(String, String, u64)> {
-    if bases.is_null() || count == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the caller's contract
-    let bases = unsafe { std::slice::from_raw_parts(bases, count) };
-    let name = |p: *const c_char| {
-        if p.is_null() {
-            String::new()
-        } else {
-            // SAFETY: the caller's contract (NUL-terminated)
-            unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
-        }
-    };
-    bases.iter().map(|b| (name(b.class), name(b.record), b.offset)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,13 +161,5 @@ mod tests {
         assert!(check(&unchecked, &[TestHead::BASES]).unwrap_err().contains("did not check"));
         let extra = vec![("Other".to_string(), "RecA".to_string(), 0)];
         assert!(check(&extra, &[]).unwrap_err().contains("no Rust head"));
-    }
-
-    #[test]
-    fn ffi_names_are_read() {
-        let bases = [EeRecordBase { class: c"Test".as_ptr(), record: c"RecA".as_ptr(), offset: 16 }];
-        // SAFETY: one record with NUL-terminated names
-        let read = unsafe { from_ffi(bases.as_ptr(), 1) };
-        assert_eq!(read, vec![("Test".to_string(), "RecA".to_string(), 16)]);
     }
 }

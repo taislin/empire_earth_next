@@ -3,6 +3,8 @@
 //! lower-case hex digits. Since net round 27 the key is a Rust object ([`EeWonRegKey`]: its block, path and open
 //! flag, every method on `PlatConfig*`, ee_plat_core's config.rs); the C++ `RegKey` forwards (RegKey.cpp deleted).
 
+use ee_base::plat_core::config;
+
 /// The block every root maps to.
 pub const ROOT_BLOCK: &[u8] = b"won";
 
@@ -90,15 +92,9 @@ pub fn root_valid(root: i32) -> bool {
     (0..=6).contains(&root)
 }
 
-// ---- the C ABI (RegKey.cpp)
-
-// ---- RegKey whole (net round 27): the key's block, path and open flag and every method, on ee_plat_core's
-// config.yaml (RegKey.cpp deleted; the C++ class forwards to `EeWonRegKey`)
-
-/// A C string of `s` as `std::string::c_str()` gave it: the bytes up to a NUL inside it.
-fn c_text(s: &[u8]) -> std::ffi::CString {
-    let cut = s.split(|&c| c == 0).next().unwrap_or(&[]);
-    std::ffi::CString::new(cut).unwrap_or_default()
+/// Registry strings end at their first embedded NUL.
+fn c_text(s: &[u8]) -> &[u8] {
+    s.split(|&c| c == 0).next().unwrap_or_default()
 }
 
 /// `RegKey`'s members: `mBlock` (the config.yaml block, was the HKEY), `mIsOpen`, `mPath` (the path it was opened
@@ -139,23 +135,9 @@ impl EeWonRegKey {
 
     /// `GetToBuf`: the named value's text through a 65,536-byte buffer (None: missing, a block or too long).
     pub fn get_to_buf(&self, name: &[u8]) -> Option<Vec<u8>> {
-        let mut buffer = vec![0u8; 65536];
-        let (block, key) = (c_text(&self.block), c_text(&config_name(name)));
-        // SAFETY: C strings and a writable buffer of its size
-        let ok = unsafe {
-            ee_base::plat_core::config::PlatConfigGetString(
-                block.as_ptr(),
-                key.as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                65536,
-            )
-        };
-        if ok == 0 {
-            return None;
-        }
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        buffer.truncate(end);
-        Some(buffer)
+        let mut value = config::get_string(c_text(&self.block), &config_name(name), 65536)?;
+        value.truncate(c_text(&value).len());
+        Some(value)
     }
 
     /// `QueryDWORD`: 0 and the value, 2 for a value that is no integer, 1 when missing (the value 0 then).
@@ -163,10 +145,7 @@ impl EeWonRegKey {
         if !self.open {
             return (1, 0);
         }
-        let (block, key) = (c_text(&self.block), c_text(&config_name(name)));
-        let mut number = 0i32;
-        // SAFETY: C strings and a writable integer
-        if unsafe { ee_base::plat_core::config::PlatConfigGetInt(block.as_ptr(), key.as_ptr(), &mut number) } != 0 {
+        if let Some(number) = config::get_int(c_text(&self.block), &config_name(name)) {
             return (0, number as u32);
         }
         (if self.get_to_buf(name).is_some() { 2 } else { 1 }, 0)
@@ -181,15 +160,7 @@ impl EeWonRegKey {
     }
 
     fn delete(block: &[u8], key: Option<&[u8]>) -> bool {
-        let block = c_text(block);
-        let key = key.map(c_text);
-        // SAFETY: C strings (or NULL for the whole block)
-        unsafe {
-            ee_base::plat_core::config::PlatConfigDelete(
-                block.as_ptr(),
-                key.as_ref().map_or(std::ptr::null(), |k| k.as_ptr()),
-            ) != 0
-        }
+        config::delete(c_text(block), key.map(c_text))
     }
 
     /// `DeleteSubKey(name)`.
@@ -214,22 +185,12 @@ impl EeWonRegKey {
         if !self.open {
             return false;
         }
-        let (block, key) = (c_text(&self.block), c_text(&config_name(name)));
-        // SAFETY: C strings
-        unsafe {
-            match value {
-                RegValue::Text(t) => {
-                    let t = c_text(t);
-                    ee_base::plat_core::config::PlatConfigSetString(block.as_ptr(), key.as_ptr(), t.as_ptr()) != 0
-                }
-                RegValue::Dword(n) => {
-                    ee_base::plat_core::config::PlatConfigSetInt(block.as_ptr(), key.as_ptr(), n as i32) != 0
-                }
-                RegValue::Binary(b) => {
-                    let t = c_text(&binary_text(b));
-                    ee_base::plat_core::config::PlatConfigSetString(block.as_ptr(), key.as_ptr(), t.as_ptr()) != 0
-                }
-            }
+        let block = c_text(&self.block);
+        let key = config_name(name);
+        match value {
+            RegValue::Text(t) => config::set_string(block, &key, t),
+            RegValue::Dword(n) => config::set_int(block, &key, n as i32),
+            RegValue::Binary(b) => config::set_string(block, &key, &binary_text(b)),
         }
     }
 
@@ -430,6 +391,6 @@ mod tests {
         assert!(k.query_binary(b"v").is_none() && k.get_value(b"v").is_none());
         assert!(!k.set_value(b"v", RegValue::Dword(1)) && !k.delete_value(b"v") && !k.delete_subkey(b"x"));
         assert!(!k.delete_subkey_of(&mut sub) && sub.open);
-        assert_eq!(c_text(b"ab\0cd").as_bytes(), b"ab");
+        assert_eq!(c_text(b"ab\0cd"), b"ab");
     }
 }

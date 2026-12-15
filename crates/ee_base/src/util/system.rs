@@ -18,7 +18,7 @@ pub type EeUtilShutdownFn = unsafe extern "C" fn(forced: bool);
 
 enum ShutdownEntry {
     Extern(EeUtilShutdownFn),
-    Safe(fn(bool)),
+    Safe(Box<dyn FnOnce(bool) + Send>),
 }
 
 #[cfg(not(test))]
@@ -75,8 +75,8 @@ pub fn ee_util_register_shutdown(function: EeUtilShutdownFn) -> i32 {
 }
 
 /// Safe Rust variant of `ee_util_register_shutdown`.
-pub fn register_shutdown_fn(function: fn(bool)) -> i32 {
-    with_list(|list| list.push(ShutdownEntry::Safe(function)));
+pub fn register_shutdown_fn(function: impl FnOnce(bool) + Send + 'static) -> i32 {
+    with_list(|list| list.push(ShutdownEntry::Safe(Box::new(function))));
     0
 }
 
@@ -129,26 +129,35 @@ mod tests {
 
     static CALLS: AtomicU32 = AtomicU32::new(0);
 
-    extern "C" fn first(forced: bool) {
+    fn first(forced: bool) {
         assert!(forced);
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 3, "the first registered runs last");
     }
-    extern "C" fn second(_: bool) {
+    fn second(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         // registered during the shutdown: runs next
-        ee_util_register_shutdown(third);
+        register_shutdown_fn(third);
     }
-    extern "C" fn third(_: bool) {
+    fn third(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
+    fn shutdown_consumes_each_registered_context_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        register_shutdown_fn(move |forced| tx.send(forced).unwrap());
+        ee_util_shutdown(true, false);
+        assert_eq!(rx.recv(), Ok(true));
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
     fn shutdown_runs_last_first() {
         assert!(!ee_util_shutdown_in_progress());
-        assert_eq!(ee_util_register_shutdown(first), 0);
-        ee_util_register_shutdown(second);
+        assert_eq!(register_shutdown_fn(first), 0);
+        register_shutdown_fn(second);
         ee_util_shutdown(true, false);
         assert_eq!(CALLS.load(Ordering::SeqCst), 3);
         assert!(ee_util_shutdown_in_progress());
@@ -159,10 +168,10 @@ mod tests {
     #[test]
     fn another_threads_shutdown_does_not_run_this_threads_functions() {
         static RAN: AtomicU32 = AtomicU32::new(0);
-        extern "C" fn mine(_: bool) {
+        fn mine(_: bool) {
             RAN.fetch_add(1, Ordering::SeqCst);
         }
-        ee_util_register_shutdown(mine);
+        register_shutdown_fn(mine);
         std::thread::spawn(|| ee_util_shutdown(false, false)).join().unwrap();
         assert_eq!(RAN.load(Ordering::SeqCst), 0);
         assert!(!ee_util_shutdown_in_progress());

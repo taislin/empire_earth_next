@@ -22,7 +22,7 @@ const HEADERS: [&str; 6] = [
     "crates/ee_sim/src/unit_ids.rs",
     "crates/ee_data/src/world_constants.rs",
     "crates/ee_base/src/lle_enums.rs",
-    "crates/ee_ui/src/ids.rs",
+    "crates/ee_base/src/plat_ui/control.rs",
 ];
 
 /// A C++ constant's value: `#define NAME value` or an enumerator `NAME = value,` of the headers.
@@ -76,8 +76,6 @@ fn status_box_constants() {
     assert_eq!(EE_SCREENS_BOX_IMPROVEMENT_HIT_POINTS as i64, c("kImprovementHitPoints"));
     assert_eq!(EE_SCREENS_BOX_IMPROVEMENT_TRANSPORT as i64, c("kImprovementTransport"));
     assert_eq!(EE_SCREENS_BOX_IDS_GARRISON as i64, c("IDS_IMPROVEMENT_GARRISON"));
-    assert_eq!(c("kDisplayModeHidden"), 0);
-    assert_eq!(c("kDisplayModeShown"), 1);
 }
 
 /// Once EEUIFMGStatusButton.cpp's "status_button.rs's constants".
@@ -103,8 +101,6 @@ fn status_button_constants() {
 /// Once EEUIManager.cpp's "ui_manager_calls.rs' ids".
 #[test]
 fn ui_manager_ids() {
-    assert_eq!(EE_SCREENS_UMC_WNS_CANCEL as i64, 106);
-    assert_eq!(EE_SCREENS_UMC_BACKGROUND_GENERIC as i64, c("kBackgroundGeneric"));
     for (rust, cpp) in [
         (EE_SCREENS_UMC_STATUS_BUTTON, "kDbControlStatusButton"),
         (EE_SCREENS_UMC_MINI_MAP, "kDbControlMiniMap"),
@@ -115,7 +111,6 @@ fn ui_manager_ids() {
         (EE_SCREENS_UMC_COMMAND_UNITS, "kDbControlCommandUnits"),
         (EE_SCREENS_UMC_PORTRAIT, "kDbControlPortrait"),
         (EE_SCREENS_UMC_CHAT_LINE, "kDbControlChatLine"),
-        (EE_SCREENS_UMC_CB_LIST_BOX, "kDbControlCBListBox"),
         (EE_SCREENS_UMC_WON_STAT_BOX, "kDbControlWonNetStatBox"),
         (EE_SCREENS_UMC_UNIT_ICON_BAR, "kDbControlUnitIconBar"),
         (EE_SCREENS_UMC_SAVED_GROUP, "kDbControlSavedGroup"),

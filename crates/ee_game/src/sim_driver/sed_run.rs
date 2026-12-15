@@ -1,6 +1,4 @@
-//! TEST ONLY: the scripted editor's steps on the UI thread (were EESimEditor.cpp's EESimEditorStep,
-//! EESimEditorMarker, EESimEditorDone and RunStep; game core lane, round 12, fork D). The C++ keeps one action class
-//! and one event class whose bodies call these (`ee_sim_driver_sed_action`, `ee_sim_driver_sed_done`).
+//! Run scripted editor actions and completion events on the UI thread.
 //!
 //! A step: an action in the UI thread's action queue (under the UI copy lock and the world's write lock, as every
 //! editor action runs), the clock pinned, the step's code, then the marker. The marker posts itself again three
@@ -12,43 +10,28 @@
 //! the queue after the first end, so the next step read the state before or after them depending on when the update
 //! came (the gates' flakes under load). After the round every such event is processed before the end.
 
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::Duration;
 
-use super::sed_host::{h, EeSimDriverSed as O};
-use crate::gamecpp as gc;
+use super::editor::Step;
 
-/// What an action or the end does when the UI thread runs it.
-pub enum Act {
-    /// a step: its code and context, the end's rounds
-    Step { code: fn(*mut c_void), ctx: *mut c_void, rounds: i64 },
-    /// the step's last action: reposts left, then the end with its rounds
-    Marker { left: i64, rounds: i64 },
-    /// the step's end (an event on the UI thread's message queue)
-    Done { rounds: i64 },
-    /// a call on the UI thread (the UI fixture's marker and sends)
+/// The driver owns the receiver and a cancellation token. UI work never borrows
+/// the driver's stack. A late completion can answer only its own request.
+pub(crate) enum Act {
+    Step { words: Vec<String>, reply: mpsc::Sender<Step>, waiting: Weak<()> },
+    Marker { left: i64, rounds: i64, reply: mpsc::Sender<Step>, result: Step },
     Call { code: fn(usize), arg: usize },
 }
 
-/// The driver's wait: the step finished.
-static FINISHED: Mutex<bool> = Mutex::new(false);
-static DONE: Condvar = Condvar::new();
 /// The time TMGetTime answers on the UI thread for the next step.
 static CLOCK: AtomicI64 = AtomicI64::new(1000);
 
-/// An action (or, for [`Act::Done`], an event) of the act posted to the UI thread; the act is freed after its last run.
 fn post(act: Act) {
-    let done = matches!(act, Act::Done { .. });
-    let state = Box::into_raw(Box::new(act)) as usize;
-    let item = h(if done { O::C12DoneNew } else { O::C12ActionNew }, state, &[]) as usize;
-    if done {
-        gc::msg_direct::ui_post_event(item);
-    } else {
-        gc::h(gc::O::EntryPostAction, item, &[]);
-    }
-    crate::screens::obj_direct::ref_release(item);
+    #[cfg(not(test))]
+    crate::screens::actions_ffi::post_sim(act);
+    #[cfg(test)]
+    drop(act);
 }
 
 /// The marker's run: one fewer left and true to repost it, else the end's rounds.
@@ -74,40 +57,33 @@ fn pin(time: i64) {
 #[cfg(test)]
 fn pin(_: i64) {}
 
-/// An action's run (EEAction::Virtual4 of the C++ action class): the step's code then its marker, or the marker's
-/// repost or end.
-///
-/// # Safety
-/// `action` is the C++ action, `state` its act from [`post`].
-pub unsafe fn ee_sim_driver_sed_action(action: *mut c_void, state: *mut c_void) {
-    let act = state as *mut Act;
-    // SAFETY: the act this module posted; the UI thread runs one action at a time
-    match unsafe { &mut *act } {
-        Act::Step { code, ctx, rounds } => {
-            let (code, ctx, rounds) = (*code, *ctx, *rounds);
-            // SAFETY: the act's last run
-            drop(unsafe { Box::from_raw(act) });
-            pin(CLOCK.load(Ordering::SeqCst));
-            code(ctx);
-            post(Act::Marker { left: 3, rounds });
-        }
-        Act::Marker { left, rounds } => {
-            if marker_step(left) {
-                gc::h(gc::O::EntryPostAction, action as usize, &[]);
-                return;
+impl Act {
+    pub(crate) fn run(
+        self,
+        owner: &'static crate::sim_world::WorldCell,
+        session: &ee_sim::world::game_hooks::SharedWorld,
+    ) {
+        match self {
+            Self::Step { words, reply, waiting } => {
+                if waiting.upgrade().is_none() {
+                    return;
+                }
+                pin(CLOCK.load(Ordering::SeqCst));
+                let result = super::sed_steps::execute(&words, owner, session);
+                post(Self::Marker { left: 3, rounds: 1, reply, result });
             }
-            let rounds = *rounds;
-            // SAFETY: the act's last run
-            drop(unsafe { Box::from_raw(act) });
-            post(Act::Done { rounds });
+            Self::Marker { mut left, rounds, reply, result } => {
+                if marker_step(&mut left) {
+                    post(Self::Marker { left, rounds, reply, result });
+                    return;
+                }
+                let done = StepDone { rounds, outcome: Mutex::new(Some((reply, result))) };
+                let event = crate::screens::game_event::event_new(7, 0, done);
+                crate::gamecpp::msg_direct::ui_post_event(event);
+                crate::screens::game_event::release(event);
+            }
+            Self::Call { code, arg } => code(arg),
         }
-        Act::Call { code, arg } => {
-            let (code, arg) = (*code, *arg);
-            // SAFETY: the act's only run
-            drop(unsafe { Box::from_raw(act) });
-            code(arg);
-        }
-        Act::Done { .. } => {}
     }
 }
 
@@ -116,41 +92,67 @@ pub fn post_call(code: fn(usize), arg: usize) {
     post(Act::Call { code, arg });
 }
 
-/// The end's run (UIEvent::ProcessEvent of the C++ event class): another round, or the clock let run and the driver
-/// woken. Always 0.
-///
-/// # Safety
-/// `state` is the event's act from [`post`].
-pub unsafe fn ee_sim_driver_sed_done(state: *mut c_void) -> i64 {
-    // SAFETY: the act this module posted, run once
-    let act = unsafe { Box::from_raw(state as *mut Act) };
-    let Act::Done { rounds } = *act else { return 0 };
-    match done_step(rounds) {
-        Some(next) => post(Act::Marker { left: 3, rounds: next }),
-        None => {
-            pin(-1);
-            *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            DONE.notify_all();
-        }
-    }
-    0
+/// Take the result once, releasing the mutex before posting another marker.
+#[derive(Debug)]
+struct StepDone {
+    rounds: i64,
+    outcome: Mutex<Option<(mpsc::Sender<Step>, Step)>>,
 }
 
-/// RunStep: the code run as a step and its end waited for; false after a minute without it.
-pub fn run(code: fn(*mut c_void), ctx: *mut c_void) -> bool {
-    *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = false;
+impl crate::screens::game_event::Event for StepDone {
+    fn process(&self, _: usize, _: usize) -> i32 {
+        let outcome = self.outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some((reply, result)) = outcome else { return 0 };
+        match done_step(self.rounds) {
+            Some(rounds) => post(Act::Marker { left: 3, rounds, reply, result }),
+            None => {
+                pin(-1);
+                let _ = reply.send(result);
+            }
+        }
+        0
+    }
+}
+
+fn run_with(words: &[String], timeout: Duration, submit: impl FnOnce(Act)) -> Step {
+    let waiting = Arc::new(());
+    let (reply, result) = mpsc::channel();
+    submit(Act::Step { words: words.to_vec(), reply, waiting: Arc::downgrade(&waiting) });
+    result.recv_timeout(timeout).unwrap_or(Step::Unfinished)
+}
+
+pub(super) fn run(words: &[String]) -> Step {
     CLOCK.fetch_add(1000, Ordering::SeqCst);
-    post(Act::Step { code, ctx, rounds: 1 });
-    let guard = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
-    let (guard, _) = DONE
-        .wait_timeout_while(guard, Duration::from_secs(60), |finished| !*finished)
-        .unwrap_or_else(|e| e.into_inner());
-    *guard
+    run_with(words, Duration::from_secs(60), post)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timed_out_step_is_skipped_if_the_ui_has_not_started_it() {
+        let mut pending = None;
+        assert_eq!(run_with(&[], Duration::ZERO, |a| pending = Some(a)), Step::Unfinished);
+        // Executing the empty command would index a missing first word.
+        pending.unwrap().run(crate::sim_world::cell(), &Default::default());
+    }
+
+    #[test]
+    fn a_late_completion_cannot_finish_the_next_request() {
+        use crate::screens::game_event::Event;
+        let mut old = None;
+        assert_eq!(run_with(&["first".into()], Duration::ZERO, |a| old = Some(a)), Step::Unfinished);
+        let Act::Step { reply: late, .. } = old.unwrap() else { unreachable!() };
+        let result = run_with(&["second".into()], Duration::ZERO, |action| {
+            assert!(late.send(Step::Unknown).is_err());
+            let Act::Step { reply, words, .. } = action else { unreachable!() };
+            let done = StepDone { rounds: 0, outcome: Mutex::new(Some((reply, Step::Done(words)))) };
+            done.process(0, 0);
+            done.process(0, 0);
+        });
+        assert_eq!(result, Step::Done(vec!["second".into()]));
+    }
 
     #[test]
     fn the_marker_reposts_three_times() {

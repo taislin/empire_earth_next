@@ -1,0 +1,653 @@
+{
+  "exercise": "tour",
+  "a": "C:\\Users\\max\\Desktop\\empire_earth_next-iced9\\build\\fixture_game\\20261209-185624-s0",
+  "b": "C:\\Users\\max\\Desktop\\empire_earth_next-iced9\\build\\fixture_game\\20261209-185732-s0",
+  "switches": [
+    "ui_iced.main_menu",
+    "ui_iced.single_player",
+    "ui_iced.settings",
+    "ui_iced.random_map",
+    "ui_iced.campaign",
+    "ui_iced.load_save",
+    "ui_iced.scenario_picker",
+    "ui_iced.pause_menu",
+    "ui_iced.chat_log",
+    "ui_iced.post_game",
+    "ui_iced.civ_builder",
+    "ui_iced.hud",
+    "ui_iced.save_game",
+    "ui_iced.game_tools",
+    "ui_iced.scenario_intro",
+    "ui_iced.diplomacy",
+    "ui_iced.scenario_editor",
+    "ui_iced.custom_campaign",
+    "ui_iced.campaign_scenario",
+    "ui_iced.civ_choice",
+    "ui_iced.chat_input",
+    "ui_iced.splash",
+    "ui_iced.editor_subscreens",
+    "ui_iced.campaign_editor",
+    "ui_iced.editor_triggers",
+    "ui_iced.lan_lobby",
+    "ui_iced.won_internet",
+    "ui_iced.won_dialogs",
+    "ui_iced.won_staging",
+    "ui_iced.modal_dialog"
+  ],
+  "tolerance": 8,
+  "max_diff": 2.0,
+  "expected_size": [
+    1024,
+    768
+  ],
+  "expected_milestones": [
+    "gameplay",
+    "main-menu",
+    "random-map-setup",
+    "settings-audio",
+    "settings-closed",
+    "settings-interface",
+    "settings-video",
+    "single-player"
+  ],
+  "overrides": {},
+  "a_blank": null,
+  "b_blank": null,
+  "passed": true,
+  "failures": [],
+  "milestones": {
+    "gameplay": {
+      "share": 0.005035400390625,
+      "diff_pct": 0.5035,
+      "pixels": 3960,
+      "box": [
+        230,
+        3,
+        1023,
+        767
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": true,
+      "state_a": {
+        "form": 11,
+        "stack": [
+          12,
+          6,
+          11
+        ],
+        "iced_top_form": null,
+        "pt": 30,
+        "selection": [],
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 11,
+        "stack": [
+          12,
+          6,
+          11
+        ],
+        "iced_top_form": 11,
+        "pt": 30,
+        "selection": [],
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "main-menu": {
+      "share": 0.019382476806640625,
+      "diff_pct": 1.9382,
+      "pixels": 15243,
+      "box": [
+        0,
+        3,
+        958,
+        765
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 12,
+        "stack": [
+          12
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 12,
+        "stack": [
+          12
+        ],
+        "iced_top_form": 12,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "random-map-setup": {
+      "share": 0.015415191650390625,
+      "diff_pct": 1.5415,
+      "pixels": 12123,
+      "box": [
+        60,
+        10,
+        989,
+        749
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 26,
+        "stack": [
+          12,
+          6,
+          26
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 26,
+        "stack": [
+          12,
+          6,
+          26
+        ],
+        "iced_top_form": 26,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "settings-audio": {
+      "share": 0.011124928792317709,
+      "diff_pct": 1.1125,
+      "pixels": 8749,
+      "box": [
+        20,
+        21,
+        1003,
+        760
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": 5,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "settings-closed": {
+      "share": 0.012035369873046875,
+      "diff_pct": 1.2035,
+      "pixels": 9465,
+      "box": [
+        6,
+        3,
+        958,
+        765
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 12,
+        "stack": [
+          12
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 12,
+        "stack": [
+          12
+        ],
+        "iced_top_form": 12,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "settings-interface": {
+      "share": 0.011341094970703125,
+      "diff_pct": 1.1341,
+      "pixels": 8919,
+      "box": [
+        20,
+        21,
+        1003,
+        760
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": 5,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "settings-video": {
+      "share": 0.009393056233723959,
+      "diff_pct": 0.9393,
+      "pixels": 7387,
+      "box": [
+        20,
+        25,
+        1003,
+        760
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 5,
+        "stack": [
+          12,
+          5
+        ],
+        "iced_top_form": 5,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    },
+    "single-player": {
+      "share": 0.013081868489583334,
+      "diff_pct": 1.3082,
+      "pixels": 10288,
+      "box": [
+        220,
+        27,
+        851,
+        690
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": 6,
+        "stack": [
+          12,
+          6
+        ],
+        "iced_top_form": null,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_b": {
+        "form": 6,
+        "stack": [
+          12,
+          6
+        ],
+        "iced_top_form": 6,
+        "pt": 0,
+        "selection": null,
+        "editor_tab": null,
+        "editor_trigger_sub": null,
+        "editor_players_page": null,
+        "editor_ui_hidden": null,
+        "iced_editor_tab": null,
+        "iced_trigger_sub": null,
+        "iced_players_page": null,
+        "iced_ui_hidden": null,
+        "view": null,
+        "won_subview": null,
+        "won_dialog": null
+      },
+      "state_match": true,
+      "state_mismatch_reason": null,
+      "content_match": true,
+      "content_mismatch_reason": null,
+      "status": "PASS"
+    }
+  },
+  "summary": {
+    "total": 8,
+    "passed": 8,
+    "failed": 0,
+    "state_mismatches": 0,
+    "size_mismatches": 0,
+    "missing_milestones": 0,
+    "content_mismatches": 0
+  }
+}

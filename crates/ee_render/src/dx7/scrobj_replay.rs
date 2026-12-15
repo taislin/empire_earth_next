@@ -465,12 +465,6 @@ impl Gx for ReplayGx {
     fn device_set_stage_state(&mut self, _d: H, _stage: u32, _state: u32, _value: u32) -> i32 {
         unreachable!()
     }
-    fn device_set_light(&mut self, _d: H, _index: u32, _light: &Light) -> i32 {
-        unreachable!()
-    }
-    fn device_light_enable(&mut self, _d: H, _index: u32, _on: bool) -> i32 {
-        unreachable!()
-    }
     fn device_validate(&mut self, _d: H) -> (i32, u32) {
         unreachable!()
     }
@@ -653,8 +647,7 @@ fn bits(f: f32) -> u32 {
     f.to_bits()
 }
 
-fn dump_screen(p: *mut EeDx7Screen, owner: H) {
-    let s = unsafe { &*p };
+fn dump_screen(s: &mut EeDx7Screen, owner: H) {
     let n = s.modes.len();
     trace(format!(
         "screen {} name {} dd {} full {} attached {} shares {} mag {} min {} dev32 {} tex32 {} modes {n} current {}",
@@ -675,7 +668,7 @@ fn dump_screen(p: *mut EeDx7Screen, owner: H) {
     }
     if (s.current_mode as usize) < n {
         let m: VideoMode = s.modes[s.current_mode as usize];
-        let r = unsafe { *(&mut *p).desktop_rectangle() };
+        let r = *s.desktop_rectangle();
         trace(format!(
             "  current {} {} desktop {:08x} {:08x} {:08x} {:08x}",
             m.mWidth,
@@ -743,16 +736,16 @@ fn dump_surface(h: H) {
 }
 
 /// The screens: (object, owner) in creation order.
-type Screens = Vec<(*mut EeDx7Screen, H)>;
+type Screens = Vec<(EeDx7Screen, H)>;
 
-fn dump(screens: &Screens) {
+fn dump(screens: &mut Screens) {
     let n = scrobj::screen_count();
     trace(format!("screens {n}"));
     for i in 0..n {
         trace(format!("  list {i}: {}", screen_serial(scrobj::screen_at(i))));
     }
     for (p, owner) in screens {
-        dump_screen(*p, *owner);
+        dump_screen(p, *owner);
     }
     let surfaces: Vec<*mut Surface> = w(|w| w.surfaces.values().copied().collect());
     for s in surfaces {
@@ -782,7 +775,7 @@ fn held_surface() -> H {
 }
 
 /// A `GERectangle` (bottom, left, right, top) inside the surface's logical size.
-fn rect(h: H) -> [f32; 4] {
+fn rect(h: H) -> ee_base::math::types::GeRectangle {
     let (wd, ht) = (width_of(h, false) as f32, width_of(h, true) as f32);
     let l = (r() as u32 % (if wd > 1.0 { wd } else { 1.0 }) as u32) as f32;
     let t = (r() as u32 % (if ht > 1.0 { ht } else { 1.0 }) as u32) as f32;
@@ -794,7 +787,7 @@ fn rect(h: H) -> [f32; 4] {
     if bottom > ht {
         bottom = ht;
     }
-    [bottom, l, right, t]
+    ee_base::math::types::GeRectangle { bottom, left: l, right, top: t }
 }
 
 fn colorable(h: H) -> bool {
@@ -817,7 +810,7 @@ fn pixel_hash(h: H) -> u64 {
     })
 }
 
-fn create_surface(p: *mut EeDx7Screen, owner: H) {
+fn create_surface(p: &EeDx7Screen, owner: H) {
     const TYPES: [u32; 13] = [0, 1, 1, 2, 3, 3, 4, 5, 5, 5, 6, 6, 7];
     const Z: [u32; 7] = [9, 10, 11, 12, 13, 12, 13];
     let kind = TYPES[(r() % 13) as usize];
@@ -850,7 +843,7 @@ fn create_surface(p: *mut EeDx7Screen, owner: H) {
         mNoAlpha: no_alpha,
     };
     let mut out = NULL;
-    let res = unsafe { EeDx7Screen::create_surface(p, &mut ReplayGx, &mut ReplayHost, &mut d, &mut out) };
+    let res = p.create_surface(&mut ReplayGx, &mut ReplayHost, &mut d, &mut out);
     trace(format!(
         "create surface on {} -> {res} {} desc {} {} {} {} {} {} {} {}",
         screen_serial(owner),
@@ -893,7 +886,7 @@ fn surface_op(s: H) {
         2 => {
             if colorable(s) {
                 let alpha = range(0, 1);
-                let res = unsafe { EeDx7Surface::clear(obj(s), gx, host, core::ptr::null(), c, alpha) };
+                let res = unsafe { EeDx7Surface::clear(obj(s), gx, host, None, c, alpha) };
                 trace(format!("clear {} -> {res}", surface_serial(s)));
             }
         }
@@ -901,7 +894,7 @@ fn surface_op(s: H) {
             if colorable(s) {
                 let a = rect(s);
                 let alpha = range(0, 1);
-                let res = unsafe { EeDx7Surface::clear(obj(s), gx, host, a.as_ptr(), c, alpha) };
+                let res = unsafe { EeDx7Surface::clear(obj(s), gx, host, Some(a), c, alpha) };
                 trace(format!("clear rect {} -> {res}", surface_serial(s)));
             }
         }
@@ -910,7 +903,7 @@ fn surface_op(s: H) {
             let a = rect(s);
             let b = rect(t);
             let transparent = r() % 2 != 0;
-            let res = unsafe { EeDx7Surface::copy_to(obj(s), gx, host, t, a.as_ptr(), b.as_ptr(), transparent) };
+            let res = unsafe { EeDx7Surface::copy_to(obj(s), gx, host, t, a, b, transparent) };
             trace(format!("copy {} {} -> {res}", surface_serial(s), surface_serial(t)));
         }
         5 => {
@@ -919,7 +912,7 @@ fn surface_op(s: H) {
             if colorable(s) && colorable(t) && sized(s) && sized(t) && (ds == 16 || ds == 32) && ds == dt {
                 let a = rect(s);
                 let b = rect(t);
-                let res = unsafe { EeDx7Surface::copy_with_filter(obj(s), gx, host, t, a.as_ptr(), b.as_ptr()) };
+                let res = unsafe { EeDx7Surface::copy_with_filter(obj(s), gx, host, t, a, b) };
                 trace(format!(
                     "filter {} {} -> {res} pixels {:016x}",
                     surface_serial(s),
@@ -988,7 +981,7 @@ fn sequence(seed: u64) -> u64 {
     let steps = 10 + (r() % 30) as i32;
     let windows: Vec<*mut Window> = (0..2).map(|i| new_window(100 + i, 640, 480, 1, false)).collect();
     for _ in 0..steps {
-        let pick = if screens.is_empty() { None } else { Some(screens[(r() as usize) % screens.len()]) };
+        let pick = if screens.is_empty() { None } else { Some((r() as usize) % screens.len()) };
         let k = r() % 12;
         if pick.is_none() || (k == 0 && screens.len() < 3) {
             let dd = new_direct_draw();
@@ -999,9 +992,9 @@ fn sequence(seed: u64) -> u64 {
             let shares = r() % 2 != 0;
             trace(format!("new screen dd {} {name} {} {}", g(dd), i32::from(attached), i32::from(shares)));
             let owner = Box::into_raw(Box::new(0u8)) as H;
-            let p =
+            let mut p =
                 unsafe { EeDx7Screen::create(host, owner, NULL, dd, &name as *const String as H, attached, shares) };
-            unsafe { EeDx7Screen::start(p, &mut ReplayGx, &mut ReplayHost) };
+            unsafe { EeDx7Screen::start(&mut p, &mut ReplayGx, &mut ReplayHost) };
             trace(format!("UString dtor {name}"));
             screens.push((p, owner));
             w(|w| {
@@ -1009,7 +1002,8 @@ fn sequence(seed: u64) -> u64 {
                 w.screen_serials.push((owner as usize, serial));
             });
         } else {
-            let (p, owner) = pick.unwrap();
+            let (p, owner) = &mut screens[pick.unwrap()];
+            let owner = *owner;
             match k {
                 1 => {
                     let window = windows[(r() % 2) as usize];
@@ -1031,17 +1025,17 @@ fn sequence(seed: u64) -> u64 {
                     }
                 }
                 9 => {
-                    let n = unsafe { (*p).modes.len() };
+                    let n = p.modes.len();
                     match r() % 3 {
                         0 => {
                             if n > 0 {
                                 let i = r() % n as u32;
-                                let res = unsafe { (&mut *p).set_mode(&mut ReplayGx, &mut ReplayHost, i) };
+                                let res = p.set_mode(&mut ReplayGx, &mut ReplayHost, i);
                                 trace(format!("set mode {} {i} -> {res}", screen_serial(owner)));
                             }
                         }
                         1 => {
-                            let res = screen::restore_all(&mut ReplayGx, &mut ReplayHost, unsafe { (*p).dd });
+                            let res = screen::restore_all(&mut ReplayGx, &mut ReplayHost, p.dd);
                             trace(format!("restore all {} -> {res}", screen_serial(owner)));
                         }
                         _ => {
@@ -1085,7 +1079,7 @@ fn sequence(seed: u64) -> u64 {
                 }
             }
         }
-        dump(&screens);
+        dump(&mut screens);
     }
     // the end: every reference the driver holds, then the screens and windows
     loop {
@@ -1103,11 +1097,11 @@ fn sequence(seed: u64) -> u64 {
     }
     trace(format!("left surfaces {}", w(|w| w.surfaces.len())));
     for (p, owner) in screens.drain(..) {
-        unsafe { EeDx7Screen::destroy(p, &mut ReplayGx) };
+        unsafe { p.destroy(&mut ReplayGx) };
         drop(unsafe { Box::from_raw(owner as *mut u8) });
     }
     w(|w| w.screen_serials.clear());
-    dump(&screens);
+    dump(&mut screens);
     for window in windows {
         delete_window(window);
     }

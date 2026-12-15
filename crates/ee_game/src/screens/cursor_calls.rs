@@ -3,6 +3,7 @@
 //! (EEGetAttackRangeKind's: the model's default point scaled and placed, else the tile's centre), the gather and
 //! convert questions. `ctx` is the host's read state (`EEUIFMGCursorRead*`); `cursor_ffi.rs` asks here first.
 
+use super::hud_direct::EeScreensCursorRead as CursorRead;
 use crate::screens::cursor::{
     EE_SCREENS_CURSOR_OP_AIM, EE_SCREENS_CURSOR_OP_CAN_GATHER, EE_SCREENS_CURSOR_OP_CAN_HEAL,
     EE_SCREENS_CURSOR_OP_CARGO_CAN_ATTACK, EE_SCREENS_CURSOR_OP_FLAGS, EE_SCREENS_CURSOR_OP_IN_VIEW,
@@ -14,12 +15,16 @@ use crate::screens::cursor::{
 use crate::screens::game_cpp::{Cpp, EeScreensShimF32Out as F32Out};
 
 /// The host's moved op; `None` for the C++ host's.
-pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctx: usize, op: u32, a: u32, b: u32, f: &mut [f32; 3]) -> Option<i32> {
+pub(crate) fn call<C: Cpp + ?Sized>(
+    c: &mut C,
+    ctx: &mut CursorRead,
+    op: u32,
+    a: u32,
+    b: u32,
+    f: &mut [f32; 3],
+) -> Option<i32> {
     Some(match op {
-        EE_SCREENS_CURSOR_OP_MOUSE_OK => {
-            let over = c.cur_mouse_over(ctx);
-            (over == 0 || over == c.cur_command_units(ctx)) as i32
-        }
+        EE_SCREENS_CURSOR_OP_MOUSE_OK => c.cursor_on_map() as i32,
         EE_SCREENS_CURSOR_OP_PICK => {
             c.cur_pick(ctx, a);
             c.cur_has_target(ctx) as i32
@@ -32,8 +37,8 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, ctx: usize, op: u32, a: u32, b: u
             if c.cur_t_has_complex(ctx) && c.cur_t_has_model(ctx) {
                 let scale = c.cur_t_scale(ctx);
                 let mut point = [0.0f32; 3];
-                c.cur_t_default_point(ctx, F32Out(point.as_mut_ptr()));
-                c.cur_t_place(ctx, point[0] * scale, point[1] * scale, point[2] * scale, F32Out(aim.as_mut_ptr()));
+                c.cur_t_default_point(ctx, F32Out(&mut point));
+                c.cur_t_place(ctx, point[0] * scale, point[1] * scale, point[2] * scale, F32Out(&mut aim));
             } else {
                 aim[0] = c.cur_t_tile_x(ctx) as f32 + 0.5;
                 aim[1] = c.cur_t_tile_y(ctx) as f32 + 0.5;
@@ -74,65 +79,78 @@ mod tests {
 
     #[test]
     fn mouse_pick_and_disabled() {
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
-        fake.answer("cur_mouse_over", &[0, 5, 5]).answer("cur_command_units", &[5, 6]).answer("cur_has_target", &[1]);
+        fake.answer("cursor_on_map", &[1, 1, 0]).answer("cur_has_target", &[1]);
         fake.answer("cur_t_on_tile", &[1]).answer("cur_t_disabled", &[1]);
         let mut f = [0.0; 3];
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(1));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(1));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(0));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_PICK, 3, 0, &mut f), Some(1));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_T_DISABLED, 0, 0, &mut f), Some(1));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(1));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(1));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_MOUSE_OK, 0, 0, &mut f), Some(0));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_PICK, 3, 0, &mut f), Some(1));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_T_DISABLED, 0, 0, &mut f), Some(1));
         assert_eq!(
             fake.calls(),
-            "cur_mouse_over(1)\ncur_mouse_over(1)\ncur_command_units(1)\ncur_mouse_over(1)\ncur_command_units(1)\n\
-             cur_pick(1, 3)\ncur_has_target(1)\ncur_t_on_tile(1)\ncur_t_disabled(1)\ncur_t_protected(1)"
+            "cursor_on_map()\ncursor_on_map()\ncursor_on_map()\n\
+             cur_pick(cursor, 3)\ncur_has_target(cursor)\ncur_t_on_tile(cursor)\ncur_t_disabled(cursor)\ncur_t_protected(cursor)"
         );
     }
 
     #[test]
     fn aim_is_the_tile_centre_without_a_model() {
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_t_tile_x", &[4]).answer("cur_t_tile_y", &[6]).answer("cur_t_tile_height", &[2]);
         let mut f = [9.0; 3];
-        call(&mut fake, 1, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
+        call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
         assert_eq!(f, [4.5, 6.5, 2.0]);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_t_has_complex", &[1]).answer("cur_t_has_model", &[1]).answer("cur_t_scale", &[2]);
-        call(&mut fake, 1, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
+        call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
         assert_eq!(
             fake.calls(),
-            "cur_t_has_complex(1)\ncur_t_has_model(1)\ncur_t_scale(1)\ncur_t_default_point(1, out)\n\
-             cur_t_place(1, 0.0, 0.0, 0.0, out)"
+            "cur_t_has_complex(cursor)\ncur_t_has_model(cursor)\ncur_t_scale(cursor)\ncur_t_default_point(cursor, out)\n\
+             cur_t_place(cursor, 0.0, 0.0, 0.0, out)"
         );
     }
 
     #[test]
     fn gather_and_convert() {
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_convert", &[1]).answer("cur_shielded", &[1]);
         let mut f = [0.0; 3];
-        call(&mut fake, 1, EE_SCREENS_CURSOR_OP_CAN_GATHER, 8, 0, &mut f);
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_SEL_CONVERT, 2, 1, &mut f), Some(3));
-        assert_eq!(fake.calls(), "cur_can_gather(1, 8)\ncur_set_shielded(true)\ncur_convert(1, 2)\ncur_shielded()");
-        assert_eq!(call(&mut fake, 1, 999, 0, 0, &mut f), None);
+        call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_CAN_GATHER, 8, 0, &mut f);
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_SEL_CONVERT, 2, 1, &mut f), Some(3));
+        assert_eq!(
+            fake.calls(),
+            "cur_can_gather(cursor, 8)\ncur_set_shielded(true)\ncur_convert(cursor, 2)\ncur_shielded()"
+        );
+        assert_eq!(call(&mut fake, &mut ctx, 999, 0, 0, &mut f), None);
     }
 
     #[test]
     fn the_one_call_ops() {
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_flags", &[6]).answer("cur_sel_priest", &[1]);
         let mut f = [0.0; 3];
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_FLAGS, 0, 0, &mut f), Some(6));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_RELEASE, 0, 0, &mut f), Some(0));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_SEL_PRIEST, 4, 0, &mut f), Some(1));
-        assert_eq!(call(&mut fake, 1, EE_SCREENS_CURSOR_OP_CARGO_CAN_ATTACK, 4, 2, &mut f), Some(0));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_FLAGS, 0, 0, &mut f), Some(6));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_RELEASE, 0, 0, &mut f), Some(0));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_SEL_PRIEST, 4, 0, &mut f), Some(1));
+        assert_eq!(call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_CARGO_CAN_ATTACK, 4, 2, &mut f), Some(0));
         assert_eq!(
             fake.calls(),
-            "cur_flags(1)
-cur_release(1)
-cur_sel_priest(1, 4)
-cur_cargo_can_attack(1, 4, 2)"
+            "cur_flags(cursor)
+cur_release(cursor)
+cur_sel_priest(cursor, 4)
+cur_cargo_can_attack(cursor, 4, 2)"
         );
     }
 }

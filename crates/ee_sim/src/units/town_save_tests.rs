@@ -12,137 +12,97 @@ struct Mock {
     fail_after: Option<usize>,
     made: Vec<SavedTown>,
     log: Vec<String>,
-    area_buf: Vec<u8>,
     unreadable_id: Option<i32>,
 }
 
-impl TownHost for Mock {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-    fn call(&mut self, op: i32, player: u32, index: u32, io: &mut EeUnitsTownIo) -> i32 {
-        let p = player as usize;
-        let t = index as usize;
-        match op {
-            EE_UNITS_PLAYER_SAVE_WRITE_LONG | EE_UNITS_PLAYER_SAVE_WRITE_ULONG | EE_UNITS_PLAYER_SAVE_WRITE_BOOL => {
-                if self.fail_after == Some(self.file.len()) {
-                    return 1;
-                }
-                self.file.push(if op == EE_UNITS_PLAYER_SAVE_WRITE_BOOL { i64::from(io.prim.b) } else { io.prim.i });
-                OK
-            }
-            EE_UNITS_PLAYER_SAVE_READ_LONG | EE_UNITS_PLAYER_SAVE_READ_ULONG | EE_UNITS_PLAYER_SAVE_READ_BOOL => {
-                if self.at >= self.file.len() {
-                    return 1;
-                }
-                let v = self.file[self.at];
+impl SaveIo for Mock {
+    fn transfer(&mut self, field: crate::units::save_prim::Primitive<'_>) -> i32 {
+        use crate::units::save_prim::Primitive::*;
+        let word = match field {
+            WriteI32(v) => i64::from(v),
+            WriteU32(v) => i64::from(v),
+            WriteBool(v) => i64::from(v),
+            _ => {
+                let Some(&word) = self.file.get(self.at) else { return 1 };
                 self.at += 1;
-                io.prim.i = v;
-                io.prim.b = u8::from(v != 0);
-                OK
-            }
-            EE_UNITS_TOWN_WRITE_BYTES => {
-                // SAFETY: the area buffer the walk got from EE_UNITS_TOWN_AREA
-                self.bytes.push(unsafe { std::slice::from_raw_parts(io.bytes, io.len) }.to_vec());
-                OK
-            }
-            EE_UNITS_TOWN_READ_BYTES => {
-                let run = self.bytes.get(self.at_bytes).cloned().unwrap_or_default();
-                self.at_bytes += 1;
-                let n = run.len().min(io.len);
-                // SAFETY: the walk's buffer of io.len bytes
-                unsafe { std::ptr::copy_nonoverlapping(run.as_ptr(), io.bytes, n) };
-                io.prim.i = n as i64;
-                OK
-            }
-            EE_UNITS_TOWN_COUNTER => {
-                io.prim.i = i64::from(self.counter);
-                0
-            }
-            EE_UNITS_TOWN_SET_COUNTER => {
-                self.counter = io.prim.i as i32;
-                0
-            }
-            EE_UNITS_TOWN_PLAYERS => {
-                io.prim.i = self.towns.len() as i64;
-                0
-            }
-            EE_UNITS_TOWN_SLOTS => self.towns.get(p).map_or(0, Vec::len) as i32,
-            EE_UNITS_TOWN_GET => match &self.towns[p][t] {
-                None => 0,
-                Some(town) => {
-                    *io = EeUnitsTownIo { points: town.hull.len() as u32, ..town_io(town) };
-                    1
+                match field {
+                    ReadI32(v) => *v = word as i32,
+                    ReadU32(v) => *v = word as u32,
+                    ReadBool(v) => *v = word != 0,
+                    _ => panic!("unexpected town field"),
                 }
-            },
-            EE_UNITS_TOWN_HULL_POINT => {
-                let (x, y) = self.towns[p][t].as_ref().unwrap().hull[io.prim.i as usize];
-                io.x = x;
-                io.y = y;
-                0
+                return OK;
             }
-            EE_UNITS_TOWN_AREA => {
-                self.area_buf = self.towns[p][t].as_ref().unwrap().area.clone();
-                io.bytes = self.area_buf.as_mut_ptr();
-                io.len = self.area_buf.len();
-                0
-            }
-            EE_UNITS_TOWN_MAKE => {
-                if Some(io.id) == self.unreadable_id {
-                    return 0;
-                }
-                // SAFETY: the walk's area
-                let area = unsafe { std::slice::from_raw_parts(io.bytes, io.len) }.to_vec();
-                self.made.push(SavedTown {
-                    id: io.id,
-                    counters: io.counters,
-                    near_water: io.near_water != 0,
-                    near_map_edge: io.near_map_edge != 0,
-                    area,
-                    continent: io.continent,
-                    hull: Vec::new(),
-                });
-                1
-            }
-            EE_UNITS_TOWN_MAKE_DISCARD => {
-                self.made.clear();
-                self.log.push("discard".into());
-                0
-            }
-            EE_UNITS_TOWN_MAKE_COMMIT => {
-                let made = std::mem::take(&mut self.made);
-                self.towns[p].extend(made.into_iter().map(Some));
-                self.log.push("commit".into());
-                0
-            }
-            EE_UNITS_TOWN_SET_SAVED => {
-                let town = self.towns[p][t].as_mut().unwrap();
-                town.id = io.id;
-                town.counters = io.counters;
-                town.near_water = io.near_water != 0;
-                0
-            }
-            EE_UNITS_TOWN_REINDEX => {
-                self.log.push("reindex".into());
-                0
-            }
-            EE_UNITS_TOWN_REORDER => {
-                // SAFETY: the walk's slots
-                let order = unsafe { std::slice::from_raw_parts(io.bytes.cast::<i32>(), io.len) }.to_vec();
-                let old = std::mem::take(&mut self.towns[p]);
-                self.towns[p] = order.iter().map(|&s| old[s as usize].clone()).collect();
-                self.log.push(format!("reorder {order:?}"));
-                0
-            }
-            EE_UNITS_TOWN_DEBUG => {
-                // SAFETY: the walk's text
-                let text = unsafe { std::slice::from_raw_parts(io.bytes, io.len) };
-                self.log.push(String::from_utf8_lossy(text).into_owned());
-                0
-            }
-            _ => panic!("op {op}"),
+        };
+        if self.fail_after == Some(self.file.len()) {
+            return 1;
         }
+        self.file.push(word);
+        OK
     }
 }
-
+impl FilePrims for Mock {
+    fn read_bytes(&mut self, bytes: &mut [u8], read: &mut u32) -> i32 {
+        let run = self.bytes.get(self.at_bytes).map_or(&[][..], Vec::as_slice);
+        self.at_bytes += 1;
+        let n = run.len().min(bytes.len());
+        bytes[..n].copy_from_slice(&run[..n]);
+        *read = n as u32;
+        OK
+    }
+    fn write_bytes(&mut self, bytes: &[u8], written: &mut u32) -> i32 {
+        self.bytes.push(bytes.to_vec());
+        *written = bytes.len() as u32;
+        OK
+    }
+}
+impl TownHost for Mock {
+    fn counter(&self) -> i32 {
+        self.counter
+    }
+    fn players(&self) -> u32 {
+        self.towns.len() as u32
+    }
+    fn occupied(&mut self, p: u32) -> Vec<usize> {
+        self.towns[p as usize].iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|_| i)).collect()
+    }
+    fn snapshot(&mut self, p: u32, t: usize) -> SavedTown {
+        self.towns[p as usize][t].clone().unwrap()
+    }
+    fn area(&mut self, p: u32, t: usize) -> Vec<u8> {
+        self.towns[p as usize][t].as_ref().unwrap().area.clone()
+    }
+    fn stage(&mut self, _: u32, saved: &SavedTown) -> bool {
+        if Some(saved.id) == self.unreadable_id {
+            return false;
+        }
+        self.made.push(saved.clone());
+        true
+    }
+    fn discard(&mut self) {
+        self.made.clear();
+        self.log.push("discard".into());
+    }
+    fn commit(&mut self, p: u32) {
+        self.towns[p as usize].extend(self.made.drain(..).map(Some));
+        self.log.push("commit".into());
+    }
+    fn restore(&mut self, p: u32, t: usize, saved: &SavedTown) {
+        let town = self.towns[p as usize][t].as_mut().unwrap();
+        town.id = saved.id;
+        town.counters = saved.counters;
+        town.near_water = saved.near_water;
+        town.near_map_edge = saved.near_map_edge;
+    }
+    fn reorder(&mut self, p: u32, order: &[usize]) {
+        let old = std::mem::take(&mut self.towns[p as usize]);
+        self.towns[p as usize] = order.iter().map(|&s| old[s].clone()).collect();
+        self.log.push(format!("reorder {order:?}"));
+    }
+    fn debug(&mut self, text: &str) {
+        self.log.push(text.into());
+    }
+}
 fn town(id: i32, hull: &[(i32, i32)], area: &[u8]) -> SavedTown {
     SavedTown {
         id,
@@ -173,7 +133,14 @@ fn a_save_loads_back_as_pending_towns() {
     let mut r = Mock { file: w.file.clone(), bytes: w.bytes.clone(), ..Default::default() };
     let (result, pending) = load(&mut r, true);
     assert_eq!(result, OK);
-    let pending = pending.unwrap();
+    let mut arena = crate::World::new();
+    pending.unwrap().install(&mut arena);
+    let pending = arena.pending_towns.clone().unwrap();
+    let other = crate::World::new();
+    other.shared.fixups.run(|_| panic!("towns leaked to another game"));
+    let queue = arena.shared.fixups.clone();
+    queue.run(|step| assert!(step.apply(&mut arena).is_none()));
+    assert!(arena.pending_towns.is_none());
     assert_eq!(pending.counter, 41);
     assert!(!pending.players.contains_key(&0), "a player without towns has no entry");
     assert_eq!(pending.players[&1], vec![town(7, &[(1, 2), (3, 4)], &[9, 8]), town(8, &[(5, 6)], &[])]);
@@ -188,7 +155,7 @@ fn a_failed_read_keeps_nothing_pending_and_a_short_area_is_beyond_the_end() {
     assert_ne!(result, OK);
     assert!(pending.is_none());
     let mut r = Mock { file: w.file.clone(), bytes: vec![vec![9u8]], ..Default::default() };
-    assert_eq!(load(&mut r, true).0, EE_UNITS_TOWN_BEYOND_END);
+    assert_eq!(load(&mut r, true).0, BEYOND_END);
 }
 
 #[test]
@@ -226,22 +193,58 @@ fn rebuilt_towns_take_the_saved_ids_and_order_by_hull() {
         areas: false,
     };
     let mut w = world();
+    restore_counter(&mut w.counter, Some(&pending));
     apply(&mut w, Some(&pending), 1);
     assert_eq!(w.counter, 50);
     let ids: Vec<i32> = w.towns[1].iter().map(|t| t.as_ref().unwrap().id).collect();
     assert_eq!(ids, [20, 21], "matched and put in the saved order");
-    assert_eq!(w.log, ["reindex", "reorder [2, 0]"]);
+    assert_eq!(w.log, ["reorder [2, 0]"]);
     // one saved town unmatched: ids taken where matched, the order kept
     let pending = PendingTowns {
         players: BTreeMap::from([(1, vec![town(30, &[(9, 9)], &[]), town(31, &[(1, 2), (3, 4)], &[])])]),
         ..pending
     };
     let mut w = world();
+    restore_counter(&mut w.counter, Some(&pending));
     apply(&mut w, Some(&pending), 1);
     let ids: Vec<i32> = w.towns[1].iter().flatten().map(|t| t.id).collect();
     assert_eq!(ids, [31, 8]);
-    assert!(w.log[1].contains("player 1 rebuilt 2 towns, 1 of the 2 saved ones"));
+    assert!(w.log[0].contains("player 1 rebuilt 2 towns, 1 of the 2 saved ones"));
     let mut w = world();
+    restore_counter(&mut w.counter, None);
     apply(&mut w, None, 1);
     assert_eq!(w.counter, 41, "nothing pending: the counter is the game's");
+}
+
+#[test]
+fn only_applying_to_a_live_player_restores_the_saved_town_sequence() {
+    let mut w = crate::World::new();
+    w.area_ids.town = 90;
+    w.area_ids.herd = 17;
+    let mut player = Box::new(crate::world::Player::new());
+    player.rts.mPlayerID = 4;
+    let p = w.register_unplaced_player(player);
+    w.pending_towns = Some(std::sync::Arc::new(PendingTowns { counter: 12, ..Default::default() }));
+    assert!(prepare(&mut w, 0, true).is_none());
+    let staged = prepare(&mut w, p, false).unwrap();
+    assert_eq!(staged.player, 4);
+    assert_eq!(w.area_ids.town, 90);
+    let applied = prepare(&mut w, p, true).unwrap();
+    assert_eq!(w.area_ids.town, 12);
+    assert_eq!(w.area_ids.herd, 17);
+    w.pending_towns = None;
+    assert_eq!(applied.towns.unwrap().counter, 12);
+    w.pending_towns = Some(std::sync::Arc::new(PendingTowns { counter: -1, ..Default::default() }));
+    assert!(prepare(&mut w, p, true).is_some());
+    assert_eq!(w.area_ids.town, 12);
+}
+
+#[test]
+fn aborting_a_restore_drops_its_towns_before_the_next_game() {
+    let mut world = crate::World::new();
+    PendingTowns::default().install(&mut world);
+    let saved = std::sync::Arc::downgrade(world.pending_towns.as_ref().unwrap());
+    world.shared.fixups.discard();
+    world.clear();
+    assert!(saved.upgrade().is_none());
 }

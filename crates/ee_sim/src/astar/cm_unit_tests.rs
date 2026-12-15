@@ -149,3 +149,44 @@ fn the_footprints_first_region() {
     assert_eq!(first_region([0, 0]), 0);
     assert_eq!(first_region([]), 0);
 }
+
+#[test]
+fn reach_inputs_use_the_part_and_its_owner_in_the_supplied_world() {
+    use crate::ids::ClassId;
+    use crate::world::{Unit, UnitClass};
+    let mut w = crate::World::new();
+    let mut part_class = UnitClass::new();
+    part_class.fields.mDomains = MOVEMENT_AIR;
+    part_class.fields.mTerrainTypes[TERRAIN_SPACE as usize] = true;
+    let mut owner_class = UnitClass::new();
+    owner_class.fields.mDomains = MOVEMENT_SEA;
+    owner_class.fields.mCategory = 7;
+    owner_class.fields.mUnitType = 43;
+    w.unit_classes_mut().insert(ClassId::new(0), part_class);
+    w.unit_classes_mut().insert(ClassId::new(1), owner_class);
+    let mut owner = Box::new(Unit::new(true));
+    owner.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    owner.rts.mTileX = 9;
+    owner.complex.mPlanetID = 37;
+    owner.unit.mUnitClass = Some(ClassId::new(1));
+    let (owner_id, owner_handle) = w.units_mut().insert(owner, false);
+    let mut part = Box::new(Unit::new(false));
+    part.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_UNIT;
+    part.rts.mUnitID = 41;
+    part.rts.mTileY = 7;
+    part.unit.mUnitClass = Some(ClassId::new(0));
+    part.unit.mComplexUnit = Some(owner_id);
+    let (_, handle) = w.units_mut().insert(part, false);
+    let input = ReachInput::read(&w, handle).unwrap();
+    assert_eq!(input.id, 41);
+    assert_eq!(input.tile, (0, 7));
+    assert_eq!(input.complex, owner_handle);
+    assert_eq!(input.complex_tile, (9, 0));
+    assert_eq!(input.planet, 37);
+    assert!(!input.space_map);
+    assert_eq!(input.reach, Reach { domains: MOVEMENT_AIR, can_space: true, complex: Some((7, MOVEMENT_SEA, 43)) });
+    assert_eq!(connection_flags(&w, handle), (41, 8));
+    let other = crate::World::new();
+    assert!(ReachInput::read(&other, handle).is_none());
+    assert_eq!(connection_flags(&other, handle), (-1, 0));
+}

@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 
-use crate::ge::managers::{with_model_pack, with_pack};
+use crate::renderer::texture_files::{with_model_pack, with_pack};
 
 /// The C string at `s` as bytes (empty for NULL).
 ///
@@ -13,8 +13,7 @@ unsafe fn c_bytes<'a>(s: *const c_char) -> &'a [u8] {
     if s.is_null() {
         &[]
     } else {
-        // SAFETY: the caller's contract
-        unsafe { CStr::from_ptr(s) }.to_bytes()
+        CStr::from_ptr(s).to_bytes()
     }
 }
 
@@ -23,8 +22,7 @@ unsafe fn c_bytes<'a>(s: *const c_char) -> &'a [u8] {
 /// # Safety
 /// `directory` is NULL or NUL-terminated.
 pub unsafe fn ee_ge_texpack_set(directory: *const c_char, scale_shift: i32, mip_levels_to_drop: i32) {
-    // SAFETY: the caller's contract
-    let directory = unsafe { c_bytes(directory) };
+    let directory = c_bytes(directory);
     with_pack(|p| p.set(directory, scale_shift, mip_levels_to_drop));
 }
 
@@ -35,13 +33,11 @@ pub unsafe fn ee_ge_texpack_set(directory: *const c_char, scale_shift: i32, mip_
 /// # Safety
 /// `name` is NUL-terminated; `out` is a C++ `UString`.
 pub unsafe fn ee_ge_texpack_name(name: *const c_char, out: *mut c_void) -> bool {
-    // SAFETY: the caller's contract
-    let name = unsafe { c_bytes(name) };
+    let name = c_bytes(name);
     match with_pack(|p| p.enabled_pack_name(name)) {
         Some(mut bytes) => {
             bytes.truncate(PACK_NAME_BUFFER - 1);
-            // SAFETY: the caller's contract
-            unsafe { crate::ge::cppobj::str_set_bytes(out as usize, &bytes) };
+            crate::ge::cppobj::str_set_bytes(out as usize, &bytes);
             true
         }
         None => false,
@@ -61,7 +57,7 @@ pub fn ee_ge_texpack_mip_levels_to_drop() -> i32 {
     with_pack(|p| p.mip_levels_to_drop)
 }
 
-/// The Goliath model pack (`Data\Models-goliath`): on with the settings' Goliath texture line.
+/// The Goliath model pack (`Data/Models-goliath`): on with the settings' Goliath texture line.
 pub fn ee_ge_modelpack_set(enabled: bool) {
     with_model_pack(|p| p.enabled = enabled);
 }

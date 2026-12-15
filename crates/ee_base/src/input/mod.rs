@@ -13,12 +13,14 @@
 //! replays it. The keyboard and the mouse that read the devices are `devices.rs` (round 2), with their own golden
 //! (`golden_keyboard.txt`, `tests/input/is_keyboard_golden.cpp`, replayed by `golden_keyboard.rs`).
 
+pub mod bindings;
 pub mod devices;
 pub mod ffi;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
 mod golden_keyboard;
+pub mod hotkey;
 pub mod system;
 
 use std::collections::VecDeque;

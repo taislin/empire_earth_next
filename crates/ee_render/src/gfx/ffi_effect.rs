@@ -18,10 +18,10 @@ use crate::gfx::effect_storm::{self, EeGfxStormDraw, EeGfxStormLists, StormHost}
 pub struct EeGfxEffectFile {
     pub context: *mut c_void,
     pub is_open: fn(context: *mut c_void) -> bool,
-    pub read_u32: fn(context: *mut c_void, value: *mut u32) -> i32,
-    pub read_i32: fn(context: *mut c_void, value: *mut i32) -> i32,
-    pub read_f32: fn(context: *mut c_void, value: *mut f32) -> i32,
-    pub read_bool: fn(context: *mut c_void, value: *mut bool) -> i32,
+    pub read_u32: fn(context: *mut c_void, value: &mut u32) -> i32,
+    pub read_i32: fn(context: *mut c_void, value: &mut i32) -> i32,
+    pub read_f32: fn(context: *mut c_void, value: &mut f32) -> i32,
+    pub read_bool: fn(context: *mut c_void, value: &mut bool) -> i32,
     pub write_u32: fn(context: *mut c_void, value: u32) -> i32,
     pub write_i32: fn(context: *mut c_void, value: i32) -> i32,
     pub write_f32: fn(context: *mut c_void, value: f32) -> i32,
@@ -219,25 +219,6 @@ pub fn ee_gfx_effect_ambient_new(
     effect_state::ambient_new(r, at, n, &mut Ground(ground));
 }
 
-/// The world the damage controller calls into (`context`: the effect).
-pub struct EeGfxDamagedHost {
-    pub context: *mut c_void,
-    /// `CreateUnitEffect(unit, linked effect 1 (or 2: `secondary`), &handle, 0, index, 0)`: the handle
-    pub create: fn(context: *mut c_void, secondary: bool, index: u32) -> u32,
-    pub destroy: fn(context: *mut c_void, handle: u32),
-}
-
-struct Damaged<'a>(&'a EeGfxDamagedHost);
-
-impl DamagedHost for Damaged<'_> {
-    fn create(&mut self, secondary: bool, index: u32) -> u32 {
-        (self.0.create)(self.0.context, secondary, index)
-    }
-    fn destroy(&mut self, handle: u32) {
-        (self.0.destroy)(self.0.context, handle)
-    }
-}
-
 /// `EEEDamagedEffect::Step`: 7 when it ends. The lists are out of the record while the host creates and destroys.
 ///
 /// # Safety
@@ -245,13 +226,13 @@ impl DamagedHost for Damaged<'_> {
 pub unsafe fn ee_gfx_effect_damaged_step(
     r: *mut EeGfxEffectRecord,
     tick: &EeGfxDamagedTick,
-    host: &EeGfxDamagedHost,
+    host: &mut impl DamagedHost,
 ) -> i32 {
     // SAFETY: the function's contract
     unsafe {
         let mut lists = take_lists(r);
         let mut finished = (*r).damaged.finished;
-        let res = effect_state::damaged_step(&mut finished, &mut lists, tick, &mut Damaged(host));
+        let res = effect_state::damaged_step(&mut finished, &mut lists, tick, host);
         (*r).damaged.finished = finished;
         put_lists(r, lists);
         res
@@ -313,8 +294,6 @@ pub struct EeGfxStormHost {
     pub ground_z: fn(context: *mut c_void, x: i32, y: i32) -> f32,
     /// `EEGetNextTile(from, EEGetTileDirection(from, to), 1)` into `out` (x, y)
     pub step_toward: fn(context: *mut c_void, from_x: i32, from_y: i32, to_x: i32, to_y: i32, out: *mut i32),
-    /// the land ripple where a drop hit the water
-    pub ripple: fn(context: *mut c_void, x: f32, y: f32),
 }
 
 pub(crate) struct Storm<'a>(pub(crate) &'a EeGfxStormHost);
@@ -333,9 +312,6 @@ impl StormHost for Storm<'_> {
         let mut out = from;
         (self.0.step_toward)(self.0.context, from[0], from[1], to[0], to[1], out.as_mut_ptr());
         out
-    }
-    fn ripple(&mut self, x: f32, y: f32) {
-        (self.0.ripple)(self.0.context, x, y)
     }
 }
 
@@ -482,11 +458,10 @@ mod tests {
             *out.add(1) = fy + (ty - fy).signum();
         }
     }
-    fn ripple(_: *mut c_void, _: f32, _: f32) {}
 
     #[test]
     fn storms_own_their_tiles_through_the_interface() {
-        let host = EeGfxStormHost { context: std::ptr::null_mut(), on_map, is_water, ground_z, step_toward, ripple };
+        let host = EeGfxStormHost { context: std::ptr::null_mut(), on_map, is_water, ground_z, step_toward };
         let r = ee_gfx_effect_record_new(effect_storm::EE_GFX_EFFECT_KIND_SNOW);
         // SAFETY: a live record
         unsafe {

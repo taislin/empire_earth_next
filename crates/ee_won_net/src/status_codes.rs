@@ -321,11 +321,58 @@ pub const WS_GameSpySupport_BindError: i32 = 100108;
 pub const WS_GameSpySupport_DNSError: i32 = 100109;
 pub const WS_GameSpySupport_ConnError: i32 = 100110;
 
-/// The WON status of a socket error: its Winsock number, which is the SDK's `WS_WSAE*` code, through the platform
-/// layer's mapping (ee_base `winsock_of`: the system's code on Windows; the `io::ErrorKind`, then the errno for the
-/// codes std gives no kind of their own, elsewhere)..
+/// Fallback status for socket errors with no dedicated `io::ErrorKind` mapping.
+const WS_SOCK_OTHER: i32 = 10100;
+
+/// The WON status of a socket error: maps `std::io::ErrorKind` directly to the SDK's `WS_WSAE*` code.
 pub fn of_io_error(error: &std::io::Error) -> i32 {
-    ee_base::plat_sys::socket::imp::winsock_of(error) as i32
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::Interrupted => WS_WSAEINTR,
+        K::PermissionDenied => WS_WSAEACCES,
+        K::InvalidInput => WS_WSAEINVAL,
+        K::WouldBlock => WS_WSAEWOULDBLOCK,
+        K::AddrInUse => WS_WSAEADDRINUSE,
+        K::AddrNotAvailable => WS_WSAEADDRNOTAVAIL,
+        K::NetworkDown => WS_WSAENETDOWN,
+        K::NetworkUnreachable => WS_WSAENETUNREACH,
+        K::ConnectionAborted => WS_WSAECONNABORTED,
+        K::ConnectionReset | K::BrokenPipe => WS_WSAECONNRESET,
+        K::OutOfMemory => WS_WSAENOBUFS,
+        K::NotConnected => WS_WSAENOTCONN,
+        K::TimedOut => WS_WSAETIMEDOUT,
+        K::ConnectionRefused => WS_WSAECONNREFUSED,
+        K::HostUnreachable => WS_WSAEHOSTUNREACH,
+        K::InvalidFilename => WS_WSAENAMETOOLONG,
+        K::DirectoryNotEmpty => WS_WSAENOTEMPTY,
+        K::QuotaExceeded => WS_WSAEDQUOT,
+        K::StaleNetworkFileHandle => WS_WSAESTALE,
+        _ => {
+            #[cfg(windows)]
+            if let Some(code) = error.raw_os_error() {
+                return code;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(code) = error.raw_os_error() {
+                if code == 115 {
+                    return WS_WSAEWOULDBLOCK; // EINPROGRESS
+                }
+                if code == 90 {
+                    return WS_WSAEMSGSIZE; // EMSGSIZE
+                }
+            }
+            #[cfg(target_vendor = "apple")]
+            if let Some(code) = error.raw_os_error() {
+                if code == 36 {
+                    return WS_WSAEWOULDBLOCK; // EINPROGRESS
+                }
+                if code == 40 {
+                    return WS_WSAEMSGSIZE; // EMSGSIZE
+                }
+            }
+            WS_SOCK_OTHER
+        }
+    }
 }
 
 /// The `io::ErrorKind` a WON socket status stands for: the kinds `winsock_of` maps to that code (`Other` for a
@@ -690,43 +737,10 @@ mod tests {
         }
     }
 
-    /// The socket errors WON reports are Winsock's, and the platform layer reports them in that numbering
-    /// everywhere: each of include/platform/PlatSocket.h's codes with a WSA twin (all but HOST_NOT_FOUND and
-    /// OTHER) is that `WS_WSA*` constant's value, and ee_base's (AsyncOp.cpp's 47 static_asserts until R6 WON
-    /// round 33).
+    /// A socket error's status and its kind agree both ways: `of_io_error` maps `io::ErrorKind` directly to
+    /// `WS_WSAE*` and `io_kind` recovers the same kind.
     #[test]
-    fn the_socket_errors_are_winsocks_numbering() {
-        let src = include_str!("../../ee_base/src/plat_sys/constants.rs");
-        let mut checked = 0;
-        for line in src.lines() {
-            let Some(rest) = line.trim().strip_prefix("pub const PLAT_SOCK_") else { continue };
-            let Some((name, rhs)) = rest.split_once(':') else { continue };
-            let name = name.trim();
-            if name == "HOST_NOT_FOUND" || name == "OTHER" {
-                continue;
-            }
-            let Some((_, val_part)) = rhs.split_once('=') else { continue };
-            let value: i32 = val_part.split(';').next().unwrap().trim().parse().unwrap();
-            let ws = format!("WS_WSA{name}");
-            let found = ALL.iter().find(|(n, _)| *n == ws).unwrap_or_else(|| panic!("{ws}"));
-            assert_eq!(found.1, value, "{ws} against PLAT_SOCK_{name}");
-            checked += 1;
-        }
-        assert_eq!(checked, 42);
-        use ee_base::plat_sys::constants as c;
-        for (ws, plat) in [
-            (super::WS_WSAEINTR, c::PLAT_SOCK_EINTR),
-            (super::WS_WSAEWOULDBLOCK, c::PLAT_SOCK_EWOULDBLOCK),
-            (super::WS_WSAECONNREFUSED, c::PLAT_SOCK_ECONNREFUSED),
-        ] {
-            assert_eq!(ws, plat as i32);
-        }
-    }
-
-    /// A socket error's status and its kind agree both ways: the kinds `winsock_of` maps by kind come back as the
-    /// same kind (on Windows by the system's code, which is the Winsock number already).
-    #[test]
-    fn socket_errors_map_through_the_platform_layer() {
+    fn socket_errors_map_io_error_kind_directly() {
         use std::io::{Error, ErrorKind as K};
         let kinds = [
             K::Interrupted,
@@ -745,9 +759,9 @@ mod tests {
             K::HostUnreachable,
         ];
         for k in kinds {
-            // the status a kind maps to names that kind again
-            let status = (10000..12000).find(|&s| super::io_kind(s) == Some(k)).unwrap();
-            assert!(ALL.iter().any(|(n, v)| *v == status && n.starts_with("WS_WSAE")), "{k:?}");
+            let s = super::of_io_error(&Error::from(k));
+            assert!(ALL.iter().any(|(n, v)| *v == s && n.starts_with("WS_WSAE")), "{k:?} -> {s}");
+            assert_eq!(super::io_kind(s), Some(k), "{k:?} -> {s}");
         }
         #[cfg(windows)]
         for (code, k) in [(10035, K::WouldBlock), (10054, K::ConnectionReset), (10061, K::ConnectionRefused)] {
@@ -755,7 +769,7 @@ mod tests {
             assert_eq!(super::of_io_error(&e), code);
             assert_eq!(super::io_kind(super::of_io_error(&e)), Some(k));
         }
-        #[cfg(not(windows))]
+        // an error with only a kind (tokio's not-ready WouldBlock) maps by its kind on every system
         for k in kinds {
             let s = super::of_io_error(&Error::from(k));
             assert_eq!(super::io_kind(s), Some(k), "{k:?} -> {s}");

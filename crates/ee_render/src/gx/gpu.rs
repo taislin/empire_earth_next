@@ -2,7 +2,6 @@
 //! wgpu calls.
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
 use std::num::NonZeroU64;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -940,19 +939,28 @@ impl crate::gx::gx::Backend for WgpuBackend {
     }
 
     fn swap_create(&mut self, primary: SurfaceId, native: &NativeWindow) -> bool {
-        let target = match surface_target(native) {
-            Some(target) => target,
-            None => return false,
+        let instance = &self.core().instance;
+        let surface = if native.kind == PLAT_NATIVE_APPKIT {
+            // wgpu attaches a CAMetalLayer to the NSView. AppKit requires that work on
+            // the main thread even when the first present comes from the graphics thread.
+            // The synchronous call completes before the window can be released.
+            let instance = instance.clone();
+            let view = native.window.expose_provenance();
+            ee_base::plat_winit::dispatch_main(move || {
+                let native = NativeWindow {
+                    kind: PLAT_NATIVE_APPKIT,
+                    window: std::ptr::with_exposed_provenance_mut(view),
+                    ..Default::default()
+                };
+                create_swap_surface(&instance, &native)
+            })
+            .flatten()
+        } else {
+            create_swap_surface(instance, native)
         };
-        // SAFETY: the native handles stay valid while the primary surface (the swap chain's owner) lives
-        let surface = unsafe { self.core().instance.create_surface_unsafe(target) };
-        match surface {
-            Ok(surface) => {
-                self.slot(primary).swap = Some(surface);
-                true
-            }
-            Err(_) => false,
-        }
+        let Some(surface) = surface else { return false };
+        self.slot(primary).swap = Some(surface);
+        true
     }
 
     fn swap_caps(&mut self, primary: SurfaceId) -> SwapCaps {
@@ -1051,6 +1059,28 @@ impl crate::gx::gx::Backend for WgpuBackend {
         });
     }
 
+    fn frame_targets(
+        &mut self,
+        target: SurfaceId,
+        depth: Option<SurfaceId>,
+        logical: (u32, u32),
+        draw: &mut dyn FnMut(&crate::renderer::FrameTargets<'_>),
+    ) {
+        let Some(core) = self.core.as_ref() else { return };
+        let Some(slot) = self.surfaces.get(target) else { return };
+        let (Some(texture), Some(view)) = (slot.texture.as_ref(), slot.target_view.as_ref()) else { return };
+        let depth = depth.and_then(|d| self.surfaces.get(d)).and_then(|s| s.target_view.as_ref());
+        draw(&crate::renderer::FrameTargets {
+            device: &core.device,
+            queue: &core.queue,
+            color: view,
+            color_format: texture.format(),
+            depth,
+            physical: (texture.width(), texture.height()),
+            logical,
+        });
+    }
+
     fn live(&self) -> gx::LiveCounts {
         let Some(core) = self.core.as_ref() else { return gx::LiveCounts::default() };
         let hal = core.device.get_internal_counters().hal;
@@ -1066,9 +1096,17 @@ impl crate::gx::gx::Backend for WgpuBackend {
     }
 }
 
-/// The wgpu surface target of the window's native kind (Win32 HWND, X11 Window, Wayland surface, Metal layer).
+fn create_swap_surface(instance: &Instance, native: &NativeWindow) -> Option<wgpu::Surface<'static>> {
+    let target = surface_target(native)?;
+    // SAFETY: The platform window owns these handles until the primary surface is dropped.
+    // AppKit callers run on the main thread, where wgpu may access the view.
+    unsafe { instance.create_surface_unsafe(target) }.ok()
+}
+
+/// Convert the platform window into a matching display and window pair.
 fn surface_target(native: &NativeWindow) -> Option<SurfaceTargetUnsafe> {
     use raw_window_handle::*;
+    let window = NonNull::new(native.window)?;
     let handles = |display: RawDisplayHandle, window: RawWindowHandle| {
         Some(SurfaceTargetUnsafe::RawHandle { raw_display_handle: display, raw_window_handle: window })
     };
@@ -1079,19 +1117,31 @@ fn surface_target(native: &NativeWindow) -> Option<SurfaceTargetUnsafe> {
             handles(RawDisplayHandle::Windows(WindowsDisplayHandle::new()), RawWindowHandle::Win32(window))
         }
         PLAT_NATIVE_X11 => {
-            let window = XlibWindowHandle::new(native.window as usize as std::ffi::c_ulong);
-            let display = XlibDisplayHandle::new(NonNull::new(native.display as *mut c_void), 0);
+            let window = XlibWindowHandle::new(window.as_ptr() as usize as std::ffi::c_ulong);
+            let display = XlibDisplayHandle::new(Some(NonNull::new(native.display)?), 0);
             handles(RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(window))
         }
         PLAT_NATIVE_WAYLAND => {
-            let window = WaylandWindowHandle::new(NonNull::new(native.window)?);
+            let window = WaylandWindowHandle::new(window);
             let display = WaylandDisplayHandle::new(NonNull::new(native.display)?);
             handles(RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window))
         }
-        #[cfg(target_vendor = "apple")]
-        PLAT_NATIVE_METAL => Some(SurfaceTargetUnsafe::CoreAnimationLayer(native.window)),
+        PLAT_NATIVE_APPKIT => handles(
+            RawDisplayHandle::AppKit(AppKitDisplayHandle::new()),
+            RawWindowHandle::AppKit(AppKitWindowHandle::new(window)),
+        ),
         _ => None,
     }
+}
+
+/// One device at a time, as in the game (one per process): WARP (d3d10warp.dll, DX12 without a GPU) faulted in
+/// its own worker thread (an access violation reading freed memory) when the device tests created, used and
+/// dropped devices in parallel; 3 of 45 runs of these tests under load, none of 45 one at a time. The guard is
+/// declared before the Gx and kept last in TestGpu so both suites hold it through device drop.
+#[cfg(test)]
+pub(crate) fn device_lock() -> std::sync::MutexGuard<'static, ()> {
+    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -1103,15 +1153,6 @@ mod tests {
     use crate::gx::gx::{Backend as _, Gx};
     use crate::gx::keys::BlitMode;
     use crate::gx::modes::DisplayInfo;
-
-    /// One device at a time, as in the game (one per process): WARP (d3d10warp.dll, DX12 without a GPU) faulted in
-    /// its own worker thread (an access violation reading freed memory) when the device tests created, used and
-    /// dropped devices in parallel; 3 of 45 runs of these tests under load, none of 45 one at a time. The guard is
-    /// declared before the Gx, so the device is dropped while it is held.
-    fn device_lock() -> std::sync::MutexGuard<'static, ()> {
-        static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     fn try_start() -> Option<Gx<WgpuBackend, PlatformBase>> {
         let mut gx = Gx::new(WgpuBackend::default(), PlatformBase::default());
@@ -1146,8 +1187,45 @@ mod tests {
     #[test]
     fn native_kinds_without_a_surface_are_refused() {
         assert!(surface_target(&NativeWindow::default()).is_none());
-        let n = NativeWindow { kind: PLAT_NATIVE_WIN32, ..Default::default() };
-        assert!(surface_target(&n).is_none(), "a null HWND");
+        for kind in [PLAT_NATIVE_WIN32, PLAT_NATIVE_X11, PLAT_NATIVE_WAYLAND, PLAT_NATIVE_APPKIT] {
+            assert!(surface_target(&NativeWindow { kind, ..Default::default() }).is_none());
+        }
+        // No display for Xlib or Wayland, and the retired Metal layer tag must never be read as a view.
+        for kind in [PLAT_NATIVE_X11, PLAT_NATIVE_WAYLAND, 4] {
+            let n = NativeWindow { kind, window: std::ptr::dangling_mut(), ..Default::default() };
+            assert!(surface_target(&n).is_none());
+        }
+    }
+
+    #[test]
+    fn native_handles_keep_their_platform_and_identity() {
+        use raw_window_handle::{RawDisplayHandle as Display, RawWindowHandle as Window};
+        let mut tokens = [0u8; 2];
+        let [display, window] = tokens.each_mut().map(|v| std::ptr::from_mut(v).cast());
+        let pair = |kind| {
+            let native = NativeWindow { kind, display, window };
+            let Some(SurfaceTargetUnsafe::RawHandle { raw_display_handle, raw_window_handle }) =
+                surface_target(&native)
+            else {
+                panic!("missing raw handles for kind {kind}")
+            };
+            (raw_display_handle, raw_window_handle)
+        };
+
+        let (Display::Windows(_), Window::Win32(win)) = pair(1) else { panic!("expected Win32") };
+        assert_eq!(win.hwnd.get(), window as isize);
+        assert_eq!(win.hinstance.unwrap().get(), display as isize);
+
+        let (Display::Xlib(x), Window::Xlib(win)) = pair(2) else { panic!("expected Xlib") };
+        assert_eq!(x.display.unwrap().as_ptr(), display);
+        assert_eq!(win.window, window as usize as std::ffi::c_ulong);
+
+        let (Display::Wayland(wl), Window::Wayland(win)) = pair(3) else { panic!("expected Wayland") };
+        assert_eq!(wl.display.as_ptr(), display);
+        assert_eq!(win.surface.as_ptr(), window);
+
+        let (Display::AppKit(_), Window::AppKit(view)) = pair(5) else { panic!("expected AppKit") };
+        assert_eq!(view.ns_view.as_ptr(), window);
     }
 
     fn lock_read(gx: &mut Gx<WgpuBackend, PlatformBase>, id: SurfaceId) -> Vec<u32> {
@@ -1307,12 +1385,18 @@ mod tests {
         assert!(peak_in_flight <= MAX_SUBMISSIONS_IN_FLIGHT, "{peak_in_flight} submissions in flight");
         let bound = base.bind_groups + (PER_FRAME * (MAX_SUBMISSIONS_IN_FLIGHT + 1)) as isize;
         assert!(peak <= bound, "{peak} live bind groups (bound {bound})");
-        // all of them go once the GPU is idle
-        let flag = gx.backend.in_flight.back().cloned();
-        if let Some(flag) = flag {
-            gx.backend.wait_for(&flag);
+        // A full queue on WARP can take longer than GPU_WAIT_MS to drain even with steady progress.
+        // Wait for the oldest submission each time, just as submit does when it hits the bound.
+        while let Some(oldest) = gx.backend.in_flight.front().cloned() {
+            let pending = gx.backend.in_flight.len();
+            gx.backend.wait_for(&oldest);
+            assert!(
+                gx.backend.in_flight.len() < pending,
+                "GPU made no progress in {GPU_WAIT_MS} ms with {pending} submissions pending"
+            );
         }
-        let _ = gx.backend.core().device.poll(PollType::Poll);
+        let status = gx.backend.core().device.poll(PollType::Poll).expect("final GPU poll");
+        assert!(status.is_queue_empty(), "GPU still busy after the last submission");
         assert_eq!(gx.backend.live().bind_groups, base.bind_groups);
         assert_eq!(gx.backend.live().textures, base.textures);
     }
@@ -1437,48 +1521,6 @@ mod tests {
         assert!(near_rgb(at(50, 50), 0x008000, 2), "quad got {:06x}", at(50, 50));
         assert_eq!(at(39, 50), 0x336699, "left of quad edge");
         assert_ne!(at(40, 50), 0x336699, "on quad left edge");
-        device::destroy_device(&mut gx, &mut dev);
-    }
-
-    /// Directional light from the camera on a material-lit quad (ported from `tools/gx_test`).
-    #[test]
-    fn device_directional_lit_quad_uses_material_diffuse() {
-        let _device = device_lock();
-        let Some(mut gx) = try_start() else { return };
-        let dd = DirectDraw::new(&DisplayInfo::default());
-        let id = target(&mut gx, &dd, 64, 64);
-
-        let mut dev = directdraw::create_device(&mut gx, id);
-        dev.set_transform(GXTS_WORLD, &GxMatrix::identity());
-        dev.set_transform(GXTS_VIEW, &GxMatrix::identity());
-        dev.set_transform(GXTS_PROJECTION, &pixel_projection(64.0, 64.0));
-        dev.set_render_state(GXRS_LIGHTING as u32, 1);
-        dev.set_render_state(GXRS_COLORVERTEX as u32, 0);
-        dev.set_render_state(GXRS_DIFFUSEMATERIALSOURCE as u32, u64::from(GXMCS_MATERIAL));
-        dev.set_render_state(GXRS_ZENABLE as u32, 0);
-        dev.set_render_state(GXRS_CULLMODE as u32, 1); // GXCULL_NONE
-        dev.set_stage_state(0, GXTSS_COLOROP as u32, u64::from(GXTOP_DISABLE));
-        dev.material.diffuse = GxColorValue { r: 1.0, g: 0.5, b: 0.0, a: 1.0 };
-        dev.lights[0] = GxLight {
-            dltType: 3, // GXLIGHT_DIRECTIONAL
-            dcvDiffuse: GxColorValue { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-            dvDirection: GxVector { x: 0.0, y: 0.0, z: 1.0 },
-            ..Default::default()
-        };
-        dev.light_on[0] = true;
-
-        let mut vb = device::VertexBuffer::new(GXFVF_XYZ | GXFVF_NORMAL | GXFVF_DIFFUSE | GXFVF_TEX1, 4);
-        let q = [[10.0f32, 10.0], [30.0, 10.0], [10.0, 30.0], [30.0, 30.0]];
-        for (i, xy) in q.iter().enumerate() {
-            write_std_vertex(&mut vb, i as u8, [xy[0], xy[1], 0.5], [0.0, 0.0, -1.0], 0xffff_ffff, [0.0, 0.0]);
-        }
-        let indices = [0u16, 1, 2, 2, 1, 3];
-        assert_eq!(device::draw(&mut gx, &mut dev, GXPT_TRIANGLELIST, Some(&vb), 0, 4, Some(&indices)), GX_OK);
-        gx.submit();
-
-        let pixels = lock_read(&mut gx, id);
-        let lit = pixels[20 * 64 + 20] & 0x00ff_ffff;
-        assert!(near_rgb(lit, 0xff8000, 2), "lit quad got {:06x}", lit);
         device::destroy_device(&mut gx, &mut dev);
     }
 

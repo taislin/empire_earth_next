@@ -176,7 +176,9 @@ def static_assert_size(name):
     if name in overlay.RUST_STRUCTS:
         m = re.search(r'assert!\(\s*(?:core|std)::mem::size_of::<' + overlay.RUST_STRUCTS[name] +
                       r'>\(\)\s*==\s*(0x[0-9a-fA-F]+|\d+)\s*\)', text)
-        return (int(m.group(1), 0), 'static_assert') if m else (None, None)
+        if not m:
+            raise SystemExit(f'{name}: no size assertion for {overlay.RUST_STRUCTS[name]} in {overlay.STRUCT_SOURCES[name]}')
+        return int(m.group(1), 0), 'static_assert'
     m = re.search(r'static_assert\s*\(\s*sizeof\s*\(\s*' + name + r'\s*\)\s*==\s*(0x[0-9a-fA-F]+|\d+)', text)
     if m:
         return int(m.group(1), 0), 'static_assert'
@@ -213,7 +215,14 @@ def struct_spec(sname):
         for n, t, c, cls in overlay.VIRTUAL_STRUCTS[sname]:
             fields.append(_field('label' if cls == 'label' else n, off, t, c, cls, 'layout decoded from the data', n))
             off += SIZES[t] * c
-        return dict(name=sname, size=off, source=None, size_check=None, fields=fields, defaults={})
+        # A field-by-field reader can still declare and check the size of its wire buffer.
+        source = overlay.STRUCT_SOURCES.get(sname)
+        check = list(static_assert_size(sname)) if source else None
+        if sname in overlay.UI_RECORD_SIZES:
+            check = [overlay.UI_RECORD_SIZES[sname], 'retail record']
+            if off != check[0]:
+                raise SystemExit(f'{sname}: UI record has {off} bytes, expected {check[0]}')
+        return dict(name=sname, size=off, source=source, size_check=check, fields=fields, defaults={})
     raw, size = source_fields(sname)
     fields = []
     for off, code, n, cnt, cmt in raw:

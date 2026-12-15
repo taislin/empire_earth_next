@@ -9,15 +9,16 @@ use ee_iced::{Element, FlatButton, FlatButtonSkin, PanelSkin, SkinnedPanel, UiRe
 use iced_core::{Color, Length, Rectangle, Size};
 use iced_widget::{container, text, Stack};
 
+use super::nav::Model;
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::main_game_options::{
-    OptionsHost, EE_SCREENS_GAME_GO_HIDE_RESIGN, EE_SCREENS_GAME_GO_USER_PAUSED, EE_SCREENS_GO_BRIEFING,
-    EE_SCREENS_GO_EXIT, EE_SCREENS_GO_LOAD_SAVED_GAME, EE_SCREENS_GO_LOAD_SCENARIO, EE_SCREENS_GO_PAUSE,
-    EE_SCREENS_GO_PREVIOUS_MESSAGES, EE_SCREENS_GO_RESIGN, EE_SCREENS_GO_RESTART, EE_SCREENS_GO_RETURN_TO_EDITOR,
-    EE_SCREENS_GO_RETURN_TO_GAME, EE_SCREENS_GO_SAVE_GAME, EE_SCREENS_GO_SETTINGS,
+    OptionsHost, EE_SCREENS_GO_BRIEFING, EE_SCREENS_GO_EXIT, EE_SCREENS_GO_LOAD_SAVED_GAME,
+    EE_SCREENS_GO_LOAD_SCENARIO, EE_SCREENS_GO_PAUSE, EE_SCREENS_GO_PREVIOUS_MESSAGES, EE_SCREENS_GO_RESIGN,
+    EE_SCREENS_GO_RESTART, EE_SCREENS_GO_RETURN_TO_EDITOR, EE_SCREENS_GO_RETURN_TO_GAME, EE_SCREENS_GO_SAVE_GAME,
+    EE_SCREENS_GO_SETTINGS,
 };
-use crate::screens::save_load::{EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_GAME_MULTIPLAYER_SESSION};
-use crate::screens::settings_form::EE_SCREENS_GAME_IS_SERVER;
 
 /// Form 28 panel rectangle (`dbuiback.csv` `in_game_options_background`: fractional `[left, top, right, bottom]`).
 const PANEL_RECT: [f32; 4] = [0.2252816, 0.08347245, 0.77597, 0.5175292];
@@ -31,12 +32,10 @@ const TOOLTIP_BG_COLOR: Color = Color::from_rgb8(233, 226, 211);
 /// Button fill colour (`dbuicontrols.csv` controls 0..=10: 20, 20, 0, opacity 0.9).
 const BUTTON_BG_COLOR: Color = Color::from_rgba(20.0 / 255.0, 20.0 / 255.0, 0.0, 0.9);
 const BUTTON_PRESSED_BG_COLOR: Color = Color::from_rgba(55.0 / 255.0, 50.0 / 255.0, 15.0 / 255.0, 0.95);
-const BUTTON_BORDER_COLOR: Color = Color::from_rgb8(210, 180, 90);
+const BUTTON_BORDER_COLOR: Color = Color::from_rgba(40.0 / 255.0, 38.0 / 255.0, 18.0 / 255.0, 0.9);
 
-/// String IDs for dynamic button text overrides (`screens::main_game_options`).
-const IDS_UNPAUSE: u32 = 30666;
-const IDS_RETURN_TO_EDITOR: u32 = 31257;
-const IDS_HELP_TO_EDITOR: u32 = 10046;
+/// Button focus colour (`dbuicontrols.csv` form 28 controls 0..=10: pure yellow 255, 255, 0).
+const BUTTON_FOCUS_COLOR: Color = Color::from_rgb8(255, 255, 0);
 
 /// One button definition on form 28 (`dbuicontrols.csv` `in_game_options_form`, controls 0..=10).
 pub struct ButtonDef {
@@ -185,53 +184,73 @@ impl Default for Texts {
 }
 
 impl Texts {
-    /// Reads localized strings and live visibility/mode flags from `host` (`OptionsHost`) on the UI thread.
-    pub fn read(host: &mut impl OptionsHost) -> Texts {
-        let user_paused = host.call(EE_SCREENS_GAME_GO_USER_PAUSED, 0, 0, 0) != 0;
-        let is_server = host.call(EE_SCREENS_GAME_IS_SERVER, 0, 0, 0) != 0;
-        let multiplayer = host.call(EE_SCREENS_GAME_MULTIPLAYER_SESSION, 0, 0, 0) != 0;
-        let in_editor = host.call(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0) != 0;
-        let hide_resign = host.call(EE_SCREENS_GAME_GO_HIDE_RESIGN, 0, 0, 0) != 0;
-
+    /// The buttons' texts, help strings and visibility from the screen's model `model`, as the menu's open
+    /// (`screens::main_game_options`, `EEUIEMGOEOpenOptionsScreen`) set them over their rows' (`host`'s strings): Pause
+    /// renamed Unpause in a paused game, Exit renamed Return to Editor with its help in the editor's test game, the
+    /// host's and single player's buttons shown or hidden.
+    pub(crate) fn read(host: &mut impl OptionsHost, model: &Model) -> Texts {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
-
-        let mut labels: Vec<String> = BUTTONS.iter().map(|b| string(b.label_id)).collect();
-        let mut helps: Vec<String> = BUTTONS.iter().map(|b| string(b.help_id)).collect();
-
-        if user_paused {
-            labels[2] = string(IDS_UNPAUSE);
-        }
-        if in_editor {
-            labels[10] = string(IDS_RETURN_TO_EDITOR);
-            helps[10] = string(IDS_HELP_TO_EDITOR);
-        }
-
-        let mut visible = BUTTONS.map(|b| b.default_visible);
-        visible[1] = !hide_resign;
-        visible[3] = !multiplayer;
-        visible[5] = !multiplayer;
-        visible[6] = !multiplayer;
-        visible[7] = is_server;
-
+        let labels = BUTTONS
+            .iter()
+            .map(|b| {
+                let set = model.label(b.control);
+                if set.is_empty() {
+                    string(b.label_id)
+                } else {
+                    String::from_utf8_lossy(&set).into_owned()
+                }
+            })
+            .collect();
+        let helps = BUTTONS.iter().map(|b| string(model.string_id(b.control).unwrap_or(b.help_id))).collect();
+        let visible = BUTTONS.map(|b| model.shown(b.control).unwrap_or(b.default_visible));
+        let in_editor =
+            model.trigger(BUTTONS[10].control, super::nav::Trigger::ButtonUp) == Some(EE_SCREENS_GO_RETURN_TO_EDITOR);
+        let user_paused = !model.label(BUTTONS[2].control).is_empty();
         Texts { labels, helps, visible, in_editor, user_paused }
     }
 }
 
-/// Graphics assets for the pause menu (`EEGenericBack_gold.png`).
+/// Graphics assets for the pause menu (`eebackground` 3 x 2 parchment tiles and `EEGenericBack_gold.png`).
 #[derive(Clone)]
 pub struct Assets {
+    background: iced_core::image::Handle,
     panel: PanelSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
-    #[cfg(test)]
-    pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_gold_panel_skin() }
+    /// The pictures the overlay uploads before the menu's first frame (its parchment: iced_wgpu would upload it on
+    /// a worker and draw nothing of the menu for some frames, which in a halted multiplayer game, drawing a frame
+    /// or two a second, lasted seconds; held while the menu is up, it is not uploaded again).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
     }
 
-    pub fn load() -> Result<Assets, String> {
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Assets {
+        Assets {
+            background: theme::synthetic_background(220),
+            panel: theme::synthetic_gold_panel_skin(),
+            fonts: fonts(&UiDb::repo()).expect("form 28's fonts"),
+        }
+    }
+
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
+        // `dbuiback.csv` row 161: `EEBackground.sst` is 3x2 tiles of 256x256 with active artwork in `0..640 x 0..480`.
+        let mut tiles = Vec::with_capacity(6);
+        for row in 1..=2 {
+            for col in 1..=3 {
+                tiles.push(theme::texture(&format!("eebackground_{row}_{col}"))?);
+            }
+        }
+        let tile_scale = (tiles[0].width / 256).max(1);
+        let stitched = ee_iced::Rgba::tiles(&tiles, 3);
+        let cw = (640 * tile_scale).min(stitched.width);
+        let ch = (480 * tile_scale).min(stitched.height);
+        let background = stitched.cut(0..cw, 0..ch).handle();
         let panel = theme::load_gold_panel_skin()?;
-        Ok(Assets { panel })
+        Ok(Assets { background, panel, fonts: fonts(db)? })
     }
 }
 
@@ -240,7 +259,19 @@ pub struct PauseMenu {
     assets: Assets,
     texts: Texts,
     help: Option<usize>,
+    /// The toolkit's fonts for the button texts (`toolkit_text`).
+    fonts: FontCache,
 }
+
+/// The buttons' font (`dbuicontrols.csv` form 28: `tahoma_14`, scaled to the button) and border.
+/// The form (`dbuiforms`).
+pub const FORM_PAUSE_MENU: u32 = 28;
+
+/// The fonts of the menu's buttons, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[(FORM_PAUSE_MENU, &BUTTONS.map(|b| b.control))])
+}
+const BUTTON_BORDER: f32 = 2.0;
 
 /// Scales a button's fractional rectangle to `size`.
 pub(crate) fn button_rect(b: &ButtonDef, size: Size) -> Rectangle {
@@ -248,8 +279,19 @@ pub(crate) fn button_rect(b: &ButtonDef, size: Size) -> Rectangle {
 }
 
 impl PauseMenu {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
+    /// The menu's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> PauseMenu {
-        PauseMenu { assets, texts, help: None }
+        PauseMenu { assets, texts, help: None, fonts: FontCache::default() }
     }
 
     /// Refreshes texts and visibility when form 28 (re)opens.
@@ -261,7 +303,10 @@ impl PauseMenu {
     /// Handles a widget message; returns the `screens::main_game_options` event code when a button is pressed.
     pub fn update(&mut self, message: Message) -> Option<u32> {
         match message {
-            Message::Press(event) => Some(event),
+            Message::Press(event) => {
+                self.help = None;
+                Some(event)
+            }
             Message::Hover(n, true) => {
                 self.help = Some(n);
                 None
@@ -287,24 +332,33 @@ impl PauseMenu {
     /// Lays out form 28 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        // Form 28 is designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
+        let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Gold-framed translucent panel (`in_game_options_background`)
+        // Tiled parchment interior (`dbuiback.csv` row 161: `EEBackground.sst`, 3 x 2) + gold ornate frame (row 141, op 0.0)
         let pr = theme::scale_frac_rect(PANEL_RECT, size);
-        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.85, true, sx, sy);
+        let bg = iced_widget::image(self.assets.background.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced_core::ContentFit::Fill);
+        layers.push(theme::place(bg, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
+        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.0, true, psx, psy);
         layers.push(theme::place(panel, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
 
         // Visible buttons in exact toolkit control order (controls 0..=10)
-        let btn_skin = FlatButtonSkin {
+        let base_btn_skin = FlatButtonSkin {
             background: BUTTON_BG_COLOR,
             pressed_background: BUTTON_PRESSED_BG_COLOR,
             border_color: BUTTON_BORDER_COLOR,
             font: theme::sans(iced_core::font::Weight::Normal),
-            text_size: 16.0 * sy,
+            text_size: 18.0 * sy,
             text_color: Color::WHITE,
-            focus_color: theme::BUTTON_FOCUS_COLOR,
+            focus_color: BUTTON_FOCUS_COLOR,
         };
 
+        let designed_height = self.assets.fonts.designed_height(FORM_PAUSE_MENU);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
         for (n, b) in BUTTONS.iter().enumerate() {
             if !self.texts.visible[n] {
                 continue;
@@ -312,7 +366,19 @@ impl PauseMenu {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = button_rect(b, size);
             let event = self.event_for_button(n);
-            let button = FlatButton::new(btn_skin.clone(), b.key, label)
+            let mut btn_skin = base_btn_skin.clone();
+            if n == 0 && self.help.is_none() {
+                btn_skin.text_color = BUTTON_FOCUS_COLOR;
+            }
+            let placed = tk.button(
+                &label,
+                r,
+                self.assets.fonts.of(FORM_PAUSE_MENU, b.control),
+                BUTTON_BORDER,
+                btn_skin.text_color,
+            );
+            let button = FlatButton::new(btn_skin, b.key, label)
+                .placed_label(placed)
                 .on_press(Message::Press(event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));

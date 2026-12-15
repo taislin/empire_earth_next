@@ -1,6 +1,6 @@
 //! TEST ONLY: which read/write locks the calling thread holds (the screens' SGVW trace, `ee_game screens/sgvw.rs`,
 //! notes the world lock's state at each read it records). When it is on, the four lock entry points
-//! (`ee_ts_lock_read`, `_read_unlock`, `_write`, `_write_unlock`) count, per thread and per lock, the read and write
+//! (`EeTsLock::read_lock`, `read_unlock`, `write_lock`, `write_unlock`) count, per thread and per lock, the read and write
 //! holds taken and not yet released. It is on from the process's first lock call when `EE_SGVW` is set (the trace's
 //! file), so every hold is counted from its take.
 

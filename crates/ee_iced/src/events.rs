@@ -1,4 +1,4 @@
-//! The platform's input events (`ee_base::plat_ui::event`'s `PLAT_EVENT_*`, SDL's underneath) as iced events.
+//! The platform's input events (`ee_base::plat_ui::event`'s `PLAT_EVENT_*`, from winit) as iced events.
 //!
 //! Positions are not taken from the platform: the cursor is the game's own pointer, which the frame passes to
 //! [`crate::Overlay::frame`] in the game's pixels (so it is exactly where the pointer is drawn, and the fixture's
@@ -13,6 +13,10 @@ pub const PLAT_EVENT_KEY_UP: u32 = 10;
 pub const PLAT_EVENT_TEXT: u32 = 11;
 pub const PLAT_EVENT_TEXT_EDITING: u32 = 12;
 
+/// `PLAT_EVENT_FOCUS_GAINED`, `_LOST` (ee_base/src/plat_ui/event.rs).
+pub const PLAT_EVENT_FOCUS_GAINED: u32 = 4;
+pub const PLAT_EVENT_FOCUS_LOST: u32 = 5;
+
 /// `PLAT_EVENT_MOUSE_DOWN`, `_UP`, `_WHEEL` (ee_base/src/plat_ui/event.rs).
 pub const PLAT_EVENT_MOUSE_DOWN: u32 = 14;
 pub const PLAT_EVENT_MOUSE_UP: u32 = 15;
@@ -24,7 +28,7 @@ pub const PLAT_MOD_CONTROL: u32 = 0x2;
 pub const PLAT_MOD_ALT: u32 = 0x4;
 pub const PLAT_MOD_GUI: u32 = 0x8;
 
-/// The platform's mouse button (SDL's: 1 left, 2 middle, 3 right, 4 and 5 the side buttons).
+/// The platform's mouse button (1 left, 2 middle, 3 right, 4 and 5 the side buttons).
 fn button(platform: u32) -> mouse::Button {
     match platform {
         1 => mouse::Button::Left,
@@ -123,7 +127,7 @@ pub struct TextInput<'a> {
 
 /// A platform key event (`PLAT_EVENT_KEY_DOWN` / `_UP`) as iced's; `None` for other events or unmapped keys.
 ///
-/// `text` is left `None` on `KeyPressed` because SDL delivers typed characters separately via [`PLAT_EVENT_TEXT`]
+/// `text` is left `None` on `KeyPressed` because the platform delivers typed characters separately via [`PLAT_EVENT_TEXT`]
 /// (converted by [`text_event`]).
 pub fn key_event(input: KeyInput) -> Option<Event> {
     let key = virtual_key(input.virtual_key)?;
@@ -180,6 +184,36 @@ pub fn text_event(input: TextInput<'_>) -> Option<Event> {
         _ => return None,
     };
     Some(Event::InputMethod(event))
+}
+
+/// A platform window event as iced's: the window's keyboard focus gained or lost (a focused text input stops
+/// blinking); `None` for every other event. A resize needs none: the screens are laid out at the frame's size.
+pub fn window_event(event_type: u32) -> Option<Event> {
+    match event_type {
+        PLAT_EVENT_FOCUS_GAINED => Some(Event::Window(iced_core::window::Event::Focused)),
+        PLAT_EVENT_FOCUS_LOST => Some(Event::Window(iced_core::window::Event::Unfocused)),
+        _ => None,
+    }
+}
+
+/// Whether `event` is a press of Ctrl+V (the paste: the platform's clipboard is read for it).
+pub fn is_paste(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Character(c), modifiers, .. })
+            if c.as_str() == "v" && modifiers.command()
+    )
+}
+
+/// Whether `event` is the Escape key (pressed or released).
+pub fn is_escape(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(
+            keyboard::Event::KeyPressed { key: Key::Named(key::Named::Escape), .. }
+                | keyboard::Event::KeyReleased { key: Key::Named(key::Named::Escape), .. }
+        )
+    )
 }
 
 /// A left click at `position` (the fixture's `iclick`): the cursor moves there, presses and releases.
@@ -276,6 +310,32 @@ mod tests {
                 ..
             })) if k == "a" && mk == "A" && m == Modifiers::SHIFT
         ));
+    }
+
+    #[test]
+    fn focus_events_convert_and_others_do_not() {
+        assert_eq!(window_event(PLAT_EVENT_FOCUS_GAINED), Some(Event::Window(iced_core::window::Event::Focused)));
+        assert_eq!(window_event(PLAT_EVENT_FOCUS_LOST), Some(Event::Window(iced_core::window::Event::Unfocused)));
+        assert_eq!(window_event(3), None, "a resize: the frame's size lays the screens out");
+        assert_eq!(window_event(PLAT_EVENT_KEY_DOWN), None);
+    }
+
+    #[test]
+    fn paste_and_escape_are_recognized() {
+        let press = |vk, modifiers| {
+            key_event(KeyInput { event_type: PLAT_EVENT_KEY_DOWN, virtual_key: vk, modifiers, repeat: false }).unwrap()
+        };
+        // the platform's command key: Ctrl, Cmd on macOS
+        let command = if cfg!(target_os = "macos") { PLAT_MOD_GUI } else { PLAT_MOD_CONTROL };
+        assert!(is_paste(&press(0x56, command)));
+        assert!(!is_paste(&press(0x56, 0)), "a plain v is typed");
+        assert!(!is_paste(&press(0x43, command)));
+        assert!(is_escape(&press(0x1B, 0)));
+        assert!(is_escape(
+            &key_event(KeyInput { event_type: PLAT_EVENT_KEY_UP, virtual_key: 0x1B, modifiers: 0, repeat: false })
+                .unwrap()
+        ));
+        assert!(!is_escape(&press(0x0D, 0)));
     }
 
     #[test]

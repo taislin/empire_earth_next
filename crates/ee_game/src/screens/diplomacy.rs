@@ -1,8 +1,7 @@
 //! The diplomacy form (form 27) whole: the original `EEUIEDiplomacyEvents.cpp` (its open event, the tribute buttons'
 //! left and right clicks, OK, Clear Tributes, Cancel and the check boxes' empty events; the tribute helpers
-//! `GetTributeLimit`, `GetTributeResource`, `RefundTributes` and `AddTribute`) over a host ([`DiplomacyHost`]) whose
-//! calls are each one toolkit or game call (`UI Events/EEScreens.cpp`). The players reach Rust as records
-//! ([`EeScreensDiplomacyPlayer`]); the pending tributes live where the original kept them, in the buttons' texts.
+//! `GetTributeLimit`, `GetTributeResource`, `RefundTributes` and `AddTribute`) over [`DiplomacyHost`]. The iced model holds the pending
+//! tributes as integers. It reads colours, status icons and team locks directly from player records.
 //!
 //! The form's controls: 11 the current player's status icon, 12 its name, 13 its civilization, 14..18 its food,
 //! wood, stone, gold and iron; then 15 rows of 11 from 19 (the other players in slot order, the current one skipped):
@@ -11,10 +10,9 @@
 
 use crate::screens::hot_keys::EE_SCREENS_GAME_HK_SHIFT;
 use crate::screens::main_game::EE_SCREENS_GAME_MG_HAS_PLAYER;
-use crate::screens::menus::{EE_SCREENS_OP_ENTITY_INDEX, EE_SCREENS_OP_SHOW, EE_SCREENS_TEXT_LABEL};
+use crate::screens::menus::{EE_SCREENS_OP_ENTITY_INDEX, EE_SCREENS_OP_SHOW};
 use crate::screens::settings_form::{
-    EE_SCREENS_OP_CHECKBOX, EE_SCREENS_OP_CLOSE_FORM, EE_SCREENS_OP_LABEL_NUMBER, EE_SCREENS_OP_SET_CHECKBOX,
-    EE_SCREENS_OP_TRIGGER_HERE,
+    EE_SCREENS_OP_CHECKBOX, EE_SCREENS_OP_CLOSE_FORM, EE_SCREENS_OP_SET_CHECKBOX, EE_SCREENS_OP_TRIGGER_HERE,
 };
 
 // ---- the events (EEScreenEvent::mEvent)
@@ -40,19 +38,12 @@ pub fn is_diplomacy_event(event: u32) -> bool {
 pub const EE_SCREENS_GAME_DS_PLAYERS: u32 = 0x270; // -> gWorld.GetNumPlayers()
 pub const EE_SCREENS_GAME_DS_CURRENT: u32 = 0x271; // -> gWorld.mCurrentPlayer
 pub const EE_SCREENS_GAME_DS_TEAMS_LOCKED: u32 = 0x272; // -> gWorld.GetTeamsLocked()
-pub const EE_SCREENS_OP_DS_UV: u32 = 0x273; // (bitmap, u0, u1, v) its texture coordinates (u0,0) (u1,0) (u0,v) (u1,v)
-pub const EE_SCREENS_OP_DS_BG: u32 = 0x274; // (control, red, green, blue) SetBgColor(GEColor)
-pub const EE_SCREENS_OP_DS_FG: u32 = 0x275; // (control, player, button) its text's colour the player's
-pub const EE_SCREENS_OP_DS_DISABLE: u32 = 0x276; // (check box) SetDisabled(true)
-pub const EE_SCREENS_OP_DS_BUTTON_NUMBER: u32 = 0x277; // (button) -> atoi(its text)
-pub const EE_SCREENS_OP_DS_LABEL_NUMBER: u32 = 0x278; // (label) -> GetTextAsInt(0)
 pub const EE_SCREENS_GAME_DS_RESOURCES: u32 = 0x279; // (player, resource, amount, add) EEMAddRemoveResources
 pub const EE_SCREENS_GAME_DS_STANCE: u32 = 0x27a; // (player, enemy) EEMSetDiplomaticStance
 pub const EE_SCREENS_GAME_DS_CHAT: u32 = 0x27b; // (player, selected) EEMSelectCustomPlayerForChat
-/// Texts in (ee_screenscpp_text) and out (ee_screenscpp_put_text).
+/// Player names and civilizations.
 pub const EE_SCREENS_TEXT_DS_NAME: u32 = 0x7b; // (player) its name
 pub const EE_SCREENS_TEXT_DS_CIVILIZATION: u32 = 0x7c; // (player) its civilization's name
-pub const EE_SCREENS_TEXT_DS_BUTTON: u32 = 0x7d; // put (button): SetText(text, its own font)
 
 /// A player as the diplomacy form reads it (`ee_screenscpp_diplomacy_player`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -93,8 +84,16 @@ pub trait DiplomacyHost {
     fn player(&mut self, index: u32) -> Option<EeScreensDiplomacyPlayer>;
     /// A text of the game.
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8>;
-    /// A text into the game.
-    fn put_text(&mut self, which: u32, arg: u32, text: &[u8]);
+    fn set_label(&mut self, control: u32, text: &[u8]);
+    fn label_number(&mut self, control: u32) -> i32;
+    fn tribute(&mut self, control: u32) -> i32;
+    fn set_tribute(&mut self, control: u32, amount: i32);
+    // The original draw calls remain observable for the C++ replay. The iced view derives
+    // these decorations from the player records each time it draws the dialog.
+    fn status_icon(&mut self, _control: u32, _icon: (f32, f32)) {}
+    fn background(&mut self, _control: u32, _colour: [f32; 3]) {}
+    fn foreground(&mut self, _control: u32, _player: u32, _button: bool) {}
+    fn disable(&mut self, _control: u32) {}
     /// A resource string.
     fn string(&mut self, id: u32) -> Vec<u8>;
     /// `EEMPayTribute` to player `to`: food, wood, gold, stone, iron (the message's argument order).
@@ -103,9 +102,6 @@ pub trait DiplomacyHost {
 
 fn op<H: DiplomacyHost + ?Sized>(h: &mut H, op: u32, a: u32) -> u32 {
     h.call(op, a, 0, 0, 0)
-}
-fn bits(value: f32) -> u32 {
-    value.to_bits()
 }
 /// A float's truncation as x64's `cvttss2si` (the original's `(long)` casts): out of range or NaN gives `i32::MIN`.
 fn truncate(value: f32) -> i32 {
@@ -134,22 +130,8 @@ const ICON_DEFEATED: (f32, f32) = (0.5859375, 0.7734375);
 const ICON_GONE: (f32, f32) = (0.1953125, 0.3828125);
 const ICON_OBSERVER: (f32, f32) = (0.390625, 0.578125);
 const ICON_PLAYING: (f32, f32) = (0.0, 0.1875);
-const ICON_V: f32 = 0.1875;
 const HUMAN_COLOUR: [f32; 3] = [0.667, 0.616, 0.0];
 const COMPUTER_COLOUR: [f32; 3] = [0.85, 0.85, 0.85];
-
-fn uv<H: DiplomacyHost + ?Sized>(h: &mut H, control: u32, icon: (f32, f32)) {
-    h.call(EE_SCREENS_OP_DS_UV, control, bits(icon.0), bits(icon.1), bits(ICON_V));
-}
-fn bg<H: DiplomacyHost + ?Sized>(h: &mut H, control: u32, colour: [f32; 3]) {
-    h.call(EE_SCREENS_OP_DS_BG, control, bits(colour[0]), bits(colour[1]), bits(colour[2]));
-}
-fn label<H: DiplomacyHost + ?Sized>(h: &mut H, control: u32, text: &[u8]) {
-    h.put_text(EE_SCREENS_TEXT_LABEL, control, text);
-}
-fn fg<H: DiplomacyHost + ?Sized>(h: &mut H, control: u32, player: u32, button: bool) {
-    h.call(EE_SCREENS_OP_DS_FG, control, player, button as u32, 0);
-}
 
 /// `EEUIEDSOpen`: the current player's icon, name, civilization and resources, OK, Clear and Cancel's events, then a
 /// row per other player (empty rows past the last; a row hidden for no player, an observer, a human without a slot
@@ -169,18 +151,18 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
     } else {
         ICON_PLAYING
     };
-    uv(h, DS_STATUS, icon);
-    bg(h, DS_STATUS, HUMAN_COLOUR);
+    h.status_icon(DS_STATUS, icon);
+    h.background(DS_STATUS, HUMAN_COLOUR);
     let name = h.text(EE_SCREENS_TEXT_DS_NAME, current_index);
-    label(h, DS_STATUS + 1, &name);
-    fg(h, DS_STATUS + 1, current_index, false);
+    h.set_label(DS_STATUS + 1, &name);
+    h.foreground(DS_STATUS + 1, current_index, false);
     let civilization = h.text(EE_SCREENS_TEXT_DS_CIVILIZATION, current_index);
-    label(h, DS_STATUS + 2, &civilization);
-    fg(h, DS_STATUS + 2, current_index, false);
+    h.set_label(DS_STATUS + 2, &civilization);
+    h.foreground(DS_STATUS + 2, current_index, false);
     for (k, amount) in local.resources.iter().enumerate() {
         let control = DS_STATUS + 3 + k as u32;
-        h.call(EE_SCREENS_OP_LABEL_NUMBER, control, *amount as u32, 0, 0);
-        fg(h, control, current_index, false);
+        h.set_label(control, amount.to_string().as_bytes());
+        h.foreground(control, current_index, false);
     }
     h.call(EE_SCREENS_OP_TRIGGER_HERE, DS_OK, TRIGGER_BUTTON_UP, EE_SCREENS_DS_OK, 0);
     h.call(EE_SCREENS_OP_TRIGGER_HERE, DS_CLEAR, TRIGGER_BUTTON_UP, EE_SCREENS_DS_CLEAR, 0);
@@ -201,7 +183,7 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
             }
             Some(p) => {
                 let icon = if p.game_result == 2 {
-                    bg(h, index, if p.human { HUMAN_COLOUR } else { COMPUTER_COLOUR });
+                    h.background(index, if p.human { HUMAN_COLOUR } else { COMPUTER_COLOUR });
                     ICON_DEFEATED
                 } else if p.human {
                     let icon = if p.slot == SLOT_NONE {
@@ -211,20 +193,20 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
                     } else {
                         ICON_PLAYING
                     };
-                    bg(h, index, HUMAN_COLOUR);
+                    h.background(index, HUMAN_COLOUR);
                     icon
                 } else {
-                    bg(h, index, COMPUTER_COLOUR);
+                    h.background(index, COMPUTER_COLOUR);
                     ICON_PLAYING
                 };
-                uv(h, index, icon);
+                h.status_icon(index, icon);
             }
         }
         let hide_or_colour = |h: &mut H, control: u32, button: bool| {
             if hide {
                 h.call(EE_SCREENS_OP_SHOW, control, HIDDEN, 0, 0);
             } else {
-                fg(h, control, opponent, button);
+                h.foreground(control, opponent, button);
             }
         };
         // the custom chat box
@@ -239,11 +221,11 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
         // the name, the civilization, the stance
         index += 1;
         let name = if other.is_some() { h.text(EE_SCREENS_TEXT_DS_NAME, opponent) } else { Vec::new() };
-        label(h, index, &name);
+        h.set_label(index, &name);
         hide_or_colour(h, index, false);
         index += 1;
         let civilization = if other.is_some() { h.text(EE_SCREENS_TEXT_DS_CIVILIZATION, opponent) } else { Vec::new() };
-        label(h, index, &civilization);
+        h.set_label(index, &civilization);
         hide_or_colour(h, index, false);
         index += 1;
         let stance: &[u8] = match &other {
@@ -251,7 +233,7 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
             Some(p) if p.enemies[local.player_id as usize] == 0 => &friend,
             Some(_) => &enemy,
         };
-        label(h, index, stance);
+        h.set_label(index, stance);
         hide_or_colour(h, index, false);
         // the allied box
         index += 1;
@@ -264,12 +246,12 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
             h.call(EE_SCREENS_OP_TRIGGER_HERE, index, TRIGGER_CHECKED, EE_SCREENS_DS_ALLIED, 0);
             h.call(EE_SCREENS_OP_TRIGGER_HERE, index, TRIGGER_UNCHECKED, EE_SCREENS_DS_ALLIED, 0);
         } else {
-            op(h, EE_SCREENS_OP_DS_DISABLE, index);
+            h.disable(index);
         }
         // the five tribute buttons
         for _ in 0..5 {
             index += 1;
-            h.put_text(EE_SCREENS_TEXT_DS_BUTTON, index, b"0");
+            h.set_tribute(index, 0);
             hide_or_colour(h, index, true);
             h.call(EE_SCREENS_OP_TRIGGER_HERE, index, TRIGGER_BUTTON_UP, EE_SCREENS_DS_TRIBUTE_RAISE, 0);
             h.call(EE_SCREENS_OP_TRIGGER_HERE, index, TRIGGER_RIGHT_BUTTON_UP, EE_SCREENS_DS_TRIBUTE_LOWER, 0);
@@ -285,7 +267,7 @@ fn open<H: DiplomacyHost + ?Sized>(h: &mut H) {
 /// `GetTributeLimit`: how much more of a tribute button's resource the player can give, the fee added.
 fn tribute_limit<H: DiplomacyHost + ?Sized>(h: &mut H, control: u32, fee: f32) -> i32 {
     let label = control.wrapping_sub(DS_FIRST_ROW) % 11 + 8;
-    let available = op(h, EE_SCREENS_OP_DS_LABEL_NUMBER, label) as i32;
+    let available = h.label_number(label);
     truncate((available as f32 + 0.0001) / (fee + 1.0001))
 }
 
@@ -306,8 +288,8 @@ fn add_tribute<H: DiplomacyHost + ?Sized>(h: &mut H, resource: u32, amount: i32)
         2..=6 => 12 + resource,
         _ => 13,
     };
-    let value = op(h, EE_SCREENS_OP_DS_LABEL_NUMBER, control) as i32;
-    h.call(EE_SCREENS_OP_LABEL_NUMBER, control, value.wrapping_add(amount) as u32, 0, 0);
+    let value = h.label_number(control);
+    h.set_label(control, value.wrapping_add(amount).to_string().as_bytes());
     let Some(player) = current(h) else { return };
     let magnitude = if amount > 0 { amount } else { amount.wrapping_neg() };
     h.call(EE_SCREENS_GAME_DS_RESOURCES, player.player_id, resource, magnitude as u32, (amount > 0) as u32);
@@ -323,7 +305,7 @@ fn refund<H: DiplomacyHost + ?Sized>(h: &mut H) {
         if i != local {
             let first = row_of(i, local).wrapping_add(6);
             for (k, sum) in sums.iter_mut().enumerate() {
-                *sum = sum.wrapping_add(op(h, EE_SCREENS_OP_DS_BUTTON_NUMBER, first + k as u32) as i32);
+                *sum = sum.wrapping_add(h.tribute(first + k as u32));
             }
         }
         i += 1;
@@ -341,7 +323,7 @@ fn refund<H: DiplomacyHost + ?Sized>(h: &mut H) {
 fn tribute_click<H: DiplomacyHost + ?Sized>(h: &mut H, raise: bool) {
     let step: i32 = if op(h, EE_SCREENS_GAME_HK_SHIFT, 0) as i32 > 0 { 500 } else { 100 };
     let control = op(h, EE_SCREENS_OP_ENTITY_INDEX, 0);
-    let old = op(h, EE_SCREENS_OP_DS_BUTTON_NUMBER, control) as i32;
+    let old = h.tribute(control);
     let amount = if raise {
         let fee = current(h).map_or(0.0, |p| p.tribute_fee);
         let limit = tribute_limit(h, control, fee).wrapping_add(old);
@@ -354,7 +336,7 @@ fn tribute_click<H: DiplomacyHost + ?Sized>(h: &mut H, raise: bool) {
             lowered
         }
     };
-    h.put_text(EE_SCREENS_TEXT_DS_BUTTON, control, amount.to_string().as_bytes());
+    h.set_tribute(control, amount);
     if old == amount {
         return;
     }
@@ -376,7 +358,7 @@ fn ok<H: DiplomacyHost + ?Sized>(h: &mut H) {
             let allied = op(h, EE_SCREENS_OP_CHECKBOX, row.wrapping_add(5)) != 0;
             let mut amounts = [0u32; 5];
             for (k, amount) in amounts.iter_mut().enumerate() {
-                *amount = op(h, EE_SCREENS_OP_DS_BUTTON_NUMBER, row.wrapping_add(6 + k as u32));
+                *amount = h.tribute(row.wrapping_add(6 + k as u32)) as u32;
             }
             let [food, wood, stone, gold, iron] = amounts;
             if amounts.iter().any(|&a| a > 0) {
@@ -401,7 +383,7 @@ fn clear<H: DiplomacyHost + ?Sized>(h: &mut H) {
     let mut index = DS_FIRST_ROW;
     while index <= DS_LAST_ROW_CONTROL {
         for k in 6..=10 {
-            h.put_text(EE_SCREENS_TEXT_DS_BUTTON, index + k, b"0");
+            h.set_tribute(index + k, 0);
         }
         index += 11;
     }

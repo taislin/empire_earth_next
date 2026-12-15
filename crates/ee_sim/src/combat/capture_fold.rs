@@ -1,18 +1,28 @@
 //! TEST ONLY: the combat records folded in batches (CBTC, CBQR, CBSO, CBXR, CBXA, CBGO; was C++, EECombatGoals.cpp's
 //! `EECombatFolder` and the condition record's fold; the units' behaviour lane, round 2). Each call's bytes go into
-//! an FNV-1a 64; every 4096 calls (and at [`ee_combat_capture_fold_flush`]) one record holds the count and the
+//! an FNV-1a 64; every 4096 calls (and at [`crate::app::capture::Recording::flush_combat`]) one record holds the count and the
 //! digest's two halves. With the folder's `EE_SIM_CAPTURE_*_FULL` set, each call is a record of its own bytes.
 //! Nothing is folded while no capture runs or while the capture's filters drop the tag.
 
-use std::sync::Mutex;
+use std::io::Write;
 
-/// The folders, by `fold`'s `which`.
-pub const EE_COMBAT_FOLD_CONDITION: u32 = 0;
-pub const EE_COMBAT_FOLD_HOST_READS: u32 = 1;
-pub const EE_COMBAT_FOLD_SHOTS: u32 = 2;
-pub const EE_COMBAT_FOLD_X_READS: u32 = 3;
-pub const EE_COMBAT_FOLD_X_ACTIONS: u32 = 4;
-pub const EE_COMBAT_FOLD_GOAL_OBJECTS: u32 = 5;
+/// The six capture streams, in flush order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Batch {
+    Condition,
+    HostReads,
+    Shots,
+    ExtraReads,
+    ExtraActions,
+    GoalObjects,
+}
+
+pub const EE_COMBAT_FOLD_CONDITION: Batch = Batch::Condition;
+pub const EE_COMBAT_FOLD_HOST_READS: Batch = Batch::HostReads;
+pub const EE_COMBAT_FOLD_SHOTS: Batch = Batch::Shots;
+pub const EE_COMBAT_FOLD_X_READS: Batch = Batch::ExtraReads;
+pub const EE_COMBAT_FOLD_X_ACTIONS: Batch = Batch::ExtraActions;
+pub const EE_COMBAT_FOLD_GOAL_OBJECTS: Batch = Batch::GoalObjects;
 
 const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -58,90 +68,61 @@ impl Default for Fold {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))] // the test binary folds without a capture
-struct Folder {
-    tag: u32,
-    full_name: &'static str,
-    state: Mutex<(Option<bool>, Fold)>,
+/// A recording owns these accumulators. Its stream lock covers the filter,
+/// the fold and any resulting write, so a batch cannot migrate across worlds.
+pub(crate) struct Folder {
+    pub(crate) tag: u32,
+    full: bool,
+    batch: Fold,
 }
 
 impl Folder {
-    const fn new(tag: u32, full_name: &'static str) -> Self {
-        Folder { tag, full_name, state: Mutex::new((None, Fold::new())) }
-    }
-}
-
-static FOLDERS: [Folder; 6] = [
-    Folder::new(tag(b"CBTC"), "EE_SIM_CAPTURE_CBTC_FULL"),
-    Folder::new(tag(b"CBQR"), "EE_SIM_CAPTURE_CBQR_FULL"),
-    Folder::new(tag(b"CBSO"), "EE_SIM_CAPTURE_CBSO_FULL"),
-    Folder::new(tag(b"CBXR"), "EE_SIM_CAPTURE_CBXR_FULL"),
-    Folder::new(tag(b"CBXA"), "EE_SIM_CAPTURE_CBXA_FULL"),
-    Folder::new(tag(b"CBGO"), "EE_SIM_CAPTURE_CBGO_FULL"),
-];
-
-#[cfg(not(test))]
-pub use game::{ee_combat_capture_condition, fold};
-
-#[cfg(not(test))]
-pub mod game {
-    use super::*;
-    use crate::app::capture::{commit, ee_app_capture_active, ee_app_capture_keeps};
-
-    /// One call of the folder `which` (its record's bytes).
-    pub fn fold(which: u32, data: &[u8]) {
-        let Some(folder) = FOLDERS.get(which as usize) else { return };
-        if !ee_app_capture_active() {
+    pub(crate) fn add(&mut self, data: &[u8], kept: bool, writer: &mut impl Write) {
+        if !kept {
             return;
         }
-        let mut s = folder.state.lock().unwrap_or_else(|e| e.into_inner());
-        let full = *s.0.get_or_insert_with(|| std::env::var_os(folder.full_name).is_some());
-        if full {
-            drop(s);
-            commit(folder.tag, data);
-            return;
-        }
-        if !ee_app_capture_keeps(folder.tag) {
-            return;
-        }
-        if let Some(record) = s.1.add(data) {
-            commit(folder.tag, &record);
+        if self.full {
+            self.write(writer, data);
+        } else if let Some(record) = self.batch.add(data) {
+            self.write(writer, &record);
         }
     }
 
-    /// TEST ONLY: the condition record's call (`EECombatCaptureCondition`: the record's inputs, then its outputs).
-    pub fn ee_combat_capture_condition(
-        input: &crate::combat::goals::EeCombatConditionIn,
-        output: &crate::combat::goals::EeCombatConditionOut,
-    ) {
-        let mut data = Vec::with_capacity(std::mem::size_of_val(input) + std::mem::size_of_val(output));
-        // SAFETY: plain repr(C) records read as their bytes (the C++ folded them so)
-        unsafe {
-            data.extend_from_slice(std::slice::from_raw_parts(
-                core::ptr::from_ref(input).cast::<u8>(),
-                std::mem::size_of_val(input),
-            ));
-            data.extend_from_slice(std::slice::from_raw_parts(
-                core::ptr::from_ref(output).cast::<u8>(),
-                std::mem::size_of_val(output),
-            ));
-        }
-        fold(EE_COMBAT_FOLD_CONDITION, &data);
-    }
-
-    /// TEST ONLY: every folder's partial batch as a record (`EECombatCaptureFlush`), in the folders' order.
-    pub fn ee_combat_capture_fold_flush() {
-        if !ee_app_capture_active() {
-            return;
-        }
-        for folder in &FOLDERS {
-            let mut s = folder.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.1.count != 0 {
-                let record = s.1.take();
-                commit(folder.tag, &record);
+    pub(crate) fn flush(&mut self, kept: bool, writer: &mut impl Write) {
+        if self.batch.count != 0 {
+            let partial = self.batch.take();
+            if kept {
+                self.write(writer, &partial);
             }
         }
     }
+
+    fn write(&self, writer: &mut impl Write, data: &[u8]) {
+        let _ = writer.write_all(&crate::app::capture::record_bytes(self.tag, data));
+    }
+}
+
+/// The tag at each Batch index, in flush order.
+pub const TAGS: [&[u8; 4]; 6] = [b"CBTC", b"CBQR", b"CBSO", b"CBXR", b"CBXA", b"CBGO"];
+
+pub(crate) fn folders(full: &[u32]) -> [Folder; 6] {
+    TAGS.map(|name| {
+        let tag = tag(name);
+        Folder { tag, full: full.contains(&tag), batch: Fold::new() }
+    })
+}
+
+/// CBTC folds the condition inputs followed by its outputs.
+#[cfg(not(test))]
+pub(super) fn capture_condition(
+    owner: &crate::app::capture::Recording,
+    input: &crate::combat::goals::EeCombatConditionIn,
+    output: &crate::combat::goals::EeCombatConditionOut,
+) {
+    let mut data = Vec::with_capacity(std::mem::size_of_val(input) + std::mem::size_of_val(output));
+    data.extend_from_slice(&crate::combat::captured::bytes_of(input));
+    data.extend_from_slice(&crate::combat::captured::bytes_of(output));
+    owner.fold_combat(EE_COMBAT_FOLD_CONDITION, &data);
 }
 
 #[cfg(test)]
@@ -175,8 +156,30 @@ mod tests {
     }
 
     #[test]
+    fn separate_recordings_keep_independent_batches_and_full_mode() {
+        let mut a = folders(&[]);
+        let mut b = folders(&[tag(b"CBTC")]);
+        assert!(!b[1].full);
+        let mut bytes = Vec::new();
+        a[0].add(b"part", true, &mut bytes);
+        a[0].add(b"ignored", false, &mut bytes);
+        b[0].add(b"full", true, &mut bytes);
+        assert_eq!(bytes, crate::app::capture::record_bytes(tag(b"CBTC"), b"full"));
+        bytes.clear();
+        b[0].flush(true, &mut bytes);
+        assert!(bytes.is_empty());
+        a[0].flush(true, &mut bytes);
+        let mut expected = Fold::new();
+        expected.add(b"part");
+        assert_eq!(bytes, crate::app::capture::record_bytes(tag(b"CBTC"), &expected.take()));
+        a[0].add(b"discard", true, &mut bytes);
+        a[0].flush(false, &mut bytes);
+        assert_eq!(a[0].batch.count, 0);
+    }
+
+    #[test]
     fn the_tags() {
-        assert_eq!(FOLDERS[0].tag, u32::from_le_bytes(*b"CBTC"));
-        assert_eq!(FOLDERS[EE_COMBAT_FOLD_X_ACTIONS as usize].tag, u32::from_le_bytes(*b"CBXA"));
+        assert_eq!(folders(&[])[0].tag, u32::from_le_bytes(*b"CBTC"));
+        assert_eq!(folders(&[])[EE_COMBAT_FOLD_X_ACTIONS as usize].tag, u32::from_le_bytes(*b"CBXA"));
     }
 }

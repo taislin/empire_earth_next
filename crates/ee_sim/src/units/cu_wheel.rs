@@ -75,16 +75,6 @@ pub fn ee_units_cu_wheel_angle(input: EeUnitsWheelIn) -> f32 {
     wheel_angle(&input)
 }
 
-/// `EEGetAttackFrameSet`'s choice (see [`attack_frame_set`]).
-pub fn ee_units_cu_attack_frame_set(
-    special_attack: bool,
-    unit_type: u32,
-    fires_over_walls: bool,
-    firing_high: bool,
-) -> i32 {
-    attack_frame_set(special_attack, unit_type, fires_over_walls, firing_high)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -257,6 +257,14 @@ mod tests {
     }
 
     #[test]
+    fn string_round_trip_spans_multiple_blocks() {
+        let encoded = encrypt_ustring(b"hello", 256);
+        let (text, ok) = decrypt_ustring(&encoded);
+        assert!(ok);
+        assert_eq!(text, b"hello");
+    }
+
+    #[test]
     fn exact_fit_string_stays_unpadded_and_fails_its_checksum() {
         // "ab" in a 3-byte buffer has no room for padding: the single block (with zero bytes, dropped by decryption)
         // gives back the text, but the checksum is looked for at padded length * 2 + 16 = 20, inside the block

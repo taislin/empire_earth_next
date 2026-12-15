@@ -9,6 +9,7 @@
 //! Every marker effect is local only and unsaved, so this is the player's view, not the simulation's state; it runs
 //! in the simulation tick (`EEEffectManager::Update`), and the effects it makes take handles in the original's order.
 
+use crate::gfx::effect_reads::EffectScope;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
@@ -112,13 +113,6 @@ pub struct EeGfxGoalHost {
     pub target: fn(context: *mut c_void, target: *mut c_void, to: *mut Ge3DPoint) -> *mut c_void,
     /// the ground point under `point` when its tile is on the map
     pub ground: fn(context: *mut c_void, point: *const Ge3DPoint, out: *mut Ge3DPoint) -> bool,
-    /// a marker's effect (`EEGraphicalGoal`'s constructor): its handle, 0 for none
-    pub create: fn(context: *mut c_void, kind: u32, player: u32) -> u32,
-    pub destroy: fn(context: *mut c_void, effect: u32),
-    /// a line's effect to its ends (`SetFrom`, `SetTo`, its transformation at `from`)
-    pub move_line: fn(context: *mut c_void, effect: u32, from: *const Ge3DPoint, to: *const Ge3DPoint),
-    /// an icon's effect to `to` (`SetLocation`)
-    pub move_icon: fn(context: *mut c_void, effect: u32, to: *const Ge3DPoint),
 }
 
 /// The markers' questions (the tests' log).
@@ -139,50 +133,55 @@ pub trait GoalHost {
     fn move_icon(&mut self, effect: u32, to: &Ge3DPoint);
 }
 
-impl GoalHost for &EeGfxGoalHost {
+struct Markers<'a> {
+    token: EffectScope<'a>,
+    host: &'a EeGfxGoalHost,
+}
+
+impl GoalHost for Markers<'_> {
     fn current_player(&mut self) -> u32 {
-        (self.current_player)(self.context)
+        (self.host.current_player)(self.host.context)
     }
     fn player_count(&mut self) -> u32 {
-        (self.player_count)(self.context)
+        (self.host.player_count)(self.host.context)
     }
     fn player(&mut self, player: u32) -> EeGfxGoalPlayer {
-        (self.player)(self.context, player)
+        (self.host.player)(self.host.context, player)
     }
     fn unit(&mut self, unit: u32) -> EeGfxGoalUnit {
-        (self.unit)(self.context, unit)
+        (self.host.unit)(self.host.context, unit)
     }
     fn goal_count(&mut self, unit: u32, queue: u32) -> u32 {
-        (self.goal_count)(self.context, unit, queue)
+        (self.host.goal_count)(self.host.context, unit, queue)
     }
     fn goal(&mut self, unit: u32, queue: u32, goal: u32) -> EeGfxGoalStep {
-        (self.goal)(self.context, unit, queue, goal)
+        (self.host.goal)(self.host.context, unit, queue, goal)
     }
     fn goal_location(&mut self, unit: u32, queue: u32, goal: u32) -> Option<Ge3DPoint> {
         let mut p = Ge3DPoint::default();
-        (self.goal_location)(self.context, unit, queue, goal, &mut p).then_some(p)
+        (self.host.goal_location)(self.host.context, unit, queue, goal, &mut p).then_some(p)
     }
     fn unit_location(&mut self, unit: u32, on_tile: bool) -> Ge3DPoint {
-        (self.unit_location)(self.context, unit, on_tile)
+        (self.host.unit_location)(self.host.context, unit, on_tile)
     }
     fn target(&mut self, target: *mut c_void, to: &mut Ge3DPoint) -> *mut c_void {
-        (self.target)(self.context, target, to)
+        (self.host.target)(self.host.context, target, to)
     }
     fn ground(&mut self, point: &Ge3DPoint) -> Option<Ge3DPoint> {
         let mut p = Ge3DPoint::default();
-        (self.ground)(self.context, point, &mut p).then_some(p)
+        (self.host.ground)(self.host.context, point, &mut p).then_some(p)
     }
     fn create(&mut self, kind: u32, player: u32) -> u32 {
-        (self.create)(self.context, kind, player)
+        super::ffi_manager::goal_create(self.token, kind, player)
     }
     fn destroy(&mut self, effect: u32) {
-        (self.destroy)(self.context, effect)
+        super::ffi_manager::goal_destroy(effect)
     }
     fn move_line(&mut self, effect: u32, from: &Ge3DPoint, to: &Ge3DPoint) {
-        (self.move_line)(self.context, effect, from, to)
+        super::ffi_manager::goal_move_line(effect, from, to)
     }
     fn move_icon(&mut self, effect: u32, to: &Ge3DPoint) {
-        (self.move_icon)(self.context, effect, to)
+        super::ffi_manager::goal_move_icon(effect, to)
     }
 }
 
@@ -448,23 +447,23 @@ pub fn ee_gfx_goals_new() -> *mut EeGfxGoalMarkers {
 ///
 /// # Safety
 /// `markers` came from [`ee_gfx_goals_new`] (or is null) and is not used again; `host` is valid.
-pub unsafe fn ee_gfx_goals_free(markers: *mut EeGfxGoalMarkers, host: *const EeGfxGoalHost) {
+pub unsafe fn ee_gfx_goals_free(token: EffectScope<'_>, markers: *mut EeGfxGoalMarkers, host: &EeGfxGoalHost) {
     if markers.is_null() {
         return;
     }
     // SAFETY: the function's contract
     let mut m = unsafe { Box::from_raw(markers) };
     // SAFETY: the function's contract
-    m.clear(&mut unsafe { &*host });
+    m.clear(&mut Markers { token, host });
 }
 
 /// `Update` (every tick, `EEEffectManager::Update`).
 ///
 /// # Safety
 /// `markers` came from [`ee_gfx_goals_new`]; `host` is valid.
-pub unsafe fn ee_gfx_goals_update(markers: *mut EeGfxGoalMarkers, host: *const EeGfxGoalHost) {
+pub unsafe fn ee_gfx_goals_update(token: EffectScope<'_>, markers: *mut EeGfxGoalMarkers, host: &EeGfxGoalHost) {
     // SAFETY: the function's contract
-    unsafe { (*markers).update(&mut &*host) }
+    unsafe { (*markers).update(&mut Markers { token, host }) }
 }
 
 #[cfg(test)]

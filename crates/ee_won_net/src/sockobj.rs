@@ -15,14 +15,13 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 
-use ee_base::plat_sys::constants::PlatSocket;
 use ee_base::plat_sys::thread::imp as plat;
 
 use crate::ipaddr::Addr;
 use crate::ipobj::EeWonIpAddr;
 use crate::ops::LockedSocket;
 use crate::platlock::PlatLock;
-use crate::socket::{self, Socket, KIND_STREAM};
+use crate::socket::{self, Socket, SocketHandle, KIND_STREAM};
 use crate::status::*;
 
 /// A call on a socket (`AsyncSocket*`).
@@ -123,9 +122,9 @@ impl EeWonAsyncSocket {
     pub fn status(&self) -> Status {
         self.core().status as Status
     }
-    pub fn handle(&self) -> PlatSocket {
+    pub fn handle(&self) -> Option<SocketHandle> {
         let _held = self.lock.hold();
-        self.core().handle
+        self.core().handle.clone()
     }
     pub fn length_field_size(&self) -> u8 {
         self.length_field_size.load(Relaxed)
@@ -282,14 +281,14 @@ impl EeWonAsyncSocket {
     }
 
     /// `Accept`'s system part (the caller duplicates the socket and [`adopt`](Self::adopt)s the handle into it).
-    pub fn accept(&self) -> Result<(PlatSocket, Addr), Status> {
+    pub fn accept(&self) -> Result<(SocketHandle, Addr), Status> {
         let _held = self.lock.hold();
         self.core().accept()
     }
 
     /// The accepted handle into this new socket, and its peer as the destination (an address made from the
     /// sockaddr, as `Accept`'s `IPAddr(sockaddr)`).
-    pub fn adopt(&self, handle: PlatSocket, peer: Addr) {
+    pub fn adopt(&self, handle: SocketHandle, peer: Addr) {
         let _held = self.lock.hold();
         self.core().adopt(handle);
         let mut a = EeWonIpAddr::default();
@@ -299,7 +298,7 @@ impl EeWonAsyncSocket {
 
     /// `WaitForConnect`: the handle read under the lock, the wait without it.
     pub fn wait_for_connect(&self, timeout: u32) -> Status {
-        socket::wait_for_connect(self.handle(), timeout)
+        socket::wait_for_connect(self.handle().as_ref(), timeout)
     }
 
     /// `WaitForRead` / `WaitForWrite` (`socket::WAIT_READ` / `WAIT_WRITE`): nothing for 0.
@@ -307,7 +306,7 @@ impl EeWonAsyncSocket {
         if timeout == 0 {
             return;
         }
-        socket::wait(self.handle(), mask, timeout);
+        socket::wait(self.handle().as_ref(), mask, timeout);
     }
 
     /// `Send`.

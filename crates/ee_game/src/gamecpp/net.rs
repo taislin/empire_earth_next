@@ -10,20 +10,16 @@ use ee_net::net::ffi_comms::{EeNetComms, EeNetCommsField};
 use ee_net::net::ffi_server::{EeNetServer, EeNetSvGet, EeNetSvSet};
 
 /// The handles of a communications object: its fields, and its server or client (the other one 0).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Net {
     pub comms: EeNetComms,
     pub server: EeNetServer,
     pub client: EeNetClient,
 }
 
-/// The handles of a live communications object (an `NESynchronousCommunications*`). Its members are `mComms`,
-/// `mServer`, `mClient`, from its address (NESynchronousCommunications.h: no vtable; the subclasses add no member
-/// before them: single inheritance, the base first); the fixture's EETestCommsRefresh reads `mComms` the same way.
+/// Copy the engine handles without retaining a session guard across callbacks.
 pub fn net(communications: *const c_void) -> Net {
-    let at = communications as *const usize;
-    // SAFETY: the caller's live communications object: its three handles
-    unsafe { Net { comms: *at, server: *at.add(1), client: *at.add(2) } }
+    super::session_objs::handles(communications as usize)
 }
 
 /// Whether `gCommunications` is set.
@@ -86,11 +82,11 @@ impl Net {
         }
     }
     /// `ProcessLocalUserInput(message, player)`: the server's or the client's (not guaranteed).
-    pub fn local_input(self, message: *mut c_void, player: u8) -> i32 {
+    pub fn local_input(self, message: usize, player: u8) -> i32 {
         if self.server == 0 {
-            ee_net::net::ffi_client::ee_net_cl_process_user_input(self.client, message as usize, player, false)
+            ee_net::net::ffi_client::ee_net_cl_process_user_input(self.client, message, player, false)
         } else {
-            ee_net::net::ffi_server::ee_net_sv_process_local_user_input(self.server, message as usize, player)
+            ee_net::net::ffi_server::ee_net_sv_process_local_user_input(self.server, message, player)
         }
     }
 }

@@ -1,21 +1,20 @@
 //! The C++ objects of the Graphics Engine's classes, read in place (R4.3, seventeenth part).
 //!
-//! Every class whose state is a Rust object (`GEModel`, `GEMaterial`, `GEFont`, `GETexture`, `GEBitmap`,
+//! Every class whose state is a Rust object (`GEModel`, `GEFont`, `GETexture`, `GEBitmap`,
 //! `GEFontBitmap`, `GEText`, `GEWindow`, the primitives) keeps one member, that object. The reference-counted ones
 //! derive from `UReferenceCounter`: a vtable pointer, the count, then the object; the others are the object alone.
 //! A Rust object handed a C++ pointer of one of them reads its Rust object here instead of asking its host, and
 //! the hosts lose the operations that only crossed back into Rust. The C++ asserts the layouts
 //! (GEBitmap.cpp, "the layouts Rust reads in place").
 //!
-//! The `UString`s and `UWideString`s the objects own are handles (the accessors return references to them): each is
-//! its Rust-owned record's pointer, so the reads, assignments, comparisons and sizes are `ee_ustring`'s own
-//! functions, called here.
+//! Each `UString` and `UWideString` holds a pointer to a Rust-owned record. String operations borrow the handle
+//! for the duration of the call. The text pointers remain valid only until the string changes or is freed.
 //!
 //! No reference made here is held across a call into C++.
 
 use std::ffi::{c_char, c_void};
 
-use ee_base::ustring::{EeUString, EeUWideString};
+use ee_base::ustring::EeUString;
 
 /// A `UReferenceCounter`-derived C++ object whose only member is its Rust object.
 #[repr(C)]
@@ -49,7 +48,7 @@ pub unsafe fn surface_logical_size(cpp: usize, height: bool) -> u32 {
     (&*s.counted.rust.cast::<crate::dx7::surfobj::EeDx7Surface>()).logical_size(set, s.logical_shift, height)
 }
 
-/// The Rust object of a reference-counted C++ object (`GEModel*`, `GEMaterial*`, `GEFont*`, `GETexture*`,
+/// The Rust object of a reference-counted C++ object (`GEModel*`, `GEFont*`, `GETexture*`,
 /// `GEBitmap*`, `GEFontBitmap*`); NULL for NULL.
 ///
 /// # Safety
@@ -103,10 +102,10 @@ pub unsafe fn plain<T>(cpp: usize) -> *mut T {
 pub struct CppScreen {
     pub texture_manager: *mut c_void,
     pub rasterizer_index: u32,
-    pub dx7: *mut c_void,
+    pub dx7: Option<Box<crate::dx7::scrobj::EeDx7Screen>>,
 }
 
-/// A C++ `GEVertexArray` (or `GEPolygonArray`; no vtable since LLE/UI round 13, include/lle/GEVertexArray.h asserts
+/// A C++ `GEVertexArray` (no vtable since LLE/UI round 13, include/lle/GEVertexArray.h asserts
 /// the layout): the GPU's vertices (indices), its Rust array (`vertarr.rs`).
 #[repr(C)]
 pub struct CppArray {
@@ -120,14 +119,6 @@ pub struct CppArray {
 /// `array` is a live vertex array.
 pub unsafe fn vertices(array: usize) -> *mut c_void {
     (*(array as *const CppArray)).data
-}
-
-/// A `GEPolygonArray*`'s indices (`GetIndices()`).
-///
-/// # Safety
-/// `array` is a live polygon array.
-pub unsafe fn indices(array: usize) -> *const u16 {
-    (*(array as *const CppArray)).data.cast::<u16>()
 }
 
 /// A `GEVertexArray*`'s `GetType()` (of its Rust array).
@@ -149,37 +140,31 @@ pub type CppUWideString = ee_base::ustring::EeUWideStringObj;
 /// `sizeof(UString)` (an element of a `new UString[n]` array).
 pub const USTRING_SIZE: usize = std::mem::size_of::<CppUString>();
 
-/// The record of a C++ `UString`.
-///
 /// # Safety
-/// `s` is a live `UString`.
-pub unsafe fn ustr<'a>(s: usize) -> &'a mut EeUString {
-    &mut *(*(s as *mut CppUString)).rec
+/// `address` is a live narrow string shared for the duration of the read.
+unsafe fn read_string<R>(address: usize, read: impl FnOnce(&CppUString) -> R) -> R {
+    read(&*(address as *const CppUString))
 }
 
-/// The record of a C++ `UWideString`.
-///
 /// # Safety
-/// `s` is a live `UWideString`.
-pub unsafe fn wstr<'a>(s: usize) -> &'a mut EeUWideString {
-    &mut *(*(s as *mut CppUWideString)).rec
+/// `address` is a live wide string shared for the duration of the read.
+unsafe fn read_wide<R>(address: usize, read: impl FnOnce(&CppUWideString) -> R) -> R {
+    read(&*(address as *const CppUWideString))
 }
 
-/// `*target = *source` (`UString::operator=`).
-///
 /// # Safety
-/// Both are live `UString`s.
-pub unsafe fn str_assign(target: usize, source: usize) {
-    ee_base::ustring::ee_ustring_assign(ustr(target), ustr(source))
+/// `address` is a live narrow string exclusively borrowed for the duration of the update.
+unsafe fn update_string<R>(address: usize, update: impl FnOnce(&mut CppUString) -> R) -> R {
+    update(&mut *(address as *mut CppUString))
 }
 
 /// `*target = UString(bytes)` (the bytes hold no NUL): a temporary string of the bytes assigned, then freed, as
 /// the C++ statement did (the target's capacity follows `operator=`'s rule).
 ///
 /// # Safety
-/// `target` is a live `UString`.
+/// `target` is a live, exclusively writable `UString`. The bytes must not alias its buffer.
 pub unsafe fn str_set_bytes(target: usize, bytes: &[u8]) {
-    ustr(target).assign_bytes(bytes);
+    update_string(target, |dst| dst.assign_bytes(bytes));
 }
 
 /// `(const char*)*s`.
@@ -187,23 +172,7 @@ pub unsafe fn str_set_bytes(target: usize, bytes: &[u8]) {
 /// # Safety
 /// `s` is a live `UString`.
 pub unsafe fn str_text(s: usize) -> *const c_char {
-    ustr(s).string
-}
-
-/// `s->GetLength()`.
-///
-/// # Safety
-/// `s` is a live `UString`.
-pub unsafe fn str_length(s: usize) -> u32 {
-    ustr(s).length
-}
-
-/// `s->SizeOf()`.
-///
-/// # Safety
-/// `s` is a live `UString`.
-pub unsafe fn str_size_of(s: usize) -> u32 {
-    ustr(s).size_of_record()
+    read_string(s, CppUString::string)
 }
 
 /// `*a == *b` (`UString::operator==`: `strcmp` of the texts is 0).
@@ -211,7 +180,7 @@ pub unsafe fn str_size_of(s: usize) -> u32 {
 /// # Safety
 /// Both are live `UString`s.
 pub unsafe fn str_equal(a: usize, b: usize) -> bool {
-    ustr(a).as_bytes() == ustr(b).as_bytes()
+    read_string(a, |left| read_string(b, |right| left.bytes() == right.bytes()))
 }
 
 /// `&array[i]` of a `new UString[n]` array.
@@ -222,10 +191,10 @@ pub fn str_at(array: usize, i: usize) -> usize {
 /// `*target = *source` (`UWideString::operator=`).
 ///
 /// # Safety
-/// Both are live `UWideString`s.
+/// Both handles are live. The target is exclusively writable and may be the source.
 pub unsafe fn wstr_assign(target: usize, source: usize) {
     if target != source {
-        wstr(target).assign_from(wstr(source));
+        read_wide(source, |src| (*(target as *mut CppUWideString)).assign(src));
     }
 }
 
@@ -234,7 +203,7 @@ pub unsafe fn wstr_assign(target: usize, source: usize) {
 /// # Safety
 /// `s` is a live `UWideString`.
 pub unsafe fn wstr_text(s: usize) -> *const c_char {
-    wstr(s).string
+    read_wide(s, CppUWideString::string)
 }
 
 /// `s->GetLength()` of a `UWideString` (characters).
@@ -242,15 +211,7 @@ pub unsafe fn wstr_text(s: usize) -> *const c_char {
 /// # Safety
 /// `s` is a live `UWideString`.
 pub unsafe fn wstr_length(s: usize) -> u32 {
-    wstr(s).length
-}
-
-/// `s->GetTCHARLength()` of a `UWideString` (bytes).
-///
-/// # Safety
-/// `s` is a live `UWideString`.
-pub unsafe fn wstr_bytes(s: usize) -> u32 {
-    wstr(s).byte_length
+    read_wide(s, CppUWideString::length)
 }
 
 /// The strings the Graphics Engine's objects own, made and freed here (were the C++ hosts' `new UString`,
@@ -259,7 +220,6 @@ pub unsafe fn wstr_bytes(s: usize) -> u32 {
 /// layout, a record pointer), so the C++ reads and writes it in place as before; only these functions free it.
 pub mod owned {
     use super::*;
-    use ee_base::ustring::ee_ustring_new_copy;
 
     /// `new UString`.
     pub fn str_new() -> usize {
@@ -271,8 +231,7 @@ pub mod owned {
     /// # Safety
     /// `source` is a live `UString`.
     pub unsafe fn str_new_copy(source: usize) -> usize {
-        let rec = ee_ustring_new_copy(ustr(source));
-        Box::into_raw(Box::new(CppUString { rec })) as usize
+        Box::into_raw(Box::new(read_string(source, CppUString::clone_handle))) as usize
     }
 
     /// `delete s` of a string from [`str_new`] or [`str_new_copy`] (NULL: nothing).
@@ -292,20 +251,9 @@ pub mod owned {
         Box::into_raw(Box::new(CppUWideString::new())) as usize
     }
 
-    /// `new UWideString(text)`.
-    ///
-    /// # Safety
-    /// `text` is a C string.
-    pub unsafe fn wstr_new_text(text: *const std::ffi::c_char) -> usize {
-        let bytes = std::ffi::CStr::from_ptr(text).to_bytes();
-        Box::into_raw(Box::new(CppUWideString::from_bytes(bytes))) as usize
-    }
-
     /// `new UWideString(characters)`.
     pub fn wstr_new(characters: u32) -> usize {
-        Box::into_raw(Box::new(CppUWideString {
-            rec: Box::into_raw(Box::new(EeUWideString::with_characters(characters))),
-        })) as usize
+        Box::into_raw(Box::new(CppUWideString::with_characters(characters))) as usize
     }
 
     /// `delete s` of a string from [`wstr_new`] or [`wstr_new_default`] (NULL: nothing).
@@ -360,18 +308,21 @@ pub mod owned {
             unsafe {
                 let s = str_new();
                 assert!(!str_text(s).is_null());
+                str_set_bytes(s, b"copy");
                 let c = str_new_copy(s);
+                str_set_bytes(s, b"overwritten");
                 str_delete(s);
+                assert_eq!(super::super::testing::text(c), "copy");
                 str_delete(c);
                 str_delete(0);
                 let w = wstr_new(0x100);
                 assert_eq!(wstr_length(w), 0);
                 wstr_delete(w);
                 let w = wstr_new_default();
-                assert_eq!(wstr_bytes(w), 0);
+                assert_eq!(read_wide(w, CppUWideString::byte_length), 0);
                 wstr_delete(w);
                 let a = str_array_new(3);
-                assert_eq!(ustr(str_at(a, 2)).length, 0);
+                assert_eq!(read_string(str_at(a, 2), CppUString::length), 0);
                 str_array_delete(a);
                 let e = str_array_new(0);
                 assert_ne!(e, 0);
@@ -388,12 +339,11 @@ pub mod owned {
 pub mod made {
     use super::*;
     use crate::ge::bmpobj::EeGeBitmap;
-    use crate::ge::game_hosts::{ee_ge_game_bmp_new, ee_ge_game_text_new};
-    use crate::ge::smallobj::{ee_ge_text_destroy, EeGeText};
-    use ee_base::util::refcount::{ee_ref_kind, EeRefKind};
+    use crate::ge::game_hosts::ee_ge_game_bmp_new;
+    use ee_base::util::refcount::{ee_ref_kind_rust, EeRefKind};
 
     /// The kind's deletion: the Rust bitmap destroyed (its vertex array, its textures released), the box freed.
-    unsafe extern "C" fn bitmap_free(object: *mut c_void) {
+    unsafe fn bitmap_free(object: *mut c_void) {
         let b = Box::from_raw(object.cast::<CppCounted>());
         crate::ge::bmpobj::EeGeBitmap::destroy(b.rust.cast::<EeGeBitmap>());
     }
@@ -401,32 +351,11 @@ pub mod made {
     /// `new GEBitmap`: white, unscaled, one texture slot per screen, one reference.
     pub fn ee_ge_bitmap_make() -> *mut c_void {
         // SAFETY: the deletion frees exactly what this makes
-        let kind = unsafe { ee_ref_kind(EeRefKind::GeBitmap, bitmap_free) };
+        let kind = unsafe { ee_ref_kind_rust(EeRefKind::GeBitmap, bitmap_free) };
         let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
         // SAFETY: the box is live until its last reference
         unsafe { (*b).rust = ee_ge_game_bmp_new(b.cast()).cast() };
         b.cast()
-    }
-
-    /// `new GEText(font)`.
-    ///
-    /// # Safety
-    /// `font` is NULL or a live `GEFont`.
-    pub unsafe fn ee_ge_text_make(font: *mut c_void) -> *mut c_void {
-        let b = Box::into_raw(Box::new(core::ptr::null_mut::<EeGeText>()));
-        *b = ee_ge_game_text_new(b.cast(), font);
-        b.cast()
-    }
-
-    /// `delete text` (NULL: nothing).
-    ///
-    /// # Safety
-    /// `text` is NULL or from [`ee_ge_text_make`], not used again.
-    pub unsafe fn ee_ge_text_free(text: *mut c_void) {
-        if text.is_null() {
-            return;
-        }
-        ee_ge_text_destroy(*Box::from_raw(text.cast::<*mut EeGeText>()))
     }
 
     // ---- Rust-allocated GE shells (Batch B: moved out of User Interface.cpp's C++ hosts) ----
@@ -454,123 +383,7 @@ pub mod made {
         crate::geval::vertarr::ee_ge_va_destroy(b.rust.cast());
     }
 
-    /// `new GEPolygonArray(count)`.
-    pub fn polygon_array_make(count: u32) -> *mut c_void {
-        let rust = crate::geval::vertarr::ee_ge_pa_new(count);
-        // SAFETY: fresh polygon array
-        let data = crate::geval::vertarr::ee_ge_pa_indices(unsafe { &mut *rust });
-        Box::into_raw(Box::new(CppArray { data: data.cast(), rust: rust.cast() })).cast()
-    }
-
-    /// `delete (GEPolygonArray*)p`.
-    ///
-    /// # Safety
-    /// `p` is NULL or from [`polygon_array_make`], not used again.
-    pub unsafe fn polygon_array_free(p: *mut c_void) {
-        if p.is_null() {
-            return;
-        }
-        let b = Box::from_raw(p.cast::<CppArray>());
-        crate::geval::vertarr::ee_ge_pa_destroy(b.rust.cast());
-    }
-
-    unsafe extern "C" fn font_free(object: *mut c_void) {
-        let b = Box::from_raw(object.cast::<CppCounted>());
-        crate::ge::smallobj::ee_ge_font_destroy(b.rust.cast());
-    }
-
-    /// `new GEFont(name, size, style, quality)`.
-    ///
-    /// # Safety
-    /// `name` is a live `const UString*`.
-    pub unsafe fn font_make(name: *const c_void, size: u32, style: u32, quality: u32) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeFontRust, font_free);
-        let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-        (*b).rust = crate::ge::game_hosts::ee_ge_game_font_new(b.cast(), name, size, style, quality).cast();
-        b.cast()
-    }
-
-    unsafe extern "C" fn font_bitmap_free(object: *mut c_void) {
-        let b = Box::from_raw(object.cast::<CppCounted>());
-        crate::ge::fbobj::ee_ge_fb_destroy(b.rust.cast());
-    }
-
-    unsafe fn noop_fb_host(_: *mut c_void, _: crate::ge::fbobj::EeGeFbOp, _: *mut c_void, _: isize, _: isize) -> isize {
-        0
-    }
-
-    /// `new GEFontBitmap(rasterizer, font, screen)`.
-    ///
-    /// # Safety
-    /// `rasterizer` and `font` are live C++ objects.
-    pub unsafe fn font_bitmap_make(rasterizer: *mut c_void, font: *mut c_void, screen: u32) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeFontBitmapRust, font_bitmap_free);
-        let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-        (*b).rust = crate::ge::fbobj::ee_ge_fb_new(noop_fb_host, b.cast(), rasterizer, font, screen).cast();
-        b.cast()
-    }
-
-    unsafe extern "C" fn material_free(object: *mut c_void) {
-        let b = Box::from_raw(object.cast::<CppCounted>());
-        crate::ge::smallobj::ee_ge_mat_destroy(b.rust.cast());
-    }
-
-    /// `new GEMaterial(screens, lods)`.
-    pub fn material_make(screens: u32, lods: u32) -> *mut c_void {
-        // SAFETY: the deletion frees what this makes; live box
-        unsafe {
-            let kind = ee_ref_kind(EeRefKind::GeMaterialRust, material_free);
-            let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-            (*b).rust = crate::ge::game_hosts::ee_ge_game_mat_new(b.cast(), screens, lods).cast();
-            b.cast()
-        }
-    }
-
-    unsafe extern "C" fn model_free(object: *mut c_void) {
-        let b = Box::from_raw(object.cast::<CppCounted>());
-        crate::ge::modobj::EeGeModel::destroy(b.rust.cast());
-    }
-
-    unsafe fn noop_mod_host(
-        _: *mut c_void,
-        _: crate::ge::modobj::EeGeModOp,
-        _: *mut c_void,
-        _: isize,
-        _: isize,
-        _: isize,
-    ) -> isize {
-        0
-    }
-
-    /// `new GEModel(manager)`.
-    ///
-    /// # Safety
-    /// `manager` is a live `GEModelManager*`.
-    pub unsafe fn model_make_empty(manager: *mut c_void) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeModelRust, model_free);
-        let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-        (*b).rust = crate::ge::modobj::ee_ge_mod_new(noop_mod_host, b.cast(), manager).cast();
-        b.cast()
-    }
-
-    /// `new GEModel(args, name, manager)`.
-    ///
-    /// # Safety
-    /// `counts` has 6 elements, `name` is a live `const UString*`, `manager` a live `GEModelManager*`.
-    pub unsafe fn model_make_counts(
-        counts: *const u32,
-        name: *const c_void,
-        flags: u32,
-        manager: *mut c_void,
-    ) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeModelRust, model_free);
-        let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-        (*b).rust =
-            crate::ge::modobj::ee_ge_mod_new_with_counts(noop_mod_host, b.cast(), counts, name, flags, manager).cast();
-        b.cast()
-    }
-
-    unsafe extern "C" fn texture_free(object: *mut c_void) {
+    unsafe fn texture_free(object: *mut c_void) {
         let b = Box::from_raw(object.cast::<CppCounted>());
         crate::ge::texobj_tex::EeGeTexture::destroy(b.rust.cast());
     }
@@ -591,7 +404,7 @@ pub mod made {
     /// # Safety
     /// `manager` is a live `GETextureManager*`.
     pub unsafe fn texture_make(manager: *mut c_void) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeTextureRust, texture_free);
+        let kind = ee_ref_kind_rust(EeRefKind::GeTextureRust, texture_free);
         let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
         (*b).rust = crate::ge::texobj_tex::ee_ge_tex_new(noop_tex_host, b.cast(), manager).cast();
         b.cast()
@@ -602,14 +415,14 @@ pub mod made {
     /// # Safety
     /// `surface` and `manager` are live C++ objects.
     pub unsafe fn texture_make_on_surface(surface: *mut c_void, manager: *mut c_void) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeTextureRust, texture_free);
+        let kind = ee_ref_kind_rust(EeRefKind::GeTextureRust, texture_free);
         let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
         (*b).rust = crate::ge::texobj_tex::ee_ge_tex_new_on_surface(noop_tex_host, b.cast(), manager, surface).cast();
         b.cast()
     }
 
     #[cfg(not(test))]
-    unsafe extern "C" fn surface_free(object: *mut c_void) {
+    unsafe fn surface_free(object: *mut c_void) {
         let b = Box::from_raw(object.cast::<CppSurface>());
         crate::dx7::surfobj::ee_dx7sf_destroy(b.counted.rust.cast());
     }
@@ -625,7 +438,7 @@ pub mod made {
         desc: *const crate::dx7::api::SurfaceDescription,
         parent: *mut c_void,
     ) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeSurfaceRust, surface_free);
+        let kind = ee_ref_kind_rust(EeRefKind::GeSurfaceRust, surface_free);
         let b = Box::into_raw(Box::new(CppSurface {
             counted: CppCounted { kind, count: 1, rust: core::ptr::null_mut() },
             logical_shift: 0,
@@ -651,20 +464,22 @@ pub mod made {
         let s = Box::into_raw(Box::new(CppScreen {
             texture_manager: core::ptr::null_mut(),
             rasterizer_index: 0,
-            dx7: core::ptr::null_mut(),
+            dx7: None,
         }));
         let mut u = CppUString::from_bytes(std::ffi::CStr::from_ptr(name).to_bytes());
-        let dx7 = crate::dx7::scrobj::ee_dx7sc_new(
+        use crate::dx7::gx::{RawGx, RawHost};
+        use crate::dx7::scrobj::EeDx7Screen;
+        let dx7 = EeDx7Screen::create(
             host,
             s.cast(),
             core::ptr::null_mut(),
             dd,
-            std::ptr::from_ref(&u).cast(),
+            std::ptr::from_ref(&u).cast_mut().cast(),
             attached,
             shares_primary,
         );
-        (*s).dx7 = dx7.cast();
-        crate::dx7::scrobj::ee_dx7sc_start(dx7);
+        let dx7 = (*s).dx7.insert(Box::new(dx7));
+        EeDx7Screen::start(dx7.as_mut(), &mut RawGx, &mut RawHost);
         u.free();
         s.cast()
     }
@@ -678,13 +493,17 @@ pub mod made {
         if p.is_null() {
             return;
         }
-        let b = Box::from_raw(p.cast::<CppScreen>());
-        crate::dx7::scrobj::ee_dx7sc_destroy(b.dx7.cast());
+        let mut b = Box::from_raw(p.cast::<CppScreen>());
+        if let Some(screen) = b.dx7.take() {
+            screen.destroy(&mut crate::dx7::gx::RawGx);
+        }
     }
 }
 
 /// A C++-layout `UString` made and freed by Rust (the unit tests' hosts).
+#[cfg(test)]
 pub mod testing {
+    pub use super::owned::{str_delete as delete_ustring, wstr_delete as delete_uwstring};
     use super::*;
 
     /// `new UString` as the tests' hosts make it.
@@ -695,15 +514,6 @@ pub mod testing {
     /// `new UString` (the default capacity), as the tests' hosts make it.
     pub fn new_ustring_default() -> usize {
         Box::into_raw(Box::new(CppUString::new())) as usize
-    }
-
-    /// `delete` of a string from [`new_ustring`] or [`new_ustring_default`].
-    ///
-    /// # Safety
-    /// `s` is from [`new_ustring`] and not used again.
-    pub unsafe fn delete_ustring(s: usize) {
-        let mut b = Box::from_raw(s as *mut CppUString);
-        b.free();
     }
 
     /// `new UString[n]` (empty strings), as one allocation of `n` C++-layout strings.
@@ -741,30 +551,19 @@ pub mod testing {
     /// # Safety
     /// `s` is a live string.
     pub unsafe fn text(s: usize) -> String {
-        String::from_utf8_lossy(ustr(s).text_bytes()).into_owned()
+        read_string(s, |handle| String::from_utf8_lossy(handle.as_record().unwrap().text_bytes()).into_owned())
     }
 
     /// `new UWideString(capacity)` as the tests' hosts make it.
     pub fn new_uwstring(characters: u32) -> usize {
-        Box::into_raw(Box::new(CppUWideString {
-            rec: Box::into_raw(Box::new(EeUWideString::with_characters(characters))),
-        })) as usize
+        Box::into_raw(Box::new(CppUWideString::with_characters(characters))) as usize
     }
 
     /// A `UWideString` holding `text`.
     pub fn new_uwstring_text(text: &str) -> usize {
-        let mut rec = EeUWideString::with_characters(0x100);
+        let mut rec = CppUWideString::with_characters(0x100);
         rec.assign_str(text);
-        Box::into_raw(Box::new(CppUWideString { rec: Box::into_raw(Box::new(rec)) })) as usize
-    }
-
-    /// `delete` of a string from [`new_uwstring`].
-    ///
-    /// # Safety
-    /// `s` is from [`new_uwstring`] and not used again.
-    pub unsafe fn delete_uwstring(s: usize) {
-        let mut b = Box::from_raw(s as *mut CppUWideString);
-        b.free();
+        Box::into_raw(Box::new(rec)) as usize
     }
 
     /// The text of a C++-layout wide string.
@@ -772,7 +571,7 @@ pub mod testing {
     /// # Safety
     /// `s` is a live string.
     pub unsafe fn wtext(s: usize) -> String {
-        wstr(s).as_str_lossy().into_owned()
+        read_wide(s, |handle| handle.as_str_lossy().into_owned())
     }
 
     thread_local! {
@@ -816,23 +615,26 @@ mod tests {
         let a = new_ustring("alpha");
         let b = new_ustring("beta");
         unsafe {
-            assert_eq!(str_length(a), 5);
+            assert_eq!(read_string(a, CppUString::length), 5);
             assert!(!str_equal(a, b));
-            str_assign(a, b);
+            update_string(a, |s| s.as_record_mut().unwrap().assign_self());
+            assert_eq!(text(a), "alpha");
+            read_string(b, |source| update_string(a, |target| target.assign(source)));
             assert!(str_equal(a, b));
             assert_eq!(text(a), "beta");
             str_set_bytes(a, b"gamma ray");
             assert_eq!(text(a), "gamma ray");
-            assert_eq!(str_length(a), 9);
+            assert_eq!(read_string(a, CppUString::length), 9);
             assert_eq!(*str_text(a) as u8, b'g');
-            assert_eq!(str_size_of(a), ustr(a).size_of_record());
+            // Ten bytes including the terminator, plus the three original 32-bit fields.
+            assert_eq!(read_string(a, |s| s.as_record().unwrap().size_of_record()), 10 + 3 * 4);
             delete_ustring(a);
             delete_ustring(b);
         }
         let arr = new_ustring_array(3);
         unsafe {
             let s = new_ustring("x");
-            str_assign(str_at(arr, 2), s);
+            read_string(s, |source| update_string(str_at(arr, 2), |target| target.assign(source)));
             assert_eq!(text(str_at(arr, 2)), "x");
             assert_eq!(text(str_at(arr, 1)), "");
             delete_ustring(s);
@@ -842,8 +644,9 @@ mod tests {
         let v = new_uwstring(16);
         unsafe {
             assert_eq!(wstr_length(w), 5);
-            assert_eq!(wstr_bytes(w), 6);
+            assert_eq!(read_wide(w, CppUWideString::byte_length), 6);
             wstr_assign(v, w);
+            wstr_assign(v, v);
             assert_eq!(wtext(v), "h\u{e9}llo");
             assert_eq!(*wstr_text(v) as u8, b'h');
             delete_uwstring(w);

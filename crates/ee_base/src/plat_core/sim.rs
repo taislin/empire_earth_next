@@ -3,12 +3,12 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::ffi::{c_char, c_int};
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// `PlatDebugHandler`: NULL is the default.
-pub type PlatDebugHandler = Option<unsafe extern "C" fn(*const c_char)>;
+/// `PlatDebugHandler`: `None` is the default.
+pub type PlatDebugHandler = Option<fn(&std::ffi::CStr)>;
 
 /// An atomic integer simulation switch (`get` / `set`).
 #[repr(transparent)]
@@ -46,29 +46,8 @@ impl CVarU32 {
     }
 }
 
-/// `gPlatSimAfterTick` callback type.
-pub type PlatSimAfterTick = Option<unsafe extern "C" fn()>;
-
-/// A simulation callback hook (`get` / `set`).
-pub struct CVarHook(Mutex<PlatSimAfterTick>);
-
-impl CVarHook {
-    pub(crate) const fn new() -> Self {
-        Self(Mutex::new(None))
-    }
-
-    pub fn get(&self) -> PlatSimAfterTick {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn set(&self, value: PlatSimAfterTick) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = value;
-    }
-}
-
 pub static gPlatSimMode: CVar = CVar::new(0);
 pub static gPlatSimRun: CVar = CVar::new(0);
-pub static gPlatSimAfterTick: CVarHook = CVarHook::new();
 pub static gPlatSimSeedSet: CVar = CVar::new(0);
 pub static gPlatSimSeed: CVarU32 = CVarU32::new(0);
 pub static gPlatSimNoHumanDefeat: CVar = CVar::new(0);
@@ -110,7 +89,6 @@ mod tests {
         let _guard = test_globals();
         assert_eq!(gPlatSimMode.get(), 0);
         assert_eq!(gPlatSimRun.get(), 0);
-        assert!(gPlatSimAfterTick.get().is_none());
         assert_eq!(gPlatSimSeed.get(), 0);
         assert_eq!(gPlatSimNoHumanDefeatHits.get(), 0);
         assert_eq!(size_of::<CVar>(), size_of::<i32>());
@@ -138,13 +116,13 @@ mod tests {
     #[test]
     fn debug_handler_set_get_and_clear() {
         static CALLS: AtomicU32 = AtomicU32::new(0);
-        unsafe extern "C" fn handler(_text: *const c_char) {
+        fn handler(_text: &std::ffi::CStr) {
             CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let _guard = test_globals();
         assert!(PlatDebugGetHandler().is_none());
         PlatDebugSetHandler(Some(handler));
-        unsafe { PlatDebugGetHandler().unwrap()(c"x".as_ptr()) };
+        PlatDebugGetHandler().unwrap()(c"x");
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         PlatDebugSetHandler(None);
         assert!(PlatDebugGetHandler().is_none());

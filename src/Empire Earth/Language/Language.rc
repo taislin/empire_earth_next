@@ -5081,4 +5081,5 @@ BEGIN
     33173, L"AI"
     33174, L"Ping / AI"
     33175, L"The computer player's AI. Classic is the original computer player; Random picks Classic or one of the AIs marked for it when the game starts; the others are the AIs listed in Data/ai/ais.json (new AIs are Lua scripts there)."
+    33176, L"Filter..."
 END

@@ -14,9 +14,14 @@ pub const MODE_ASYNC: i32 = 1;
 /// cbindgen:ignore
 pub const MODE_BLOCK: i32 = 2;
 
-/// WON's millisecond tick (`WONTickCount`): the platform clock cut to 32 bits.
+/// Monotonic real-time epoch for WON's millisecond tick.
+static REAL_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// WON's millisecond tick (`WONTickCount`): real-time monotonic milliseconds (wrapping at 32 bits),
+/// never scaled by the harness time factor.
 pub fn tick() -> u32 {
-    ee_base::plat_core::time::PlatTimeMilliseconds64() as u32
+    let epoch = *REAL_EPOCH.get_or_init(std::time::Instant::now);
+    epoch.elapsed().as_millis() as u32
 }
 
 /// An op's run timing (`AsyncOp`'s `mRunMode`, `mStartTime`, `mTimeout`).
@@ -113,8 +118,8 @@ impl LockedSocket {
         if timeout == 0 {
             return;
         }
-        let handle = self.with(|s| s.handle);
-        socket::wait(handle, mask, timeout);
+        let handle = self.with(|s| s.handle.clone());
+        socket::wait(handle.as_ref(), mask, timeout);
     }
 }
 
@@ -230,8 +235,8 @@ mod tests {
         let mut client = Box::new(Socket::new(KIND_STREAM));
         assert_eq!(client.open_handle(), WS_SUCCESS);
         client.connect(Addr::from_host(0x7f00_0001, port));
-        assert_eq!(socket::wait_for_connect(client.handle, 2000), WS_SUCCESS);
-        socket::wait(listener.handle, WAIT_READ, 2000);
+        assert_eq!(socket::wait_for_connect(client.handle.as_ref(), 2000), WS_SUCCESS);
+        socket::wait(listener.handle.as_ref(), WAIT_READ, 2000);
         let (h, _) = listener.accept().unwrap();
         let mut server = Box::new(Socket::new(KIND_STREAM));
         server.adopt(h);

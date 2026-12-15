@@ -116,7 +116,7 @@ mod tests {
     use super::*;
     use crate::gfx::effect_beam::EeGfxBeamUnit;
     use crate::gfx::effect_rising::effect3d;
-    use crate::gfx::raster::{EeGfxModel, LogRaster};
+    use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 
     #[derive(Default)]
     struct Host {
@@ -145,14 +145,14 @@ mod tests {
             0
         }
         fn model(&mut self) -> EeGfxModel {
-            std::ptr::null_mut()
+            EeGfxModel::NULL
         }
-        fn texture(&mut self) -> EeGfxModel {
-            std::ptr::null_mut()
+        fn texture(&mut self) -> EeGfxTexture {
+            EeGfxTexture::NONE
         }
         fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
         fn model_at(&mut self, _index: u32) -> EeGfxModel {
-            std::ptr::null_mut()
+            EeGfxModel::NULL
         }
         fn shot_hit(&mut self, _at: Ge3DPoint) {}
         fn beam_start(&mut self) -> Ge3DPoint {
@@ -180,7 +180,7 @@ mod tests {
     fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> i32 {
         let mut x = LogRaster::default();
         // SAFETY: a live record, only referenced through the pointer during the call
-        unsafe { effect3d(op, r, g, h, &mut x) }
+        unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) }
     }
 
     #[test]

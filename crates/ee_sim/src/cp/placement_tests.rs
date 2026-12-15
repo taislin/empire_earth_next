@@ -23,6 +23,7 @@ pub(crate) struct Fake {
     pub threats: BTreeSet<Tile>,
     pub effects: BTreeSet<(i32, i32, i32)>,
     pub centers: Vec<(Vec<u32>, u32, bool)>,
+    pub load_words: Vec<u32>,
     pub draws: Vec<i32>,
     pub random_value: i32,
     pub ranges: Vec<(i32, f32)>,
@@ -49,6 +50,7 @@ impl Default for Fake {
             threats: BTreeSet::new(),
             effects: BTreeSet::new(),
             centers: Vec::new(),
+            load_words: Vec::new(),
             draws: Vec::new(),
             random_value: 0,
             ranges: Vec::new(),
@@ -101,6 +103,17 @@ impl Fake {
 }
 
 impl PlaceHost for Fake {
+    fn scope_open(&mut self, method: u32) -> u64 {
+        u64::from(method == super::lists::EE_CP_PLCE_CENTER_LOAD)
+    }
+    fn scope_on(&mut self, scope: u64) -> bool {
+        scope != 0
+    }
+    fn scope_word(&mut self, scope: u64, word: u32) {
+        if scope != 0 {
+            self.load_words.push(word);
+        }
+    }
     fn player_id(&mut self) -> u32 {
         1
     }
@@ -208,9 +221,12 @@ impl PlaceHost for Fake {
         }
         self.units[unit as usize - 1]
     }
-    fn distance_to_unit(&mut self, a: u64, b: u64) -> f32 {
-        let (a, b) = (self.unit(a).tile, self.unit(b).tile);
-        distance_squared(a, b) as f32
+    fn within_drop_distance(&mut self, site: u64, ids: &[u32], area: f32) -> bool {
+        let a = self.unit(site).tile;
+        ids.iter().any(|&id| {
+            let b = self.resolve(id);
+            (distance_squared(a, self.unit(b).tile) as f32) < area
+        })
     }
     fn class_count(&mut self) -> u32 {
         0x400
@@ -221,23 +237,20 @@ impl PlaceHost for Fake {
     fn class_tile_size(&mut self, _class: i32) -> i32 {
         self.class_size
     }
-    fn class_terrain(&mut self, _class: i32, terrain: i32) -> bool {
-        terrain == 0
+    fn can_stand(&mut self, _class: i32, tile: Tile) -> bool {
+        self.tile_terrain(tile) == Some(0)
+    }
+    fn border_open(&mut self, builder: i32, tiles: &[Tile], site: bool) -> bool {
+        border_passes(tiles, site, |t| self.can_stand(builder, t))
     }
     fn class_technology(&mut self, _class: i32) -> i32 {
         0
     }
-    fn has_map(&mut self) -> bool {
-        true
-    }
-    fn map_flags(&mut self) -> u32 {
-        0
+    fn map_flags(&mut self) -> Option<u32> {
+        Some(0)
     }
     fn tile_terrain(&mut self, t: Tile) -> Option<i32> {
         Fake::on_map(t).then(|| self.terrain[(t[1] * SIZE + t[0]) as usize])
-    }
-    fn map_tile_terrain(&mut self, t: Tile) -> Option<i32> {
-        self.tile_terrain(t)
     }
     fn tile_free(&mut self, t: Tile) -> Option<bool> {
         Fake::on_map(t).then(|| !self.occupied(t))
@@ -363,8 +376,13 @@ impl PlaceHost for Fake {
         order.sort_by_key(|&i| keys[i]);
         order
     }
-    fn has_area_effect(&mut self, kind: i32, x: i32, y: i32, _player: u32) -> bool {
-        self.effects.contains(&(kind, x, y))
+    fn has_area_effect(&mut self, kind: i32, site: super::place_host::AreaSite, _player: u32) -> bool {
+        use super::place_host::AreaSite;
+        let (tile, size) = match site {
+            AreaSite::Unit(u) => (self.unit(u).tile, 1),
+            AreaSite::Footprint(class, t) => (t, self.class_tile_size(class)),
+        };
+        super::place_host::effect_in_square(tile, size, |x, y| self.effects.contains(&(kind, x, y)))
     }
     fn morale_radius(&mut self, _unit: u64) -> Option<f32> {
         self.morale.map(|m| m.2)
@@ -483,21 +501,36 @@ fn town_center_and_units_near() {
 }
 
 #[test]
+fn placement_rules_keep_trace_ids_and_charge_the_original_radius() {
+    for (name, rule, id, rings) in [
+        ("ring", PlacementMode::Ring, 0, 4),
+        ("tower", PlacementMode::Tower, 1, 4),
+        ("adjacent", PlacementMode::Adjacent, 2, 4),
+        ("centre", PlacementMode::Centre, 3, 30),
+        ("classic", PlacementMode::Classic, 4, 30),
+        ("dock", PlacementMode::Dock, 5, 30),
+    ] {
+        assert_eq!(PlacementMode::from_name(name.as_bytes()), Some(rule));
+        assert_eq!(rule.capture_id(), id);
+        assert_eq!(rule.charged_rings(4), rings);
+    }
+}
+
+#[test]
 fn next_place_search_rings() {
     let mut h = Fake::default();
     let s = EeCpPlacement::default();
     // ring 0 is the tile itself (with the margin)
-    let r = next_place_search(&mut h, Some(&s), CP_TYPE_BARRACKS, CP_PLACE_RING, [10, 10], 0, 3, &[], 0);
+    let r = next_place_search(&mut h, Some(&s), CP_TYPE_BARRACKS, PlacementMode::Ring, [10, 10], 0, 3, &[], 0);
     assert_eq!((r.found, r.x, r.y, r.gap), (1, 10, 10, -1));
     // blocked there: the first tile of ring 1 that fits (the top row, left to right)
     h.add(CP_TYPE_HOUSE, [11, 11], false);
-    let r = next_place_search(&mut h, Some(&s), CP_TYPE_BARRACKS, CP_PLACE_RING, [10, 10], 0, 3, &[], 0);
+    let r = next_place_search(&mut h, Some(&s), CP_TYPE_BARRACKS, PlacementMode::Ring, [10, 10], 0, 3, &[], 0);
     assert_eq!(r.found, 1);
     assert!(can_build_at(&mut h, 1, CP_TYPE_BARRACKS, [r.x, r.y], 2, true, true, [10, 10]));
-    // a find at (0, 0) is none, as is an unknown mode or no placement
-    let r = next_place_search(&mut h, Some(&s), CP_TYPE_BARRACKS, 9, [10, 10], 0, 3, &[], 0);
-    assert_eq!((r.found, r.x, r.y), (0, -1, -1));
-    let r = next_place_search(&mut h, None, CP_TYPE_BARRACKS, CP_PLACE_RING, [10, 10], 0, 3, &[], 0);
+    // The Lua entry rejects unknown rules before invoking a search.
+    assert_eq!(PlacementMode::from_name(b"unknown"), None);
+    let r = next_place_search(&mut h, None, CP_TYPE_BARRACKS, PlacementMode::Ring, [10, 10], 0, 3, &[], 0);
     assert_eq!(r.found, 0);
 }
 
@@ -507,7 +540,7 @@ fn next_place_adjacent_prefers_the_touching_tile() {
     let s = EeCpPlacement::default();
     let mine = h.add(0x60, [20, 20], false);
     let id = h.units[mine as usize - 1].id as i64;
-    let r = next_place_search(&mut h, Some(&s), CP_TYPE_SETTLEMENT, CP_PLACE_ADJACENT, [20, 20], 0, 6, &[id], 0);
+    let r = next_place_search(&mut h, Some(&s), CP_TYPE_SETTLEMENT, PlacementMode::Adjacent, [20, 20], 0, 6, &[id], 0);
     assert_eq!(r.found, 1);
     // the nearest gap the margin allows, and of those the one nearest the town
     assert_eq!(r.gap, 1);
@@ -531,8 +564,20 @@ fn airport_end_and_wonder_rings() {
 /// `EeCpPlacementObj` holds the town tile, player handle, and owned Rust placement state.
 #[test]
 fn placement_object_layout() {
-    use super::placement::{EeCpPlacement, EeCpPlacementObj};
-    let obj = EeCpPlacementObj { town: [CP_NO_TILE, CP_NO_TILE], player: 42, rust: Box::new(EeCpPlacement::default()) };
-    assert_eq!(obj.town, [CP_NO_TILE, CP_NO_TILE]);
+    use super::placement::EeCpPlacementObj;
+    let obj = EeCpPlacementObj::new(42);
+    assert_eq!(obj.town_tile(), [CP_NO_TILE, CP_NO_TILE]);
     assert_eq!(obj.player, 42);
+}
+
+#[test]
+fn border_counts_one_blocked_run_across_the_first_corner() {
+    let ring = [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0]];
+    for mask in 0u32..64 {
+        let open = |tile: Tile| mask & (1 << tile[0]) != 0;
+        let blocked = 6 - mask.count_ones();
+        let contiguous = (0..6).any(|start| (0..6).all(|i| open(ring[(i + start) % 6]) == (i >= blocked as usize)));
+        assert_eq!(border_passes(&ring, false, open), contiguous, "{mask:06b}");
+        assert_eq!(border_passes(&ring, true, open), contiguous && blocked >= 3, "{mask:06b}");
+    }
 }

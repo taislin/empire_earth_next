@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-/// A text in a fixed buffer (the handler allocates nothing: the heap may be what faulted).
+/// Emit the initial fault line before trying to allocate for symbolication.
 struct Line {
     bytes: [u8; 2048],
     len: usize,
@@ -90,7 +90,8 @@ fn write_resolved_backtrace() {
 
 #[cfg(windows)]
 mod win {
-    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
 
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, RtlCaptureStackBackTrace, EXCEPTION_POINTERS,
@@ -100,74 +101,72 @@ mod win {
     use super::Line;
 
     static ONCE: AtomicBool = AtomicBool::new(false);
-    static PREFIX: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
-    static PREFIX_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    extern "C" {
-        fn _write(fd: i32, buffer: *const std::ffi::c_void, count: u32) -> i32;
-    }
+    static PREFIX: OnceLock<&'static str> = OnceLock::new();
 
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 
     unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
-        // SAFETY: the system passes a live record
-        let record = unsafe { &*(*info).ExceptionRecord };
+        let Some(info) = info.as_ref() else { return EXCEPTION_CONTINUE_SEARCH };
+        let Some(record) = info.ExceptionRecord.as_ref() else { return EXCEPTION_CONTINUE_SEARCH };
         let code = record.ExceptionCode as u32;
         if !super::is_fault(code) || ONCE.swap(true, Ordering::SeqCst) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         let mut frames = [std::ptr::null_mut(); 48];
-        // SAFETY: a 48-entry buffer
-        let n = unsafe { RtlCaptureStackBackTrace(0, 48, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        let n = RtlCaptureStackBackTrace(0, 48, frames.as_mut_ptr(), std::ptr::null_mut()) as usize;
         let mut addresses = [0usize; 48];
         for (a, f) in addresses.iter_mut().zip(&frames[..n]) {
             *a = *f as usize;
         }
-        let mut count = n;
-        if record.ExceptionAddress.is_null() && count < 48 {
-            // SAFETY: ContextRecord is live on a null-call fault; top of stack holds the return address.
-            let ctx = unsafe { &*(*info).ContextRecord };
-            let rsp = ctx.Rsp as *const usize;
-            if !rsp.is_null() {
-                addresses[count] = unsafe { *rsp };
-                count += 1;
+        #[cfg(not(target_arch = "x86_64"))]
+        let count = n;
+        #[cfg(target_arch = "x86_64")]
+        let count = {
+            let mut count = n;
+            if record.ExceptionAddress.is_null() && count < addresses.len() {
+                // A null call may leave the return address on the stack. The
+                // faulting stack pointer is untrusted and may itself be unmapped.
+                if let Some(ctx) = info.ContextRecord.as_ref() {
+                    let mut copied = 0;
+                    let size = std::mem::size_of::<usize>();
+                    let ok = windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                        windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                        ctx.Rsp as *const std::ffi::c_void,
+                        std::ptr::from_mut(&mut addresses[count]).cast(),
+                        size,
+                        &mut copied,
+                    );
+                    if ok != 0 && copied == size {
+                        count += 1;
+                    }
+                }
             }
-        }
-        // SAFETY: the prefix was leaked by install and is never freed
-        let prefix = unsafe {
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                PREFIX.load(Ordering::SeqCst),
-                PREFIX_LEN.load(Ordering::SeqCst),
-            ))
+            count
         };
+        let prefix = PREFIX.get().copied().unwrap_or("EE-SIM");
         let mut line = Line { bytes: [0; 2048], len: 0 };
-        // SAFETY: plain reads of the thread id
-        let thread = unsafe { GetCurrentThreadId() };
+        let thread = GetCurrentThreadId();
         super::report(&mut line, prefix, code, record.ExceptionAddress as usize, thread, &addresses[..count]);
-        // SAFETY: the C runtime's descriptor 2 (where the drivers point stderr), the line's bytes
-        unsafe { _write(2, line.bytes.as_ptr().cast(), line.len as u32) };
+        libc::write(2, line.bytes.as_ptr().cast(), line.len as u32);
         super::write_resolved_backtrace();
         EXCEPTION_CONTINUE_SEARCH
     }
 
-    pub fn install(prefix: &str) {
-        let leaked: &'static str = Box::leak(prefix.to_string().into_boxed_str());
-        PREFIX_LEN.store(leaked.len(), Ordering::SeqCst);
-        PREFIX.store(leaked.as_ptr().cast_mut(), Ordering::SeqCst);
+    pub fn install(prefix: &'static str) {
+        if PREFIX.set(prefix).is_err() {
+            return;
+        }
         // SAFETY: a handler that lives as long as the process
         unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
     }
 }
 
 /// Installs the fault report (first in the handler chain) with the exe's name as its prefix (`EE-SIM`, `EE-AOC`).
-///
-/// # Safety
-/// `prefix` is a NUL-ended text.
-pub unsafe fn ee_sim_driver_fault_install(prefix: *const std::ffi::c_char) {
-    // SAFETY: as the caller promises
-    let _prefix = unsafe { std::ffi::CStr::from_ptr(prefix) }.to_string_lossy().into_owned();
+pub fn install(prefix: &'static str) {
     #[cfg(windows)]
-    win::install(&_prefix);
+    win::install(prefix);
+    #[cfg(not(windows))]
+    let _ = prefix;
 }
 
 /// EE-SIM's POSIX fault report: a fault signal (SEGV, BUS, ILL, FPE, ABRT) prints "EE-SIM FAULT signal <n> at
@@ -181,17 +180,15 @@ mod posix {
     use super::Line;
 
     extern "C" fn fault(signal: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
-        // SAFETY: the kernel's siginfo (or none)
-        #[cfg(target_os = "linux")]
-        let at = if info.is_null() { std::ptr::null_mut() } else { unsafe { (*info).si_addr() } };
-        #[cfg(not(target_os = "linux"))]
-        let at = if info.is_null() { std::ptr::null_mut() } else { unsafe { (*info).si_addr } };
-        let mut line = Line { bytes: [0; 2048], len: 0 };
-        // SAFETY: pthread_self has no precondition
-        let thread = unsafe { libc::pthread_self() } as usize;
-        let _ = writeln!(line, "EE-SIM FAULT signal {signal} at {at:p} thread {thread}; frames:");
-        // SAFETY: stderr and buffer of the size given
+        // SAFETY: kernel-supplied siginfo (or null), pthread_self, and stderr fd 2 write
         unsafe {
+            #[cfg(target_os = "linux")]
+            let at = if info.is_null() { std::ptr::null_mut() } else { (*info).si_addr() };
+            #[cfg(not(target_os = "linux"))]
+            let at = if info.is_null() { std::ptr::null_mut() } else { (*info).si_addr };
+            let mut line = Line { bytes: [0; 2048], len: 0 };
+            let thread = libc::pthread_self() as usize;
+            let _ = writeln!(line, "EE-SIM FAULT signal {signal} at {at:p} thread {thread}; frames:");
             libc::write(2, line.bytes.as_ptr().cast(), line.len);
         }
         super::write_resolved_backtrace();

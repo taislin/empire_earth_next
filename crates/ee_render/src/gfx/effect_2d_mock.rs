@@ -10,7 +10,7 @@ use crate::gfx::effect_icons::EeGfxIconUnit;
 use crate::gfx::effect_sprite::EeGfx2DPoint;
 use crate::gfx::effect_state::{EeGfxParticleTick, EffectFile};
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::EeGfxModel;
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture};
 
 #[derive(Default)]
 pub struct Host {
@@ -51,7 +51,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         0.0
@@ -71,8 +71,8 @@ impl Effect2DHost for Host {
     fn terrain_z(&mut self, _x: f32, _y: f32) -> f32 {
         0.0
     }
-    fn command_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn command_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn object_media(&mut self) -> i32 {
         self.calls.push("media".into());
@@ -94,11 +94,8 @@ impl Effect2DHost for Host {
     fn icons_selected(&mut self) -> bool {
         self.selected
     }
-    fn icons_owner(&mut self) -> bool {
-        self.owner
-    }
-    fn ghost_units(&mut self) -> u32 {
-        self.ghosts
+    fn icons_visible(&mut self, selected: bool) -> bool {
+        self.owner && (selected || self.ghosts > 0)
     }
     fn ground_point(&mut self, at: Ge3DPoint) -> EeGfx2DPoint {
         EeGfx2DPoint { has: at.x >= 0.0, point: Ge3DPoint { z: at.z - 1.0, ..at } }

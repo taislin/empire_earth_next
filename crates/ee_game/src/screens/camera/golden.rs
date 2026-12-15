@@ -48,6 +48,27 @@ fn f(bits: u32) -> f32 {
 }
 
 impl CameraHost for World {
+    fn revolve(&mut self, x: f32, y: f32) {
+        self.out.push(format!("  revolve {:08x} {:08x} 00000000", x.to_bits(), y.to_bits()));
+    }
+    fn rotate(&mut self, x: f32, y: f32) {
+        self.out.push(format!("  rotate {:08x} {:08x} 00000000", x.to_bits(), y.to_bits()));
+    }
+    fn scroll(&mut self, x: f32, y: f32) {
+        self.out.push(format!("  scroll {:08x} {:08x}", x.to_bits(), y.to_bits()));
+    }
+    fn reset_zoom(&mut self) {
+        self.out.push("  resetzoom".into());
+        self.zoom = 1.0f32.to_bits();
+    }
+    fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.to_bits();
+        self.out.push(format!("  setzoom {:08x}", self.zoom));
+    }
+    fn set_changed(&mut self) {
+        self.out.push("  camchanged".into());
+    }
+
     fn call(&mut self, op: u32, a: u32, b: u32) -> u32 {
         match op {
             EE_SCREENS_GAME_CAM_FREEZE => self.frozen = a != 0,
@@ -56,22 +77,10 @@ impl CameraHost for World {
                 return if b != 0 { self.normalized[a as usize] } else { self.values[a as usize] } as u32
             }
             EE_SCREENS_GAME_CAM_FREE => return self.free as u32,
-            EE_SCREENS_GAME_CAM_REVOLVE => self.out.push(format!("  revolve {a:08x} {b:08x} 00000000")),
-            EE_SCREENS_GAME_CAM_ROTATE => self.out.push(format!("  rotate {a:08x} {b:08x} 00000000")),
             EE_SCREENS_GAME_CAM_ZOOM => return self.zoom,
             EE_SCREENS_GAME_CAM_GRAB_SPEED => return self.speed,
-            EE_SCREENS_GAME_CAM_SCROLL => self.out.push(format!("  scroll {a:08x} {b:08x}")),
             EE_SCREENS_GAME_CAM_ZOOM_ENABLED => return if a != 0 { self.wheel_on } else { self.zoom_on } as u32,
             EE_SCREENS_GAME_CAM_CINEMATIC => return self.cinema as u32,
-            EE_SCREENS_GAME_CAM_RESET_ZOOM => {
-                self.out.push("  resetzoom".into());
-                self.zoom = 1.0f32.to_bits();
-            }
-            EE_SCREENS_GAME_CAM_CHANGED => self.out.push("  camchanged".into()),
-            EE_SCREENS_GAME_CAM_SET_ZOOM => {
-                self.out.push(format!("  setzoom {a:08x}"));
-                self.zoom = a;
-            }
             EE_SCREENS_GAME_CAM_MAX_ZOOM => return self.max,
             // (the driver's stand-in for UMCos)
             EE_SCREENS_GAME_CAM_COS => return (1.0 - f(a) * f(a) * 0.5).to_bits(),

@@ -21,8 +21,8 @@ pub mod cp;
 pub mod formations;
 /// The game's named constants (effect kinds, table indices, improvements, save tags, resources, storms, AI kinds, terrain types, calamities) for the C++ headers.
 pub mod game_ids;
-/// The game's functions the simulation calls: a table ee_game registers at startup.
-pub mod host;
+/// Model-triangle hit tests and physical model walks (moved out of ee_render::ge, R4.2).
+pub mod geom;
 /// Typed simulation object identifiers (Phase 3 object model).
 pub mod ids;
 /// The game network message type ids for the C++ headers.
@@ -51,12 +51,16 @@ pub mod tech;
 pub mod tech_consts;
 /// The tech tree's named ids (epochs, techs, prerequisite bits) for the C++ headers.
 pub mod tech_tree_ids;
+/// The map's terrain: the height field, its queries, edits and codec (moved out of ee_render, R0).
+pub mod terrain;
 /// The units' named constants (unit types, categories, families, class flags, action and trigger ids) for the C++ headers.
 pub mod unit_ids;
 // G14: as scenario's
 /// The crate ee_units before the restructure.
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 pub mod units;
+/// An owned `UWideString` value: the text a sim record keeps.
+pub mod wide_text;
 /// The world's objects as Rust reads them in place: the records, the layout, the views (the world views' lane).
 pub mod world;
 

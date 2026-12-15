@@ -39,7 +39,8 @@ pub const EE_SCREENS_TEXT_MESSAGE_NONE_FOUND: u32 = 0x36; // put: DisplayMessage
 // the forms, controls, triggers and strings (ee/EEUIManager.h, lle/UIControl.h, ee/EEStringIDs.h)
 const CC_FORM: u32 = 34;
 const CC_FORM_SCENARIOS: u32 = 33;
-const CC_DESCRIPTION: u32 = 1;
+/// The description label (its text is the screen's model's: the dialog is model-backed, iced_ui::nav).
+pub const CC_DESCRIPTION: u32 = 1;
 const CC_LIST: u32 = 2;
 const CC_CANCEL_BUTTON: u32 = 3;
 const CC_OK_BUTTON: u32 = 4;

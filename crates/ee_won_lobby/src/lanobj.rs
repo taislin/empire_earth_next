@@ -14,7 +14,7 @@ use std::ops::Deref;
 use std::ptr::null_mut;
 use std::sync::Arc;
 
-use ee_won_gui::handles::SyncCell;
+use ee_won_core::handles::SyncCell;
 
 use crate::lan::{self, GameMsg};
 use crate::lanlogic::{self, EeWonLanJoinStep, EeWonLanRoute};
@@ -22,9 +22,6 @@ use crate::lanown::LanOwned;
 use crate::lobbyhost::{EeWonLobbyHostFn, EeWonLobbyOp as Op, EeWonLobbyText, Host, Msg};
 
 const DIALOG_OK: isize = 0x186a1;
-const EVENT_CLIENT_ACTION: isize = 100005;
-const EVENT_CHANGE_DIRECT_CONNECT: isize = 100008;
-const EVENT_CHAT_COMMAND: isize = 0x186ac;
 
 /// The inward calls (LanLogic's virtual slots and its completions). `a`, `b` pointers, `c`, `d` integers; a
 /// message is `a` its `ByteBuffer*`, `c` its bytes, `d` their length.
@@ -34,9 +31,7 @@ const EVENT_CHAT_COMMAND: isize = 0x186ac;
 pub enum EeWonLanCall {
     /// The LAN name (1), LAN port (2), refresh (3) and LAN screen (4) buttons (`c`).
     Control = 1,
-    /// A component event: `c` its type, `a` the event.
-    ComponentEvent,
-    HostGame,
+    HostGame = 3,
     JoinGame,
     SendToCaptain,
     BroadcastToGame,
@@ -66,6 +61,50 @@ pub enum EeWonLanCall {
     PeerAuthDone,
 }
 
+/// Where a join stands when `JoinGame` returns (its result: 0, 1, 2): failed, joined, or waiting for the
+/// password dialog's answer (the staging logic is told the end: `EeWonStaging::net_join_finished`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JoinProgress {
+    Failed = 0,
+    Joined = 1,
+    Pending = 2,
+}
+
+/// A join's place in its loop: the game (held by the staging logic), whether it still needs the password dialog
+/// and the connect.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JoinState {
+    game: isize,
+    need_password: bool,
+    need_connect: bool,
+}
+
+impl JoinState {
+    fn game(&self) -> *mut c_void {
+        std::ptr::with_exposed_provenance_mut(self.game as usize)
+    }
+}
+
+/// The join's waits: the password dialog, the connect to the host, the host's reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinWait {
+    Password,
+    Connect,
+    Reply,
+    /// a message box (the wrong password, another subnet)
+    Notice(EeWonLobbyText),
+}
+
+/// How a join's wait ended: the password dialog's answer (None: cancelled; a test host's OK has no inputs), the
+/// connect's success, the reply (-1 failed, 0 none, 1 its bytes).
+#[derive(Debug)]
+pub(crate) enum JoinEnd {
+    Password(Option<crate::lanview::DialogAnswer>),
+    Connected(bool),
+    Reply(isize, Vec<u8>),
+    Noticed(EeWonLobbyText),
+}
+
 /// LanLogic's scalar state (the original's 0x6c, 0x74, 0xa8, 0xb4, 0xb6).
 pub struct EeWonLan {
     host: Host,
@@ -76,7 +115,24 @@ pub struct EeWonLan {
     last_broadcast_time: SyncCell<i64>,
     /// the members the C++ shell held (the game's object: `LanRef::new_model`; the golden's host answers them)
     owned: Option<LanOwned>,
+    /// the chat lines shown since the last game was entered (the old GUI keeps them in its chat control only; an
+    /// outside UI reads them here: `lanview.rs`)
+    chat: std::sync::Mutex<Vec<LanChatLine>>,
 }
+
+/// One chat line the LAN game delivered: the sender's name, the text, and whether it was a whisper or a team line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LanChatLine {
+    pub sender: String,
+    pub text: String,
+    pub whisper: Option<crate::lanview::GameWhisper>,
+    pub system: bool,
+    pub emote: bool,
+    pub team: bool,
+}
+
+/// The chat lines kept (the oldest go first).
+const CHAT_KEPT: usize = 200;
 
 /// Typed shared reference to a `LanLogic` object.
 #[derive(Clone)]
@@ -140,6 +196,7 @@ impl EeWonLan {
             last_server_ping: SyncCell::new(0),
             last_broadcast_time: SyncCell::new(0),
             owned: None,
+            chat: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -224,6 +281,7 @@ impl EeWonLan {
 
     /// Leaves the LAN game: stops certificate refresh, closes the listen, host and player sockets, clears the players.
     fn close_connections(&self) {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.get(Op::LanAuthAutoRefreshOff);
         self.next_client_id.set(0);
         self.is_captain.set(false);
@@ -516,6 +574,7 @@ impl EeWonLan {
                 self.on(Op::LanWhisperReceived, sender);
             }
         }
+        self.record_chat(sender as isize, target as isize, text, flags);
         let d = ((line_flags as isize) << 32) | text.len() as isize;
         self.op(Op::LanRecvChat, sender, target, text.as_ptr() as isize, d);
     }
@@ -555,85 +614,148 @@ impl EeWonLan {
         }
     }
 
-    /// Handles client actions, direct-connect list changes and chat commands.
-    fn component_event(&self, kind: isize, event: *mut c_void) {
-        match kind {
-            EVENT_CLIENT_ACTION => self.handle_client_action(event),
-            EVENT_CHANGE_DIRECT_CONNECT => self.handle_change_direct_connect(event),
-            EVENT_CHAT_COMMAND => {
-                let component = self.on_ptr(Op::EventComponent, event);
-                self.handle_chat_command(component);
-            }
-            _ => {}
-        }
-    }
-
-    /// Asks for a new LAN player name and saves it when confirmed and not empty.
+    /// Asks for a new LAN player name; [`EeWonLan::lan_name_answered`] saves it.
     fn change_lan_name(&self) {
-        let result = self.get(Op::LanNameDialogRun);
-        let length = if result == DIALOG_OK { self.get(Op::LanNameDialogLength) as usize } else { 0 };
-        if lanlogic::lan_name_accepted(result as i32, length) {
-            self.get(Op::LanNameDialogSave);
+        crate::lanview::ask_input(crate::lanview::LobbyDialogKind::LanName, |answer| {
+            if let Some(lan) = crate::gameprv::lan_logic() {
+                lan.lan_name_answered(&answer);
+            }
+        });
+    }
+
+    /// ChangeLanName after its dialog: the name saved when confirmed and not empty.
+    pub(crate) fn lan_name_answered(&self, answer: &crate::lanview::DialogAnswer) {
+        let name = answer.units(0);
+        let length = if answer.accepted { name.len() } else { 0 };
+        if lanlogic::lan_name_accepted(answer.result(), length) {
+            crate::persistobj::lobby_call_text1(crate::persistobj::EeWonPersistCall::SetLanName, &name, 0);
+            self.int(Op::BroadcastLobbyEvent, 0x186d2);
         }
     }
 
-    /// Asks for a new LAN broadcast port; on change saves it and restarts discovery.
+    /// Asks for a new LAN broadcast port; [`EeWonLan::lan_port_answered`] takes it.
     fn change_lan_port(&self) {
         let port = self.get(Op::LanBroadcastPort);
-        let result = self.int(Op::LanPortDialogRun, port);
-        let new_port = if result == DIALOG_OK { self.get(Op::LanPortDialogPort) } else { port };
-        if !lanlogic::lan_port_accepted(result as i32, port as i32, new_port as i32) {
+        crate::lanview::ask_input(crate::lanview::LobbyDialogKind::LanPort, move |answer| {
+            if let Some(lan) = crate::gameprv::lan_logic() {
+                lan.lan_port_answered(port, &answer);
+            }
+        });
+    }
+
+    /// ChangeLanPort after its dialog for the port `port`: on a change the new port saved and discovery restarted.
+    pub(crate) fn lan_port_answered(&self, port: isize, answer: &crate::lanview::DialogAnswer) {
+        let new_port = if answer.accepted {
+            ee_won_core::guistring::to_int(&answer.units(0), 0, &ee_won_net::chat::CrtChat) as u16 as isize
+        } else {
+            port
+        };
+        if !lanlogic::lan_port_accepted(answer.result(), port as i32, new_port as i32) {
             return;
         }
         self.int(Op::LanSetBroadcastPort, new_port);
         self.start_discovery();
     }
 
-    /// Removes a saved direct-connect game, or asks for an address and adds or renames one.
-    fn handle_change_direct_connect(&self, event: *mut c_void) {
-        if self.on_bool(Op::EventDirectIsDelete, event) {
-            let game = self.on_ptr(Op::EventDirectGame, event);
-            if !game.is_null() {
-                self.on(Op::LanDirectRemove, game);
-            }
-        } else if self.on_bool(Op::EventDirectIsAdd, event) {
-            self.get(Op::LanDirectAdd);
+    /// Prompts for a direct-connect address and adds or renames the game (`Add` button).
+    pub(crate) fn add_direct_connect(&self) {
+        self.get(Op::LanDirectAdd);
+    }
+
+    /// Removes a saved direct-connect game (`Remove` button).
+    pub(crate) fn remove_direct_connect(&self, game: isize) {
+        if game != 0 {
+            self.on(Op::LanDirectRemove, std::ptr::with_exposed_provenance_mut(game as usize));
         }
     }
 
-    /// Opens the options popup for a player.
-    fn show_client_options(&self, client: *mut c_void, room_spec: isize) {
-        if self.my_client().is_null() || client.is_null() {
+    /// Keeps a delivered line for an outside UI (`chat_lines`): the sender's name from its client.
+    fn record_chat(&self, sender: isize, target: isize, text: &[u16], flags: u16) {
+        // the game's object only (a scripted host's clients are not the model's)
+        if self.owned.is_none() || crate::modelobj::of(sender).is_none() {
             return;
         }
-        self.op(Op::LanShowClientOptions, client, null_mut(), room_spec, 0);
+        let name = crate::modelobj::text(sender, crate::modelobj::ModelText::ClientName);
+        let line = LanChatLine {
+            sender: name.units().iter().copied().filter_map(char::from_u32).collect(),
+            text: String::from_utf16_lossy(text),
+            whisper: if target == 0 {
+                None
+            } else {
+                use crate::lanview::{ClientId, GameWhisper, WhisperTarget};
+                use crate::modelobj::{self, EeWonModelField as MF, ModelText};
+                let me = self.my_client() as isize;
+                if sender == me {
+                    Some(GameWhisper::Outgoing(modelobj::text(target, ModelText::ClientName).to_string()))
+                } else if target == me {
+                    Some(GameWhisper::Incoming(WhisperTarget {
+                        id: ClientId(modelobj::get(sender, MF::ClientId) as u16),
+                        user_id: modelobj::get(sender, MF::ClientWonUserId) as u32,
+                        name: name.to_string(),
+                    }))
+                } else {
+                    return;
+                }
+            },
+            team: flags & lan::CHAT_TEAM != 0,
+            system: false,
+            emote: flags & 2 != 0,
+        };
+        self.push_game_line(line);
     }
 
-    /// Handles a player action in the LAN room: options popup, ignore, unignore, whisper or kick.
-    fn handle_client_action(&self, event: *mut c_void) {
-        let client = self.on_ptr(Op::EventClientActionClient, event);
-        let connected = self.is_connected();
-        let room_spec = self.on(Op::EventClientActionRoomSpec, event) as i32;
-        let action = self.on(Op::EventClientActionAction, event) as i32;
-        match lanlogic::client_action(connected, room_spec, !client.is_null(), action) {
-            18 => {
-                let room_spec = self.on(Op::EventClientActionRoomSpec, event);
-                self.show_client_options(client, room_spec);
-            }
-            5 => {
-                self.op(Op::SetClientIgnored, client, null_mut(), 1, 8);
-            }
-            12 => {
-                self.op(Op::SetClientIgnored, client, null_mut(), 0, 8);
-            }
-            16 => {
-                let room_spec = self.on(Op::EventClientActionRoomSpec, event);
-                self.op(Op::LanSetChatInput, client, null_mut(), room_spec, 0);
-            }
-            7 => {
-                self.on(Op::KickClientFromLobby, client);
-            }
-            _ => {}
+    pub(crate) fn push_game_line(&self, line: LanChatLine) {
+        let mut chat = self.chat.lock().unwrap_or_else(|e| e.into_inner());
+        if chat.len() >= CHAT_KEPT {
+            chat.remove(0);
+        }
+        chat.push(line);
+    }
+
+    pub(crate) fn clear_game_chat(&self, team: bool) {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).retain(|line| line.team != team);
+    }
+
+    /// The chat lines delivered since the last game was entered, oldest first.
+    pub(crate) fn chat_lines(&self) -> Vec<LanChatLine> {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The direct connect dialog's answer (the game's object only: its members hold the list).
+    pub(crate) fn direct_connect_answered(&self, answer: &crate::lanview::DialogAnswer) {
+        if let Some(o) = &self.owned {
+            o.direct_answered(&self.host, answer);
+        }
+    }
+
+    /// The direct connect dialog's address resolved: its game added (the game's object only).
+    pub(crate) fn direct_address_resolved(
+        &self,
+        answer: &crate::lanview::DialogAnswer,
+        address: ee_won_net::ipobj::EeWonIpAddr,
+    ) {
+        if let Some(o) = &self.owned {
+            o.direct_resolved(&self.host, answer, address);
+        }
+    }
+
+    /// The held members (None: a test's object, whose host answers them).
+    pub(crate) fn owned(&self) -> Option<&LanOwned> {
+        self.owned.as_ref()
+    }
+
+    /// Sends a typed line (`team`: to the sender's team) as the chat control's Enter did; false when not in a game.
+    pub(crate) fn send_chat_line(&self, text: &[u16], team: bool) -> bool {
+        if !self.is_connected() || text.is_empty() {
+            return false;
+        }
+        self.send_chat(text, if team { lan::CHAT_TEAM } else { 0 }, 0);
+        true
+    }
+
+    pub(crate) fn send_whisper(&self, text: &[u16], target: crate::lanview::ClientId) {
+        if self.is_connected() && !text.is_empty() {
+            self.send_chat(text, lan::CHAT_WHISPER, target.0);
         }
     }
 
@@ -643,7 +765,7 @@ impl EeWonLan {
     }
 
     /// Sends a typed LAN chat line, emote or whisper, or toggles ignore; else reports an error.
-    fn handle_chat_command(&self, component: *mut c_void) {
+    pub(crate) fn handle_chat_command(&self, component: *mut c_void) {
         if !self.is_connected() {
             return;
         }
@@ -874,62 +996,182 @@ impl EeWonLan {
         }
     }
 
-    /// Joins a LAN or direct-connect game: connects (peer auth if needed), asks again on a wrong password.
-    fn join_game(&self, game: *mut c_void) -> bool {
+    /// Joins a LAN or direct-connect game: connects (peer auth if needed), asks again on a wrong password. The
+    /// join is a state machine (P3-6 step 2): its waits (the password dialog, the connect, the host's reply) are
+    /// asked in the game, the join going on from each one's end ([`EeWonLan::join_resume`]) and ending in the
+    /// staging logic's [`crate::stagingobj::EeWonStaging::net_join_finished`]; a test's object has its host answer
+    /// them at once.
+    fn join_game(&self, game: *mut c_void) -> JoinProgress {
         self.close_connections();
         if self.needs_peer_auth(game) {
             self.require_peer_auth.set(true);
             if self.get(Op::LanRefreshCertificate) == 0 {
-                return false;
+                return JoinProgress::Failed;
             }
         }
         self.get(Op::LanNewServerSocket);
-        let mut joined = false;
-        let mut need_password = self.on_bool(Op::GameHasPassword, game);
-        let mut need_connect = true;
-        while !joined {
-            self.get(Op::LanJoinPasswordClear);
-            if need_password && self.get(Op::LanPasswordDialogRun) != DIALOG_OK {
-                return false;
-            }
-            if need_connect {
-                let peer = self.require_peer_auth.get() as isize;
-                if self.op(Op::LanConnect, game, null_mut(), peer, 0) == 0 {
-                    return false;
+        let need_password = self.on_bool(Op::GameHasPassword, game);
+        let progress =
+            self.join_top(JoinState { game: game.expose_provenance() as isize, need_password, need_connect: true });
+        if progress != JoinProgress::Pending {
+            self.join_ended();
+        }
+        progress
+    }
+
+    /// A join's end: an outside UI's preset password is over.
+    fn join_ended(&self) {
+        if let Some(o) = &self.owned {
+            o.preset_password(None);
+        }
+    }
+
+    /// The join loop's top: the password cleared, then asked when the game needs one; else the connect or the
+    /// request.
+    fn join_top(&self, state: JoinState) -> JoinProgress {
+        self.get(Op::LanJoinPasswordClear);
+        if state.need_password {
+            return self.join_wait(state, JoinWait::Password);
+        }
+        self.join_connect(state)
+    }
+
+    /// The join past its password: the connect once, else the request.
+    fn join_connect(&self, state: JoinState) -> JoinProgress {
+        if state.need_connect {
+            return self.join_wait(state, JoinWait::Connect);
+        }
+        self.join_request(state)
+    }
+
+    /// The join request with this player's name and the password sent to the host, then the wait for its reply.
+    fn join_request(&self, state: JoinState) -> JoinProgress {
+        let name = self.take_text(Op::LanNameTake, null_mut());
+        let secret = self.take_text(Op::LanJoinPasswordTake, null_mut());
+        let request = lan::join_request(&name, &secret);
+        self.msg(Op::LanServerSend, Msg::built(&request), null_mut());
+        self.last_server_ping.set(self.get(Op::Now) as i64);
+        self.join_wait(state, JoinWait::Reply)
+    }
+
+    /// One of the join's waits. A test's object: its host's answer, the join going on at once. The game's: the
+    /// password preset by an outside UI (its answer once, then a cancel), else the wait asked and the join pending
+    /// until its end.
+    fn join_wait(&self, state: JoinState, wait: JoinWait) -> JoinProgress {
+        let Some(o) = &self.owned else {
+            let ended = match wait {
+                JoinWait::Password => JoinEnd::Password(
+                    (self.get(Op::LanPasswordDialogRun) == DIALOG_OK).then(crate::lanview::DialogAnswer::default),
+                ),
+                JoinWait::Connect => {
+                    let peer = self.require_peer_auth.get() as isize;
+                    JoinEnd::Connected(self.op(Op::LanConnect, state.game(), null_mut(), peer, 0) != 0)
                 }
-                need_connect = false;
-            }
-            let name = self.take_text(Op::LanNameTake, null_mut());
-            let secret = self.take_text(Op::LanJoinPasswordTake, null_mut());
-            let request = lan::join_request(&name, &secret);
-            self.msg(Op::LanServerSend, Msg::built(&request), null_mut());
-            self.last_server_ping.set(self.get(Op::Now) as i64);
-            let (got, bytes) = self.take(Op::LanRecvReplyTake, null_mut());
-            if got < 0 {
-                return false;
-            }
-            let m = if got == 0 {
-                Msg { buffer: null_mut(), data: std::ptr::null(), length: 0 }
-            } else {
-                built_or_empty(&bytes)
+                JoinWait::Reply => {
+                    let (got, bytes) = self.take(Op::LanRecvReplyTake, null_mut());
+                    JoinEnd::Reply(got, bytes)
+                }
+                JoinWait::Notice(text) => {
+                    self.int(Op::MessageBox, text as isize);
+                    JoinEnd::Noticed(text)
+                }
             };
-            let status = self.read_join_reply(m, game);
-            match lanlogic::join_step(status) {
-                EeWonLanJoinStep::Joined => joined = true,
-                EeWonLanJoinStep::Fail => return false,
-                EeWonLanJoinStep::WrongPassword => {
-                    self.int(Op::MessageBox, EeWonLobbyText::WrongPassword as isize);
-                    need_password = true;
+            return self.join_resume(state, ended);
+        };
+        if wait == JoinWait::Password {
+            match o.take_preset_password() {
+                Some(Some(units)) => {
+                    o.set_join_password(units);
+                    return self.join_connect(state);
                 }
-                EeWonLanJoinStep::OtherSubnet => {
-                    self.int(Op::MessageBox, EeWonLobbyText::OtherSubnet as isize);
-                    return false;
-                }
-                EeWonLanJoinStep::Again => {}
+                Some(None) => return JoinProgress::Failed,
+                None => {}
             }
         }
-        self.on(Op::LanJoinArm, game);
-        true
+        // the game held over the wait (the staging logic holds it too, until a leave)
+        crate::modelobj::hold(state.game);
+        let resume = move |ended: JoinEnd| {
+            // the join goes on while the staging logic still waits for it (a lobby closed or a game left meanwhile:
+            // no join)
+            let staging = crate::lobbyprv::staging().filter(|s| s.join_pending());
+            if let (Some(staging), Some(lan)) = (staging, crate::gameprv::lan_logic()) {
+                let progress = lan.join_resume(state, ended);
+                if progress != JoinProgress::Pending {
+                    lan.join_ended();
+                    staging.net_join_finished(progress == JoinProgress::Joined);
+                }
+            }
+            crate::modelobj::release(state.game);
+        };
+        let h = self.host;
+        match wait {
+            JoinWait::Password => crate::lanview::ask_input(crate::lanview::LobbyDialogKind::Password, move |answer| {
+                resume(JoinEnd::Password(answer.accepted.then_some(answer)))
+            }),
+            JoinWait::Connect => {
+                let peer = self.require_peer_auth.get();
+                crate::lobbyops::begin_lan_connect(h, state.game, o.server(), peer, move |ok| {
+                    resume(JoinEnd::Connected(ok))
+                })
+            }
+            JoinWait::Reply => crate::lobbyops::begin_lan_recv_reply(h, o.server(), move |got, bytes| {
+                resume(JoinEnd::Reply(got, bytes))
+            }),
+            JoinWait::Notice(text) => crate::lobbyops::begin_message_box(
+                crate::lobbyhost::lobby_text(text as isize),
+                Box::new(move || resume(JoinEnd::Noticed(text))),
+            ),
+        }
+        JoinProgress::Pending
+    }
+
+    /// The join after one of its waits ended (`ended`): on through the loop, or its end.
+    pub(crate) fn join_resume(&self, mut state: JoinState, ended: JoinEnd) -> JoinProgress {
+        match ended {
+            // the password dialog: on its OK the password kept (a test's host keeps its own), else no join
+            JoinEnd::Password(None) => JoinProgress::Failed,
+            JoinEnd::Password(Some(answer)) => {
+                if let (Some(o), false) = (&self.owned, answer.inputs.is_empty()) {
+                    o.set_join_password(answer.text(0).encode_utf16().collect());
+                }
+                self.join_connect(state)
+            }
+            JoinEnd::Connected(false) => JoinProgress::Failed,
+            JoinEnd::Connected(true) => {
+                state.need_connect = false;
+                self.join_request(state)
+            }
+            JoinEnd::Reply(got, _) if got < 0 => JoinProgress::Failed,
+            JoinEnd::Reply(got, bytes) => {
+                let m = if got == 0 {
+                    Msg { buffer: null_mut(), data: std::ptr::null(), length: 0 }
+                } else {
+                    built_or_empty(&bytes)
+                };
+                let game = state.game();
+                let status = self.read_join_reply(m, game);
+                match lanlogic::join_step(status) {
+                    EeWonLanJoinStep::Joined => {
+                        self.on(Op::LanJoinArm, game);
+                        JoinProgress::Joined
+                    }
+                    EeWonLanJoinStep::Fail => JoinProgress::Failed,
+                    EeWonLanJoinStep::WrongPassword => {
+                        self.join_wait(state, JoinWait::Notice(EeWonLobbyText::WrongPassword))
+                    }
+                    EeWonLanJoinStep::OtherSubnet => {
+                        self.join_wait(state, JoinWait::Notice(EeWonLobbyText::OtherSubnet))
+                    }
+                    EeWonLanJoinStep::Again => self.join_top(state),
+                }
+            }
+            // the wrong password told: asked again; another subnet told: no join
+            JoinEnd::Noticed(EeWonLobbyText::WrongPassword) => {
+                state.need_password = true;
+                self.join_top(state)
+            }
+            JoinEnd::Noticed(_) => JoinProgress::Failed,
+        }
     }
 
     /// One inward call.
@@ -937,7 +1179,6 @@ impl EeWonLan {
         let m = Msg { buffer: a, data: c as *const u8, length: d.max(0) as usize };
         match call {
             EeWonLanCall::Control => self.control(c),
-            EeWonLanCall::ComponentEvent => self.component_event(c, a),
             EeWonLanCall::HostGame => return self.host_game(a) as isize,
             EeWonLanCall::JoinGame => return self.join_game(a) as isize,
             EeWonLanCall::SendToCaptain => self.send_message_to_captain(Msg::built(&Self::staging(m))),
@@ -1015,164 +1256,5 @@ impl Drop for EeWonLan {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-
-    // the golden: won_lanobj_test's traces of the original LanLogic.cpp over its scripted host
-    const GOLDEN: &str = include_str!("golden_lanobj.txt");
-
-    thread_local! {
-        static EXPECT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
-        static MISMATCH: RefCell<Option<String>> = const { RefCell::new(None) };
-    }
-
-    fn hex(data: *const u8, length: usize) -> String {
-        if data.is_null() {
-            return "-".into();
-        }
-        // SAFETY: the bytes the object passed
-        let bytes = unsafe { std::slice::from_raw_parts(data, length) };
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
-    }
-
-    fn is_take(op: Op) -> bool {
-        matches!(
-            op,
-            Op::LanRecvMsgTake
-                | Op::LanDiscoveryTake
-                | Op::LanRecvReplyTake
-                | Op::ClientNameTake
-                | Op::ParserTextTake
-                | Op::LanNameTake
-                | Op::LanJoinPasswordTake
-        )
-    }
-
-    fn is_message(op: Op) -> bool {
-        matches!(
-            op,
-            Op::LanSocketSend
-                | Op::LanClientSocketSend
-                | Op::LanServerSend
-                | Op::LanStagingRead
-                | Op::LanDiscoverySend
-                | Op::LanSendSummary
-        )
-    }
-
-    fn is_text(op: Op) -> bool {
-        matches!(op, Op::LanNewClient | Op::LanGamePasswordIs | Op::LanRecvChat)
-    }
-
-    fn replay(_logic: *mut c_void, op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> isize {
-        let want = EXPECT.with(|e| e.borrow_mut().pop_front()).unwrap_or_default();
-        let (head, tail) = want.split_once(" -> ").unwrap_or((&want, "0"));
-        let (result, taken) = tail.split_once(" t:").unwrap_or((tail, ""));
-        let got = if is_take(op) {
-            let bytes = unhex(taken);
-            // SAFETY: a take op's sink
-            unsafe { crate::lobbyhost::ee_won_lobby_sink(b, bytes.as_ptr(), bytes.len()) };
-            format!("{} {:x} s {} {}", op as u32, a as usize, c, d)
-        } else if is_message(op) {
-            format!("{} {:x} {:x} m:{}", op as u32, a as usize, b as usize, hex(c as *const u8, d as usize))
-        } else if is_text(op) {
-            let count = (d & 0xffff_ffff) as usize;
-            format!("{} {:x} {:x} u:{} {}", op as u32, a as usize, b as usize, hex(c as *const u8, count * 2), d >> 32)
-        } else {
-            format!("{} {:x} {:x} {} {}", op as u32, a as usize, b as usize, c, d)
-        };
-        // a text op with no units prints its pointer's bytes as none: compare the rest
-        let same = head == got || (is_text(op) && head.replace("u:-", "u:") == got.replace("u:-", "u:"));
-        if !same {
-            MISMATCH.with(|m| {
-                m.borrow_mut().get_or_insert_with(|| format!("want {want} got {got}"));
-            });
-        }
-        result.parse().unwrap_or(0)
-    }
-
-    fn call_of(n: u32) -> EeWonLanCall {
-        use EeWonLanCall::*;
-        const ALL: [EeWonLanCall; 18] = [
-            Control,
-            ComponentEvent,
-            HostGame,
-            JoinGame,
-            SendToCaptain,
-            BroadcastToGame,
-            SendToClient,
-            AdvertiseGame,
-            RemoveGameAdvertisement,
-            KickClient,
-            LeaveGame,
-            Logout,
-            SocketClosed,
-            NetworkTimer,
-            RecvMsg,
-            DiscoveryTimer,
-            DiscoveryRecv,
-            Accept,
-        ];
-        ALL[(n - 1) as usize]
-    }
-
-    #[test]
-    fn the_object_makes_the_original_calls_in_order() {
-        let (mut sequences, mut calls, mut ops) = (0, 0, 0);
-        for block in GOLDEN.split("## ").filter(|b| !b.is_empty()) {
-            let mut lines = block.lines();
-            let name = lines.next().unwrap();
-            let lan = EeWonLan::new(0x52 as *mut c_void, Some(replay));
-            while let Some(line) = lines.next() {
-                let rest = line.strip_prefix("== ").expect("a call line");
-                let (head, message) = rest.split_once(" m:").unwrap();
-                let f: Vec<&str> = head.split(' ').collect();
-                let call = call_of(f[0].parse().unwrap());
-                let a = usize::from_str_radix(f[1], 16).unwrap() as *mut c_void;
-                let b = usize::from_str_radix(f[2], 16).unwrap() as *mut c_void;
-                let mut c: isize = f[3].parse().unwrap();
-                let bytes = if message == "-" { None } else { Some(unhex(message)) };
-                let mut d = 0;
-                let empty = [0u8; 1];
-                if let Some(v) = &bytes {
-                    c = if v.is_empty() { empty.as_ptr() as isize } else { v.as_ptr() as isize };
-                    d = v.len() as isize;
-                }
-                let mut expect = VecDeque::new();
-                let mut result = 0;
-                for l in lines.by_ref() {
-                    if let Some(r) = l.strip_prefix("=> ") {
-                        result = r.parse().unwrap();
-                        break;
-                    }
-                    expect.push_back(l.to_string());
-                }
-                ops += expect.len();
-                EXPECT.with(|e| *e.borrow_mut() = expect);
-                let got = lan.call(call, a, b, c, d);
-                let left = EXPECT.with(|e| e.borrow().len());
-                let mismatch = MISMATCH.with(|m| m.borrow_mut().take());
-                assert_eq!(mismatch, None, "sequence {name}: {line}");
-                assert_eq!(left, 0, "sequence {name}: {line}: {left} ops not made");
-                assert_eq!(got, result, "sequence {name}: {line}");
-                calls += 1;
-            }
-            sequences += 1;
-        }
-        assert!(sequences >= 100 && calls >= 800 && ops >= 3000, "{sequences} {calls} {ops}");
-    }
-
-    #[test]
-    fn units_are_utf16_le() {
-        assert_eq!(units(&[0x61, 0, 0x3a, 0x26, 7]), vec![0x61, 0x263a]);
-        let p = LanRef::new(null_mut(), None);
-        assert_eq!(p.call(EeWonLanCall::HostGame, null_mut(), null_mut(), 0, 0), 0);
-        drop(p);
-    }
-}
+#[path = "lanobj_tests.rs"]
+mod tests;

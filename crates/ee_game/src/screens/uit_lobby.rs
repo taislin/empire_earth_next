@@ -8,68 +8,50 @@
 
 use ee_data::world_constants::EEWorldConstant;
 use ee_sim::app::options_fields::EeAppOptionsPlayerFields;
-use ee_ui::bgtableobj::EeUiBgTableFields;
 
-use crate::gamecpp::{global_objects, records};
+use crate::gamecpp::global_objects::with_lobby_options;
 
-/// `gWorld.GetLobbyOptions().mPlayers[slot]`'s record (the slot's first base).
-fn slot<'a>(i: u32) -> &'a mut EeAppOptionsPlayerFields {
-    // SAFETY: the world's options live for the process; a slot index below sixteen (the callers')
-    unsafe { &mut *(global_objects::opt_slot(records::lobby_options_ptr(), i) as *mut EeAppOptionsPlayerFields) }
+/// The lobby numbers slots from zero. Keep the exclusive access inside a
+/// scalar field update, and reject out-of-range ids before indexing.
+fn edit_slot(i: u32, edit: impl FnOnce(&mut EeAppOptionsPlayerFields)) {
+    let Some(player) = i.checked_add(1).and_then(|id| i32::try_from(id).ok()) else { return };
+    with_lobby_options(|options| {
+        if let Some(slot) = options.player_mut(player) {
+            edit(slot);
+        }
+    });
 }
 
 pub(crate) fn lobby_set_map_size(v: u32) {
-    records::lobby_options().mMapSize = v as _;
+    with_lobby_options(|options| options.fields_mut().mMapSize = v);
 }
 pub(crate) fn lobby_set_load_type(v: u32) {
-    records::lobby_options().mLoadType = v as _;
+    with_lobby_options(|options| options.fields_mut().mLoadType = v);
 }
 /// `mEpochStart = kTechEpochPrehistoric`.
 pub(crate) fn lobby_set_epoch_prehistoric() {
-    records::lobby_options().mEpochStart = 0;
+    with_lobby_options(|options| options.fields_mut().mEpochStart = 0);
 }
 pub(crate) fn lobby_set_variant(v: u32) {
-    records::lobby_options().mVariant = v as _;
+    with_lobby_options(|options| options.fields_mut().mVariant = v);
 }
 pub(crate) fn lobby_player_set_type(i: u32, v: u32) {
-    slot(i).mType = v as u32;
+    edit_slot(i, |slot| slot.mType = v);
 }
 pub(crate) fn lobby_player_set_slot(i: u32, v: u32) {
-    slot(i).mSlot = v as u32;
+    edit_slot(i, |slot| slot.mSlot = v);
 }
 pub(crate) fn lobby_player_set_color(i: u32, v: u32) {
-    slot(i).mColor = v as u32;
+    edit_slot(i, |slot| slot.mColor = v);
 }
 pub(crate) fn lobby_player_set_citizens(i: u32, v: u32) {
-    slot(i).mStartingCitizens = v as u32;
+    edit_slot(i, |slot| slot.mStartingCitizens = v);
 }
 pub(crate) fn lobby_player_set_local(i: u32, v: bool) {
-    slot(i).mIsLocal = v;
+    edit_slot(i, |slot| slot.mIsLocal = v);
 }
 pub(crate) fn lobby_player_set_ready(i: u32, v: bool) {
-    slot(i).mIsReady = v;
-}
-
-// ---- a background table's reads
-
-fn table<'a>(t: usize) -> &'a EeUiBgTableFields {
-    // SAFETY: a live UIBackgroundTable (the callers'), whose record is its only base
-    unsafe { &*(t as *const EeUiBgTableFields) }
-}
-pub(crate) fn bt_type(t: usize) -> u32 {
-    table(t).mBackgroundType as u32
-}
-pub(crate) fn bt_form_id(t: usize) -> u32 {
-    table(t).mFormID as u32
-}
-pub(crate) fn bt_attribute1(t: usize) -> bool {
-    table(t).mAttribute1
-}
-pub(crate) fn bt_attribute2(t: usize) -> bool {
-    table(t).mAttribute2
-}
-pub(crate) fn bt_attribute3(t: usize) -> bool {
-    table(t).mAttribute3
+    edit_slot(i, |slot| slot.mIsReady = v);
 }
 
 // ---- the world table (`gWorldTable.GetLongValue(constant)`)

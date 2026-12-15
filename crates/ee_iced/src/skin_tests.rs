@@ -148,14 +148,8 @@ fn the_slices_scale_the_caps_with_the_height() {
 }
 
 /// The snapshot `name` against its golden hash in `snapshots/`.
-fn check(ui: &mut Simulator<'static, Msg, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+fn check(ui: &mut Simulator<'_, Msg, Theme, Cpu>, name: &str) -> String {
+    crate::golden::check(ui, name)
 }
 
 #[test]
@@ -169,4 +163,36 @@ fn pixels_plain_hovered_pressed() {
     let pressed = check(&mut ui, "skinned_button_pressed");
     // three different pictures: the label's colour, then the pressed frame
     assert!(plain != hovered && hovered != pressed && plain != pressed);
+}
+
+fn key_press(named: keyboard::key::Named) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Named(named),
+        modified_key: keyboard::Key::Named(named),
+        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
+#[test]
+fn focused_button_activates_on_enter_and_space_and_draws_focus_ring() {
+    // Unfocused ignores Enter and Space
+    let mut unfocused = simulator(button(true));
+    unfocused.simulate([key_press(keyboard::key::Named::Enter), key_press(keyboard::key::Named::Space)]);
+    assert_eq!(messages(unfocused), vec![]);
+
+    // Focused activates on Enter and Space
+    let mut focused = simulator(button(true).focused(true));
+    focused.simulate([key_press(keyboard::key::Named::Enter), key_press(keyboard::key::Named::Space)]);
+    assert_eq!(messages(focused), vec![Msg::Go, Msg::Go]);
+
+    // Focused visual snapshot differs from plain and hovered
+    let mut plain_ui = simulator(button(true));
+    let plain = check(&mut plain_ui, "skinned_button_plain");
+    let mut focused_ui = simulator(button(true).focused(true));
+    let focused_hash = check(&mut focused_ui, "skinned_button_focused");
+    assert_ne!(plain, focused_hash);
 }

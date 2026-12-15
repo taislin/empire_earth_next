@@ -51,8 +51,8 @@ impl CzHost for Mock {
     fn class_tile_size(&mut self, _t: i32) -> i32 {
         1
     }
-    fn map_size(&mut self) -> (u32, u32) {
-        (64, 64)
+    fn map_size(&mut self) -> (u32, u32, std::sync::Arc<ee_base::random::RandomStream>) {
+        (64, 64, Default::default())
     }
     fn square_ring_tiles(&mut self, x: i32, y: i32, r: i32) -> Vec<CzTile> {
         vec![[x + r, y], [x - r, y]]
@@ -66,7 +66,7 @@ impl CzHost for Mock {
     fn square_ring(&mut self, x: i32, y: i32, w: i32, _h: i32, tiles: &mut Vec<CzTile>) {
         tiles.extend([[x + w, y], [x - 1, y], [x, y + 1]]);
     }
-    fn shuffle(&mut self, tiles: &mut Vec<CzTile>) {
+    fn shuffle(&mut self, tiles: &mut Vec<CzTile>, _: &ee_base::random::RandomStream) {
         tiles.reverse();
     }
     fn tile_continent(&mut self, x: i32, _y: i32) -> u16 {

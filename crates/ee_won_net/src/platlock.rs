@@ -56,49 +56,10 @@ impl Held {
             unsafe { plat::PlatMutexUnlock(self.0) };
         }
     }
-
-    /// `AutoCrit::Enter` after a `leave`: held again.
-    pub(crate) fn enter(&mut self) {
-        if !self.1 && !self.0.is_null() {
-            // SAFETY: as `new`
-            unsafe { plat::PlatMutexLock(self.0) };
-            self.1 = true;
-        }
-    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         self.leave();
-    }
-}
-
-/// An owned platform event (auto-reset, unsignalled: `WONCommon::Event`), destroyed when dropped.
-pub(crate) struct PlatSignal(*mut plat::PlatEvent);
-
-impl PlatSignal {
-    /// `PlatEventCreate(0, 0)`.
-    pub(crate) fn new() -> PlatSignal {
-        // SAFETY: a new event, destroyed in Drop
-        PlatSignal(unsafe { plat::PlatEventCreate(0, 0) })
-    }
-
-    /// `PlatEventSet`.
-    pub(crate) fn set(&self) {
-        // SAFETY: the live event
-        unsafe { plat::PlatEventSet(self.0) };
-    }
-
-    /// `PlatEventWait`: true when signalled within `milliseconds`.
-    pub(crate) fn wait(&self, milliseconds: u32) -> bool {
-        // SAFETY: the live event
-        unsafe { plat::PlatEventWait(self.0, milliseconds) == 0 }
-    }
-}
-
-impl Drop for PlatSignal {
-    fn drop(&mut self) {
-        // SAFETY: created in `new`, destroyed once
-        unsafe { plat::PlatEventDestroy(self.0) };
     }
 }

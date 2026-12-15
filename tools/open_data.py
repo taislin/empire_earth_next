@@ -45,6 +45,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
@@ -192,16 +193,60 @@ def fetched_root(root=ROOT):
 
 
 def sync(tree):
-    """Data/ai and (an open tree) Data/db of a built tree refreshed from the repository -> what was refreshed."""
+    """Data/ai and (an open tree) Data/db of a built tree refreshed from the repository, and the CJK fonts put in
+    its Data/Fonts -> what was refreshed."""
     stale = tree_stale(tree)
     if 'ai' in stale:
         refresh_scripts(tree)
     if 'db' in stale:
         refresh_db(tree)
+    if install_cjk_fonts(tree):
+        stale.append('fonts')
     return stale
 
 
 FONTS = ROOT / 'toolchain' / 'fonts'
+# the iced screens' fallback font for the Korean and Chinese translations (tools/fetch_posix.py fonts-cjk: Noto Sans
+# CJK, SIL Open Font License): Data/Fonts in a tree, so the media release ships it
+CJK_FONT_FILES = [f'NotoSans{r}-{w}.otf' for r in ('KR', 'SC', 'TC') for w in ('Regular', 'Bold')]
+CJK_FONT_LICENSE = 'NotoSansCJK-LICENSE.txt'
+
+
+def fonts_cjk_dir():
+    """toolchain/fonts-cjk: this checkout's toolchain, else the main checkout's (a worktree shares it, as the Rust
+    build's fonts do), or EE_TOOLCHAIN's"""
+    if os.environ.get('EE_TOOLCHAIN'):
+        return pathlib.Path(os.environ['EE_TOOLCHAIN']) / 'fonts-cjk'
+    own = ROOT / 'toolchain'
+    if not own.is_dir():
+        out = subprocess.run(['git', '-C', str(ROOT), 'worktree', 'list', '--porcelain'], capture_output=True,
+                             text=True)
+        first = out.stdout.split('\n')[0]
+        if first.startswith('worktree '):
+            own = pathlib.Path(first.split(' ', 1)[1]) / 'toolchain'
+    return own / 'fonts-cjk'
+
+
+def install_cjk_fonts(tree, required=False):
+    """The CJK fallback fonts and their licence copied into a tree's Data/Fonts (the ones missing or different) ->
+    the names copied. Without toolchain/fonts-cjk: an error when required (a bundle), else a warning."""
+    src = fonts_cjk_dir()
+    missing = [n for n in CJK_FONT_FILES + ['LICENSE'] if not (src / n).is_file()]
+    if missing:
+        text = f'{src} lacks {", ".join(missing)}: python -I tools/fetch_posix.py fonts-cjk'
+        if required:
+            sys.exit(text)
+        print(f'warning: {text} (the Korean and Chinese translations will report a missing font)', flush=True)
+        return []
+    target = pathlib.Path(tree) / 'Data' / 'Fonts'
+    copied = []
+    for name, dst in [(n, n) for n in CJK_FONT_FILES] + [('LICENSE', CJK_FONT_LICENSE)]:
+        if (target / dst).is_file() and (target / dst).read_bytes() == (src / name).read_bytes():
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src / name, target / dst)
+        copied.append(dst)
+    return copied
 SKIP_DIRS = {'dxm'}                       # Data\dxm: a community mod
 # the original game's own campaigns: Art of Conquest never lists them (its campaign screen lists its own
 # Data\Campaigns; the original's were reachable only by name), merged in they would appear as custom campaigns
@@ -262,7 +307,9 @@ Not included
   Movies (the game has no movie player: it skips the intro's and the scenarios' movies).
 
 Contents
-  Data/            the game data (Data/db: tables as text; Data/Models: glTF; Data/Textures: PNG)
+  Data/            the game data (Data/db: tables as text; Data/Models: glTF; Data/Textures: PNG; Data/Fonts: Noto
+                   Sans CJK, the Korean and Chinese text's font, SIL Open Font License, see
+                   Data/Fonts/NotoSansCJK-LICENSE.txt)
   Users/           the default user folder
   fonts/           Liberation fonts 2.1.5 (SIL Open Font License, see fonts/LICENSE), the build's text fonts
   WONLobby.cfg, zzWONVersion.cfg   the online lobby's configuration (the WON services no longer exist)
@@ -500,6 +547,7 @@ def _build_into(a, out):
             (data / d).mkdir()
     report['ai'] = refresh_scripts(out)   # the next engine's scripts (the repository's, not retail data)
     report['db'] = refresh_db(out)        # the tables (the repository's text, not converted here)
+    report['fonts_cjk'] = install_cjk_fonts(out)   # the CJK fallback fonts (fetched, not retail data)
     report['copied'] = dict(sorted(copied.items()))
     game = dirs[0]
     if (game / 'Users').is_dir():
@@ -639,6 +687,7 @@ def cmd_pack(a):
             a.force = True
             cmd_build(a, out=tree)
     sync(tree)   # Data/db and Data/ai: the repository's data/db and data/ai, as committed
+    install_cjk_fonts(tree, required=True)   # Data/Fonts: the CJK fallback fonts the media part ships
     problems = check_tree(tree)
     if problems:
         sys.exit('the tree breaks the bundle rules:\n  ' + '\n  '.join(problems[:20]))

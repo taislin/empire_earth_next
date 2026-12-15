@@ -94,7 +94,7 @@ pub fn add_remove(add: bool, amount: u32, have: i64) -> AddRemove {
 /// `EEGetTradePrice`: a resource's market price (1..1000) from the world table's rate and the player's trade balance
 /// in it; 1 lower when `buy` is set, else 1 higher.
 #[allow(clippy::manual_clamp)] // the original's two tests, in its order
-pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i64 {
+pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i32 {
     let limit = if trade >= 0 { TRADE_LIMIT_LOW } else { TRADE_LIMIT_HIGH };
     let numerator = (rate - limit) * (TRADE_CURVE * rate - limit) * TRADE_SCALE;
     let denominator = (TRADE_CURVE * rate - limit) * TRADE_SCALE + (rate - TRADE_CURVE * rate) * trade as f32;
@@ -110,7 +110,7 @@ pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i64 {
     if price > 1000.0 {
         price = 1000.0;
     }
-    lrintf(price) as i64
+    lrintf(price)
 }
 
 /// One step of `EEMExchangeResources` (ee/EEMessageExecute.h): whether it applies, the traded resource's amount
@@ -203,17 +203,8 @@ pub mod ffi {
         add_remove(add != 0, amount, have) as u8
     }
 
-    pub fn ee_netmsg_trade_price(rate: f32, trade: i64, buy: u8) -> i64 {
-        trade_price(rate, trade, buy != 0)
-    }
-
-    /// `EEGetTradePrice(player, resource, buy)`: [`trade_price`] at the world table's rate of the resource (2 food,
-    /// 3 wood, 4 stone, 6 iron; 1 for the others) and the player's trade balance in it (`mResourceTrade[resource -
-    /// 2]`; units round 21: was EEComplexUnit.cpp's).
-    ///
-    /// # Safety
-    /// `player` is a live `EEPlayer`; `resource` is 2..6.
-    pub unsafe fn ee_netmsg_player_trade_price(player: *mut std::os::raw::c_void, resource: i32, buy: u8) -> i32 {
+    /// Price at the world table rate, adjusted by the player trade balance.
+    pub fn player_trade_price_in(w: &crate::World, player: usize, resource: i32, buy: bool) -> i32 {
         use ee_data::world_constants::EEWorldConstant as W;
         let entry = |row: W| ee_data::tables::ee_data_world_entry(row as u32);
         let rate = match resource {
@@ -223,9 +214,16 @@ pub mod ffi {
             6 => entry(W::kWorldTradeRateStoneIron).mFloatValue2,
             _ => 1.0,
         };
-        let saved = crate::world::player_fields::saved_of(player as usize as u64);
-        let trade = (*saved).mResourceTrade[(resource - 2) as usize];
-        trade_price(rate, trade as i64, buy != 0) as i32
+        let trade = resource
+            .checked_sub(2)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|idx| {
+                w.player_id_of_addr(player)
+                    .and_then(|id| w.player(id))
+                    .and_then(|p| p.saved.mResourceTrade.get(idx).copied())
+            })
+            .unwrap_or(0);
+        trade_price(rate, trade as i64, buy)
     }
 
     pub fn ee_netmsg_exchange_step(is_sell: u8, price: i64, have: i64) -> EeNetMsgExchangeStep {

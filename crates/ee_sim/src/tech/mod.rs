@@ -37,8 +37,10 @@
 
 pub mod area_effect;
 pub mod area_effect_save;
+pub mod area_records;
 pub mod calamity;
 pub mod calamity_cast;
+pub mod calamity_cast_world;
 pub mod calamity_class;
 pub mod calamity_record;
 pub mod calamity_start;
@@ -56,12 +58,14 @@ pub mod contagion;
 pub mod contagion_functor;
 pub mod contagion_save;
 pub mod contagion_store;
-pub mod contagion_store_ffi;
 pub mod effects;
 pub mod ffi;
 pub mod node_media;
 pub mod nodes;
 pub mod nodes_capture;
+pub mod pricing;
+pub mod store;
+pub mod sweep;
 pub mod tech_ids;
 pub mod tree;
 pub mod tree_objects;

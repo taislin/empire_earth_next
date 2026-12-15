@@ -5,7 +5,7 @@ use crate::gfx::effect_2d::{effect2d, effect2d_file};
 use crate::gfx::effect_confirm::{EeGfxConfirmGoal, EeGfxConfirmUnit};
 use crate::gfx::effect_state::set_random_seed;
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::GeTransformation;
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         0.0
@@ -51,8 +51,8 @@ impl Effect2DHost for Host {
     fn terrain_z(&mut self, _x: f32, _y: f32) -> f32 {
         0.0
     }
-    fn command_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn command_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn object_media(&mut self) -> i32 {
         self.calls.push("media".into());
@@ -81,7 +81,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: the record is live and only reached through this pointer during the call
-    effect2d(op, r, g, h, x)
+    x.drawn(op.draws(), |l| effect2d(op, r, g, h, l))
 }
 
 /// A file of typed values.
@@ -138,6 +138,7 @@ impl EffectFile for Mem {
 
 #[test]
 fn breath_takes_its_timings_from_the_mouth_and_the_move() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(4);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_WINTER_BREATH);
     r.sprite.start = Ge3DPoint { x: 1.0, y: 2.0, z: 3.0 };

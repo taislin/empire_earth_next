@@ -435,11 +435,6 @@ pub(crate) fn n_op_finish(o: *mut c_void, s: i32) {
         x.finish(s as Status);
     }
 }
-pub(crate) fn n_op_force_finish(o: *mut c_void, s: i32) {
-    if let Some(x) = op(o) {
-        x.force_finish(s as Status);
-    }
-}
 // ---- the queue socket's completions and objects
 
 /// `QueueOpFastCompletion`s alive: (the C++ completion, its original completion)

@@ -12,23 +12,15 @@ struct Fake {
     found_direction: Option<i32>,
 }
 
-/// The ops whose p0 is an out slot.
+/// The statements which acquire a handle.
 const MAKERS: &[u32] = &[
-    EE_SCREENS_SEUNX_NEW_BITMAP,
-    EE_SCREENS_SEUNX_BUTTON_TEXTURE,
-    EE_SCREENS_SEUNX_TYPE_RADIO,
-    EE_SCREENS_SEUNX_NEW_BUTTON,
-    EE_SCREENS_SEUNX_BITMAP_RUST,
     EE_SCREENS_SEUNX_ACTION_CLICK,
     EE_SCREENS_SEUNX_ACTION_LASSO,
     EE_SCREENS_SEUNX_ACTION_PLACE_UNIT,
     EE_SCREENS_SEUNX_ACTION_PLACE_GATE,
     EE_SCREENS_SEUNX_ACTION_PLACE_WALL,
     EE_SCREENS_SEUNX_ACTION_MOVE_UNIT,
-    EE_SCREENS_SEUNX_SELECT_UNITS,
-    EE_SCREENS_SEUNX_COMMAND_UNITS,
-    EE_SCREENS_SEUNX_LOAD_SCENUNIT,
-    EE_SCREENS_SEUNX_UPGRADE_PANEL,
+    EE_SCREENS_SEUNX_ACTION_ROTATE,
     EE_SCREENS_SEUNX_SEW_ACTION,
     EE_SCREENS_SEUNX_PLAYER,
     EE_SCREENS_SEUNX_TREE_NODE,
@@ -46,26 +38,22 @@ impl Fake {
         Fake { lines: Vec::new(), next: 0x100, answers: Default::default(), tile: (0, 0), found_direction: None }
     }
 
-    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+    fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize) -> i32 {
         self.lines.push((op, p[1], p[2], *i, *f));
         match op {
             EE_SCREENS_SEUNX_MOUSE_TILE => {
-                // SAFETY: the composed op's out pointers (a usize and two c_longs)
-                unsafe {
-                    *(p[1] as *mut i32) = self.tile.0;
-                    *(p[2] as *mut i32) = self.tile.1;
-                }
+                f[0] = self.tile.0 as f32 + 0.5;
+                f[1] = self.tile.1 as f32 + 0.5;
+                f[2] = 2.75;
                 return 0;
             }
             EE_SCREENS_SEUNX_PREVIEW_GATE => {
-                // SAFETY: p2 the composed op's direction; the preview turns it once more
-                unsafe { *(p[2] as *mut i32) += 1 };
+                i[2] += 1;
                 return 0;
             }
             EE_SCREENS_SEUNX_FIND_GATE_WALL => {
                 if let Some(d) = self.found_direction {
-                    // SAFETY: p2 the composed op's direction
-                    unsafe { *(p[2] as *mut i32) = d };
+                    i[2] = d;
                     return 1;
                 }
                 return 0;
@@ -78,20 +66,12 @@ impl Fake {
                 f[0] = 7.0;
                 f[1] = 8.0;
             }
-            EE_SCREENS_SEUNX_UPGRADE_PANEL => {
-                // SAFETY: p2 the composed op's index
-                unsafe {
-                    assert_eq!(*(p[2] as *const u32), 0x41a);
-                    *(p[2] as *mut u32).add(1) += 3;
-                }
-            }
             _ => {}
         }
         if MAKERS.contains(&op) {
             let h = self.answers.get(&(op | 0x8000_0000)).map_or(self.next, |v| *v as usize);
             self.next += 1;
-            // SAFETY: p0 the composed op's out slot
-            unsafe { *(p[0] as *mut usize) = h };
+            *out = h;
             return 0;
         }
         *self.answers.get(&op).unwrap_or(&0)
@@ -105,79 +85,15 @@ impl Fake {
 fn run(fake: &mut Fake, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> (Option<i32>, Vec<SewCall>) {
     let mut calls = Vec::new();
     let r = {
-        let mut x = |op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]| fake.op(op, p, i, f);
+        let mut x =
+            |op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize| fake.op(op, p, i, f, out);
         let mut sew = |c: SewCall| {
             calls.push(c);
             7
         };
-        // SAFETY: the out slots are the test's
-        unsafe { compose(&mut x, &mut sew, op, p, i, f) }
+        compose(&mut x, &mut sew, op, p, i, f)
     };
     (r, calls)
-}
-
-#[test]
-fn sepl_colours_by_the_flags() {
-    use crate::screens::editor_players::EE_SCREENS_SEPL_FG;
-    assert_eq!(sepl_color(0), None);
-    assert_eq!(sepl_color(EE_SCREENS_SEPL_FG), Some([0.996_078_43, 0.968_627_45, 0.125_490_2]));
-    assert_eq!(sepl_color(EE_SCREENS_SEPL_FG | 64 | 256), Some([1.0, 1.0, 1.0]));
-    assert_eq!(sepl_color(256), Some([1.0, 0.0, 0.0]));
-}
-
-#[test]
-fn type_button_cuts_both_bitmaps_and_makes_the_radio() {
-    let mut fake = Fake::new();
-    fake.answers.insert(EE_SCREENS_SEUNX_TEXTURE_WIDTH, 256);
-    let mut out = [0usize; 3];
-    let mut i = [9, 2, 0x5000, 140];
-    let mut f = [10.0, 20.0, 45.0, 20.0];
-    let (r, _) =
-        run(&mut fake, EE_SCREENS_SEUN_OP_TYPE_BUTTON, [out.as_mut_ptr() as usize, 0xf0, 0xe0], &mut i, &mut f);
-    assert_eq!(r, Some(0));
-    // texture 0x100, normal 0x101, pressed 0x102, their Rust objects 0x103, 0x104, the radio 0x105
-    assert_eq!(out, [0x105, 0x101, 0x102]);
-    let ops = fake.ops();
-    assert_eq!(
-        ops,
-        vec![
-            EE_SCREENS_SEUNX_BUTTON_TEXTURE,
-            EE_SCREENS_SEUNX_TEXTURE_WIDTH,
-            EE_SCREENS_SEUNX_NEW_BITMAP,
-            EE_SCREENS_SEUNX_NEW_BITMAP,
-            EE_SCREENS_SEUNX_BITMAP_TEXTURE_FORM,
-            EE_SCREENS_SEUNX_BITMAP_TEXTURE_FORM,
-            EE_SCREENS_SEUNX_BITMAP_RUST,
-            EE_SCREENS_SEUNX_GE_UVS,
-            EE_SCREENS_SEUNX_BITMAP_RUST,
-            EE_SCREENS_SEUNX_GE_UVS,
-            EE_SCREENS_SEUNX_BITMAP_SCALE,
-            EE_SCREENS_SEUNX_BITMAP_SCALE,
-            EE_SCREENS_SEUNX_TYPE_RADIO,
-            EE_SCREENS_SEUNX_RADIO_UP_CHECKED,
-            EE_SCREENS_SEUNX_RADIO_DOWN_CHECKED,
-            EE_SCREENS_SEUNX_RADIO_DOWN_UNCHECKED,
-            EE_SCREENS_SEUNX_RADIO_UP_UNCHECKED,
-            EE_SCREENS_SEUNX_RADIO_NO_FOCUS,
-            EE_SCREENS_SEUNX_RADIO_DRAW_OFFSET,
-            EE_SCREENS_SEUNX_RADIO_TRIGGER,
-            EE_SCREENS_SEUNX_RADIO_STRING_ID,
-            EE_SCREENS_SEUNX_ADD_RADIO,
-        ]
-    );
-    let l = &fake.lines;
-    // the corners of the normal cell (10, 20) and the pressed cell (45, 20) over the 256 texture
-    assert_eq!((l[6].1, l[8].1), (0x101, 0x102));
-    assert_eq!(l[7].4, [10.0 / 256.0, 20.0 / 256.0, 45.0 / 256.0, 45.0 / 256.0]);
-    assert_eq!(l[9].4, [45.0 / 256.0, 20.0 / 256.0, 80.0 / 256.0, 45.0 / 256.0]);
-    assert_eq!(l[10].4, [35.0 / 256.0, 25.0 / 256.0, 0.0, 0.0]);
-    // id 2 + 0x406, not checked (id 2), 35 x 25 at x 140
-    assert_eq!((l[12].3, l[12].4), ([9, 0x408, 0, 0], [140.0, 0.0, 174.0, 24.0]));
-    // the up unchecked bitmap is the normal one, the others the pressed one; the event; the string; layer 6
-    assert_eq!((l[13].2, l[16].2), (0x102, 0x101));
-    assert_eq!(l[19].2, 0xe0);
-    assert_eq!(l[20].3[0], 0x5000);
-    assert_eq!((l[21].1, l[21].2, l[21].3[0]), (0xf0, 0x105, 6));
 }
 
 #[test]
@@ -351,35 +267,41 @@ fn pick_keys_mouse_and_the_rest() {
         Some(EE_SCREENS_SEUN_MOUSE_L_PRESSED | EE_SCREENS_SEUN_MOUSE_R_RELEASED)
     );
     let mut fake = Fake::new();
-    let mut i = [4, 0, 0, 0];
-    let mut out = 0usize;
-    run(&mut fake, EE_SCREENS_SEUN_OP_UPGRADE_PANEL, [&mut out as *mut usize as usize, 0x50, 0], &mut i, &mut [0.0; 4]);
-    assert_eq!((i[0], out), (7, 0x100));
-    let mut fake = Fake::new();
-    fake.answers.insert(EE_SCREENS_SEUNX_ROTATION_ANGLE, 1.5f32.to_bits() as i32);
-    let mut f = [0.0; 4];
-    run(&mut fake, EE_SCREENS_SEUN_OP_ANGLE, [0x60, 0, 0], &mut [0; 4], &mut f);
-    assert_eq!(f[0], 1.5);
-    let mut fake = Fake::new();
     run(&mut fake, EE_SCREENS_SEUN_OP_GAME_VIEW, [0; 3], &mut [1, 0, 0, 0], &mut [0.0; 4]);
     assert_eq!(fake.lines[0].4, [225.0, 0.0, 1024.0, 606.0]);
-    assert!(!fake.ops().contains(&EE_SCREENS_SEUNX_MINIMAP_REFRESH));
-    // the rotation button: its string, added on layer 6
-    let mut fake = Fake::new();
-    let mut out = 0usize;
-    run(
-        &mut fake,
-        EE_SCREENS_SEUN_OP_ROTATION,
-        [&mut out as *mut usize as usize, 0x70, 0],
-        &mut [71, 0, 0, 0],
-        &mut [0.0; 4],
-    );
     assert_eq!(
         fake.ops(),
-        vec![EE_SCREENS_SEUNX_NEW_BUTTON, EE_SCREENS_SEUNX_ROTATION_STRING, EE_SCREENS_SEUNX_ADD_BUTTON]
+        [
+            EE_SCREENS_SEUNX_GAME_VIEW,
+            EE_SCREENS_SEUNX_CLEAR_B529066,
+            EE_SCREENS_SEUNX_CLEAR_FOLLOWING,
+            EE_SCREENS_SEUNX_CLEAR_B529068,
+            EE_SCREENS_SEUNX_MINIMAP,
+            EE_SCREENS_SEUNX_REDRAW_ALL,
+        ]
     );
-    assert_eq!((fake.lines[0].3, fake.lines[0].4), ([71, SEUNX_KIND_ROTATION, 0x3f5, 0], [500.0, 633.0, 549.0, 682.0]));
-    assert_eq!((fake.lines[2].1, fake.lines[2].2, fake.lines[2].3[0], out), (0x70, 0x100, 6, 0x100));
     let mut fake = Fake::new();
-    assert_eq!(run(&mut fake, EE_SCREENS_SEUN_OP_SORT_EVENT, [0; 3], &mut [0; 4], &mut [0.0; 4]).0, None);
+    assert_eq!(run(&mut fake, u32::MAX, [0; 3], &mut [0; 4], &mut [0.0; 4]).0, None);
+}
+
+#[test]
+fn action_returns_the_created_handle() {
+    let mut fake = Fake::new();
+    let handle = action(&mut |op, p, i, f, out| fake.op(op, p, i, f, out), EE_SCREENS_SEUN_ACTION_PLACE_GATE);
+    assert_eq!(handle, 0x100);
+    assert_eq!(fake.ops(), [EE_SCREENS_SEUNX_ACTION_PLACE_GATE]);
+}
+
+#[test]
+fn gate_category_and_placement_permissions_are_independent() {
+    let mut class = ee_sim::world::UnitClass::new();
+    class.fields.mCategory = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32;
+    class.fields.mIsGaiaPlaceable = false;
+    class.fields.mIsPlayerPlaceable = true;
+    assert!(placement_flag(EE_SCREENS_SEUNX_CLASS_IS_GATE, &class));
+    assert!(placement_flag(EE_SCREENS_SEUNX_UNIT_IS_GATE, &class));
+    assert!(!placement_flag(EE_SCREENS_SEUNX_GAIA_PLACEABLE, &class));
+    assert!(placement_flag(EE_SCREENS_SEUNX_PLAYER_PLACEABLE, &class));
+    class.fields.mCategory = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryResource as u32;
+    assert!(!placement_flag(EE_SCREENS_SEUNX_CLASS_IS_GATE, &class));
 }

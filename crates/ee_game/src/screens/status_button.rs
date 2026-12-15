@@ -14,7 +14,7 @@ use crate::screens::main_form::{
     EeScreensMainFormIo, EE_SCREENS_MF_FIELD_CURSOR_LOCKED, EE_SCREENS_MF_OP_CHAT_LOG_ERROR,
     EE_SCREENS_MF_OP_MAIN_BACKGROUND, EE_SCREENS_MF_OP_MAIN_ENTITY_GROUP, EE_SCREENS_MF_OP_PLAY_SOUND,
     EE_SCREENS_MF_OP_REFRESH_MAIN_FORM, EE_SCREENS_MF_OP_RESOURCE, EE_SCREENS_MF_OP_SET_FIELD,
-    EE_SCREENS_MF_OP_TEXT_GET, EE_SCREENS_MF_OP_TEXT_STRING,
+    EE_SCREENS_MF_OP_TEXT_STRING,
 };
 use crate::screens::mouse_modes::{
     EE_SCREENS_MF_OP_MD_FIRST, EE_SCREENS_MF_OP_MD_POINTER, EE_SCREENS_MF_OP_MD_UI_STATE,
@@ -133,6 +133,7 @@ pub const EE_SCREENS_SB_OP_SET_SHOW_COUNT: u32 = 51;
 /// The button's `mCount`.
 pub const EE_SCREENS_SB_OP_COUNT: u32 = 52;
 /// The queue count a as the build queue's text ("%ld").
+#[cfg(test)]
 pub const EE_SCREENS_SB_OP_COUNT_TEXT: u32 = 53;
 /// The node's data `GetCalamity()`.
 pub const EE_SCREENS_SB_OP_NODE_CALAMITY: u32 = 54;
@@ -239,8 +240,20 @@ impl<H: ButtonHost> Ops<'_, H> {
     }
 }
 
+/// Explicit click modifier overrides passed by callers that captured modifier state at click time
+/// (for example the iced HUD), falling back to polling `EE_SCREENS_SB_OP_SHIFT` when `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickModifiers {
+    pub shift: Option<bool>,
+}
+
 /// `EEUIFMGStatusButton::Command`: a command button pressed.
 pub fn command(host: &mut impl ButtonHost) {
+    command_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::Command` with explicit [`ClickModifiers`].
+pub fn command_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     let button = h.o(EE_SCREENS_SB_OP_BUTTON) as u32;
     match button {
@@ -328,7 +341,7 @@ pub fn command(host: &mut impl ButtonHost) {
             if h.a(EE_SCREENS_SB_OP_CAN_AFFORD_TRADE, button as i64) != 0 {
                 let decoded = h.a(EE_SCREENS_SB_OP_DECODE_TRADE, button as i64);
                 if decoded >= 0 {
-                    let shift = h.o(EE_SCREENS_SB_OP_SHIFT);
+                    let shift = shift_pressed(&mut h, modifiers) as i64;
                     h.send(EE_SCREENS_SB_SEND_EXCHANGE, decoded, shift);
                 }
             }
@@ -359,6 +372,8 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
     } else {
         let count = h.o(EE_SCREENS_SB_OP_COUNT);
         if count != 0 {
+            // Iced reads mCount directly. Keep the old text callback only for captured traces.
+            #[cfg(test)]
             h.a(EE_SCREENS_SB_OP_COUNT_TEXT, count);
             h.a(EE_SCREENS_SB_OP_SET_SHOW_COUNT, 1);
         }
@@ -417,18 +432,27 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
 /// `EEUIFMGStatusButton::ButtonUp`: a command, or a tech node (build, wall, gate, research with Shift's five,
 /// research, or a calamity a selected unit can pay).
 pub fn button_up(host: &mut impl ButtonHost) {
+    button_up_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::ButtonUp` with explicit [`ClickModifiers`].
+pub fn button_up_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     h.0.op(EE_SCREENS_SB_OP_PANEL, 9, 0x97, 0);
     h.0.op(EE_SCREENS_SB_OP_PANEL, 8, 0x98, 0);
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
-        command(h.0);
+        command_with_modifiers(h.0, modifiers);
     } else {
-        tech_up(&mut h);
+        tech_up(&mut h, modifiers);
     }
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);
 }
 
-fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
+fn shift_pressed<H: ButtonHost>(h: &mut Ops<H>, modifiers: ClickModifiers) -> bool {
+    modifiers.shift.unwrap_or_else(|| h.o(EE_SCREENS_SB_OP_SHIFT) != 0)
+}
+
+fn tech_up<H: ButtonHost>(h: &mut Ops<H>, modifiers: ClickModifiers) {
     let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND);
     if kind == 5 {
         let cost = h.o(EE_SCREENS_SB_OP_CALAMITY_COST);
@@ -471,7 +495,7 @@ fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
             }
             return;
         }
-        if h.o(EE_SCREENS_SB_OP_SHIFT) != 0 {
+        if shift_pressed(h, modifiers) {
             if h.a(EE_SCREENS_SB_OP_CAN_PRODUCE, 5) != 0 {
                 h.send(EE_SCREENS_SB_SEND_RESEARCH, 1, 0);
                 h.sound(EE_SCREENS_SB_SOUND_BUTTON1);
@@ -490,15 +514,23 @@ fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
 /// `EEUIFMGStatusButton::MouseRButtonUp`: a command runs; a tech node in the button cancels one queued item
 /// (Shift: five, for units only).
 pub fn right_button_up(host: &mut impl ButtonHost) {
+    right_button_up_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::MouseRButtonUp` with explicit [`ClickModifiers`].
+pub fn right_button_up_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     h.o(EE_SCREENS_SB_OP_RELEASE_MOUSE);
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
         h.o(EE_SCREENS_SB_OP_BUTTON_UP);
         return;
     }
-    if h.o(EE_SCREENS_SB_OP_MOUSE_INSIDE) == 0 {
-        return;
+    if h.o(EE_SCREENS_SB_OP_MOUSE_INSIDE) != 0 {
+        cancel_tech(&mut h, modifiers);
     }
+}
+
+fn cancel_tech<H: ButtonHost>(h: &mut Ops<H>, modifiers: ClickModifiers) {
     let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND);
     if kind != 5 {
         let class = h.o(EE_SCREENS_SB_OP_NODE_CLASS);
@@ -509,19 +541,214 @@ pub fn right_button_up(host: &mut impl ButtonHost) {
                 && h.a(EE_SCREENS_SB_OP_CLASS_GATE, class) == 0
                 && kind != 10;
         }
-        let shift = shift && h.o(EE_SCREENS_SB_OP_SHIFT) != 0;
+        let shift = shift && shift_pressed(h, modifiers);
         h.send(EE_SCREENS_SB_SEND_REMOVE, shift as i64, 0);
     }
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);
 }
 
+/// Iced already hit-tested the slot. A right click executes commands just like a left click,
+/// but cancels queued research. Don't re-read the toolkit's pointer or keyboard state.
+pub(crate) fn dispatch_hud_click(host: &mut impl ButtonHost, right_button: bool, shift: bool) {
+    let modifiers = ClickModifiers { shift: Some(shift) };
+    if right_button {
+        let mut h = Ops(host);
+        if h.o(EE_SCREENS_SB_OP_IS_COMMAND) == 0 {
+            cancel_tech(&mut h, modifiers);
+            return;
+        }
+    }
+    button_up_with_modifiers(host, modifiers);
+}
+
+/// The target bound by the command panel when a slot is shown. Identifiers only, so a click
+/// can outlive the copy of the icon and never borrows the button or its tech node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandTarget {
+    Button(u32),
+    Research(Research),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Research {
+    pub(crate) technology: i32,
+    pub(crate) unit_id: u32,
+    pub(crate) unit_type: u32,
+}
+
+#[cfg(not(test))]
+pub(crate) use live::{dispatch_live_click, hud_command_help, refresh_commands};
+
+#[cfg(not(test))]
+mod live {
+    use super::*;
+    use crate::iced_ui::hud::CommandFace;
+    use crate::iced_ui::hud_model;
+    use crate::screens::{main_form_ffi, tk_direct, ui14a_direct as game, ui15a_direct, uit_direct, uit_globals};
+
+    struct LiveHost<'a, 'scope> {
+        call: &'a mut crate::screens::hud_direct::FormCallHead<'scope>,
+        target: CommandTarget,
+        last_error: &'a mut u32,
+        face: CommandFace,
+    }
+    impl HelpHost for LiveHost<'_, '_> {
+        fn read_help_text(&mut self, len: usize) -> Vec<u8> {
+            let bytes = self.call.text.bytes();
+            debug_assert_eq!(bytes.len(), len);
+            bytes.to_vec()
+        }
+    }
+
+    impl ButtonHost for LiveHost<'_, '_> {
+        fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+            use CommandTarget::{Button, Research};
+            match (op, self.target) {
+                (EE_SCREENS_SB_OP_IS_COMMAND, target) => return i64::from(matches!(target, Button(_))),
+                (EE_SCREENS_SB_OP_BUTTON, Button(index)) => return i64::from(index),
+                (EE_SCREENS_SB_OP_BUTTON, Research(_)) => return 0,
+                // Hover and pressed styling belong to the Iced button. CopyData decides only
+                // whether the object contributes a face and whether that face is dithered.
+                (EE_SCREENS_SB_OP_STATE | EE_SCREENS_SB_OP_BITMAPS | EE_SCREENS_SB_OP_BASE_COPY_DATA, _) => {}
+                (EE_SCREENS_SB_OP_SET_SHOW_COUNT, _) => {}
+                (EE_SCREENS_SB_OP_HAS_OBJECT, _) => return i64::from(self.face.icon_id.is_some()),
+                (EE_SCREENS_SB_OP_ICON, _) => {
+                    if a == i64::from(command_panel::EE_SCREENS_BUTTON_ICON_NONE) {
+                        self.face.icon_id = None;
+                        self.face.disabled = false;
+                    }
+                }
+                (EE_SCREENS_SB_OP_SET_AVAILABLE, _) => self.face.disabled = a == 0,
+                (EE_SCREENS_SB_OP_COUNT, _) => return i64::from(self.face.queue_count),
+                (EE_SCREENS_SB_OP_NODE_CALAMITY, Research(r)) => {
+                    return uit_direct::sbt_node_calamity(game::research_node(r.technology))
+                }
+                (EE_SCREENS_SB_OP_NODE_PRESENT, Research(r)) => {
+                    return i64::from(game::research_node(r.technology) != 0)
+                }
+                (EE_SCREENS_SB_OP_NODE_NAME_ID, Research(r)) => {
+                    return uit_direct::sbt_node_name_id(game::research_node(r.technology))
+                }
+                (EE_SCREENS_SB_OP_CAN_PRODUCE_QUIET, Research(r)) => return i64::from(game::can_produce_quiet(r)),
+                (EE_SCREENS_SB_OP_HELP_TEXT, Button(index)) if a == EE_SCREENS_SB_TEXT_OBJECT_HOT_KEY => {
+                    let key = game::mg_object_hot_key(index);
+                    if key == 0 {
+                        return -1;
+                    }
+                    ui15a_direct::sbt_hot_key_name(self.call, key);
+                    return tk_direct::sbt_text_length(self.call);
+                }
+                (EE_SCREENS_SB_OP_HELP_TEXT, Research(r)) if a == EE_SCREENS_SB_TEXT_NODE_HOT_KEY => {
+                    let key = uit_globals::sbt_node_hot_key(game::research_node(r.technology));
+                    if key == 0 {
+                        return -1;
+                    }
+                    ui15a_direct::sbt_hot_key_name(self.call, key);
+                    return tk_direct::sbt_text_length(self.call);
+                }
+                (EE_SCREENS_SB_OP_HELP_TEXT, Research(r)) if a == EE_SCREENS_SB_TEXT_COST => {
+                    game::hud_node_cost(self.call, r);
+                    return tk_direct::sbt_text_length(self.call);
+                }
+                (EE_SCREENS_SB_OP_SHOW_CANCEL, _) => {
+                    hud_model::record_visible(crate::iced_ui::hud::CTL_CANCEL_UI_MODE, true);
+                }
+                (EE_SCREENS_SB_OP_TIME, _) => return ee_base::time::ee_time_get() as i64,
+                (EE_SCREENS_SB_OP_LAST_ERROR, _) => return i64::from(*self.last_error),
+                (EE_SCREENS_SB_OP_SET_LAST_ERROR, _) => *self.last_error = a as u32,
+                // The command panel's base buttons have no release sound. The widget owns its press.
+                (EE_SCREENS_SB_OP_BASE_BUTTON_UP, _) => {}
+                (EE_SCREENS_SB_OP_START_FLARE, _) => main_form_ffi::ee_screens_main_form_start(self.call, 3, 0),
+                (EE_SCREENS_SB_OP_START_PATROL, _) => main_form_ffi::ee_screens_main_form_start(self.call, 4, 0),
+                (
+                    EE_SCREENS_SB_OP_START_GATE | EE_SCREENS_SB_OP_START_WALL | EE_SCREENS_SB_OP_START_CALAMITY,
+                    Research(r),
+                ) => {
+                    let mode = match op {
+                        EE_SCREENS_SB_OP_START_GATE => 0,
+                        EE_SCREENS_SB_OP_START_WALL => 1,
+                        _ => 2,
+                    };
+                    main_form_ffi::ee_screens_main_form_start(self.call, mode, i64::from(r.technology));
+                }
+                (EE_SCREENS_SB_OP_BUILD_UNIT, Research(r)) => {
+                    main_form_ffi::ee_screens_main_form_build_unit(
+                        self.call,
+                        i64::from(r.unit_id),
+                        i64::from(r.technology),
+                    );
+                }
+                (EE_SCREENS_SB_OP_NODE_KIND, Research(r)) => {
+                    return uit_direct::sbt_node_kind(game::research_node(r.technology))
+                }
+                (EE_SCREENS_SB_OP_NODE_CLASS, Research(r)) => {
+                    return uit_direct::sbt_node_class(game::research_node(r.technology))
+                }
+                (EE_SCREENS_SB_OP_NODE_MAKES_UNIT, Research(r)) => {
+                    return uit_direct::sbt_node_makes_unit(game::research_node(r.technology))
+                }
+                (EE_SCREENS_SB_OP_NODE_CONTAINS, Research(r)) => {
+                    return i64::from(game::sbt_node_contains(game::research_node(r.technology), a))
+                }
+                (EE_SCREENS_SB_OP_CALAMITY_COST, Research(r)) => {
+                    let calamity = ui15a_direct::sbt_node_calamity_class(game::research_node(r.technology));
+                    return if calamity == 0 { 0 } else { game::sbt_calamity_cost(calamity) };
+                }
+                (EE_SCREENS_SB_OP_CAN_PRODUCE, Research(r)) => {
+                    return i64::from(game::can_produce_research(self.call, r, a))
+                }
+                (EE_SCREENS_SB_OP_SEND, Research(r)) if a == EE_SCREENS_SB_SEND_RESEARCH => {
+                    game::send_research(r.unit_id, r.technology, b != 0)
+                }
+                (EE_SCREENS_SB_OP_SEND, Research(r)) if a == EE_SCREENS_SB_SEND_REMOVE => {
+                    game::send_remove_research(r.unit_id, r.technology, b != 0)
+                }
+                _ => return crate::screens::status_button_ffi::ee_screens_status_button_op(self.call, op, a, b, c),
+            }
+            0
+        }
+    }
+
+    pub(crate) fn dispatch_live_click(
+        form: *mut core::ffi::c_void,
+        target: CommandTarget,
+        last_error: &mut u32,
+        right_button: bool,
+        shift: bool,
+    ) {
+        game::with_form_call(form, |call| {
+            dispatch_hud_click(
+                &mut LiveHost { call, target, last_error, face: CommandFace::default() },
+                right_button,
+                shift,
+            )
+        });
+    }
+
+    pub(crate) fn hud_command_help(target: CommandTarget) -> String {
+        game::with_form_call(crate::screens::ui_objects::main_game_form(), |call| {
+            let text = help_bytes(&mut LiveHost { call, target, last_error: &mut 0, face: CommandFace::default() });
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    }
+
+    /// Reuse the current form call after its group refresh. Do all game queries outside
+    /// the mailbox lock, then publish the command panel as one update.
+    pub(crate) fn refresh_commands(call: &mut crate::screens::hud_direct::FormCallHead) {
+        let mut buttons = hud_model::command_snapshot();
+        for (_, target, face) in &mut buttons {
+            face.icon_id = game::command_icon(*target);
+            let mut host = LiveHost { call, target: *target, last_error: &mut 0, face: *face };
+            copy_data(&mut host);
+            *face = host.face;
+        }
+        hud_model::publish_commands(buttons);
+    }
+}
+
 /// The help text's held text = a text of kind a (`EE_SCREENS_SB_TEXT_*`) with b; its length in bytes, -1 when there is
 /// none (a button without a hot key).
 pub const EE_SCREENS_SB_OP_HELP_TEXT: u32 = 65;
-/// The held text's bytes copied to a (b bytes at most); its length.
-pub const EE_SCREENS_SB_OP_HELP_TEXT_READ: u32 = 66;
-/// The help string = the b bytes at a (UTF-8).
-pub const EE_SCREENS_SB_OP_HELP_OUT: u32 = 67;
 /// `EEGetTradePrice(current player, a, b != 0)`.
 pub const EE_SCREENS_SB_OP_TRADE_PRICE: u32 = 68;
 /// The selected group's unit a exists and its class is a priest.
@@ -560,16 +787,19 @@ pub const EE_SCREENS_SB_IDS_RESOURCE_NAME_GOLD: i64 = 30119;
 pub const EE_SCREENS_SB_IDS_IMPROVEMENT_POWER: i64 = 30024;
 pub const EE_SCREENS_SB_IDS_POP_COST: i64 = 30469;
 
-impl<H: ButtonHost> Ops<'_, H> {
+/// Help lookups return owned bytes before the next lookup can replace the held text.
+trait HelpHost: ButtonHost {
+    fn read_help_text(&mut self, len: usize) -> Vec<u8>;
+}
+
+impl<H: HelpHost> Ops<'_, H> {
     /// A text of `kind` with `arg`, `None` when there is none.
     fn text(&mut self, kind: i64, arg: i64) -> Option<Vec<u8>> {
         let len = self.0.op(EE_SCREENS_SB_OP_HELP_TEXT, kind, arg, 0);
         if len < 0 {
             return None;
         }
-        let mut out = vec![0u8; len as usize];
-        self.0.op(EE_SCREENS_SB_OP_HELP_TEXT_READ, out.as_mut_ptr() as i64, len, 0);
-        Some(out)
+        Some(self.0.read_help_text(len as usize))
     }
     fn string(&mut self, id: i64) -> Vec<u8> {
         self.text(EE_SCREENS_SB_TEXT_STRING, id).unwrap_or_default()
@@ -585,11 +815,8 @@ fn hot_key(out: &mut Vec<u8>, name: Option<Vec<u8>>) {
     }
 }
 
-/// `EEUIFMGStatusButton::GetHelpString` (0x26ebdf): the tooltip, handed to the host (`EE_SCREENS_SB_OP_HELP_OUT`);
-/// always true. A command: the market's trade and its price, or the command's help (a priest's conversion cost for
-/// the flares), then its hot key. A technology: the name, the cost (a calamity's power), the population cost, the
-/// unit's name, the hot key.
-pub fn help_string(host: &mut impl ButtonHost) -> bool {
+/// Compute the complete command or technology tooltip, including any hot key.
+fn help_bytes(host: &mut impl HelpHost) -> Vec<u8> {
     let mut h = Ops(host);
     let mut out: Vec<u8> = Vec::new();
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
@@ -675,20 +902,13 @@ pub fn help_string(host: &mut impl ButtonHost) -> bool {
         let name = h.text(EE_SCREENS_SB_TEXT_NODE_HOT_KEY, 0);
         hot_key(&mut out, name);
     }
-    h.0.op(EE_SCREENS_SB_OP_HELP_OUT, out.as_ptr() as i64, out.len() as i64, 0);
-    true
+    out
 }
 
 // ---- the button's ops over the main game form's host (status_button_ffi.rs)
 
 /// The form's host's status button ops: `EE_SCREENS_MF_OP_SB + EE_SCREENS_SB_OP_*`.
 pub const EE_SCREENS_MF_OP_SB: u32 = 256;
-
-/// `EEUIFMainGame::ButtonCall`'s members (`which`): `ButtonUp`, `MouseRButtonUp`, `CopyData`, `GetHelpString`.
-pub const EE_SCREENS_SB_DO_UP: u32 = 0;
-pub const EE_SCREENS_SB_DO_RIGHT_UP: u32 = 1;
-pub const EE_SCREENS_SB_DO_COPY_DATA: u32 = 2;
-pub const EE_SCREENS_SB_DO_HELP: u32 = 3;
 
 /// `kResourceGold` (`mResourceCaps`' index).
 pub const EE_SCREENS_SB_RESOURCE_GOLD: i64 = 5;
@@ -730,7 +950,6 @@ pub fn form_op(
         EE_SCREENS_SB_OP_FIRST_SELECTED => form(EE_SCREENS_MF_OP_MD_FIRST, 0, 0, &mut io) & 1,
         EE_SCREENS_SB_OP_CHAT_REASON => form(EE_SCREENS_MF_OP_CHAT_LOG_ERROR, 0, 0, &mut io),
         EE_SCREENS_SB_OP_REASON_STRING => form(EE_SCREENS_MF_OP_TEXT_STRING, a, 0, &mut io),
-        EE_SCREENS_SB_OP_HELP_TEXT_READ => form(EE_SCREENS_MF_OP_TEXT_GET, b, a, &mut io),
         EE_SCREENS_SB_OP_DECODE_TRADE => match decode_trade(a) {
             Some((resource, sell)) => resource * 2 + sell as i64,
             // (the original's outputs are unset then; the presses ask only the market's buttons)
@@ -806,8 +1025,6 @@ mod form_tests {
         );
         assert_eq!(ops(EE_SCREENS_SB_OP_CHAT_REASON, 0, 0, 0).0, [(EE_SCREENS_MF_OP_CHAT_LOG_ERROR, 0, 0, 0)]);
         assert_eq!(ops(EE_SCREENS_SB_OP_REASON_STRING, 10062, 0, 0).0, [(EE_SCREENS_MF_OP_TEXT_STRING, 10062, 0, 0)]);
-        // the read's (destination, capacity) are TEXT_GET's (capacity, destination)
-        assert_eq!(ops(EE_SCREENS_SB_OP_HELP_TEXT_READ, 0x1000, 12, 0).0, [(EE_SCREENS_MF_OP_TEXT_GET, 12, 0x1000, 0)]);
     }
 
     /// The button op's answer over a form host answering `answer(op, a)`.
@@ -865,7 +1082,6 @@ mod form_tests {
             EE_SCREENS_SB_OP_FIRST_SELECTED,
             EE_SCREENS_SB_OP_CHAT_REASON,
             EE_SCREENS_SB_OP_REASON_STRING,
-            EE_SCREENS_SB_OP_HELP_TEXT_READ,
             EE_SCREENS_SB_OP_DECODE_TRADE,
             EE_SCREENS_SB_OP_CAN_AFFORD_TRADE,
         ];

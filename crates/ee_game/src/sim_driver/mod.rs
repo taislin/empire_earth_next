@@ -28,7 +28,6 @@ pub mod host;
 pub mod lobby;
 pub mod options;
 pub mod report;
-pub mod sed_civ;
 pub mod sed_digest;
 pub mod sed_host;
 pub mod sed_run;

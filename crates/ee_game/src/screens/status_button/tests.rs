@@ -23,6 +23,27 @@ fn parse_op(f: &str) -> ([i64; 5], Option<Vec<u8>>) {
     ([v[0], v[1], v[2], v[3], v[4]], payload)
 }
 
+// Only the golden recording uses separate numbered input and output operations.
+const HELP_TEXT_READ: u32 = 66;
+const HELP_OUT: u32 = 67;
+
+impl Replay {
+    fn text_payload(&mut self, op: u32, len: usize) -> Vec<u8> {
+        let want = self.ops[self.at];
+        assert_eq!([i64::from(op), 0, len as i64, 0], want[..4], "line {}: op {}", self.line, self.at);
+        let bytes = self.payloads[self.at].take().unwrap_or_default();
+        self.at += 1;
+        assert_eq!(bytes.len(), len, "line {}: payload length", self.line);
+        bytes
+    }
+}
+
+impl HelpHost for Replay {
+    fn read_help_text(&mut self, len: usize) -> Vec<u8> {
+        self.text_payload(HELP_TEXT_READ, len)
+    }
+}
+
 impl ButtonHost for Replay {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         if op == EE_SCREENS_SB_OP_BUTTON_UP {
@@ -30,21 +51,9 @@ impl ButtonHost for Replay {
             button_up(self);
         }
         let want = self.ops.get(self.at).copied().unwrap_or_else(|| panic!("line {}: extra op {op}", self.line));
-        let payload = self.payloads[self.at].clone();
-        let a_ = if payload.is_some() { 0 } else { a };
-        assert_eq!([op as i64, a_, b, c], want[..4], "line {}: op {}", self.line, self.at);
+        assert!(self.payloads[self.at].is_none());
+        assert_eq!([op as i64, a, b, c], want[..4], "line {}: op {}", self.line, self.at);
         self.at += 1;
-        if let Some(bytes) = payload {
-            if op == EE_SCREENS_SB_OP_HELP_OUT {
-                // SAFETY: help_string hands out its b bytes at a
-                let out = unsafe { core::slice::from_raw_parts(a as *const u8, b as usize) };
-                assert_eq!(out, &bytes[..], "line {}: the help string", self.line);
-            } else {
-                assert!(bytes.len() <= b as usize, "line {}: the read's room", self.line);
-                // SAFETY: the read's buffer at a has room for b bytes
-                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), a as *mut u8, bytes.len()) };
-            }
-        }
         want[4]
     }
 }
@@ -68,7 +77,8 @@ fn golden_status_button() {
         match kind {
             "R" => right_button_up(&mut h),
             "H" => {
-                assert!(help_string(&mut h));
+                let out = help_bytes(&mut h);
+                assert_eq!(out, h.text_payload(HELP_OUT, out.len()), "line {}: help string", k + 1);
                 helps += 1;
             }
             "C" => {

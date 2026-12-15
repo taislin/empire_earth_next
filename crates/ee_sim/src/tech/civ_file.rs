@@ -4,12 +4,10 @@
 //! civilizations, the campaign's, the player resets') and `EECBRequestUpgrades` (0x280a05: the server's grant of a
 //! player's request, or the chat line refusing it).
 //!
-//! The file system, the player's `EECivilization`, the strings and the messages stay C++: `EELoadCivilization` finds,
-//! opens and reads the file and hands its bytes to [`read_file`]; the two others ask their host ([`CivFileHost`],
-//! EECBCivilizationFiles.cpp) for each step in the original's order.
+//! File application borrows a context that owns the loaded name and upgrades.
+//! The server validates requests separately over the incoming message snapshot.
 
 use crate::tech::civ::{self, EeTechCivUpgrade, CIV_OK};
-use std::os::raw::c_char;
 
 /// `kErrorFailed`: a keyed text the game cannot read
 pub(crate) const CIV_FAILED: i32 = 9;
@@ -105,131 +103,81 @@ fn read_keyed(tables: &civ::CivTables, bytes: &[u8], file: &[u8]) -> CivFile {
     out
 }
 
-// ------------------------------------------------------------------------------------------------ the host
-
-/// `EEApplyCivilizationFile`'s steps: `EELoadCivilization` from the game's (`a` 0) or the user's (`a` 1)
-/// directory into the host's name and upgrades (`value` its result)
-pub const EE_TECH_CIVF_OP_LOAD: u32 = 1;
-/// the host's name (`text`, `characters`) and upgrades (`upgrades`, `count`) as they are now
-pub const EE_TECH_CIVF_OP_STATE: u32 = 2;
-/// the host's name from string `a` (`gResource->GetString`)
-pub const EE_TECH_CIVF_OP_NAME_STRING: u32 = 3;
-/// the player's civilization emptied: no upgrades, every point, then none, the host's name
-pub const EE_TECH_CIVF_OP_CIV_RESET: u32 = 4;
-/// upgrade `a` bought for free: its cost added to the points (`CanAfford`, `SetPointsAndMax`), then `Buy`
-pub const EE_TECH_CIVF_OP_CIV_BUY_FREE: u32 = 5;
-/// `SetPoints(0)`
-pub const EE_TECH_CIVF_OP_CIV_DONE: u32 = 6;
-/// `EECBRequestUpgrades`' steps: `gWorld.mGameOptions.CanBuyCivilization()`
-pub const EE_TECH_CIVF_OP_CAN_BUY: u32 = 7;
-/// the player's `mCivUpgradesPurchased`
-pub const EE_TECH_CIVF_OP_PURCHASED: u32 = 8;
-/// any civilization is valid: `gAllowCustomCivs`, a scenario game, the scenario editor
-pub const EE_TECH_CIVF_OP_ANY_CIV: u32 = 9;
-/// `mCivilization.CanAffordAll(the request's upgrades)`
-pub const EE_TECH_CIVF_OP_CAN_AFFORD_ALL: u32 = 10;
-/// the request granted (`EEMCivUpgradesPurchased` with name id `a`: sent in multiplayer, else executed)
-pub const EE_TECH_CIVF_OP_GRANT: u32 = 11;
-/// the request refused: the chat line naming the civilization, then the random draw
-pub const EE_TECH_CIVF_OP_REFUSE: u32 = 12;
-
-/// A host call.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EeTechCivFileCall {
-    pub op: u32,
-    pub a: i64,
-}
-
-/// The host's answer: a value, and for [`EE_TECH_CIVF_OP_STATE`] the name and the upgrades (the host's, live until
-/// its next step).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EeTechCivFileReply {
-    pub value: i64,
-    pub text: *const c_char,
+/// An owned snapshot for application steps that may change the file context.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CivFileState {
+    pub text: Vec<u8>,
     pub characters: u32,
-    pub upgrades: *const EeTechCivUpgrade,
-    pub count: usize,
+    pub upgrades: Vec<EeTechCivUpgrade>,
 }
 
-impl Default for EeTechCivFileReply {
-    fn default() -> Self {
-        EeTechCivFileReply { value: 0, text: std::ptr::null(), characters: 0, upgrades: std::ptr::null(), count: 0 }
-    }
-}
-
-/// The C++ side of a file's application or a request (a test host in the tests).
 pub trait CivFileHost {
-    fn call(&mut self, op: u32, a: i64) -> EeTechCivFileReply;
+    fn load(&mut self, user: bool) -> i32;
+    fn state(&mut self) -> CivFileState;
+    fn localize_name(&mut self, id: i32);
+    fn reset(&mut self);
+    fn buy_free(&mut self, upgrade: EeTechCivUpgrade);
+    fn finish(&mut self);
 }
 
-/// The host's name's characters' first bytes and its upgrades, copied.
-fn state<H: CivFileHost>(h: &mut H) -> (Vec<c_char>, Vec<EeTechCivUpgrade>) {
-    let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
-    // SAFETY: the host's name and upgrades, live until its next step
-    unsafe {
-        let name = if r.text.is_null() {
-            Vec::new()
-        } else {
-            civ::character_bytes(std::ffi::CStr::from_ptr(r.text).to_bytes(), r.characters)
-        };
-        let upgrades =
-            if r.upgrades.is_null() { Vec::new() } else { std::slice::from_raw_parts(r.upgrades, r.count).to_vec() };
-        (name, upgrades)
-    }
+pub trait UpgradeRequest {
+    fn can_buy(&mut self) -> bool;
+    fn purchased(&mut self) -> bool;
+    fn accepts_custom(&mut self) -> bool;
+    fn details(&self) -> (&[u8], u32, &[EeTechCivUpgrade]);
+    fn can_afford_all(&mut self) -> bool;
+    fn grant(&mut self, name_id: i32);
+    fn refuse(&mut self);
 }
 
 /// `EEApplyCivilizationFile`: the civilization of a file (`file`: its name, as the premade civilizations name their
 /// files), from the game's directory, else the user's, given to the player with its upgrades bought at no cost; a
 /// game file's premade civilization keeps its localized name. The load's result.
-pub fn apply_file<H: CivFileHost>(h: &mut H, file: &[u8]) -> i32 {
-    let mut result = h.call(EE_TECH_CIVF_OP_LOAD, 0).value as i32;
+pub fn apply_file<H: CivFileHost>(h: &mut H, file: &[u8], tables: &civ::CivTables) -> i32 {
+    let mut result = h.load(false);
     if result != 0 {
-        result = h.call(EE_TECH_CIVF_OP_LOAD, 1).value as i32;
+        result = h.load(true);
     } else {
-        let (name, upgrades) = state(h);
-        let (_, name_id) = civ::tables().matches_premade(file, &name, &upgrades);
+        let state = h.state();
+        let (_, name_id) = tables.match_file(file, &state.text, state.characters, &state.upgrades);
         if name_id != 0 {
-            h.call(EE_TECH_CIVF_OP_NAME_STRING, name_id as i64);
+            h.localize_name(name_id);
         }
     }
     if result == 0 {
-        h.call(EE_TECH_CIVF_OP_CIV_RESET, 0);
-        let (_, upgrades) = state(h);
-        for u in upgrades {
-            h.call(EE_TECH_CIVF_OP_CIV_BUY_FREE, u as i64);
+        h.reset();
+        for u in h.state().upgrades {
+            h.buy_free(u);
         }
-        h.call(EE_TECH_CIVF_OP_CIV_DONE, 0);
+        h.finish();
     }
     result
+}
+
+/// `EECBRequestUpgrades` validated against the supplied civilization catalog.
+pub fn request_upgrades_in(h: &mut impl UpgradeRequest, tables: &civ::CivTables) -> bool {
+    let allowed = !h.can_buy() || !h.purchased();
+    let mut name_id = 0;
+    let valid = h.accepts_custom() || {
+        let (text, characters, upgrades) = h.details();
+        let file = text.split(|&b| b == 0).next().unwrap_or_default();
+        let (matches, id) = tables.match_file(file, text, characters, upgrades);
+        name_id = id;
+        matches
+    };
+    if allowed && valid && h.can_afford_all() {
+        h.grant(name_id);
+        true
+    } else {
+        h.refuse();
+        false
+    }
 }
 
 /// `EECBRequestUpgrades`: a player's request granted when allowed (one purchase when the options limit it), valid
 /// (a premade civilization unless custom ones are allowed, a scenario or the editor) and affordable; otherwise
 /// refused. The host's name is the requested civilization's (the premade test reads it as the file's too).
-pub fn request_upgrades<H: CivFileHost>(h: &mut H) -> bool {
-    let allowed = if h.call(EE_TECH_CIVF_OP_CAN_BUY, 0).value != 0 {
-        h.call(EE_TECH_CIVF_OP_PURCHASED, 0).value == 0
-    } else {
-        true
-    };
-    let mut name_id = 0;
-    let valid = if h.call(EE_TECH_CIVF_OP_ANY_CIV, 0).value == 0 {
-        let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
-        // SAFETY: the host's name, live until its next step
-        let file =
-            if r.text.is_null() { Vec::new() } else { unsafe { std::ffi::CStr::from_ptr(r.text) }.to_bytes().to_vec() };
-        let (name, upgrades) = state(h);
-        let (matches, id) = civ::tables().matches_premade(&file, &name, &upgrades);
-        name_id = id;
-        matches
-    } else {
-        true
-    };
-    if allowed && valid && h.call(EE_TECH_CIVF_OP_CAN_AFFORD_ALL, 0).value != 0 {
-        h.call(EE_TECH_CIVF_OP_GRANT, name_id as i64);
-        true
-    } else {
-        h.call(EE_TECH_CIVF_OP_REFUSE, 0);
-        false
-    }
+pub fn request_upgrades(h: &mut impl UpgradeRequest) -> bool {
+    let tables = civ::catalog();
+    request_upgrades_in(h, &tables)
 }

@@ -50,9 +50,12 @@ pub fn deposit_load(unit: u64, container: u64) {
     game!(ffi::ee_units_uu_deposit_load(unit, container))
 }
 
-/// `EEFindResourceSpot` (`which` 1), `EEFindNextFreeTile` (2): `io` in and out.
-pub fn spot(which: i32, unit: u64, target: u64, io: &mut [f32; 3]) -> bool {
-    game!(ffi::spot(which, unit, target, io))
+pub fn find_resource_spot(unit: u64, target: u64, io: &mut [f32; 3]) -> bool {
+    game!(ffi::find_resource_spot(unit, target, io))
+}
+
+pub fn find_next_free_tile(unit: u64, target: u64, io: &mut [f32; 3]) -> bool {
+    game!(ffi::find_next_free_tile(unit, target, io))
 }
 
 /// `EEIsWithinReachOf`.
@@ -97,7 +100,7 @@ pub fn pick_tile_near(tiles: &[Tile], unit: u64, container: u64, ignore_blocked_
 pub fn footprint_tiles(unit: u64) -> Vec<Tile> {
     game!({
         let mut tiles = Vec::new();
-        ffi::unit_tiles(0, unit, &mut tiles);
+        ffi::footprint_tiles(unit, &mut tiles);
         tiles
     })
 }
@@ -122,17 +125,17 @@ pub fn player_units_of_type(unit_type: i32, index: i32) -> Vec<u64> {
 
 /// `EEGetSquareRing` (`sides` false) and `EEGetSideTiles` (true, a square of `width`).
 pub fn square_ring(x: i32, y: i32, width: i32, height: i32, sides: bool) -> Vec<Tile> {
-    game!(ffi::square_ring(x, y, width, height, sides))
+    game!(ffi::square_ring(None, x, y, width, height, sides))
 }
 
 /// `EEGetRingCorners` (`square` false) and `EEGetCornerTiles` (true, a square of `width`).
 pub fn ring_corners(corners: i32, x: i32, y: i32, width: i32, height: i32, square: bool) -> Vec<Tile> {
-    game!(ffi::ring_corners(corners, x, y, width, height, square))
+    game!(ffi::ring_corners(None, corners, x, y, width, height, square))
 }
 
 /// `EEGetSquareRingTiles`.
 pub fn square_ring_tiles(x: i32, y: i32, radius: i32) -> Vec<Tile> {
-    game!(ffi::square_ring_tiles(x, y, radius))
+    game!(ffi::square_ring_tiles(None, x, y, radius))
 }
 
 /// `EEGetFarmDropSites(farm, sites)` into an empty list: whether any, the sites.
@@ -159,7 +162,7 @@ pub fn ai_random_shuffle<T>(items: &mut [T], mut random: impl FnMut(i32, i32) ->
 pub fn resource_spots(resource: u64) -> Vec<Tile> {
     game!({
         let mut tiles = Vec::new();
-        ffi::unit_tiles(1, resource, &mut tiles);
+        ffi::resource_spots(resource, &mut tiles);
         tiles
     })
 }
@@ -187,18 +190,15 @@ pub fn units_in_radius(x: f32, y: f32, radius: f32) -> Vec<u64> {
 
 /// The world map's tile (x, y) (`GetTile`, 0 off the map).
 pub fn map_tile(x: i32, y: i32) -> u64 {
-    game!(crate::units::uu_host::read(|t| {
-        crate::world::WorldView::global(t)
-            .and_then(|w| w.map())
-            .and_then(|m| m.tile(x.into(), y.into()))
-            .map_or(0, |t| t.handle())
-    }))
+    game!(crate::units::rec::MapSource::Published
+        .read(|_, map| map.tile(x.into(), y.into()).map_or(0, |tile| tile.as_handle()))
+        .unwrap_or(0))
 }
 
 /// `EEStepAsideFromSite(unit, its class, its player, its tile, false)`: the units on a unit's site make way.
 pub fn clear_site(unit: u64) {
     game!({
-        let (x, y, class, player) = crate::units::uu_host::read(|t| {
+        let (x, y, class, player) = crate::world::RecordRead::scope(|t| {
             let u = crate::units::rec::unit_view(t, unit).expect("a unit");
             let (x, y) = u.tile_xy();
             (x, y, u.class().map_or(0, |c| c.handle()), u.player().map_or(0, |p| p.handle()))

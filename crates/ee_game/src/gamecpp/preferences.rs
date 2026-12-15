@@ -11,6 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::app::game_options::EeAppOptionsFields;
 use crate::app::settings::{
@@ -68,21 +69,21 @@ pub fn get_text(m: P, wide: bool) -> Vec<u8> {
     }
 }
 
+fn ensure_string(m: P, wide: bool) {
+    if wide {
+        wstr::ensure(m);
+    } else {
+        narrow::ensure(m);
+    }
+}
+
 /// A string member set to a text (no NUL inside: the text ends at the first; a `UString` through a `UWideString`
 /// of the text, the same bytes).
 pub fn set_text(m: P, wide: bool, text: &[u8]) {
-    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
+    ensure_string(m, wide);
     if wide {
-        if wstr::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
-        }
         wstr::assign(m, text)
     } else {
-        if narrow::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
-        }
         narrow::assign(m, text)
     }
 }
@@ -90,29 +91,12 @@ pub fn set_text(m: P, wide: bool, text: &[u8]) {
 /// A string member copied from another of the same kind (a member the fixed globals left unconstructed gets its
 /// record first: the simplified `EEGameSettings` has no string members for C++ to construct).
 fn copy(m: P, wide: bool, from: P) {
-    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
+    ensure_string(m, wide);
     if wide {
-        if wstr::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
-        }
         wstr::assign_from(m, from)
     } else {
-        if narrow::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
-        }
         narrow::assign_from(m, from)
     }
-}
-
-fn fields<'a>(s: P) -> &'a mut EeAppSettingsFields {
-    // SAFETY: the settings' plain members (the base), used before the next C++ call that writes them
-    unsafe { &mut *(s as *mut EeAppSettingsFields) }
-}
-
-fn records(s: P) -> Records {
-    Records { settings: s as *mut EeAppSettingsFields, options: (s + gobj::SET_OPTIONS) as *mut EeAppOptionsFields }
 }
 
 /// The settings' strings (`s`) and their defaults' (`d`: none when writing).
@@ -178,8 +162,8 @@ impl Defaults {
         }
     }
 
-    fn records(&mut self) -> Records {
-        Records { settings: &mut self.settings, options: &mut self.options }
+    fn records(&self) -> Records {
+        Records { settings: self.settings, options: self.options }
     }
 }
 
@@ -208,15 +192,18 @@ fn default_settings() -> Defaults {
 }
 
 /// `EEReadSettings`: one part's rows (the settings, or the last game options) read from config.yaml.
-fn read_settings(s: P, game_options: bool) {
-    let mut d = default_settings();
-    let defaults = d.records();
-    settings::read(&mut PlatConfig, &mut Members { s, d: Some(&d) }, records(s), defaults, game_options);
+fn read_settings(game_options: bool) {
+    let s = gobj::settings() as P;
+    let d = default_settings();
+    let mut records = gobj::config_records();
+    settings::read(&mut PlatConfig, &mut Members { s, d: Some(&d) }, &mut records, &d.records(), game_options);
+    gobj::commit_config(&records, game_options);
 }
 
 /// `EEWriteSettings`: one part's rows written -> the first failure, else 0.
-fn write_settings(s: P, game_options: bool) -> i32 {
-    settings::write(&mut PlatConfig, &mut Members { s, d: None }, records(s), game_options) as i32
+fn write_settings(game_options: bool) -> i32 {
+    let s = gobj::settings() as P;
+    settings::write(&mut PlatConfig, &mut Members { s, d: None }, &gobj::config_records(), game_options)
 }
 
 /// `IsNotKorean`: neither the game resources' language nor the system's is Korean.
@@ -244,43 +231,58 @@ pub fn texture_pack(resolution: i32) -> (Option<&'static CStr>, i32, i32) {
 pub fn ee_gamecpp_prefs_texture_resolution(resolution: i32) {
     let (directory, shift, drop) = texture_pack(resolution);
     let directory = directory.map_or(std::ptr::null(), |d| d.as_ptr());
-    // SAFETY: NULL or a NUL-ended name
-    unsafe { ee_render::ge::manager_ffi::ee_ge_texpack_set(directory, shift, drop) };
+    super::texpack_set(directory, shift, drop);
     // the Goliath line's models come from Data/Models-goliath; a model it does not have stays original
     ee_render::ge::manager_ffi::ee_ge_modelpack_set(resolution == 3);
 }
 
 /// `EEApplyPortSettings`: the port's settings to the camera, the renderer and the mixer.
-pub fn ee_gamecpp_prefs_apply_port(settings: *mut c_void) {
-    let s = *fields(settings as P);
+pub fn apply_port_g_prefs() {
+    let s = gobj::with_pref(|live| *live);
     crate::gamecpp::globals::set!(gCameraMaxZoom, s.mMaximumZoomOut as f32 / 100.0f32);
     sys::render_percent(s.mRenderResolution as _);
     sys::frame_limit(s.mFrameRateLimit);
     sys::texture_filtering(s.mTextureFiltering as _);
     sys::brightness(s.mBrightness as f32 / 100.0f32);
+    sys::render_stats();
     sys::master_volume(s.mMasterVolume as f32 / 100.0f32);
-    sys::output_device(s.mAudioDevice.as_ptr());
+    sys::output_device(&settings::audio_device_name(&s));
+}
+
+/// Focus callbacks may run while the settings form is being edited. Only
+/// apply the persisted value or the value committed by the settings host.
+static MUTE_IN_BACKGROUND: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn publish_settings(
+    settings: &EeAppSettingsFields,
+    effects: Option<&ee_sim::world::graphic_effects::GraphicEffects>,
+) {
+    if let Some(effects) = effects {
+        effects.set_detail(settings.mEffectDetail as u32);
+    }
+    MUTE_IN_BACKGROUND.store(settings.mMuteInBackground, Ordering::Relaxed);
+}
+
+pub(crate) fn mute_in_background() -> bool {
+    MUTE_IN_BACKGROUND.load(Ordering::Relaxed)
 }
 
 /// `EEGamePreferences::Load` but its full-screen line: every setting read from config.yaml (the default written
 /// for each missing value; no blood in Korean), the settings that are not stored, the port's switches, then the
 /// game options -> their result.
-pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> i32 {
-    let s = prefs as P + gobj::PREFS_SETTINGS;
+pub fn load_g_prefs(effects: &ee_sim::world::graphic_effects::GraphicEffects) -> i32 {
+    let s = gobj::settings() as P;
     let defaults = default_settings_object();
-    read_settings(s, false);
+    read_settings(false);
     let korean = !ee_gamecpp_prefs_is_not_korean();
-    let d = *fields(defaults);
-    if settings::after_load(fields(s), &d, korean) {
-        let resolution = fields(s).mTextureResolution;
-        // SAFETY: NUL-ended strings
-        unsafe {
-            ee_base::plat_core::config::PlatConfigSetInt(
-                c"graphics".as_ptr(),
-                c"texture_resolution".as_ptr(),
-                resolution as i32,
-            )
-        };
+    let d = *super::records::at_head_mut::<EeAppSettingsFields>(defaults, 0);
+    let changed = gobj::with_pref(|loaded| {
+        let rewrite = settings::after_load(loaded, &d, korean);
+        publish_settings(loaded, Some(effects));
+        rewrite.then_some(loaded.mTextureResolution)
+    });
+    if let Some(resolution) = changed {
+        ee_base::plat_core::config::set_int(b"graphics", b"texture_resolution", resolution as i32);
     }
     let kept = [
         (gobj::SET_RASTERIZER_NAME, false),
@@ -297,41 +299,16 @@ pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> i32 {
         narrow::assign(m, &narrow::bytes(ee_base::ustring::ee_ustring_startup_path(directory) as P));
         narrow::upper(m);
     }
-    ee_gamecpp_prefs_apply_port(s as *mut c_void);
-    ee_gamecpp_prefs_texture_resolution(fields(s).mTextureResolution);
-    ee_gamecpp_prefs_load_options(prefs)
-}
-
-/// `LoadGameOptions`: the last game options from config.yaml's game_options block -> 0.
-pub fn ee_gamecpp_prefs_load_options(prefs: *mut c_void) -> i32 {
-    read_settings(prefs as P + gobj::PREFS_SETTINGS, true);
+    apply_port_g_prefs();
+    ee_gamecpp_prefs_texture_resolution(gobj::with_pref(|live| live.mTextureResolution));
+    read_settings(true);
     0
 }
 
-/// `&gGamePreferences`.
-fn g_prefs() -> *mut c_void {
-    gobj::gGamePreferences.as_mut_ptr().cast()
-}
-
-/// `gGamePreferences.Save()` (game core 24: was the hosts' `PrefSave` case and the screens' shims).
+/// Save settings and game options even if the first pass fails. Return the first failure.
 pub fn save_g_prefs() -> i32 {
-    ee_gamecpp_prefs_save(g_prefs())
-}
-
-/// `EEApplyPortSettings(gGamePreferences.GetSettings())` (game core 24: was EEScreens.cpp's shim).
-pub fn apply_port_g_prefs() {
-    ee_gamecpp_prefs_apply_port((g_prefs() as P + gobj::PREFS_SETTINGS) as *mut c_void);
-}
-
-/// `gGamePreferences.SetLastGameOptions(gWorld.mLobbyOptions)` (game core 24: was EEScreens.cpp's shim).
-pub fn set_last_lobby_options() {
-    ee_gamecpp_prefs_set_last_options(g_prefs(), super::records::lobby_options_ptr() as *const c_void);
-}
-
-/// `Save`: every setting, then the game options -> the first failure (0 when every value was written).
-pub fn ee_gamecpp_prefs_save(prefs: *mut c_void) -> i32 {
-    let result = write_settings(prefs as P + gobj::PREFS_SETTINGS, false);
-    let options = ee_gamecpp_prefs_save_options(prefs);
+    let result = write_settings(false);
+    let options = write_settings(true);
     if result != 0 {
         result
     } else {
@@ -339,20 +316,16 @@ pub fn ee_gamecpp_prefs_save(prefs: *mut c_void) -> i32 {
     }
 }
 
-/// `SaveGameOptions` -> the first failure, else 0.
-pub fn ee_gamecpp_prefs_save_options(prefs: *mut c_void) -> i32 {
-    write_settings(prefs as P + gobj::PREFS_SETTINGS, true)
-}
-
-/// `SetLastGameOptions`: a new random-map game's options (load type 0) kept as the last ones, then the save.
-pub fn ee_gamecpp_prefs_set_last_options(prefs: *mut c_void, options: *const c_void) {
-    // SAFETY: the options' plain members (the base)
-    let load_type = unsafe { (*(options as P as *const EeAppOptionsFields)).mLoadType };
-    if load_type == 0 {
-        let last = prefs as P + gobj::PREFS_SETTINGS + gobj::SET_OPTIONS;
-        super::options::ee_gamecpp_options_assign(last as *mut c_void, options);
+/// Keep a new random-map game's options (load type 0) as the last ones, then save.
+pub fn set_last_lobby_options() {
+    if gobj::with_lobby_options(|options| options.fields_mut().mLoadType) == 0 {
+        let last = gobj::settings() as P + gobj::SET_OPTIONS;
+        super::options::ee_gamecpp_options_assign(
+            last as *mut c_void,
+            super::records::lobby_options_ptr() as *const c_void,
+        );
     }
-    ee_gamecpp_prefs_save(prefs);
+    save_g_prefs();
 }
 
 /// `EEInitializeDefaultSettings`: the default player, host and Sierra names the "unknown" string, the WON password "".
@@ -368,7 +341,6 @@ pub fn ee_gamecpp_prefs_init_defaults() {
 /// cbindgen:ignore
 #[cfg(not(test))]
 mod sys {
-    use std::ffi::c_char;
 
     use ee_render::gx::ffi::gx_set_brightness;
     use ee_render::gx::ffi::gx_set_frame_limit;
@@ -386,24 +358,24 @@ mod sys {
     pub fn brightness(gamma: f32) {
         gx_set_brightness(gamma)
     }
+    /// `EE_RENDER_STATS=<n>`: the renderer's stats line every n frames.
+    pub fn render_stats() {
+        let every = std::env::var("EE_RENDER_STATS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        ee_render::gx::ffi::with_renderer(|r| {
+            r.set_stats_every(every);
+        });
+    }
     pub fn master_volume(volume: f32) {
         ee_audio::mixer::ffi::SPIMSetMasterVolume(volume)
     }
-    pub fn output_device(name: *const c_char) {
-        let s = if name.is_null() {
-            ""
-        } else {
-            // SAFETY: the settings' NUL-ended device name
-            unsafe { std::ffi::CStr::from_ptr(name) }.to_str().unwrap_or("")
-        };
-        ee_audio::mixer::ffi::SPIMSetOutputDevice(s)
+    pub fn output_device(name: &str) {
+        ee_audio::mixer::ffi::SPIMSetOutputDevice(name)
     }
 }
 
 /// The tests set nothing outside Rust: a call is a bug of the test.
 #[cfg(test)]
 mod sys {
-    use std::ffi::c_char;
 
     pub fn render_percent(_: u32) {
         panic!("no renderer in the tests")
@@ -417,10 +389,13 @@ mod sys {
     pub fn brightness(_: f32) {
         panic!("no renderer in the tests")
     }
+    pub fn render_stats() {
+        panic!("no renderer in the tests")
+    }
     pub fn master_volume(_: f32) {
         panic!("no mixer in the tests")
     }
-    pub fn output_device(_: *const c_char) {
+    pub fn output_device(_: &str) {
         panic!("no mixer in the tests")
     }
 }

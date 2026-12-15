@@ -6,7 +6,7 @@ pub(crate) const LANGUAGE: u16 = 0x409;
 
 /// Every non-empty string by id, ascending.
 #[rustfmt::skip]
-pub static STRINGS: [(u16, &str); 3774] = [
+pub static STRINGS: [(u16, &str); 3775] = [
     (0, "FONTS\0"),
     (1, "Arial\0"),
     (2, "Times New Roman\0"),
@@ -3781,4 +3781,5 @@ pub static STRINGS: [(u16, &str); 3774] = [
     (33173, "AI\0"),
     (33174, "Ping / AI\0"),
     (33175, "The computer player's AI. Classic is the original computer player; Random picks Classic or one of the AIs marked for it when the game starts; the others are the AIs listed in Data/ai/ais.json (new AIs are Lua scripts there).\0"),
+    (33176, "Filter...\0"),
 ];

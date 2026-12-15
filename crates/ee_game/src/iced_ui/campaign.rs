@@ -11,8 +11,8 @@ use iced_widget::{container, text, Stack};
 
 use super::theme::{self, DESIGN};
 use crate::screens::menus::{
-    MenuHost, EE_SCREENS_PC_BACK, EE_SCREENS_PC_CAMPAIGN_1, EE_SCREENS_PC_CAMPAIGN_2, EE_SCREENS_PC_CAMPAIGN_3,
-    EE_SCREENS_PC_CUSTOM, EE_SCREENS_SP_LOAD_GAME, EE_SCREENS_TEXT_CAMPAIGN,
+    campaign_description, MenuHost, Menus, EE_SCREENS_PC_BACK, EE_SCREENS_PC_CAMPAIGN_1, EE_SCREENS_PC_CAMPAIGN_2,
+    EE_SCREENS_PC_CAMPAIGN_3, EE_SCREENS_PC_CUSTOM, EE_SCREENS_SP_LOAD_GAME,
 };
 
 /// One button on `play_campaign_form`: fixture probe key, label string id, screen event, and fractional rect.
@@ -63,10 +63,17 @@ const BUTTONS: [Button; 6] = [
     },
 ];
 
-/// String ids for non-button labels (`pc_play_campaign_label`, `pc_campaign_descrip_label`, `IDS_NO_DESCRIPTION_PROVIDED`).
+/// The buttons' controls on form 8, in [`BUTTONS`]' order.
+const CONTROLS: [u32; 6] = [3, 4, 5, 7, 8, 9];
+
+/// The screen event of form 8's control `control` (the fixture's `click 8 n`, EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    CONTROLS.iter().position(|&c| c == control).map(|n| BUTTONS[n].event)
+}
+
+/// String ids for non-button labels (`pc_play_campaign_label`, `pc_campaign_descrip_label`).
 const STR_TITLE: u32 = 7056;
 const STR_DESCRIPTION_HEADER: u32 = 7088;
-const STR_NO_DESCRIPTION: u32 = 7124;
 
 /// Title text colour (`dbuicontrols.csv`: 130, 20, 0).
 const TITLE_COLOR: Color = Color::from_rgb8(130, 20, 0);
@@ -92,25 +99,19 @@ pub struct Texts {
     pub title: String,
     pub description_header: String,
     pub labels: Vec<String>,
-    /// Descriptions for the three built-in campaigns (`0..3`, shown on hover).
+    /// Descriptions for the three built-in campaigns (`0..3`, shown on hover: `menus::campaign_description`, as the
+    /// screen's open loaded them).
     pub descriptions: [String; 3],
 }
 
 impl Texts {
-    pub fn read(host: &mut impl MenuHost) -> Texts {
+    pub fn read(host: &mut impl MenuHost, menus: &Menus) -> Texts {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
         let title = string(STR_TITLE);
         let description_header = string(STR_DESCRIPTION_HEADER);
         let labels = BUTTONS.iter().map(|b| string(b.label)).collect();
-        let mut descriptions = [String::new(), String::new(), String::new()];
-        for (i, slot) in descriptions.iter_mut().enumerate() {
-            let name = host.text(EE_SCREENS_TEXT_CAMPAIGN, i as u32);
-            let raw = match host.campaign_info(&name) {
-                Some((desc, _)) => desc,
-                None => host.string(STR_NO_DESCRIPTION),
-            };
-            *slot = String::from_utf8_lossy(&raw).into_owned();
-        }
+        let descriptions =
+            std::array::from_fn(|n| String::from_utf8_lossy(&campaign_description(menus, n)).into_owned());
         Texts { title, description_header, labels, descriptions }
     }
 }
@@ -124,6 +125,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets {
@@ -153,6 +160,11 @@ fn button_rect(b: &Button, size: Size) -> Rectangle {
 }
 
 impl CampaignPicker {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> Self {
         CampaignPicker { assets, texts, hovered_campaign: None }
     }
@@ -204,12 +216,12 @@ impl CampaignPicker {
             Length::Fixed(panel_rect.height),
         ));
 
-        // Title (`pc_play_campaign_label`)
+        // Title (`pc_play_campaign_label`, `times_new_roman36_bold`)
         let title_rect = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.texts.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
@@ -217,12 +229,12 @@ impl CampaignPicker {
         layers.push(theme::place(
             title,
             title_rect.x,
-            title_rect.y,
+            title_rect.y - 3.0 * sy,
             Length::Fixed(title_rect.width),
             Length::Fixed(title_rect.height),
         ));
 
-        // Description header (`pc_campaign_descrip_label`)
+        // Description header (`pc_campaign_descrip_label`, `tahoma_16_bold`)
         let desc_hdr_rect = theme::scale_frac_rect(RECT_DESC_HEADER, size);
         let desc_hdr = text(self.texts.description_header.clone())
             .size(16.0 * sy)
@@ -231,12 +243,12 @@ impl CampaignPicker {
         layers.push(theme::place(
             desc_hdr,
             desc_hdr_rect.x,
-            desc_hdr_rect.y,
+            desc_hdr_rect.y - 2.0 * sy,
             Length::Fixed(desc_hdr_rect.width),
             Length::Fixed(desc_hdr_rect.height),
         ));
 
-        // Description body (`pc_campaign_intro_multi_line_text`)
+        // Description body (`pc_campaign_intro_multi_line_text`, `tahoma_14`)
         let body = self.current_description();
         if !body.is_empty() {
             let desc_body_rect = theme::scale_frac_rect(RECT_DESC_BODY, size);
@@ -256,13 +268,17 @@ impl CampaignPicker {
             ));
         }
 
-        // Six gold buttons in toolkit control order
+        // Six gold buttons in toolkit control order (`tahoma_22_bold`)
         let mut skin = self.assets.button.clone();
-        skin.text_size = 20.0 * sy;
+        skin.text_size = 22.0 * sy;
         for (n, b) in BUTTONS.iter().enumerate() {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = button_rect(b, size);
-            let button = SkinnedButton::new(skin.clone(), b.key, label)
+            let mut btn_skin = skin.clone();
+            if n == 0 && self.hovered_campaign.is_none() {
+                btn_skin.text_color = btn_skin.focus_color;
+            }
+            let button = SkinnedButton::new(btn_skin, b.key, label)
                 .on_press(Message::Press(b.event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));

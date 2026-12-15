@@ -6,23 +6,31 @@
 //! `TileView`, `WorldView`), each bound to a [`WorldRead`] token. [`check`] is the TEST ONLY VWCK digest the C++
 //! compares with its own every tick.
 
+pub mod camera_targets;
 pub mod check;
 /// The C++ classes the game core's records point to (opaque).
 pub mod cxx;
 /// cbindgen:ignore
 pub mod effects;
+pub mod environment;
 /// cbindgen:ignore
+pub mod farm_orders;
 pub mod game_hooks;
+pub mod game_log;
 pub mod goal;
+pub mod graphic_effects;
 pub mod group;
 pub mod heads;
 pub mod map;
 pub mod map_fields;
 pub mod player;
 pub mod player_fields;
+pub mod preload;
+pub mod restore;
 pub mod state;
 pub mod stats_fields;
 pub mod tech_view;
+pub mod ui_posts;
 pub mod unit;
 pub mod unit_arrays;
 pub mod unit_class;
@@ -35,7 +43,7 @@ pub(crate) mod view_tests;
 
 pub use goal::{Goal, GoalKind, Goals};
 pub use group::{Group, GroupKind, Groups};
-pub use map::{Map, Tile};
+pub use map::{Map, MapRenderSlot, Tile};
 pub use player::{ComputerPlayer, Player};
 pub use state::World;
 pub use tech_view::{NodeView, TechTreeView};
@@ -43,19 +51,5 @@ pub use unit::{Unit, UnitEntry, UnitLife, UnitPhysicalModel, Units};
 pub use unit_class::{UnitClass, UnitClassTable};
 pub use unit_class_upgrade::UnitClassUpgrade;
 pub use view::{
-    ClassView, GroupView, MapView, PlayerView, Record, StatsView, TileView, UnitView, WorldRead, WorldView,
+    ClassView, GroupView, MapView, PlayerView, Record, RecordRead, StatsView, TileView, UnitView, WorldRead, WorldView,
 };
-
-/// A C++ read of the world through Rust views begins on this thread (counted per thread in debug builds,
-/// `view::read_depth`).
-pub fn ee_world_read_begin() {
-    std::mem::forget(
-        // SAFETY: the C++ caller holds the world until its `ee_world_read_end` (the contract of the pair)
-        unsafe { WorldRead::begin() },
-    );
-}
-
-/// The read `ee_world_read_begin` opened ends.
-pub fn ee_world_read_end() {
-    WorldRead::end_forgotten();
-}

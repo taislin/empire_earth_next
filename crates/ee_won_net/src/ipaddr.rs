@@ -5,9 +5,7 @@
 //!
 //! Addresses are kept as the platform layer keeps them: the IPv4 address and the port in network byte order.
 
-use ee_base::plat_sys::constants::{PlatNetAdapter, PLAT_INADDR_NONE};
-use ee_base::plat_sys::socket::imp as plat;
-use std::ffi::CString;
+use ee_base::net_info::{self, INADDR_NONE};
 
 /// An IPv4 address and port, both in network byte order (`PlatSockAddrIn`'s `mAddress` and `mPort`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -45,27 +43,16 @@ impl Addr {
     }
 }
 
-/// The C string a `std::string`'s `c_str()` gives: the bytes up to the first NUL.
-fn c_text(text: &[u8]) -> CString {
-    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-    CString::new(&text[..end]).expect("no NUL before end")
-}
-
-/// `inet_addr` (`PlatSocketParseIPv4`): the network-order address of "a.b.c.d", `PLAT_INADDR_NONE` when the text is
-/// not one.
+/// `inet_addr`: the network-order address of "a.b.c.d", [`INADDR_NONE`] when the text is not one.
 pub fn parse_ipv4(text: &[u8]) -> u32 {
-    let c = c_text(text);
-    // SAFETY: a NUL-terminated string
-    unsafe { plat::PlatSocketParseIPv4(c.as_ptr()) }
+    net_info::parse_ipv4(text)
 }
 
-/// The first IPv4 address of a host name, network order (`PlatSocketResolveIPv4`).
+/// The first IPv4 address of a host name, network order.
 pub fn resolve_first(name: &[u8]) -> Option<u32> {
-    let c = c_text(name);
-    let mut address = 0u32;
-    // SAFETY: a NUL-terminated name and room for one address
-    let n = unsafe { plat::PlatSocketResolveIPv4(c.as_ptr(), &mut address, 1) };
-    (n != 0).then_some(address)
+    let mut address = [0u32; 1];
+    let n = net_info::resolve_ipv4(name, &mut address);
+    (n != 0).then_some(address[0])
 }
 
 /// The C runtime's `atoi` as the original (MSVC) has it: leading white space, an optional sign, digits; a value past
@@ -98,7 +85,7 @@ pub fn port_of(text: &[u8]) -> u16 {
 /// the text is not a dotted address; `None` when neither works.
 pub fn resolve(host: &[u8], port: u16) -> Option<Addr> {
     let mut address = parse_ipv4(host);
-    if address == PLAT_INADDR_NONE {
+    if address == INADDR_NONE {
         address = resolve_first(host)?;
     }
     Some(Addr { address, port: port.to_be() })
@@ -134,7 +121,7 @@ pub fn parse_no_dns(text: &[u8], default_port: u16) -> Option<Addr> {
         Some(colon) => (parse_ipv4(&text[..colon]), port_of(&text[colon + 1..])),
         None => (parse_ipv4(text), default_port),
     };
-    (address != PLAT_INADDR_NONE).then_some(Addr { address, port: port.to_be() })
+    (address != INADDR_NONE).then_some(Addr { address, port: port.to_be() })
 }
 
 /// The dotted form of a network-order address (`inet_ntoa`).
@@ -167,28 +154,23 @@ pub fn string_compare(a: &Addr, b: &Addr) -> i32 {
     a.host_port() as i32 - b.host_port() as i32
 }
 
-/// This machine's name (`PlatSocketGetHostName`).
+/// This machine's name (`gethostname`).
 pub fn host_name() -> Option<Vec<u8>> {
     let mut name = [0u8; 1024];
-    // SAFETY: a buffer of 1024 bytes
-    if unsafe { plat::PlatSocketGetHostName(name.as_mut_ptr().cast(), name.len() as u32) } == 0 {
+    if !net_info::get_host_name(&mut name) {
         return None;
     }
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     Some(name[..end].to_vec())
 }
 
-/// The network adapters (description, network-order address), as many as `PlatSocketGetAdapters` gives (64 at
-/// most).
+/// The network adapters (description, network-order address), at most 64.
 pub fn adapters() -> Vec<(Vec<u8>, u32)> {
-    let mut list = [PlatNetAdapter { mDescription: [0; 132], mAddress: 0, mNetmask: 0 }; 64];
-    // SAFETY: room for 64
-    let n = unsafe { plat::PlatSocketGetAdapters(list.as_mut_ptr(), 64) } as usize;
-    list[..n.min(64)]
-        .iter()
-        .map(|a| {
-            let end = a.mDescription.iter().position(|&b| b == 0).unwrap_or(a.mDescription.len());
-            (a.mDescription[..end].to_vec(), a.mAddress)
+    net_info::adapters(64)
+        .into_iter()
+        .map(|(mut desc, addr, _mask)| {
+            desc.truncate(131);
+            (desc, addr)
         })
         .collect()
 }
@@ -203,10 +185,8 @@ pub fn local_addresses(details: bool) -> Vec<(Vec<u8>, u32)> {
         }
     }
     let Some(name) = host_name() else { return Vec::new() };
-    let c = c_text(&name);
     let mut addresses = [0u32; 64];
-    // SAFETY: room for 64
-    let n = unsafe { plat::PlatSocketResolveIPv4(c.as_ptr(), addresses.as_mut_ptr(), 64) } as usize;
+    let n = net_info::resolve_ipv4(&name, &mut addresses) as usize;
     addresses[..n.min(64)].iter().map(|&a| (Vec::new(), u32::from_be(a))).collect()
 }
 

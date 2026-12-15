@@ -4,9 +4,9 @@
 //! (10), draws nothing and is removed at its first step (7). Its unit is never the effect's: the original's unit
 //! constructor gave `EEEffect3D` no unit. Load and Save are the base's (its graphic effects are unsaved).
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::EeGfxEffectRecord;
-use crate::gfx::raster::Raster;
 
 /// `kEffect3DMultiEffect`
 pub const EE_GFX_EFFECT_KIND_MULTI_EFFECT: i32 = 0x3b;
@@ -15,12 +15,12 @@ pub const EE_GFX_EFFECT_KIND_MULTI_EFFECT: i32 = 0x3b;
 ///
 /// # Safety
 /// As `effect_rising::effect3d` (the record is not read).
-pub fn multi<H: Effect3DHost, R: Raster>(
+pub fn multi<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     _r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    _x: &mut R,
+    _x: &mut DrawList,
 ) -> i32 {
     match op {
         EeGfxEffect3DOp::Create | EeGfxEffect3DOp::CreateAt | EeGfxEffect3DOp::CreateLine => {

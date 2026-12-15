@@ -242,7 +242,7 @@ impl Host for Fake {
         self.s(s).rate
     }
 
-    fn sample_load(&mut self, file: FileSpec) -> Sample {
+    fn sample_load(&mut self, file: &mut FileSpec) -> Sample {
         let (_, length, rate) = self.files[idx(file.0)].clone();
         let s = self.new_sample(FakeSample {
             looping: false,
@@ -384,8 +384,8 @@ mod tests {
     fn the_fake_mixer_binds_and_detaches_samples() {
         let mut f = Fake::default();
         f.add_file("a", 10, 1000);
-        let file = f.find_file(b"a").unwrap();
-        let s = f.sample_load(file);
+        let mut file = f.find_file(b"a").unwrap();
+        let s = f.sample_load(&mut file);
         assert_eq!(f.set_channel_sample(2, s), OK);
         assert_eq!(f.sample_mixer_channel(s), 2);
         assert_eq!(f.channel_state(2), CHANNEL_IDLE);

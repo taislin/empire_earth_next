@@ -24,8 +24,6 @@ Requirements (Windows 10/11):
   Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add
   Microsoft.VisualStudio.Component.Windows11SDK.22621"`
 - Python 3.12 (standard library only) and 7-Zip (`winget install 7zip.7zip`)
-- CMake and Ninja (`winget install Kitware.CMake Ninja-build.Ninja`): `ee_base/build.rs` builds SDL3, the static window
-  layer, from `sdl3-src` during `cargo build`
 - Built-in fonts (Liberation Sans/Serif/Mono 2.1.5, SIL OFL; sha256-pinned downloads into `toolchain/`, embedded by
   `ee_base/build.rs`): `python -I tools/fetch_posix.py fonts`
 - Rust, through rustup (`winget install Rustlang.Rustup`): `rust-toolchain.toml` pins the version and rustup
@@ -89,12 +87,21 @@ Linux and macOS: `tools/fetch_posix.py fonts` fetches the pinned Liberation font
 ## Linux and macOS
 
 The game builds for Linux (x86_64; natively, or cross-compiled from Windows against the pinned Debian sysroot) and
-macOS (arm64; on a Mac only: the Xcode SDK may not leave Apple hardware). Requirements: clang and lld (Linux: e.g.
-`apt install clang lld cmake ninja-build libasound2-dev` (ALSA, the sound device) plus SDL3's X11/Wayland development packages, see
-`.github/workflows/posix.yml`), Python 3.12, CMake.
+macOS (arm64; on a Mac only: the Xcode SDK may not leave Apple hardware).
+Use Python 3.12 or later. On Debian or Ubuntu, install the compiler, ALSA development files for cpal,
+and the display libraries that winit loads at runtime. The X11 backend needs `libxkbcommon-x11-0`
+even under Xvfb. Wayland uses `libwayland-client0` and `libxkbcommon0`.
+
+```sh
+sudo apt install clang lld pkg-config libasound2-dev libvulkan1 mesa-vulkan-drivers \
+  libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 libwayland-client0 libxkbcommon0
+```
+
+Run `python3 -I setup.py --check` to check the tools and libraries for the current display.
+The Linux window and input tests also use `xvfb`, `xauth` and `libxtst6`.
 
 ```
-python -I tools/fetch_posix.py sdl3 fonts          # SDL3 sources, Liberation fonts (sha256-pinned)
+python -I tools/fetch_posix.py fonts fonts-cjk      # pinned Liberation and Noto CJK fonts
 python -I tools/xbuild.py game -j 8                # -> build/xbuild/<target>/game/ee-aoc (macOS: also the .app)
 build/xbuild/<target>/game/ee-aoc --smoke-test     # window + wgpu device + 30 frames; needs no game data
 ```
@@ -254,7 +261,7 @@ results = sim.play_games([dict(args=[...], err=...), ...], stage)          # a l
 
 **Benches on a Linux machine** (headless, many cores; Ubuntu 24.04 x86_64). `python3 -I tools/xbuild.py sim` builds
 the game and links `ee-sim` beside it (`build/xbuild/linux-x86_64/game/`): the same exe, started as the simulation by
-its name (`ee-aoc --sim` is the same). It needs no display (SDL's dummy video driver) and no GPU, but a Vulkan
+its name (`ee-aoc --sim` is the same). It needs no display or GPU, but a Vulkan
 adapter: Mesa's lavapipe (`mesa-vulkan-drivers`). The sim tools find it by default. On a fresh machine:
 
 ```

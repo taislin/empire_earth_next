@@ -181,6 +181,7 @@ pub(crate) fn reply_role(id: u16, my_id: u16, captain_id: u16) -> i32 {
 
 /// `HandleClientAction`'s actions in the LAN room (room spec bit 8, connected, a client): the options popup (18),
 /// ignore (5), unignore (12), whisper (16), kick (7); 0 for anything else.
+#[cfg(test)]
 pub(crate) fn client_action(connected: bool, room_spec: i32, has_client: bool, action: i32) -> i32 {
     if !connected || room_spec & 8 == 0 || !has_client {
         return 0;

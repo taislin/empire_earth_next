@@ -2,9 +2,8 @@
 //! capture.rs): a record's little-endian fields, the FNV-1a digests the records hold, and the hulls' and areas'
 //! geometry records (HULL, AREA; lle/U2DPolygon.h), moved from EEAIContinentCapture.cpp in the game's leaves round 1.
 
-use std::cell::Cell;
-
-use super::capture;
+use super::capture::Recording;
+use std::sync::Arc;
 
 /// The FNV-1a 64 basis the captures' digests use.
 /// cbindgen:ignore
@@ -21,24 +20,62 @@ pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-/// `EESimCaptureRecord::Active()`: the capture file is open.
-pub fn active() -> bool {
-    capture::ee_app_capture_active()
+/// The FNV-1a of the C++ capture (`Fnv`, `FnvValue`).
+#[derive(Clone, Copy)]
+pub struct Fnv(pub u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(FNV_BASIS)
+    }
 }
 
-/// `EESimCaptureRecord::Keeps(tag)`
-pub fn keeps(tag: u32) -> bool {
-    capture::ee_app_capture_keeps(tag)
+impl Fnv {
+    pub fn bytes(&mut self, data: &[u8]) {
+        self.0 = fnv(self.0, data);
+    }
+    pub fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn f32(&mut self, v: f32) {
+        self.bytes(&v.to_le_bytes());
+    }
 }
 
-/// `EESimCaptureRecord::Commit()` of a payload.
-pub fn commit(tag: u32, payload: &[u8]) {
-    capture::commit(tag, payload);
+/// A record's payload being written (the C++'s `U32`, `I32`, `F32`, `Hash64`).
+#[derive(Default)]
+pub struct Payload(pub Vec<u8>);
+
+impl Payload {
+    pub fn u32(&mut self, v: u32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn i32(&mut self, v: i32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn f32(&mut self, v: f32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn hash64(&mut self, v: u64) -> &mut Self {
+        self.u32(v as u32).u32((v >> 32) as u32)
+    }
 }
 
-/// `EESimCaptureRecord::Flush()`
-pub fn flush() {
-    capture::ee_app_capture_flush();
+/// The capture's tag of a four-letter name (`EECaptureTag`).
+pub fn tag(name: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*name)
 }
 
 /// A record being built (`EESimCaptureRecord`): little-endian fields.
@@ -46,12 +83,22 @@ pub fn flush() {
 pub struct Record {
     pub tag: u32,
     pub data: Vec<u8>,
+    // Capture scopes can span reentrant calls. Keep the emitting session,
+    // never a World borrow or a writer lock, until the record is committed.
+    owner: Option<Arc<Recording>>,
 }
 
 impl Record {
-    pub fn new(tag: u32) -> Record {
-        Record { tag, data: Vec::new() }
+    /// Build just the bytes when the surrounding capture supplies the sink.
+    pub(crate) fn payload(tag: u32) -> Self {
+        Self { tag, data: Vec::new(), owner: None }
     }
+
+    /// Bind a record to its originating session before running callbacks.
+    pub fn for_recording(tag: u32, owner: Arc<Recording>) -> Self {
+        Self { tag, data: Vec::new(), owner: Some(owner) }
+    }
+
     pub fn u32(&mut self, v: u32) {
         self.data.extend_from_slice(&v.to_le_bytes());
     }
@@ -68,27 +115,13 @@ impl Record {
         self.data.extend_from_slice(b);
     }
     pub fn commit(&self) {
-        commit(self.tag, &self.data);
+        if let Some(owner) = &self.owner {
+            owner.commit(self.tag, &self.data);
+        }
     }
 }
 
 // ---- the hulls' and the areas' geometry records (lle/U2DPolygon.h: HULL, AREA; was EEAIContinentCapture.cpp)
-//
-// One open record and the scope depth per thread: only the outermost captured call of a thread records.
-
-thread_local! {
-    static GEOM_DEPTH: Cell<i64> = const { Cell::new(0) };
-    static GEOM_RECORD: std::cell::RefCell<Option<Record>> = const { std::cell::RefCell::new(None) };
-}
-
-fn geom(f: impl FnOnce(&mut Record)) {
-    GEOM_RECORD.with(|r| {
-        if let Some(rec) = r.borrow_mut().as_mut() {
-            f(rec);
-        }
-    });
-}
-
 /// The FNV-1a 32 of points (x, y as 32-bit words): a hull's identity in the geometry records.
 pub fn geom_points_hash(points: impl IntoIterator<Item = (i32, i32)>) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
@@ -100,72 +133,61 @@ pub fn geom_points_hash(points: impl IntoIterator<Item = (i32, i32)>) -> u32 {
     hash
 }
 
-/// `EEGeomCaptureScope`'s constructor: whether this scope is the outer one (the capture is on and no other scope is
-/// alive on this thread).
-pub fn ee_sim_capture_geom_enter() -> bool {
-    let depth = GEOM_DEPTH.with(|d| {
-        let v = d.get();
-        d.set(v + 1);
-        v
-    });
-    depth == 0 && active()
+/// Only these tag and operation pairs exist in the geometry capture format.
+#[derive(Clone, Copy)]
+pub(crate) enum Geometry {
+    SetHullPoints,
+    ClosestOutline,
+    HullContains,
+    ClosestPoints,
+    ContinentClosestPoints,
+    ClosestHullPoint,
+    HullDistance,
+    Tiles,
+    ShoreInRegions,
 }
 
-/// `EEGeomCaptureScope`'s destructor.
-pub fn ee_sim_capture_geom_leave() {
-    GEOM_DEPTH.with(|d| d.set(d.get() - 1));
-}
+impl Record {
+    /// A HULL or AREA record starts with the operation number.
+    pub(crate) fn geometry(kind: Geometry, owner: Arc<Recording>) -> Self {
+        const HULL: u32 = u32::from_le_bytes(*b"HULL");
+        const AREA: u32 = u32::from_le_bytes(*b"AREA");
+        let (tag, number) = match kind {
+            Geometry::SetHullPoints => (HULL, 1),
+            Geometry::ClosestOutline => (HULL, 2),
+            Geometry::HullContains => (HULL, 6),
+            Geometry::ClosestPoints => (AREA, 1),
+            Geometry::ContinentClosestPoints => (AREA, 2),
+            Geometry::ClosestHullPoint => (AREA, 3),
+            Geometry::HullDistance => (AREA, 4),
+            Geometry::Tiles => (AREA, 5),
+            Geometry::ShoreInRegions => (AREA, 6),
+        };
+        let mut record = Self::for_recording(tag, owner);
+        record.u32(number);
+        record
+    }
 
-/// `EEGeomCaptureBegin`: a new record of `tag` (an open one is dropped), its first word `kind`.
-pub fn ee_sim_capture_geom_begin(tag: u32, kind: u32) {
-    let mut rec = Record::new(tag);
-    rec.u32(kind);
-    GEOM_RECORD.with(|r| *r.borrow_mut() = Some(rec));
-}
+    pub(crate) fn geom_point(&mut self, x: i32, y: i32) {
+        self.i32(x);
+        self.i32(y);
+    }
 
-/// `EEGeomCaptureValue`
-pub fn ee_sim_capture_geom_value(value: i32) {
-    geom(|r| r.i32(value));
-}
-
-/// `EEGeomCaptureFloat`
-pub fn ee_sim_capture_geom_float(value: f32) {
-    geom(|r| r.f32(value));
-}
-
-/// `EEGeomCapturePoint`
-pub fn ee_sim_capture_geom_point(x: i32, y: i32) {
-    geom(|r| {
-        r.i32(x);
-        r.i32(y);
-    });
-}
-
-/// `EEGeomCapturePoints`: the count, then (`whole`) every point or the FNV-1a 32 of the points.
-pub fn capture_geom_points<I>(points: I, whole: bool)
-where
-    I: IntoIterator<Item = (i32, i32)>,
-    I::IntoIter: ExactSizeIterator,
-{
-    let iter = points.into_iter();
-    let count = iter.len();
-    geom(|r| {
-        r.i32(count as i32);
+    /// The point count followed by either the points themselves or their FNV-1a digest.
+    pub(crate) fn geom_points<I>(&mut self, points: I, whole: bool)
+    where
+        I: IntoIterator<Item = (i32, i32)>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let iter = points.into_iter();
+        self.i32(iter.len() as i32);
         if whole {
             for (x, y) in iter {
-                r.i32(x);
-                r.i32(y);
+                self.geom_point(x, y);
             }
         } else {
-            r.u32(geom_points_hash(iter));
+            self.u32(geom_points_hash(iter));
         }
-    });
-}
-
-/// `EEGeomCaptureCommit`: writes the open record and closes it.
-pub fn ee_sim_capture_geom_commit() {
-    if let Some(rec) = GEOM_RECORD.with(|r| r.borrow_mut().take()) {
-        rec.commit();
     }
 }
 
@@ -182,7 +204,7 @@ mod tests {
 
     #[test]
     fn record_fields_are_little_endian() {
-        let mut r = Record::new(0x4b43_5756);
+        let mut r = Record::payload(0x4b43_5756);
         r.u32(1);
         r.i32(-2);
         r.f32(1.0);
@@ -193,13 +215,17 @@ mod tests {
     #[test]
     fn geometry_records_hash_or_list_points() {
         let pts = [(1, 2), (-3, 4)];
-        ee_sim_capture_geom_begin(0x4c4c_5548, 6);
-        ee_sim_capture_geom_value(-1);
-        capture_geom_points(pts, false);
-        capture_geom_points(pts, true);
-        ee_sim_capture_geom_point(5, 6);
-        let rec = GEOM_RECORD.with(|r| r.borrow_mut().take()).unwrap();
-        let mut want = Record::new(0x4c4c_5548);
+        let mut rec = Record::geometry(Geometry::HullContains, Arc::default());
+        rec.i32(-1);
+        rec.geom_points(pts, false);
+        let mut other = Record::geometry(Geometry::HullDistance, Arc::default());
+        other.f32(1.5);
+        rec.geom_points(pts, true);
+        rec.geom_point(5, 6);
+        assert_eq!(rec.tag, 0x4c4c_5548);
+        assert_eq!(other.tag, 0x4145_5241);
+        assert_eq!(other.data, [4, 0, 0, 0, 0, 0, 192, 63]);
+        let mut want = Record::payload(0x4c4c_5548);
         want.u32(6);
         want.i32(-1);
         want.i32(2);
@@ -215,20 +241,5 @@ mod tests {
             h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
         }
         assert_eq!(geom_points_hash([(1, 2)]), h);
-        // the scopes: only the outermost is outer (never without the capture)
-        assert!(!ee_sim_capture_geom_enter() || active());
-        assert!(!ee_sim_capture_geom_enter());
-        ee_sim_capture_geom_leave();
-        ee_sim_capture_geom_leave();
-        assert_eq!(GEOM_DEPTH.with(Cell::get), 0);
-    }
-
-    #[test]
-    fn off_without_the_variable() {
-        // the test runner sets no EE_SIM_CAPTURE: nothing is kept, a commit is a no-op
-        if std::env::var_os("EE_SIM_CAPTURE").is_none() {
-            assert!(!active() && !keeps(1));
-            commit(1, b"x");
-        }
     }
 }

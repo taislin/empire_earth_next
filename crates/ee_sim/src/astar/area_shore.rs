@@ -2,20 +2,14 @@
 //! area, each asked through the manager's `IsNextToArea` with its CNTQ record) and `GetShoreInRegions` (the walk of
 //! area_geom.rs over the manager's queries, with its TEST ONLY AREA 6 record).
 
-#![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
-
-use crate::app::capture_record::{
-    capture_geom_points, ee_sim_capture_geom_begin as begin, ee_sim_capture_geom_commit as commit,
-    ee_sim_capture_geom_enter, ee_sim_capture_geom_leave, ee_sim_capture_geom_value as value,
-};
+use crate::app::capture_record::Geometry;
 use crate::astar::area_geom::{self, ShoreHost};
+use crate::astar::area_ops::{points, GeometryCapture};
 use crate::astar::cm::EeAStarCmRecord;
 use crate::astar::cm_queries;
 use crate::astar::hull::EeHullPoint;
 use crate::astar::objects;
 
-/// `kGeomCaptureArea`
-const AREA: u32 = 0x4145_5241;
 const CATEGORY_LAND: u8 = 1;
 const PATH_WATER_BODY: i32 = 1;
 const PATH_SPACE_REGION: i32 = 3;
@@ -24,8 +18,11 @@ fn record() -> &'static EeAStarCmRecord {
     crate::astar::world_view::cm().expect("the continent manager")
 }
 
-fn shore(h: u64) -> Vec<EeHullPoint> {
-    objects::with_continent(h, |c| c.lists().map_or(Vec::new(), |l| l.shore().to_vec())).unwrap_or_default()
+fn shore(world: &crate::World, h: u64) -> Vec<EeHullPoint> {
+    let Some(objects::AreaPayload::Continent(c)) = world.areas().payload(h) else {
+        return Vec::new();
+    };
+    c.rec.lists().map_or(Vec::new(), |l| l.shore().to_vec())
 }
 
 /// The manager's queries the walk asks (the C++'s `EeShoreCallbacks` over `gContinentManager`).
@@ -45,14 +42,15 @@ impl ShoreHost for Manager {
     }
     fn map_size(&self) -> (u32, u32) {
         let r = record();
-        (r.width as u32, r.height as u32)
+        (r.width, r.height)
     }
 }
 
 /// `GetShoreNextTo(id, out)`: the shore tiles (from the last) next to area `id` (every one for 0).
 pub fn ee_astar_continent_shore_next_to(h: u64, id: u16) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
-    for t in shore(h).iter().rev() {
+    let own = super::world_view::read_world(|w| shore(w, h));
+    for t in own.iter().rev() {
         if id == 0 || cm_queries::is_next_to_area(record(), t.x, t.y, id) {
             out.push((t.x, t.y));
         }
@@ -62,21 +60,18 @@ pub fn ee_astar_continent_shore_next_to(h: u64, id: u16) -> Vec<(i32, i32)> {
 
 /// `GetShoreInRegions(ids, out, kind)`: each shore tile found.
 pub fn ee_astar_continent_shore_in_regions(h: u64, ids: &[u16], kind: i32) -> Vec<(i32, i32)> {
-    let outer = ee_sim_capture_geom_enter();
-    let own = shore(h);
+    let (own, recording) = super::world_view::read_world(|w| (shore(w, h), w.shared.recording.clone()));
     let mut tiles = Vec::new();
     area_geom::shore_in_regions(&own, ids, kind == PATH_SPACE_REGION, &mut Manager, &mut tiles);
-    if outer {
-        begin(AREA, 6);
-        capture_geom_points(own.iter().map(|q| (q.x as i64 as i32, q.y as i64 as i32)), false);
-        value(ids.len() as i32);
+    if let Some(mut record) = GeometryCapture::TopLevel.begin(&recording, Geometry::ShoreInRegions) {
+        points(&mut record, &own, false);
+        record.i32(ids.len() as i32);
         for &i in ids {
-            value(i as i32);
+            record.i32(i32::from(i));
         }
-        value(kind as i32);
-        capture_geom_points(tiles.iter().map(|q| (q.x as i64 as i32, q.y as i64 as i32)), false);
-        commit();
+        record.i32(kind);
+        points(&mut record, &tiles, false);
+        record.commit();
     }
-    ee_sim_capture_geom_leave();
     tiles.into_iter().map(|t| (t.x, t.y)).collect()
 }

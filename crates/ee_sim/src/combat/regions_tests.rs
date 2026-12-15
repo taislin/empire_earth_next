@@ -107,28 +107,20 @@ fn a_restore_puts_the_saved_order_back_only_for_the_same_units() {
 
 #[test]
 fn the_c_interface_answers_off_the_grid_and_without_a_table() {
-    let t = ee_combat_regions_new(2, 3);
-    unsafe {
-        let r = &mut *t;
-        r.add(1, 0, 11);
-        r.footprint(0, 0, 1, 12, true);
-        assert_eq!(r.size(), 3);
-        assert_eq!(r.region(1, 0).map(Vec::as_slice), Some(&[11][..]));
-        assert_eq!(r.region(2, 0), None);
-        assert_eq!(
-            (r.region(0, 0).map_or(-1, |v| v.len() as i32), r.region(0, 5).map_or(-1, |v| v.len() as i32)),
-            (1, -1)
-        );
-        assert_eq!(r.collect(0, 0, 5, 5), [11, 12]);
-        // no region of two units: the order is its count 0
-        assert_eq!(regions_order(Some(r)), vec![0]);
-        assert_eq!(regions_order(None), vec![0]);
-        // no table, a region off the table: -1 (the load stops)
-        assert_eq!(regions_restore(None, 0, &[]), -1);
-        assert_eq!(regions_restore(Some(r), 4, &[]), -1);
-        (*t).remove(1, 0, 11);
-        assert_eq!((*t).region(1, 0).map_or(-1, |v| v.len() as i32), 0);
-        ee_combat_regions_free(t);
-        ee_combat_regions_free(std::ptr::null_mut());
-    }
+    let mut r = EeCombatUnitRegions::new(2, 3);
+    r.add(1, 0, 11);
+    r.footprint(0, 0, 1, 12, true);
+    assert_eq!(r.size(), 3);
+    assert_eq!(r.region(1, 0).map(Vec::as_slice), Some(&[11][..]));
+    assert_eq!(r.region(2, 0), None);
+    assert_eq!((r.region(0, 0).map_or(-1, |v| v.len() as i32), r.region(0, 5).map_or(-1, |v| v.len() as i32)), (1, -1));
+    assert_eq!(r.collect(0, 0, 5, 5), [11, 12]);
+    // no region of two units: the order is its count 0
+    assert_eq!(regions_order(Some(&r)), vec![0]);
+    assert_eq!(regions_order(None), vec![0]);
+    // no table, a region off the table: -1 (the load stops)
+    assert_eq!(regions_restore(None, 0, &[]), -1);
+    assert_eq!(regions_restore(Some(&mut r), 4, &[]), -1);
+    r.remove(1, 0, 11);
+    assert_eq!(r.region(1, 0).map_or(-1, |v| v.len() as i32), 0);
 }

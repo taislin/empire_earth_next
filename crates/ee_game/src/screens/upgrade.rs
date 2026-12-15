@@ -1,4 +1,4 @@
-//! The improvement button (`EEUIBUpgrade`, the base of the main game form's attribute buttons and status bars):
+//! The improvement button (`EEUIBUpgrade`, the base of the editor attribute buttons) determines
 //! whether its improvement can be bought or raised for the selected unit (or the scenario editor's), whether it is
 //! greyed out, its tooltip (the improvement's name, next gain and cost, or why not), its presses (buy, refuse with
 //! the reason in the chat log at most once per world-table delay, sell back) and its cost label's update. Over a host
@@ -6,6 +6,9 @@
 //! of the button, the unit or the world, or one toolkit, text or game call on the host's call record (the button,
 //! the out text, a held text, the mouse location). The C++ class keeps its members, cost label, drawing and the
 //! toolkit's base calls.
+
+#[cfg(not(test))]
+pub(crate) use super::upgrade_ffi::{dispatch_hud, hud_help};
 
 // ---- the host's ops (ee_screenscpp_upgrade(call, op, a, b, c)): units and nodes are handles (0: none).
 /// (field) -> the button's field (`EE_SCREENS_UP_FIELD_*`).
@@ -50,7 +53,8 @@ pub const EE_SCREENS_UP_OP_TEXT_COST: u32 = 18;
 pub const EE_SCREENS_UP_OP_OUT_APPEND: u32 = 19;
 /// The out text = the held text.
 pub const EE_SCREENS_UP_OP_OUT_SET: u32 = 20;
-/// (bytes, length) the out text += the bytes.
+/// Recorded operation for appended help text.
+#[cfg(test)]
 pub const EE_SCREENS_UP_OP_OUT_BYTES: u32 = 21;
 /// (0 the out text, 1 the held text) the control's own tooltip into it.
 pub const EE_SCREENS_UP_OP_BASE_HELP: u32 = 22;
@@ -83,8 +87,10 @@ pub const EE_SCREENS_UP_OP_CONTAINS: u32 = 35;
 /// Releases the captured mouse.
 pub const EE_SCREENS_UP_OP_RELEASE_MOUSE: u32 = 36;
 /// -> whether the button has a cost label whose text differs from the out text.
+#[cfg(test)]
 pub const EE_SCREENS_UP_OP_COST_DIFFERS: u32 = 37;
 /// The cost label's text = the out text.
+#[cfg(test)]
 pub const EE_SCREENS_UP_OP_COST_SET: u32 = 38;
 /// `SetDirty(true)`.
 pub const EE_SCREENS_UP_OP_DIRTY: u32 = 39;
@@ -96,26 +102,6 @@ pub const EE_SCREENS_UP_OP_BORDER_OPACITY: u32 = 41;
 pub const EE_SCREENS_UP_OP_BORDER_THICKNESS: u32 = 42;
 /// -> the scenario editor's first selected unit's complex unit.
 pub const EE_SCREENS_UP_OP_EDITOR_COMPLEX: u32 = 43;
-
-// ---- the status bar's (`EEUIFMGStatusBar`, an improvement button drawn as an icon, a bar and two values)
-/// The bar's a: `mEnabled` (0), `mPressed` (1), `GetHasMouseCapture()` (2).
-pub const EE_SCREENS_UP_OP_BAR_FIELD: u32 = 44;
-/// The bar's `mPressed = a != 0`.
-pub const EE_SCREENS_UP_OP_BAR_SET_PRESSED: u32 = 45;
-/// Whether the button's rectangle contains the form's mouse location (a 0) or the call's location (a 1).
-pub const EE_SCREENS_UP_OP_BAR_INSIDE: u32 = 46;
-/// The handler under the bar's: `UIButton::MouseLButtonDown` (a 0), `UIButton::MouseLButtonUp` (1),
-/// `EEUIBUpgrade::MouseRButtonDown` (2); its result.
-pub const EE_SCREENS_UP_OP_BAR_BASE: u32 = 47;
-/// The icon moved by (a, a) (`mIcon->SetLocation(its top left + (a, a))`).
-pub const EE_SCREENS_UP_OP_BAR_ICON: u32 = 48;
-
-/// The status bar's mouse handlers (`bar_mouse`'s which).
-pub const EE_SCREENS_UP_BAR_L_DOWN: u32 = 0;
-pub const EE_SCREENS_UP_BAR_L_UP: u32 = 1;
-pub const EE_SCREENS_UP_BAR_MOVE: u32 = 2;
-pub const EE_SCREENS_UP_BAR_R_DOWN: u32 = 3;
-pub const EE_SCREENS_UP_BAR_R_UP: u32 = 4;
 
 /// The fields of [`EE_SCREENS_UP_OP_FIELD`]: the improvement, the scenario editor flag, the level last shown, the
 /// greyed-out state of the last cost update, the time of the last refusal line.
@@ -132,6 +118,7 @@ const NO_TECHNOLOGY_NODE: &str = "No Technology Node Associated With This Object
 const IDS_AT_MAXIMUM: i64 = 30020;
 const IDS_UNIT_IMPROVEMENTS_NOT_ALLOWED: i64 = 30022;
 /// The button's tint (`kBgOpacity`, 0x449d4c).
+#[cfg(test)]
 const BG_OPACITY: f32 = 0.15;
 const SOUND_PRESS: i64 = 1;
 const SOUND_REFUSAL: i64 = 2;
@@ -142,6 +129,8 @@ const TO_HELD: i64 = 1;
 pub trait UpgradeHost {
     /// `EE_SCREENS_UP_OP_*` with up to three arguments; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64;
+
+    fn append_help(&mut self, text: &str);
 }
 
 fn op<H: UpgradeHost + ?Sized>(h: &mut H, op: u32, a: i64) -> i64 {
@@ -199,10 +188,6 @@ pub fn disabled<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
     }
 }
 
-fn out_bytes<H: UpgradeHost + ?Sized>(h: &mut H, text: &str) {
-    h.op(EE_SCREENS_UP_OP_OUT_BYTES, text.as_ptr() as i64, text.len() as i64, 0);
-}
-
 /// `GetHelpString` (appending to the out text): the improvement's name, then its next gain and cost (": " between)
 /// or " At Maximum"; the control's own tooltip for the help-only button; "not allowed" (replacing the text) when
 /// improvements are off; false with no selection. In the scenario editor: the name and " " gain, or " At Maximum";
@@ -229,17 +214,17 @@ pub fn help<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
             let level = op(h, EE_SCREENS_UP_OP_LEVEL, unit) as i32;
             h.op(EE_SCREENS_UP_OP_TEXT_GAIN, unit, level as i64, 0);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
-            out_bytes(h, ": ");
+            h.append_help(": ");
             let node = op(h, EE_SCREENS_UP_OP_NODE, unit);
             if node != 0 {
                 let scale = f32::from_bits(op(h, EE_SCREENS_UP_OP_COST_FACTOR, unit) as u32) * level as f32;
                 h.op(EE_SCREENS_UP_OP_TEXT_COST, node, unit, scale.to_bits() as i64);
                 op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
             } else {
-                out_bytes(h, NO_TECHNOLOGY_NODE);
+                h.append_help(NO_TECHNOLOGY_NODE);
             }
         } else {
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_TEXT_STRING, IDS_AT_MAXIMUM);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         }
@@ -254,10 +239,10 @@ pub fn help<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
             op(h, EE_SCREENS_UP_OP_TEXT_NAME, unit);
             op(h, EE_SCREENS_UP_OP_OUT_SET, 0);
             h.op(EE_SCREENS_UP_OP_TEXT_GAIN, unit, level as i64, 0);
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         } else {
-            out_bytes(h, " ");
+            h.append_help(" ");
             op(h, EE_SCREENS_UP_OP_TEXT_STRING, IDS_AT_MAXIMUM);
             op(h, EE_SCREENS_UP_OP_OUT_APPEND, 0);
         }
@@ -269,6 +254,13 @@ pub fn help<H: UpgradeHost + ?Sized>(h: &mut H) -> bool {
 /// otherwise, unless greyed out, the refusal sound and the reason in the chat log at most once per interval; the
 /// help text updated; the toolkit's release when pressed.
 pub fn button_up<H: UpgradeHost + ?Sized>(h: &mut H) {
+    buy(h);
+    if op(h, EE_SCREENS_UP_OP_PRESSED, 0) != 0 {
+        op(h, EE_SCREENS_UP_OP_BASE_BUTTON_UP, 0);
+    }
+}
+
+fn buy<H: UpgradeHost + ?Sized>(h: &mut H) {
     let (can, unit) = can_upgrade(h);
     if can {
         let unit = unit.unwrap_or(0);
@@ -289,9 +281,6 @@ pub fn button_up<H: UpgradeHost + ?Sized>(h: &mut H) {
         }
     }
     op(h, EE_SCREENS_UP_OP_UPDATE_HELP, 0);
-    if op(h, EE_SCREENS_UP_OP_PRESSED, 0) != 0 {
-        op(h, EE_SCREENS_UP_OP_BASE_BUTTON_UP, 0);
-    }
 }
 
 /// `MouseMove`: with a selection, when the improvement's level changed the help label shows the new tooltip (the
@@ -314,22 +303,37 @@ pub fn mouse_move<H: UpgradeHost + ?Sized>(h: &mut H) -> i64 {
     op(h, EE_SCREENS_UP_OP_BASE_MOVE, 0)
 }
 
+fn sell<H: UpgradeHost + ?Sized>(h: &mut H) {
+    let unit = if field(h, EE_SCREENS_UP_FIELD_EDITOR) == 0 {
+        if op(h, EE_SCREENS_UP_OP_HAS_GROUP, 0) != 0 {
+            op(h, EE_SCREENS_UP_OP_FIRST_UNIT, 0)
+        } else {
+            0
+        }
+    } else {
+        op(h, EE_SCREENS_UP_OP_EDITOR_UNIT, 0)
+    };
+    if unit != 0 {
+        h.op(EE_SCREENS_UP_OP_UPGRADE, unit, 0, 0);
+    }
+}
+
+/// Iced hit-tested the improvement and owns the pointer. Only the toolkit path
+/// needs to recheck containment and release the toolkit's mouse capture.
+pub(crate) fn hud_click(h: &mut impl UpgradeHost, right_button: bool) {
+    if right_button {
+        sell(h);
+        op(h, EE_SCREENS_UP_OP_UPDATE_HELP, 0);
+    } else {
+        buy(h);
+    }
+}
+
 /// `MouseRButtonUp`: over the button, sells back the improvement of the selected group's first unit (or the scenario
 /// editor's); the help text updated; the toolkit's release when it can be bought; the mouse released.
 pub fn mouse_r_up<H: UpgradeHost + ?Sized>(h: &mut H) -> i64 {
     if op(h, EE_SCREENS_UP_OP_CONTAINS, 0) != 0 {
-        let unit = if field(h, EE_SCREENS_UP_FIELD_EDITOR) == 0 {
-            if op(h, EE_SCREENS_UP_OP_HAS_GROUP, 0) != 0 {
-                op(h, EE_SCREENS_UP_OP_FIRST_UNIT, 0)
-            } else {
-                0
-            }
-        } else {
-            op(h, EE_SCREENS_UP_OP_EDITOR_UNIT, 0)
-        };
-        if unit != 0 {
-            h.op(EE_SCREENS_UP_OP_UPGRADE, unit, 0, 0);
-        }
+        sell(h);
     }
     op(h, EE_SCREENS_UP_OP_UPDATE_HELP, 0);
     if can_upgrade(h).0 {
@@ -341,6 +345,7 @@ pub fn mouse_r_up<H: UpgradeHost + ?Sized>(h: &mut H) -> i64 {
 
 /// `UpdateCost` (the out text is the new cost): the cost label's text when it changed; when the greyed-out state
 /// changed, the button's tint and border (none when greyed out), dirty.
+#[cfg(test)]
 pub fn update_cost<H: UpgradeHost + ?Sized>(h: &mut H) {
     if op(h, EE_SCREENS_UP_OP_COST_DIFFERS, 0) != 0 {
         op(h, EE_SCREENS_UP_OP_COST_SET, 0);
@@ -362,177 +367,5 @@ pub fn update_cost<H: UpgradeHost + ?Sized>(h: &mut H) {
     op(h, EE_SCREENS_UP_OP_DIRTY, 0);
 }
 
-/// `EEUIBUpgrade`'s kinds (`mKind`; LLE/UI round 8: the subclasses' overrides are `ee_screens_upk_virtual`'s match):
-/// the improvement button itself, the main game form's attribute button (`EEUIFMGAttribute`: a level text) and the
-/// status bar button (`EEUIFMGStatusBar`: an icon, a bar and two value labels).
-pub const EE_SCREENS_UPK_UPGRADE: u32 = 0;
-pub const EE_SCREENS_UPK_ATTRIBUTE: u32 = 1;
-pub const EE_SCREENS_UPK_STATUS_BAR: u32 = 2;
-
-/// The toolkit virtuals a subclass kind overrides (bit n of [`upk_mask`]).
-pub const EE_SCREENS_UPV_COPY_DATA: u32 = 0;
-pub const EE_SCREENS_UPV_DRAW_POLYGONS: u32 = 1;
-pub const EE_SCREENS_UPV_DRAW_TEXT: u32 = 2;
-pub const EE_SCREENS_UPV_MOUSE: u32 = 3;
-pub const EE_SCREENS_UPV_TABS: u32 = 4;
-
-/// The virtuals `kind` overrides over the improvement button's own, a bit per `EE_SCREENS_UPV_*` (`MOUSE`: the five
-/// presses, releases and the drag, as `EE_SCREENS_UP_BAR_*`; `TABS`: the tab slots and the keyboard, inert).
-pub const fn upk_mask(kind: u32) -> u32 {
-    match kind {
-        EE_SCREENS_UPK_ATTRIBUTE => {
-            (1 << EE_SCREENS_UPV_COPY_DATA) | (1 << EE_SCREENS_UPV_DRAW_TEXT) | (1 << EE_SCREENS_UPV_TABS)
-        }
-        EE_SCREENS_UPK_STATUS_BAR => {
-            (1 << EE_SCREENS_UPV_COPY_DATA)
-                | (1 << EE_SCREENS_UPV_DRAW_POLYGONS)
-                | (1 << EE_SCREENS_UPV_DRAW_TEXT)
-                | (1 << EE_SCREENS_UPV_MOUSE)
-        }
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod golden;
-
-/// `EEUIFMGStatusBar::MoveIcon` (0x269c43): the icon moved by (by, by) when the improvement can be bought.
-fn move_icon<H: UpgradeHost + ?Sized>(h: &mut H, by: i64) {
-    if can_upgrade(h).0 {
-        op(h, EE_SCREENS_UP_OP_BAR_ICON, by);
-    }
-}
-
-/// The icon pressed (nudged down-right) or released (moved back) when it is not already.
-fn press_icon<H: UpgradeHost + ?Sized>(h: &mut H, pressed: bool) {
-    if (op(h, EE_SCREENS_UP_OP_BAR_FIELD, 1) != 0) != pressed {
-        move_icon(h, if pressed { 1 } else { -1 });
-        op(h, EE_SCREENS_UP_OP_BAR_SET_PRESSED, pressed as i64);
-    }
-}
-
-/// `EEUIFMGStatusBar`'s mouse handler `which` (`EE_SCREENS_UP_BAR_*`; 0x269a40, 0x269a9c, 0x269afa, 0x269b8b,
-/// 0x269be6): a press or release inside an enabled button presses or releases the icon, then the button's own
-/// handler (nothing when disabled); a move while captured makes the icon follow the mouse in and out, then the
-/// improvement button's move.
-pub fn bar_mouse<H: UpgradeHost + ?Sized>(h: &mut H, which: u32) -> i64 {
-    if which == EE_SCREENS_UP_BAR_MOVE {
-        if op(h, EE_SCREENS_UP_OP_BAR_FIELD, 2) != 0 {
-            let inside = op(h, EE_SCREENS_UP_OP_BAR_INSIDE, 1) != 0;
-            press_icon(h, inside);
-        }
-        return mouse_move(h);
-    }
-    if op(h, EE_SCREENS_UP_OP_BAR_FIELD, 0) == 0 {
-        return 0;
-    }
-    let press = which == EE_SCREENS_UP_BAR_L_DOWN || which == EE_SCREENS_UP_BAR_R_DOWN;
-    if op(h, EE_SCREENS_UP_OP_BAR_INSIDE, 0) != 0 {
-        press_icon(h, press);
-    }
-    match which {
-        EE_SCREENS_UP_BAR_L_DOWN => op(h, EE_SCREENS_UP_OP_BAR_BASE, 0),
-        EE_SCREENS_UP_BAR_L_UP => op(h, EE_SCREENS_UP_OP_BAR_BASE, 1),
-        EE_SCREENS_UP_BAR_R_DOWN => op(h, EE_SCREENS_UP_OP_BAR_BASE, 2),
-        _ => mouse_r_up(h),
-    }
-}
-
-#[cfg(test)]
-mod bar_tests {
-    use super::*;
-
-    /// A host answering the bar's fields and the button's reads from a table (unlisted ops answer 0), recording ops.
-    struct Bar {
-        enabled: bool,
-        pressed: bool,
-        captured: bool,
-        inside: [bool; 2],
-        can_buy: bool,
-        log: Vec<(u32, i64)>,
-    }
-
-    impl UpgradeHost for Bar {
-        fn op(&mut self, op: u32, a: i64, _: i64, _: i64) -> i64 {
-            self.log.push((op, a));
-            match op {
-                EE_SCREENS_UP_OP_BAR_FIELD => [self.enabled, self.pressed, self.captured][a as usize] as i64,
-                EE_SCREENS_UP_OP_BAR_SET_PRESSED => {
-                    self.pressed = a != 0;
-                    0
-                }
-                EE_SCREENS_UP_OP_BAR_INSIDE => self.inside[a as usize] as i64,
-                EE_SCREENS_UP_OP_BAR_BASE => 10 + a,
-                // the selection's first unit, allowed, buyable
-                EE_SCREENS_UP_OP_HAS_GROUP | EE_SCREENS_UP_OP_FIRST_UNIT | EE_SCREENS_UP_OP_ALLOWED => 1,
-                EE_SCREENS_UP_OP_CAN_BUY => self.can_buy as i64,
-                _ => 0,
-            }
-        }
-    }
-
-    fn bar(enabled: bool, pressed: bool, inside: bool) -> Bar {
-        Bar { enabled, pressed, captured: true, inside: [inside, inside], can_buy: true, log: Vec::new() }
-    }
-
-    fn icon(b: &Bar) -> Vec<i64> {
-        b.log.iter().filter(|o| o.0 == EE_SCREENS_UP_OP_BAR_ICON).map(|o| o.1).collect()
-    }
-
-    #[test]
-    fn a_press_inside_an_enabled_bar_nudges_the_icon_then_the_buttons_press() {
-        let mut b = bar(true, false, true);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_L_DOWN), 10);
-        assert_eq!((icon(&b), b.pressed), (vec![1], true));
-        // pressed already: no second nudge
-        let mut b = bar(true, true, true);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_R_DOWN), 12);
-        assert!(icon(&b).is_empty());
-        // the release moves it back
-        let mut b = bar(true, true, true);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_L_UP), 11);
-        assert_eq!((icon(&b), b.pressed), (vec![-1], false));
-        // outside: the button's own only; disabled: nothing at all
-        let mut b = bar(true, false, false);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_L_DOWN), 10);
-        assert!(icon(&b).is_empty() && !b.pressed);
-        let mut b = bar(false, false, true);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_L_DOWN), 0);
-        assert_eq!(b.log, [(EE_SCREENS_UP_OP_BAR_FIELD, 0)]);
-    }
-
-    #[test]
-    fn the_icon_moves_only_when_the_improvement_can_be_bought() {
-        let mut b = bar(true, false, true);
-        b.can_buy = false;
-        bar_mouse(&mut b, EE_SCREENS_UP_BAR_L_DOWN);
-        assert!(icon(&b).is_empty());
-        assert!(b.pressed, "the state follows the mouse even so");
-    }
-
-    #[test]
-    fn a_captured_move_follows_the_mouse_in_and_out_then_the_buttons_move() {
-        let mut b = bar(true, false, true);
-        b.inside = [false, true];
-        bar_mouse(&mut b, EE_SCREENS_UP_BAR_MOVE);
-        assert_eq!((icon(&b), b.pressed), (vec![1], true));
-        assert_eq!(b.log.last(), Some(&(EE_SCREENS_UP_OP_BASE_MOVE, 0)));
-        b.inside = [true, false];
-        b.log.clear();
-        bar_mouse(&mut b, EE_SCREENS_UP_BAR_MOVE);
-        assert_eq!((icon(&b), b.pressed), (vec![-1], false));
-        // not captured: only the button's move
-        let mut b = bar(true, false, true);
-        b.captured = false;
-        bar_mouse(&mut b, EE_SCREENS_UP_BAR_MOVE);
-        assert!(icon(&b).is_empty() && !b.pressed);
-    }
-
-    #[test]
-    fn the_right_release_is_the_buttons() {
-        let mut b = bar(true, true, true);
-        assert_eq!(bar_mouse(&mut b, EE_SCREENS_UP_BAR_R_UP), 0);
-        assert_eq!(icon(&b), [-1]);
-        assert_eq!(b.log.last(), Some(&(EE_SCREENS_UP_OP_RELEASE_MOUSE, 0)));
-    }
-}

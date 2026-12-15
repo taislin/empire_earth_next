@@ -1,23 +1,13 @@
-//! The WON lobby's walk (TEST ONLY; game core round 10, from EETestFixture.cpp). The lobby owns the UI thread while it
-//! is open and runs its own message loop, so its state is read and its controls are driven on that loop, by a
-//! UserEvent the fixture posts ([`EeFixtureOp::FxLobbyPostWork`]; WindowManager::PostEvent is thread-safe): nothing
-//! of the lobby's is touched from the fixture's thread. The snapshot (ui-state.txt's lobby lines) is
-//!   "lobby shown <0|1> screen <t> lan <0|1> login <0|1> modal <0|1> game <0|1> host <0|1> clients <n> ready <0|1>
-//!    allready <0|1> name <text>",
-//!   "wonctl <controlId> <x> <y> <w> <h> <enabled> <text>" per visible component with a control id (root
-//!   coordinates of the lobby window; a button's or label's text),
-//!   "wonlist <k> items <n> sel <i>" per visible list area, in tree order, and "wontext <text>" per label of the
-//!   modal dialog (a message box's message).
-//! The commands: "<seq> wonclick <controlId> 0" (a mouse move, press and release at the component's centre through
-//! the window's event queue; the modal dialog's components are searched first), "<seq> wonactivate <controlId> 0"
-//! (Button::Activate), "<seq> wonselect <k> <item>" (the k-th list area's selection), "<seq> wonkey <code> 0" (one
-//! typed character to the focus), "<seq> wonclickat <x> <y>" (a click at root coordinates). The verdict ("TEST UI
-//! lobby-...") is printed by the lobby thread when the command ran.
+//! The WON fixture passes commands and snapshot requests to the game's lobby pump.
+//! Only that thread reads the lobby model. The harness drives the visible widgets with
+//! `iclick` and `itype`. The test profile also supports `woninternet` for offline login
+//! scenarios, `wonhold` for the connect dialog and `wongametype` for the file picker.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::host::{self, Call, EeFixtureOp as Op, EeFixtureSink};
+use super::host::{self, EeFixtureSink};
+use ee_won_lobby::lanview;
 
 struct Pending {
     snapshot: String, // the last snapshot the lobby thread wrote
@@ -26,16 +16,7 @@ struct Pending {
 }
 
 static STATE: Mutex<Pending> = Mutex::new(Pending { snapshot: String::new(), command: String::new(), seq: 0 });
-/// A UserEvent is queued and not yet delivered.
-static POSTED: AtomicBool = AtomicBool::new(false);
-
-fn go(op: Op, h: u64, i: &[i64]) -> i64 {
-    Call::new(op).h(h).i(i).go()
-}
-
-fn handle(op: Op, h: u64) -> u64 {
-    go(op, h, &[]) as u64
-}
+static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// The fixture's view of a GUI text: at most 60 characters, a space, a control character, a non-ASCII one or '|'
 /// as '_', "-" when empty.
@@ -49,12 +30,6 @@ pub fn lobby_gui_text(chars: impl Iterator<Item = u16>) -> String {
     } else {
         text
     }
-}
-
-/// A text through its length and character operations.
-fn gui_text(length: Op, at: Op, h: u64) -> String {
-    let n = go(length, h, &[]);
-    lobby_gui_text((0..n).map(|k| go(at, h, &[k]) as u16))
 }
 
 /// `sscanf("%31s %ld %ld")`: the operation and up to two numbers (0 where one is missing or not a number).
@@ -73,202 +48,214 @@ pub fn lobby_command(command: &str) -> (String, i64, i64) {
     (op, a.unwrap_or(0), b.unwrap_or(0))
 }
 
-/// The visible components with a control id and the list areas below `component`, in tree order (`modal`: the
-/// modal dialog's component; `in_modal`: the walk is inside it).
-fn walk(component: u64, modal: u64, in_modal: bool, text: &mut String, lists: &mut Vec<u64>) {
-    if component == 0 || go(Op::FxCompVisible, component, &[]) == 0 {
+#[cfg(feature = "test_profile")]
+fn run_command(op: &str, a: i64) -> (&'static str, Option<i64>) {
+    match op {
+        "woninternet" => match a {
+            0 => {
+                lanview::internet_show_login_page(0);
+                ("lobby-clicked", None)
+            }
+            1 => {
+                if lanview::internet_simulate_init_complete() {
+                    ("lobby-clicked", None)
+                } else {
+                    ("lobby-rejected", None)
+                }
+            }
+            2 => {
+                lanview::internet_show_login_page(1);
+                ("lobby-clicked", None)
+            }
+            3 | 4 | 6 => ("lobby-clicked", Some(a)),
+            5 => {
+                lanview::internet_show_internet_screen();
+                ("lobby-clicked", None)
+            }
+            7 => {
+                lanview::end_dialog(false);
+                ("lobby-clicked", None)
+            }
+            8 => {
+                lanview::internet_show_login_screen();
+                ("lobby-clicked", None)
+            }
+            _ => ("lobby-rejected", None),
+        },
+        // the launch's connect dialog held as listed (1) or let go on (0) (eeglue hold_connect_status)
+        "wonhold" if a == 0 || a == 1 => {
+            ee_won_lobby::eeglue::hold_connect_status(a == 1);
+            ("lobby-held", None)
+        }
+        // the game room's Game Type (the lobby's ChangeGameType: a saved game opens its file dialog, a modal run
+        // after this pass)
+        "wongametype" if (0..=2).contains(&a) => ("lobby-selected", Some(DEFERRED_GAME_TYPE + a)),
+        _ => ("lobby-rejected", None),
+    }
+}
+
+/// A deferred `wongametype <n>`: this plus n.
+#[cfg(feature = "test_profile")]
+const DEFERRED_GAME_TYPE: i64 = 100;
+
+fn won_dialog_kind_name(kind: Option<lanview::LobbyDialogKind>) -> &'static str {
+    use lanview::LobbyDialogKind as K;
+    match kind {
+        None => "none",
+        Some(K::MessageBox) => "message_box",
+        Some(K::StartupError) => "startup_error",
+        Some(K::YesNo) => "yes_no",
+        Some(K::StatusWait { .. }) => "status_wait",
+        Some(K::TermsOfUse) => "tou",
+        Some(K::Credits) => "credits",
+        Some(K::AddFriend) => "add_friend",
+        Some(K::Password) => "password",
+        Some(K::LanName) => "lan_name",
+        Some(K::LanPort) => "lan_port",
+        Some(K::ChooseAdapter) => "choose_adapter",
+        Some(K::ConnectWait) => "connect_wait",
+        Some(K::LobbyFile) => "lobby_file",
+        Some(K::CreateGame { .. }) => "create_game",
+        Some(K::DirectConnect) => "direct_connect",
+    }
+}
+
+fn won_subview_name(
+    on_internet: bool,
+    on_lan: bool,
+    on_create_account: bool,
+    init_failed: bool,
+    on_login: bool,
+) -> &'static str {
+    if on_internet {
+        "internet_lobby"
+    } else if on_lan {
+        "lan"
+    } else if on_create_account {
+        "create_account"
+    } else if init_failed {
+        "init_failed"
+    } else if on_login {
+        "login"
+    } else {
+        "none"
+    }
+}
+
+/// Run on the UI thread before the next lobby pass. Consume the request before
+/// invoking any dialog action so nested pumps can service subsequent polls.
+pub fn pump() {
+    if !REQUESTED.swap(false, Ordering::AcqRel) {
         return;
     }
-    let in_modal = in_modal || component == modal;
-    let id = go(Op::FxCompControlId, component, &[]);
-    if in_modal && id == 0 {
-        // the modal dialog's texts (a message box's message)
-        let label = handle(Op::FxAsLabel, component);
-        if label != 0 && go(Op::FxLabelHasText, label, &[]) != 0 && go(Op::FxLabelTextLen, label, &[]) > 0 {
-            text.push_str(&format!("wontext {}\n", gui_text(Op::FxLabelTextLen, Op::FxLabelTextAt, label)));
-        }
-    }
-    if id != 0 {
-        let at = Call::new(Op::FxCompLocalToRoot).h(component).run();
-        let (x, y) = (at.i(0) as i32, at.i(1) as i32);
-        let button = handle(Op::FxAsButton, component);
-        let label = if button == 0 { handle(Op::FxAsLabel, component) } else { 0 };
-        let shown = if button != 0 {
-            gui_text(Op::FxButtonTextLen, Op::FxButtonTextAt, button)
-        } else if label != 0 && go(Op::FxLabelHasText, label, &[]) != 0 {
-            gui_text(Op::FxLabelTextLen, Op::FxLabelTextAt, label)
-        } else {
-            "-".into()
-        };
-        text.push_str(&format!(
-            "wonctl {} {} {} {} {} {} {}\n",
-            id as i32,
-            x,
-            y,
-            go(Op::FxCompWidth, component, &[]) as i32,
-            go(Op::FxCompHeight, component, &[]) as i32,
-            if go(Op::FxCompDisabled, component, &[]) != 0 { 0 } else { 1 },
-            shown
-        ));
-    }
-    let list = handle(Op::FxAsListArea, component);
-    if list != 0 {
-        let selected = handle(Op::FxListSelItem, list);
-        let position = if selected != 0 { Call::new(Op::FxListItemPos).h(list).h2(selected).go() as i32 } else { -1 };
-        text.push_str(&format!(
-            "wonlist {} items {} sel {}\n",
-            lists.len(),
-            go(Op::FxListItemCount, list, &[]) as i32,
-            position
-        ));
-        lists.push(list);
-    }
-    let container = handle(Op::FxAsContainer, component);
-    if container != 0 {
-        let mut child = handle(Op::FxContainerFront, container);
-        while child != 0 {
-            walk(child, modal, in_modal, text, lists);
-            child = handle(Op::FxCompNextSibling, child);
-        }
-    }
-}
-
-/// The first visible, enabled component with control id `id` below `component`.
-fn find_by_id(component: u64, id: i64) -> u64 {
-    if component == 0 || go(Op::FxCompVisible, component, &[]) == 0 {
-        return 0;
-    }
-    if go(Op::FxCompControlId, component, &[]) == id && go(Op::FxCompDisabled, component, &[]) == 0 {
-        return component;
-    }
-    let container = handle(Op::FxAsContainer, component);
-    if container != 0 {
-        let mut child = handle(Op::FxContainerFront, container);
-        while child != 0 {
-            let found = find_by_id(child, id);
-            if found != 0 {
-                return found;
-            }
-            child = handle(Op::FxCompNextSibling, child);
-        }
-    }
-    0
-}
-
-/// A click (a mouse move, press and release) at root coordinates of a lobby window.
-fn click(window: u64, x: i64, y: i64) {
-    for kind in 0..3 {
-        go(Op::FxWindowMouse, window, &[kind, x, y]);
-    }
-}
-
-/// The command's verdict.
-fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) -> &'static str {
-    let (op, a, b) = lobby_command(command);
-    let scope = if manager != 0 && modal != 0 { modal } else { root };
-    match op.as_str() {
-        "wonclick" | "wonactivate" => {
-            let mut target = find_by_id(scope, a);
-            if target == 0 {
-                target = find_by_id(root, a);
-            }
-            if target == 0 {
-                return "lobby-rejected";
-            }
-            if op == "wonclick" {
-                let at = Call::new(Op::FxCompLocalToRoot)
-                    .h(target)
-                    .i(&[
-                        (go(Op::FxCompWidth, target, &[]) as i32 / 2) as i64,
-                        (go(Op::FxCompHeight, target, &[]) as i32 / 2) as i64,
-                    ])
-                    .run();
-                let target_window = handle(Op::FxCompRootWindow, target);
-                if target_window != 0 {
-                    click(target_window, at.i(0) as i32 as i64, at.i(1) as i32 as i64);
-                    return "lobby-clicked";
-                }
-            } else {
-                let button = handle(Op::FxAsButton, target);
-                if button != 0 {
-                    go(Op::FxButtonActivate, button, &[]);
-                    return "lobby-activated";
-                }
-            }
-            "lobby-rejected"
-        }
-        "wonclickat" if window != 0 => {
-            click(window, a as i32 as i64, b as i32 as i64);
-            "lobby-clicked"
-        }
-        "wonkey" if window != 0 && a > 0 => {
-            go(Op::FxWindowKeyChar, window, &[a as i32 as i64]);
-            "lobby-typed"
-        }
-        "wonselect" => {
-            let mut unused = String::new();
-            let mut lists = Vec::new();
-            walk(root, 0, false, &mut unused, &mut lists);
-            if a >= 0 && (a as usize) < lists.len() && b >= 0 && b < go(Op::FxListItemCount, lists[a as usize], &[]) {
-                go(Op::FxListSetSel, lists[a as usize], &[b]);
-                return "lobby-selected";
-            }
-            "lobby-rejected"
-        }
-        _ => "lobby-rejected",
-    }
-}
-
-/// On the lobby thread (a delivered UserEvent): runs the pending command, then takes the snapshot.
-pub fn work() {
     let (command, seq) = {
         let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
         (std::mem::take(&mut s.command), s.seq)
     };
-    let window = handle(Op::FxLobbyRootWindow, 0);
-    let manager = handle(Op::FxLobbyManager, 0);
-    let root = if window != 0 { handle(Op::FxWindowRoot, window) } else { 0 };
-    let modal = |m: u64| if m != 0 { handle(Op::FxManagerModal, m) } else { 0 };
+    #[cfg(feature = "test_profile")]
+    let mut deferred_modal = None;
     if !command.is_empty() {
-        let verdict = run_command(&command, root, manager, window, modal(manager));
         let (op, a, b) = lobby_command(&command);
+        #[cfg(feature = "test_profile")]
+        let verdict = {
+            let (verdict, deferred) = run_command(&op, a);
+            deferred_modal = deferred;
+            verdict
+        };
+        #[cfg(not(feature = "test_profile"))]
+        let verdict = "lobby-rejected";
         host::stderr(&format!("TEST UI {verdict} {op} control {a} value {b} on form 0 (seq {seq}, top form 0)\n"));
     }
-    let game = handle(Op::FxMyGame, 0);
-    let client = handle(Op::FxMyClient, 0);
-    let modal_now = modal(manager);
-    let flag = |op: Op, h: u64| if h != 0 && go(op, h, &[]) != 0 { 1 } else { 0 };
-    let mut text = format!(
-        "lobby shown {} screen {} lan {} login {} modal {} game {} host {} clients {} ready {} allready {} name {}\n",
-        flag(Op::FxLobbyShown, 1),
-        go(Op::FxLobbyScreenType, 0, &[]) as i32,
-        flag(Op::FxLobbyOnLan, 1),
-        flag(Op::FxLobbyOnLogin, 1),
-        if modal_now != 0 { 1 } else { 0 },
-        if game != 0 { 1 } else { 0 },
-        flag(Op::FxGameIsHost, game),
-        if game != 0 { go(Op::FxGameClientCount, game, &[]) as i32 } else { 0 },
-        flag(Op::FxClientReady, client),
-        flag(Op::FxGameAllReady, game),
-        if game != 0 { gui_text(Op::FxGameNameLen, Op::FxGameNameAt, game) } else { "-".into() }
-    );
-    let mut lists = Vec::new();
-    walk(root, modal_now, false, &mut text, &mut lists);
+    let text = model_snapshot();
     STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot = text;
-    POSTED.store(false, Ordering::SeqCst);
-}
-
-/// Queues the lobby work on the lobby's message loop when none is queued (any thread).
-fn post_work() {
-    let manager = if go(Op::FxLobbyOpen, 0, &[]) != 0 { handle(Op::FxLobbyManager, 0) } else { 0 };
-    if manager != 0 && !POSTED.swap(true, Ordering::SeqCst) {
-        go(Op::FxLobbyPostWork, manager, &[]);
+    #[cfg(feature = "test_profile")]
+    match deferred_modal {
+        Some(3) => lanview::internet_show_tou(),
+        Some(4) => lanview::internet_show_credits(),
+        Some(6) => lanview::internet_show_add_friend(),
+        Some(n) if (DEFERRED_GAME_TYPE..=DEFERRED_GAME_TYPE + 2).contains(&n) => {
+            use lanview::StagingGameType as T;
+            let choice = [T::RandomMap, T::SavedGame, T::Scenario][(n - DEFERRED_GAME_TYPE) as usize];
+            lanview::choose_game_type(choice)
+        }
+        _ => {}
     }
 }
 
-/// [`Op::LobbyPost`]: the command `s` with sequence number i0 for the lobby thread -> 1, 0 the lobby is not open.
+fn append_dialog_text(text: &mut String, dialog: &ee_won_lobby::lanview::LobbyDialog) {
+    for message in [&dialog.title, &dialog.details].into_iter().filter(|s| !s.is_empty()) {
+        text.push_str(&format!("wontext {}\n", lobby_gui_text(message.encode_utf16())));
+    }
+}
+
+/// Staging fields retain the original fixture definitions. The lobby model decides which players count towards allready.
+fn model_snapshot() -> String {
+    use ee_won_lobby::lobbyprv::ee_won_lobbyprv_staging_slot as slot;
+    use ee_won_lobby::modelobj::{shell_call, shell_get, EeWonModelCall as Action, EeWonModelField as Field};
+    let game = slot(0) as isize;
+    let client = slot(1) as isize;
+    let clients = if game != 0 { shell_get(game, Field::GameClients) } else { 0 };
+    let call = |h, op| shell_call(h, op, 0, 0, 0);
+    let mut text = format!(
+        "lobby shown {} screen {} lan {} login {} modal {} game {} host {} clients {} ready {} allready {} name {}\n",
+        u8::from(crate::won_glue::ee_app_won_lobby_state(1)),
+        ee_won_lobby::gameprv::ee_won_lobby_game_screen_type(),
+        u8::from(lanview::on_lan_screen()),
+        u8::from(lanview::on_login_screen()),
+        u8::from(lanview::model_dialog_active()),
+        u8::from(game != 0),
+        u8::from(game != 0 && shell_get(game, Field::GameIsHost) != 0),
+        if clients != 0 { call(clients, Action::ListCount) } else { 0 },
+        u8::from(client != 0 && call(client, Action::ClientIsReady) != 0),
+        u8::from(clients != 0 && call(game, Action::GameAllReady) != 0),
+        lobby_gui_text(lanview::game_name().encode_utf16()),
+    );
+    // The offline command smoke can verify delivery without exposing any message body.
+    if game != 0 {
+        let lines = lanview::chat();
+        let mut incoming = 0;
+        let mut outgoing = 0;
+        let mut notices = 0;
+        let mut emotes = 0;
+        for line in &lines {
+            match &line.whisper {
+                Some(lanview::GameWhisper::Incoming(_)) => incoming += 1,
+                Some(lanview::GameWhisper::Outgoing(_)) => outgoing += 1,
+                None if line.system => notices += 1,
+                None if line.emote => emotes += 1,
+                None => {}
+            }
+        }
+        text.push_str(&format!(
+            "wonchat total {} incoming {incoming} outgoing {outgoing} notices {notices} emotes {emotes}\n",
+            lines.len()
+        ));
+    }
+    let subview = won_subview_name(
+        lanview::on_internet_screen(),
+        lanview::on_lan_screen(),
+        lanview::internet_on_create_account(),
+        lanview::internet_init_failed(),
+        lanview::on_login_screen(),
+    );
+    let dialog = won_dialog_kind_name(lanview::active_dialog_kind());
+    text.push_str(&format!("wonstate subview {subview} dialog {dialog}\n"));
+    // the Direct Connect list's games (the same in both runs): "wondirect <n> <name>|..."
+    let direct: Vec<String> = lanview::direct_games().iter().map(|g| lobby_gui_text(g.name.encode_utf16())).collect();
+    text.push_str(&format!(
+        "wondirect {} {}\n",
+        direct.len(),
+        if direct.is_empty() { "-".to_owned() } else { direct.join("|") }
+    ));
+    if let Some(dialog) = lanview::active_dialog() {
+        append_dialog_text(&mut text, &dialog);
+    }
+    text
+}
+
+/// LobbyPost: the command `s` with sequence number i0 for the lobby thread -> 1, 0 the lobby is not open.
 pub(super) fn post(command: &str, seq: u64) -> i64 {
-    if go(Op::FxLobbyOpen, 0, &[]) == 0 {
+    if !crate::won_glue::ee_app_won_lobby_state(0) {
         return 0;
     }
     {
@@ -276,25 +263,43 @@ pub(super) fn post(command: &str, seq: u64) -> i64 {
         s.command = command.to_string();
         s.seq = seq;
     }
-    post_work();
+    REQUESTED.store(true, Ordering::Release);
     1
 }
 
-/// [`Op::LobbySnapshot`]: the last snapshot the lobby's own thread took into the sink, and a new one asked for -> 1,
+/// LobbySnapshot: the last snapshot the lobby's own thread took into the sink, and a new one asked for -> 1,
 /// 0 the lobby is not open.
 pub(super) fn snapshot(sink: &mut EeFixtureSink) -> i64 {
-    if go(Op::FxLobbyOpen, 0, &[]) == 0 {
+    if !crate::won_glue::ee_app_won_lobby_state(0) {
         return 0;
     }
     let text = STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot.clone();
     sink.texts.push(text.into_bytes());
-    post_work();
+    REQUESTED.store(true, Ordering::Release);
     1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_prompts_emit_the_title_and_message_without_a_toolkit_window() {
+        use ee_won_lobby::lanview::{LobbyDialog, LobbyDialogKind};
+        let mut text = String::new();
+        let mut prompt = LobbyDialog {
+            kind: LobbyDialogKind::StartupError,
+            title: "Lobby Error".into(),
+            details: "Bad | resource\nname".into(),
+        };
+        append_dialog_text(&mut text, &prompt);
+        assert_eq!(text, "wontext Lobby_Error\nwontext Bad___resource_name\n");
+        text.clear();
+        prompt.title.clear();
+        prompt.details.clear();
+        append_dialog_text(&mut text, &prompt);
+        assert!(text.is_empty());
+    }
 
     #[test]
     fn gui_texts_are_ascii_without_spaces_or_bars_and_at_most_sixty() {
@@ -307,10 +312,52 @@ mod tests {
 
     #[test]
     fn commands_parse_as_sscanf_does() {
-        assert_eq!(lobby_command("wonclick 12 0"), ("wonclick".into(), 12, 0));
-        assert_eq!(lobby_command("wonclickat -5 7x"), ("wonclickat".into(), -5, 7));
-        assert_eq!(lobby_command("wonkey"), ("wonkey".into(), 0, 0));
-        assert_eq!(lobby_command("wonselect x 3"), ("wonselect".into(), 0, 0));
+        assert_eq!(lobby_command("woninternet 1 0"), ("woninternet".into(), 1, 0));
+        assert_eq!(lobby_command("wongametype -5 7x"), ("wongametype".into(), -5, 7));
+        assert_eq!(lobby_command("wonhold"), ("wonhold".into(), 0, 0));
+        assert_eq!(lobby_command("wongametype x 3"), ("wongametype".into(), 0, 0));
         assert_eq!(lobby_command(&format!("{} 1 2", "o".repeat(40))).0.len(), 31);
+    }
+
+    #[test]
+    fn empty_lobby_still_reports_the_model_without_window_controls() {
+        assert_eq!(
+            model_snapshot(),
+            concat!(
+                "lobby shown 0 screen 0 lan 0 login 0 modal 0 game 0 host 0 clients 0 ready 0 allready 0 name -\n",
+                "wonstate subview none dialog none\n",
+                "wondirect 0 -\n"
+            )
+        );
+    }
+
+    #[cfg(feature = "test_profile")]
+    #[test]
+    fn fixture_commands_validate_dialog_requests_before_the_next_pump() {
+        assert_eq!(run_command("wongametype", 1), ("lobby-selected", Some(DEFERRED_GAME_TYPE + 1)));
+        assert_eq!(run_command("woninternet", 3), ("lobby-clicked", Some(3)));
+        for (op, a) in [("wonhold", 2), ("wongametype", 3), ("woninternet", 9), ("unknown", 1)] {
+            assert_eq!(run_command(op, a), ("lobby-rejected", None));
+        }
+    }
+
+    #[test]
+    fn won_state_names_cover_subviews_and_dialogs() {
+        use lanview::LobbyDialogKind as K;
+        assert_eq!(won_subview_name(true, false, false, false, false), "internet_lobby");
+        assert_eq!(won_subview_name(false, true, false, false, false), "lan");
+        assert_eq!(won_subview_name(false, false, true, false, true), "create_account");
+        assert_eq!(won_subview_name(false, false, false, true, true), "init_failed");
+        assert_eq!(won_subview_name(false, false, false, false, true), "login");
+        assert_eq!(won_subview_name(false, false, false, false, false), "none");
+        assert_eq!(won_dialog_kind_name(None), "none");
+        assert_eq!(won_dialog_kind_name(Some(K::TermsOfUse)), "tou");
+        assert_eq!(won_dialog_kind_name(Some(K::StartupError)), "startup_error");
+        assert_eq!(won_dialog_kind_name(Some(K::Credits)), "credits");
+        assert_eq!(won_dialog_kind_name(Some(K::AddFriend)), "add_friend");
+        assert_eq!(won_dialog_kind_name(Some(K::Password)), "password");
+        assert_eq!(won_dialog_kind_name(Some(K::ChooseAdapter)), "choose_adapter");
+        assert_eq!(won_dialog_kind_name(Some(K::ConnectWait)), "connect_wait");
+        assert_eq!(won_dialog_kind_name(Some(K::LobbyFile)), "lobby_file");
     }
 }

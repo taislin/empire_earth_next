@@ -1,41 +1,101 @@
+use super::stream::{Field::*, Tape};
 use super::*;
 
-/// A recording host: every operation with its index and value, a write failing at a chosen call.
 #[derive(Default)]
 struct Mock {
-    log: Vec<(i32, u32, i64, u32, u8)>,
-    fail_at: Option<usize>,
-    writes: usize,
+    tape: Tape,
+    ids: Vec<SavedId>,
+    tile_writes: Vec<usize>,
 }
-
-impl SaveHost for Mock {
-    fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
-        match op {
-            EE_UNITS_UNIT_SAVE_MAX => io.i = [50, 20, 0, 4][index as usize],
-            EE_UNITS_UNIT_SAVE_ID => io.i = 1000 + i64::from(index),
-            EE_UNITS_UNIT_SAVE_FLOAT => io.f = 0.5 + index as f32,
-            EE_UNITS_UNIT_SAVE_COLLISION_TILE => io.i = 7 + i64::from(index),
-            _ => {}
-        }
-        self.log.push((op, index, io.i, io.f.to_bits(), io.b));
-        let writes = matches!(
-            op,
-            EE_UNITS_UNIT_SAVE_WRITE_LONG
-                | EE_UNITS_UNIT_SAVE_WRITE_ULONG
-                | EE_UNITS_UNIT_SAVE_WRITE_FLOAT
-                | EE_UNITS_UNIT_SAVE_WRITE_BOOL
-                | EE_UNITS_UNIT_SAVE_WRITE_USHORT
-                | EE_UNITS_UNIT_SAVE_SECTION
-                | EE_UNITS_UNIT_SAVE_PART
-        );
-        if !writes {
-            return 0;
-        }
-        self.writes += 1;
-        i32::from(self.fail_at == Some(self.writes))
+impl SaveIo for Mock {
+    fn transfer(&mut self, field: crate::units::save_prim::Primitive<'_>) -> i32 {
+        self.tape.transfer(field)
     }
 }
-
+impl Writer for Mock {
+    fn id(&mut self, key: SavedId) -> i64 {
+        self.ids.push(key);
+        1000
+    }
+    fn maximum(&mut self, key: Maximum) -> i64 {
+        match key {
+            Maximum::HitPoints => 50,
+            Maximum::FlightTime => 20,
+            Maximum::Garrison => 4,
+            Maximum::Power => 0,
+        }
+    }
+    fn scale(&mut self) -> f32 {
+        0.5
+    }
+    fn contact(&mut self, axis: usize) -> f32 {
+        1.5 + axis as f32
+    }
+    fn collision_tile(&mut self) -> (i64, i64) {
+        self.tile_writes.push(self.tape.log.len() + 1);
+        (7, 8)
+    }
+    fn save_build_queue(&mut self) -> i32 {
+        self.tape.write(Part("build_queue"))
+    }
+    fn save_citizen_queue(&mut self) -> i32 {
+        self.tape.write(Part("citizen_queue"))
+    }
+    fn save_cargo(&mut self) -> i32 {
+        self.tape.write(Part("cargo"))
+    }
+    fn save_waypoints(&mut self) -> i32 {
+        self.tape.write(Part("waypoints"))
+    }
+    fn save_turret_angles(&mut self) -> i32 {
+        self.tape.write(Part("turret_angles"))
+    }
+    fn save_goal_queues(&mut self) -> i32 {
+        self.tape.write(Part("goal_queues"))
+    }
+    fn save_held_units(&mut self) -> i32 {
+        self.tape.write(Part("held_units"))
+    }
+    fn save_unit_variables(&mut self) -> i32 {
+        self.tape.write(Part("unit_variables"))
+    }
+    fn save_ignored_targets(&mut self) -> i32 {
+        self.tape.write(Part("ignored_targets"))
+    }
+    fn save_bounded_path_tiles(&mut self) -> i32 {
+        self.tape.write(Part("bounded_path_tiles"))
+    }
+    fn save_contacts(&mut self) -> i32 {
+        self.tape.write(Part("contacts"))
+    }
+    fn save_projectile_start(&mut self) -> i32 {
+        self.tape.write(Part("projectile_start"))
+    }
+    fn save_location(&mut self) -> i32 {
+        self.tape.write(Part("location"))
+    }
+    fn save_angular_velocity(&mut self) -> i32 {
+        self.tape.write(Part("angular_velocity"))
+    }
+    fn save_orientation(&mut self) -> i32 {
+        self.tape.write(Part("orientation"))
+    }
+    fn save_pair(&mut self) -> i32 {
+        self.tape.write(Part("pair"))
+    }
+    fn save_color(&mut self) -> i32 {
+        self.tape.write(Part("color"))
+    }
+    fn save_fire_effect(&mut self) -> i32 {
+        self.tape.write(Part("fire_effect"))
+    }
+    fn save_path(&mut self) -> i32 {
+        self.tape.write(Part("path"))
+    }
+    fn save_last_map_position(&mut self) -> i32 {
+        self.tape.write(Part("last_map_position"))
+    }
+}
 fn records() -> (EeUnitsRtsUnitFields, EeUnitsUnitFields, EeUnitsComplexUnitFields) {
     let rts = EeUnitsRtsUnitFields {
         mTileX: 12,
@@ -46,13 +106,7 @@ fn records() -> (EeUnitsRtsUnitFields, EeUnitsUnitFields, EeUnitsComplexUnitFiel
         mIsValid: true,
         ..Default::default()
     };
-    let unit = EeUnitsUnitFields {
-        mResourceType: 3,
-        mHitPoints: 25,
-        mResourceAmount: 400,
-        mHiddenFlags: 0x10,
-        ..Default::default()
-    };
+    let unit = EeUnitsUnitFields { mResourceType: 3, mHitPoints: 25, mResourceAmount: 400, ..Default::default() };
     let cx = EeUnitsComplexUnitFields {
         mHeight: 2.0,
         mLastHitPoints: 10,
@@ -69,151 +123,155 @@ fn records() -> (EeUnitsRtsUnitFields, EeUnitsUnitFields, EeUnitsComplexUnitFiel
     (rts, unit, cx)
 }
 
-fn ops(log: &[(i32, u32, i64, u32, u8)]) -> Vec<(i32, u32)> {
-    log.iter().map(|e| (e.0, e.1)).collect()
+fn fail(n: usize) -> Mock {
+    Mock { tape: Tape { fail_at: Some(n), ..Default::default() }, ..Default::default() }
 }
+const NOW: EeUnitsUnitSaveIn = EeUnitsUnitSaveIn { major: 0, minor: 0x118, live_state: 1, running_state: 1 };
 
 #[test]
-fn the_base_unit_writes_its_tile_id_and_flags() {
-    let (rts, _, _) = records();
-    let mut m = Mock::default();
-    let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x100, ..Default::default() };
-    assert_eq!(rts_save(&mut m, &rts, &inp), 0);
-    let values: Vec<(i32, i64, u8)> = m.log.iter().map(|e| (e.0, e.2, e.4)).collect();
-    assert_eq!(
-        values,
-        [
-            (EE_UNITS_UNIT_SAVE_WRITE_LONG, 12, 0),
-            (EE_UNITS_UNIT_SAVE_WRITE_LONG, -10000, 0),
-            (EE_UNITS_UNIT_SAVE_WRITE_ULONG, 0x0200_0031, 0),
-            (EE_UNITS_UNIT_SAVE_WRITE_BOOL, 0, 1),
-            // the editor selection: always false
-            (EE_UNITS_UNIT_SAVE_WRITE_BOOL, 0, 0),
-            (EE_UNITS_UNIT_SAVE_WRITE_BOOL, 0, 1),
-        ]
-    );
-    // up to 0.6: the id, then the tile
-    let mut m = Mock::default();
-    let old = EeUnitsUnitSaveIn { major: 0, minor: 6, ..Default::default() };
-    assert_eq!(rts_save(&mut m, &rts, &old), 0);
-    assert_eq!(m.log.iter().map(|e| e.2).collect::<Vec<_>>(), [0x0200_0031, 12, -10000]);
-    // the first error ends it
-    let mut m = Mock { fail_at: Some(2), ..Default::default() };
-    assert_eq!(rts_save(&mut m, &rts, &inp), 1);
-    assert_eq!(m.log.len(), 2);
-}
-
-#[test]
-fn the_unit_writes_its_hit_points_as_a_fraction() {
+fn base_unit_and_fraction_record_widths_and_order() {
     let (rts, unit, _) = records();
     let mut m = Mock::default();
-    let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x100, ..Default::default() };
-    assert_eq!(unit_save(&mut m, &rts, &unit, &inp), 0);
-    let tail: Vec<_> = m.log[6..].to_vec();
-    assert_eq!(tail[0], (EE_UNITS_UNIT_SAVE_WRITE_ULONG, 0, 3, 0, 0));
-    assert_eq!(tail[1].0, EE_UNITS_UNIT_SAVE_MAX);
-    assert_eq!(tail[2], (EE_UNITS_UNIT_SAVE_WRITE_FLOAT, 0, 0, 0.5f32.to_bits(), 0));
-    assert_eq!(tail[3], (EE_UNITS_UNIT_SAVE_WRITE_LONG, 0, 400, 0, 0));
-    assert_eq!(tail[4], (EE_UNITS_UNIT_SAVE_WRITE_LONG, 0, 0, 0, 0));
-    assert_eq!(tail.len(), 5);
+    assert_eq!(unit_save(&mut m, &rts, &unit, &NOW), 0);
+    assert_eq!(
+        m.tape.log,
+        [
+            I32(12),
+            I32(-10000),
+            U32(0x02000031),
+            Bool(true),
+            Bool(false),
+            Bool(true),
+            U32(3),
+            F32(0.5),
+            I32(400),
+            I32(0)
+        ]
+    );
+    let mut old = Mock::default();
+    assert_eq!(rts_save(&mut old, &rts, &EeUnitsUnitSaveIn { major: 0, minor: 6, ..Default::default() }), 0);
+    assert_eq!(old.tape.log, [U32(0x02000031), I32(12), I32(-10000)]);
+    let mut m = fail(2);
+    assert_eq!(rts_save(&mut m, &rts, &NOW), 1);
+    assert_eq!(m.tape.log.len(), 2);
 }
-
 #[test]
-fn the_complex_unit_writes_every_section_in_order() {
-    let (rts, unit, cx) = records();
+fn complex_unit_writes_every_section_in_order() {
+    let (_, _, cx) = records();
     let mut m = Mock::default();
-    let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, live_state: 1, running_state: 1 };
-    let r = unit_save(&mut m, &rts, &unit, &inp);
-    assert_eq!(r, 0);
-    let base = m.log.len();
-    assert_eq!(complex_save_rest(&mut m, &cx, &inp), 0);
-    let o = ops(&m.log[base..]);
-    let sections: Vec<u32> = o.iter().filter(|e| e.0 == EE_UNITS_UNIT_SAVE_SECTION).map(|e| e.1).collect();
-    assert_eq!(sections, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    let parts: Vec<u32> = o.iter().filter(|e| e.0 == EE_UNITS_UNIT_SAVE_PART).map(|e| e.1).collect();
-    assert_eq!(parts, [0, 1, 2, 3, 4, 5, 9, 6, 7, 8]);
-    let ids: Vec<u32> = o.iter().filter(|e| e.0 == EE_UNITS_UNIT_SAVE_ID).map(|e| e.1).collect();
-    assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 12, 13, 14, 15, 0]);
-    // the fractions: last hit points 10 / 50, flight 5 / 20, garrison 3 / 4, power over a zero maximum: 0
-    let floats: Vec<f32> =
-        m.log[base..].iter().filter(|e| e.0 == EE_UNITS_UNIT_SAVE_WRITE_FLOAT).map(|e| f32::from_bits(e.3)).collect();
-    assert!(floats.contains(&0.2) && floats.contains(&0.25) && floats.contains(&0.75));
-    let writes = m.log[base..].iter().filter(|e| crate::units::player_save::is_save_write(e.0)).count();
-    // 116 primitive writes with the live and running state (counted by hand from the original's statements)
-    assert_eq!(writes, 116);
-    // the next trigger time crosses as the unsigned long it is
-    assert!(m.log[base..].iter().any(|e| e.0 == EE_UNITS_UNIT_SAVE_WRITE_ULONG && e.2 == 0xffff_0000));
+    assert_eq!(complex_save_rest(&mut m, &cx, &NOW), 0);
+    let parts: Vec<_> = m.tape.log.iter().filter_map(|p| if let Part(name) = p { Some(*name) } else { None }).collect();
+    assert_eq!(
+        parts,
+        [
+            "build_queue",
+            "citizen_queue",
+            "cargo",
+            "waypoints",
+            "projectile_start",
+            "location",
+            "angular_velocity",
+            "orientation",
+            "turret_angles",
+            "pair",
+            "color",
+            "goal_queues",
+            "held_units",
+            "fire_effect",
+            "path",
+            "unit_variables",
+            "last_map_position",
+            "ignored_targets",
+            "bounded_path_tiles",
+            "contacts"
+        ]
+    );
+    use SavedId::*;
+    assert_eq!(
+        m.ids,
+        [
+            Frame,
+            LauncherClass,
+            PatrolGroup,
+            PreviousPart,
+            NextPart,
+            HomeBase,
+            Container,
+            Command,
+            GatheredResource,
+            LastAttacker,
+            Owner,
+            Mine,
+            ConversionEffect,
+            HealEffect,
+            Herd,
+            Holder,
+            Behavior,
+            LastResource,
+            Frame
+        ]
+    );
+    for f in [F32(0.2), F32(0.25), F32(0.75), U32(0xffff_0000)] {
+        assert!(m.tape.log.contains(&f));
+    }
+    assert_eq!(m.tape.log.len() - parts.len(), 116);
+}
+#[test]
+fn failures_resume_at_the_original_labels() {
+    let (_, _, cx) = records();
+    let old = EeUnitsUnitSaveIn { live_state: 0, running_state: 0, ..NOW };
+    let mut full = Mock::default();
+    complex_save_rest(&mut full, &cx, &old);
+    assert_eq!(full.tape.log.last(), Some(&U32(77)));
+    let mut m = fail(4);
+    assert_eq!(complex_save_rest(&mut m, &cx, &old), 0);
+    assert_eq!(m.tape.log[4], Part("goal_queues"));
+    for n in [1, full.tile_writes[0]] {
+        let mut m = fail(n);
+        assert_eq!(complex_save_rest(&mut m, &cx, &old), 0);
+        assert_eq!(m.tape.log, full.tape.log);
+    }
+    let index = |p| full.tape.log.iter().position(|x| *x == Part(p)).unwrap() + 1;
+    let held = index("held_units");
+    let mut m = fail(held);
+    complex_save_rest(&mut m, &cx, &old);
+    assert_eq!(m.tape.log[held], Part("unit_variables"));
+    let mut m = fail(index("unit_variables"));
+    assert_eq!(complex_save_rest(&mut m, &cx, &old), 1);
+    assert_eq!(m.tape.log.last(), Some(&Part("unit_variables")));
 }
 
 #[test]
-fn a_failed_write_goes_on_at_the_original_labels() {
-    let (_, _, cx) = records();
-    let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, live_state: 1, running_state: 1 };
-    // the waypoints' section fails (the 4th write): straight to the goal queues
-    let mut m = Mock { fail_at: Some(4), ..Default::default() };
-    let r = complex_save_rest(&mut m, &cx, &inp);
-    assert_eq!(r, 0);
-    let o = ops(&m.log);
-    assert_eq!(o[3], (EE_UNITS_UNIT_SAVE_SECTION, 3));
-    assert_eq!(o[4], (EE_UNITS_UNIT_SAVE_SECTION, 5));
-    // the build queue's failure is not tested: the citizen queue's write starts a new result
-    let mut m = Mock { fail_at: Some(1), ..Default::default() };
-    complex_save_rest(&mut m, &cx, &inp);
-    assert_eq!(ops(&m.log)[4], (EE_UNITS_UNIT_SAVE_PART, 0));
-    // the held units fail: the growth .. foundation part is skipped, the unit variables still written
-    let mut full = Mock::default();
-    complex_save_rest(&mut full, &cx, &inp);
-    let held = full.log.iter().position(|e| (e.0, e.1) == (EE_UNITS_UNIT_SAVE_SECTION, 6)).unwrap();
-    let nth = full.log[..=held]
-        .iter()
-        .filter(|e| {
-            e.0 != EE_UNITS_UNIT_SAVE_MAX
-                && e.0 != EE_UNITS_UNIT_SAVE_ID
-                && e.0 != EE_UNITS_UNIT_SAVE_FLOAT
-                && e.0 != EE_UNITS_UNIT_SAVE_COLLISION_TILE
-        })
-        .count();
-    let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    complex_save_rest(&mut m, &cx, &inp);
-    let o = ops(&m.log);
-    let at = o.iter().position(|e| *e == (EE_UNITS_UNIT_SAVE_SECTION, 6)).unwrap();
-    assert_eq!(o[at + 1], (EE_UNITS_UNIT_SAVE_SECTION, 7));
-    // the unit variables fail: that result is the save's, nothing after
-    let vars = full.log.iter().position(|e| (e.0, e.1) == (EE_UNITS_UNIT_SAVE_SECTION, 7)).unwrap();
-    let nth = full.log[..=vars]
-        .iter()
-        .filter(|e| {
-            e.0 != EE_UNITS_UNIT_SAVE_MAX
-                && e.0 != EE_UNITS_UNIT_SAVE_ID
-                && e.0 != EE_UNITS_UNIT_SAVE_FLOAT
-                && e.0 != EE_UNITS_UNIT_SAVE_COLLISION_TILE
-        })
-        .count();
-    let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    assert_eq!(complex_save_rest(&mut m, &cx, &inp), 1);
-    assert_eq!(ops(&m.log).last(), Some(&(EE_UNITS_UNIT_SAVE_SECTION, 7)));
-}
-
-#[test]
-fn ignored_results_do_not_stop_the_save() {
-    let (_, _, cx) = records();
-    let inp = EeUnitsUnitSaveIn { major: 0, minor: 0x118, ..Default::default() };
-    let mut full = Mock::default();
-    complex_save_rest(&mut full, &cx, &inp);
-    // the collision tile's x: its failure is not tested
-    let x = full.log.iter().position(|e| e.0 == EE_UNITS_UNIT_SAVE_COLLISION_TILE).unwrap() + 1;
-    let nth = full.log[..=x]
-        .iter()
-        .filter(|e| {
-            e.0 != EE_UNITS_UNIT_SAVE_MAX
-                && e.0 != EE_UNITS_UNIT_SAVE_ID
-                && e.0 != EE_UNITS_UNIT_SAVE_FLOAT
-                && e.0 != EE_UNITS_UNIT_SAVE_COLLISION_TILE
-        })
-        .count();
-    let mut m = Mock { fail_at: Some(nth), ..Default::default() };
-    complex_save_rest(&mut m, &cx, &inp);
-    assert_eq!(ops(&m.log), ops(&full.log));
-    // without the live state the save ends after the unsigned long mU32C
-    assert_eq!(full.log.last().map(|e| (e.0, e.2)), Some((EE_UNITS_UNIT_SAVE_WRITE_ULONG, 77)));
+fn arena_save_uses_only_the_requested_depth() {
+    struct Owner(std::sync::Mutex<crate::World>);
+    impl crate::world::game_hooks::GameWorld for Owner {
+        fn read(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&crate::World)) {
+            f(&self.0.try_lock().unwrap());
+        }
+        fn write(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&mut crate::World)) {
+            f(&mut self.0.try_lock().unwrap());
+        }
+    }
+    let (rts, unit, complex) = records();
+    let mut world = crate::World::new();
+    let mut u = Box::new(crate::world::Unit::new(true));
+    u.rts = rts;
+    u.unit = unit;
+    u.complex = complex.clone();
+    let h = world.units_mut().insert(u, false).1;
+    let owner = Owner(std::sync::Mutex::new(world));
+    for depth in 0..=2 {
+        let mut expected = Mock::default();
+        if depth == 0 {
+            assert_eq!(rts_save(&mut expected, &rts, &NOW), 0);
+        } else {
+            assert_eq!(unit_save(&mut expected, &rts, &unit, &NOW), 0);
+        }
+        if depth == 2 {
+            assert_eq!(complex_save_rest(&mut expected, &complex, &NOW), 0);
+        }
+        let mut file = Mock::default();
+        assert_eq!(save_unit(&owner, &mut file, h, depth, &NOW), 0);
+        assert_eq!(file.tape.log, expected.tape.log);
+    }
 }

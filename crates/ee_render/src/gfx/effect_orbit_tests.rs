@@ -4,7 +4,7 @@ use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::random_seed;
-use crate::gfx::raster::LogRaster;
+use crate::gfx::raster::{EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -36,16 +36,16 @@ impl Effect3DHost for Host {
         3
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {
         self.calls.push("follow".into());
     }
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -81,7 +81,7 @@ impl Effect3DHost for Host {
 }
 
 fn host() -> Host {
-    let o = |speed| EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: 0.5 };
+    let o = |speed| EeGfxOrbital { model: EeGfxModel::NULL, speed, angle: 0.5 };
     Host { orbitals: vec![o(1.0), o(-2.0)], ..Default::default() }
 }
 
@@ -102,7 +102,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -113,7 +113,7 @@ fn list(r: &EeGfxEffectRecord) -> &EeGfxOrbitals {
 
 #[test]
 fn an_orbital_turns_at_its_speed_wrapped_to_pi() {
-    let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed: 2.0, angle: 3.0 };
+    let mut o = EeGfxOrbital { model: EeGfxModel::NULL, speed: 2.0, angle: 3.0 };
     o.update(0.5);
     assert_eq!(o.angle, 4.0 - TWO_PI);
     o.speed = -20.0;
@@ -132,6 +132,7 @@ fn projectile(h: &mut Host) -> EeGfxEffectRecord {
 #[test]
 fn the_projectile_flies_from_one_point_to_the_other() {
     let mut h = host();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     let mut r = projectile(&mut h);
     assert_ne!(seed, random_seed());
@@ -153,7 +154,7 @@ fn the_projectile_flies_from_one_point_to_the_other() {
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &facts(), &mut h).0, 0);
     assert_eq!(r.shot.position, 0.5);
     assert_eq!((r.transformation.m[0][3], r.transformation.m[2][3]), (3.0, 2.0));
-    let mut turned = EeGfxOrbital { model: std::ptr::null_mut(), speed: 1.0, angle: before };
+    let mut turned = EeGfxOrbital { model: EeGfxModel::NULL, speed: 1.0, angle: before };
     turned.update(0.5);
     assert_eq!(list(&r).list[0].angle, turned.angle);
     // the queue keeps the position, the place and the angles
@@ -189,13 +190,12 @@ fn the_projectile_draws_its_orbitals_and_fades_at_the_end() {
             "pre 1",
             "pre 1",
             "own texture",
-            "prepare",
             "draw 1"
         ]
     );
     r.shot.draw_position = 0.9;
     let (_, x) = run(EeGfxEffect3DOp::DrawPass5, &mut r, &facts(), &mut h);
-    assert_eq!(x.calls[11..], [format!("opacity {}", (1.0f32 - 0.9) * 5.0), "draw 1".into(), "opacity 1".into()]);
+    assert_eq!(x.calls[10..], [format!("opacity {}", (1.0f32 - 0.9) * 5.0), "draw 1".into(), "opacity 1".into()]);
     for op in [EeGfxEffect3DOp::DrawPass2, EeGfxEffect3DOp::DrawPass4, EeGfxEffect3DOp::DrawPass6] {
         let (result, x) = run(op, &mut r, &facts(), &mut h);
         assert_eq!((result, x.calls.len()), (0, 0));
@@ -261,6 +261,7 @@ fn the_projectile_saves_and_loads_its_way_and_turns_new_orbitals() {
     assert_eq!(m.0.len(), 8);
     let mut back = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE);
     h.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     assert_eq!(effect3d_file(EeGfxEffect3DOp::Load, 5, &mut back, &mut Mem(m.0.clone(), 0), 0, 0, &mut h), 0);
     assert_ne!(seed, random_seed());
@@ -297,7 +298,7 @@ fn the_disease_plays_its_animation_on_its_unit_until_its_time_is_up() {
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &facts(), &mut h).0, 0);
     assert_eq!((r.aged.age, r.orbit.time, r.orbit.frame), (0.25, 50.0, 0));
     assert_eq!(h.calls, ["location", "move", "sound 0 true"]);
-    let mut turned = EeGfxOrbital { model: std::ptr::null_mut(), speed: 1.0, angle: 0.5 };
+    let mut turned = EeGfxOrbital { model: EeGfxModel::NULL, speed: 1.0, angle: 0.5 };
     turned.update(0.5);
     assert_eq!(list(&r).list[0].angle, turned.angle);
     // under a frame: the same frame, no change
@@ -355,7 +356,7 @@ fn the_disease_and_the_virus_draw_their_frame_and_orbitals_fading_at_the_end() {
         assert_eq!(result, 0);
         let fade = format!("opacity {}", (1.0f32 - 0.95) * 10.0);
         let mut want = vec!["alpharef 0.5", "zbuffer 3", "blend 4 5", "shading 0", "lighting Unit", "transform 7 8 9"];
-        want.extend(["frame 3", "scale 1.5", "scroll u 0.25", "pre 1", "pre 1", "prepare", "own texture"]);
+        want.extend(["frame 3", "scale 1.5", "scroll u 0.25", "pre 1", "pre 1", "own texture"]);
         want.extend([fade.as_str(), "draw 1", "opacity 1", "restore u"]);
         if kind == EE_GFX_EFFECT_KIND_DISEASE {
             want.retain(|c| !c.contains(" u"));
@@ -419,8 +420,6 @@ fn the_scanner_reads_as_percent_f() {
 
 #[test]
 fn the_update_wraps_the_angle() {
-    let mut angle = 3.0f32;
-    // SAFETY: a local angle
-    ee_gfx_orbital_update(&mut angle, 1.0, 0.5);
+    let angle = advance_orbital(3.0, 1.0, 0.5);
     assert!((angle - (3.5 - 6.2831855)).abs() < 1e-6);
 }

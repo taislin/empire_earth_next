@@ -7,17 +7,7 @@
 //! The C++ locals the statements shared (the resource table, the player colour, the saved game's length, the
 //! address list) are the host's statics, set and cleared by ops where the local was made and went out of scope.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use crate::eeglue::{EeWonEeGlueField as F, EeWonEeGlueOp as Op};
-
-/// Held `ResourceConfigTable*` (`RcBoxed`) while `ResInit`..`ResDone` runs in the game.
-static RES_TABLE: AtomicUsize = AtomicUsize::new(0);
-
-fn res_loader_cb(c: *mut std::ffi::c_void) {
-    // SAFETY: `c` is the live `ComponentConfig*`
-    unsafe { crate::eeglue::ee_won_eeglue_call(crate::eeglue::EeWonEeGlueCall::GetComponents, c as isize, 0, 0) };
-}
 
 /// The calls out: the host's op with its six arguments.
 pub type Out<'a> = &'a dyn Fn(Op, isize, isize, isize, isize, isize, isize) -> isize;
@@ -39,113 +29,39 @@ fn field(op: Op, a: isize, out: Out) -> Option<isize> {
 }
 
 fn is_game() -> bool {
-    ee_won_gui::compobj::is_game()
+    ee_won_core::game::is_game()
 }
 
-/// The one-call cases answered on the game's Rust objects (R6 WON lobby/net round 44; EELobbyGlueHost.cpp's): a
-/// lobby game's reads, a game list row's game, the paint's colour and font height, a combo box's clear.
-fn game_one(op: Op, a: isize, b: isize) -> Option<isize> {
-    use ee_won_gui::gfxobj::EeWonGfxCall as G;
+/// Direct reads and session setup for the live game.
+fn game_one(op: Op, a: isize) -> Option<isize> {
     Some(match op {
         Op::GameRust => crate::modelobj::shell_ee(a),
         Op::GameIsHost => crate::modelobj::game_is_host(a) as isize,
-        Op::ItemGame => crate::rows::ctl_op(crate::lobbyctl::EeWonLobbyCtlOp::RowGame, a, 0, 0).unwrap_or(isize::MIN),
-        Op::SetColor => {
-            crate::widgets::gcall(a, G::SetColor, b as i32, 0, 0, 0, 0);
-            0
-        }
-        Op::FontHeight => crate::widgets::graphics_font_height(a),
-        Op::ComboClear => crate::widgets::combo_clear(a)?,
         Op::SetProductName => {
             const PROD: [u16; 5] = [b'E' as u16, b'E' as u16, b'A' as u16, b'O' as u16, b'C' as u16];
             crate::gameprv::init_auth(&PROD, None);
             0
         }
-        Op::ScreenHold => {
-            let ct = crate::gameprv::ee_won_lobby_get_container();
-            if !ct.is_null() {
-                crate::hostops::rc(true, ct as isize);
-            }
-            ct as isize
-        }
         Op::GlueLobbyShutdown => {
             crate::gameprv::ee_won_lobby_shutdown();
             0
         }
-        Op::ResInit => {
-            let tbl = ee_won_gui::compcfg::ee_won_cc_table_made();
-            crate::hostops::rc(true, tbl as isize);
-            let old = RES_TABLE.swap(tbl as usize, Ordering::AcqRel);
-            if old != 0 {
-                crate::hostops::rc(false, old as isize);
-            }
-            // SAFETY: tbl is a live RcBoxed resource table
-            unsafe { ee_won_net::rckind::boxed_data(tbl) as isize }
-        }
-        Op::ResAddMusic => {
-            let tbl = RES_TABLE.load(Ordering::Acquire) as *mut std::ffi::c_void;
-            // SAFETY: tbl is the live resource table; static C strings
-            unsafe {
-                ee_won_gui::compcfg::ee_won_cc_table_add_sound(
-                    tbl,
-                    c"LobbyGlobal".as_ptr(),
-                    c"LobbyMusic".as_ptr(),
-                    crate::eesound::ee_won_eesound_music(),
-                );
-            }
-            0
-        }
-        Op::ResAddLoader => {
-            let tbl = RES_TABLE.load(Ordering::Acquire) as *mut std::ffi::c_void;
-            crate::gameprv::add_loader(tbl, Some(res_loader_cb));
-            0
-        }
-        Op::ResDone => {
-            let old = RES_TABLE.swap(0, Ordering::AcqRel);
-            if old != 0 {
-                crate::hostops::rc(false, old as isize);
-            }
-            0
-        }
-        Op::FindConnectDialog => crate::gameprv::find_dialog_held(
-            a as *mut std::ffi::c_void,
-            crate::lobbydlg::EeWonLobbyDlgKind::Connect,
-            c"EELobbyConnectDialog",
-            c"EELobbyInit.cpp",
-            329,
-        ) as isize,
-        Op::FindFileDialog => crate::gameprv::find_dialog_held(
-            a as *mut std::ffi::c_void,
-            crate::lobbydlg::EeWonLobbyDlgKind::File,
-            c"EELobbyFileDialog",
-            c"EELobbyInit.cpp",
-            328,
-        ) as isize,
         _ => return None,
     })
 }
 
 /// A lobby text (`GlueText(kind, value)`: eeglue.rs's `EeWonEeGlueText`) with one reference: a map type's name is
-/// the host's (`MapTypeTextHeld`); in a driver's world the host's `TextHeld`.
+/// provided by the game through `MapTypeTextHeld`.
 fn text_held(kind: isize, value: isize, out: Out) -> isize {
     use crate::eeglue::EeWonEeGlueText as T;
     use crate::lobbytext as lt;
-    if !is_game() {
-        return out(Op::TextHeld, kind, value, 0, 0, 0, 0);
-    }
-    let empty = || lt::held(ee_won_gui::guistrobj::ee_won_gstr_empty());
+    let empty = || lt::held(crate::text_handle::ee_won_gstr_empty());
     match kind {
         k if k == T::Resource as isize => {
             // SAFETY: the string's GUIString (one text pointer)
             lt::held(crate::eeresource::string_data(value as i32 as usize))
         }
-        // `sprintf("%ld", (long)value)`
-        k if k == T::Number as isize => {
-            let s = (value as i32).to_string();
-            lt::held(lt::narrow_new(s.as_ptr() as isize, s.len()))
-        }
         k if k == T::MapType as isize => out(Op::MapTypeTextHeld, value, 0, 0, 0, 0, 0),
-        k if k == T::Data as isize && value != 0 => lt::held(value as *mut _),
         _ => empty(),
     }
 }
@@ -160,7 +76,7 @@ pub(crate) fn game_op(op: Op, v: [isize; 6], out: Out) -> Option<isize> {
             return r;
         }
         if is_game() {
-            if let Some(r) = game_one(op, a, b) {
+            if let Some(r) = game_one(op, a) {
                 return r;
             }
         }
@@ -168,71 +84,11 @@ pub(crate) fn game_op(op: Op, v: [isize; 6], out: Out) -> Option<isize> {
     };
     let [a, b, c, ..] = v;
     if is_game() {
-        if let Some(r) = game_one(op, a, b) {
+        if let Some(r) = game_one(op, a) {
             return Some(r);
         }
     }
     let r = match op {
-        // `GUIString aText = GlueText(b, c); return g->mFont->GetStringWidth(aText, 0, aText.length());`
-        Op::TextWidth => {
-            let t = text_held(b, c, out);
-            let w = o(Op::GfxTextWidthHeld, a, t);
-            o(Op::Release, t, 0);
-            w
-        }
-        // the lobby's texts (`GlueText(kind, value)`), in the game
-        Op::TextHeld => {
-            if !is_game() {
-                return None;
-            }
-            text_held(a, b, out)
-        }
-        // `((Graphics*)a)->DrawString(GlueText(b, c), d, e)`
-        Op::DrawText => {
-            if !is_game() {
-                return None;
-            }
-            let t = text_held(b, c, out);
-            let p = t as *const ee_won_gui::guistrobj::EeWonGstr;
-            // SAFETY: the game's Graphics (its record first); the text a GUIString (one pointer) for the call
-            unsafe {
-                ee_won_gui::gfxrun::ee_won_graphics_call(
-                    a as *mut ee_won_gui::gfxrun::EeWonGraphics,
-                    ee_won_gui::gfxobj::EeWonGfxCall::DrawString,
-                    v[3] as i32,
-                    v[4] as i32,
-                    crate::lobbytext::len(t) as i32,
-                    0,
-                    0,
-                    0,
-                    0,
-                    (&p as *const *const ee_won_gui::guistrobj::EeWonGstr).cast(),
-                )
-            };
-            crate::lobbytext::release(t);
-            0
-        }
-        // `GlueText(b, c).findNoCase(*(const GUIString*)d, 0)`
-        Op::TextFind => {
-            if !is_game() {
-                return None;
-            }
-            let t = text_held(b, c, out);
-            let r = crate::lobbytext::find_no_case(t, crate::lobbytext::of(v[3]));
-            crate::lobbytext::release(t);
-            r
-        }
-        // `GlueText(a, b).CompareNoCase(GlueText(c, d))`
-        Op::TextCompareNoCase => {
-            if !is_game() {
-                return None;
-            }
-            let (ta, tb) = (text_held(a, b, out), text_held(c, v[3], out));
-            let r = crate::lobbytext::compare_no_case(ta, tb);
-            crate::lobbytext::release(ta);
-            crate::lobbytext::release(tb);
-            r
-        }
         // `LobbyAddGameOption(a ? "MapType" : "Epoch", GlueText(b, c), true)`
         Op::AddGameOption => {
             if !is_game() {
@@ -246,81 +102,13 @@ pub(crate) fn game_op(op: Op, v: [isize; 6], out: Out) -> Option<isize> {
             crate::lobbytext::release(column);
             0
         }
-        Op::SetFactories => {
-            // (the SDK's game and player factories are LobbyGame::CreateGame's and CreatePlayer's own: R6 WON round 55)
-            crate::rows::ee_won_lobby_rows_ee_details(); // the game list's rows paint the EE game's details
-            0
-        }
-        // `gEELobbyRootWindow->SetSoundDecoder(new EELobbySoundDecoder)` (R6 WON GUI round 41: eesound.rs's)
         Op::RootSoundDecoder => {
             crate::eesound::install_decoder();
             0
         }
-        Op::AddResources => {
-            for op in [
-                Op::ResInit,
-                Op::ResAllocGameOptions,
-                Op::ResAllocPlayerOptions,
-                Op::ResAllocColorButton,
-                Op::ResAllocFileDialog,
-                Op::ResAllocConnectDialog,
-                Op::ResAddMusic,
-                Op::ResAddLoader,
-                Op::ResDone,
-            ] {
-                // the allocators Rust adds in the game (lobbyalloc.rs, R6 WON round 54)
-                if op == Op::ResInit {
-                    // (in the game the table's Rust object: its loader registered here, R6 WON round 54)
-                    crate::eeresource::game_init(o(op, 0, 0));
-                } else if !crate::lobbyalloc::glue(op) {
-                    o(op, 0, 0);
-                }
-            }
+        Op::AddResources if is_game() => {
+            crate::gameprv::add_loader();
             0
-        }
-        // `EEGetPlayerColor(a)`'s channels into the `float[3]` `b`
-        Op::PlayerColor => {
-            o(Op::PlayerColorGet, a, 0);
-            o(Op::PlayerColorRed, b, 0);
-            o(Op::PlayerColorGreen, b + 4, 0);
-            o(Op::PlayerColorBlue, b + 8, 0);
-            0
-        }
-        // `aData->mLength`, and with `b` its units copied to the `uint32_t*` `b` (R6 WON round 33)
-        // (the game's units read in place since R6 WON GUI round 40; a driver's world answers the two ops)
-        Op::StringUnits if ee_won_gui::compobj::is_game() => {
-            let u = crate::lobbytext::units(a);
-            if b != 0 {
-                // SAFETY: the caller's buffer of `mLength` units (the op's contract)
-                unsafe { std::ptr::copy_nonoverlapping(u.as_ptr(), b as *mut u32, u.len()) };
-            }
-            u.len() as isize
-        }
-        Op::StringUnits => {
-            let n = o(Op::StringLength, a, 0);
-            if b != 0 {
-                for i in 0..n.max(0) as u32 as isize {
-                    // SAFETY: the caller's buffer of `mLength` units (the op's contract)
-                    unsafe { *(b as *mut u32).offset(i) = o(Op::StringUnitAt, a, i) as u32 };
-                }
-            }
-            n
-        }
-        Op::FindDialog => o(if b != 0 { Op::FindConnectDialog } else { Op::FindFileDialog }, a, 0),
-        Op::SaveNew => {
-            let s = o(Op::SaveAlloc, 0, 0);
-            o(Op::SaveSetFile, s, a);
-            s
-        }
-        Op::SaveLength => {
-            o(Op::SaveLengthClear, 0, 0);
-            o(Op::SaveGetLength, a, 0);
-            o(Op::SaveLengthValue, 0, 0)
-        }
-        Op::SaveLoadHeader => {
-            o(Op::SaveSetMajor, a, 0);
-            o(Op::SaveSetMinor, a, 0);
-            o(Op::SaveLoadFile, a, 0)
         }
         Op::OptionsBegin => {
             o(Op::OptionsWriteLock, 0, 0);
@@ -439,10 +227,6 @@ fn player_set(f: isize) -> Option<Op> {
 /// The game host layer's lobby calls (ee_game won_host.rs, R6 WON lobby and network round 45: EELobbyGlueHost.cpp's
 /// cases on the lobby's Rust objects).
 pub mod game {
-    /// `g->GetFont()->GetStringWidth(GUIString(data), 0, data->mLength)` on the game's Graphics `g`.
-    pub fn text_width(g: isize, data: isize) -> isize {
-        crate::widgets::graphics_string_width(g, &data as *const isize as isize)
-    }
 
     /// A new text of the UTF-8 bytes (`GUIString(StringToWString(std::string(bytes), -1))`), one reference.
     pub fn held_utf8(bytes: &[u8]) -> isize {
@@ -453,18 +237,15 @@ pub mod game {
     /// A new text of the UTF-8 bytes as [`held_utf8`] makes it, with no reference yet (`NewGUIStringData`).
     pub fn new_utf8(bytes: &[u8]) -> isize {
         let units: Vec<u32> = String::from_utf8_lossy(bytes).chars().map(|c| c as u32).collect();
-        ee_won_gui::guistrobj::gstr_from_units(&units) as isize
+        crate::text_handle::gstr_from_units(&units) as isize
     }
 
-    /// `((ComboBox*)combo)->AddString(text)` (`text` a live text; None for another component).
-    pub fn combo_add(combo: isize, text: isize) -> Option<isize> {
-        let c = crate::widgets::combo(combo)?;
-        Some(c.call(ee_won_gui::comboobj::EeWonComboCall::AddString, &text as *const isize as isize, -1, 0))
-    }
-
-    /// `LobbyMessageBox(title, text)` of two `GUIString`s' addresses (nothing without the lobby).
+    /// `LobbyMessageBox(title, text)` of two `GUIString`s' addresses (the glue's static texts; nothing without the
+    /// lobby), shown, not waited for (P3-6 step 2): its caller goes on while it is up.
     pub fn message_box(title: isize, text: isize) {
-        crate::lobbyprv::dlg_call(crate::dlglogic::EeWonDlgLogicCall::ShowError, title, text, 0);
+        let Some(d) = crate::lobbyprv::dialog_logic() else { return };
+        let dialog = crate::lanview::LobbyDialog::message(crate::lobbytext::of(title), crate::lobbytext::of(text));
+        d.begin_notice(dialog, true, Box::new(|| {}));
     }
 
     /// `EE_LOBBY_STRING(name)`: the EE lobby string's `GUIString` address.
@@ -480,18 +261,7 @@ pub mod game {
 
     /// `LobbyFormatString(format, EELobbyStr(data))` (`format` a `GUIString`'s address), one reference.
     pub fn format_held(format: isize, data: isize) -> isize {
-        let arg = if data == 0 { ee_won_gui::guistrobj::ee_won_gstr_empty() as isize } else { data };
-        // SAFETY: a live GUIString and a GUIString view of a live text
-        let t = unsafe {
-            ee_won_gui::localize::ee_won_gui_localize(
-                format as *const std::ffi::c_void,
-                &arg as *const isize as *const std::ffi::c_void,
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        crate::lobbytext::held(t)
+        crate::lobbytext::format(crate::lobbytext::of(format), data)
     }
 
     /// One reference fewer on a text.
@@ -501,8 +271,8 @@ pub mod game {
 
     /// A text's UTF-8 bytes (`WStringToString(GUIString(data), -1)`; 0 is the empty text).
     pub fn utf8_of(data: isize) -> Vec<u8> {
-        let ws = ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32;
-        ee_won_gui::guistring::narrow(&crate::lobbytext::units(data), ws)
+        let ws = crate::text_handle::EE_WON_GSTR_WCHAR as u32;
+        ee_won_core::guistring::narrow(&crate::lobbytext::units(data), ws)
     }
 
     /// `((LobbyGame*)game)->MAddr(LobbyMF::GameAddress).GetHostString(true)`.
@@ -521,7 +291,7 @@ pub mod game {
     /// `GetMyLobbyClient()->GetName()`'s UTF-8 bytes (empty without a staging client).
     pub fn my_client_name() -> Vec<u8> {
         let Some(c) = crate::lobbyprv::my_client() else { return Vec::new() };
-        utf8_of(crate::modelobj::shell_get(c, crate::modelobj::EeWonModelField::ClientName))
+        crate::modelobj::text(c, crate::modelobj::ModelText::ClientName).narrow()
     }
 }
 
@@ -542,35 +312,10 @@ mod tests {
 
     #[test]
     fn the_statements_run_in_the_original_order() {
-        let (r, log) = run(Op::TextWidth, [7, 2, 9, 0, 0, 0], &|op| if op == Op::TextHeld { 40 } else { 13 });
-        assert_eq!(
-            (r, log),
-            (Some(13), vec!["TextHeld 2 9".into(), "GfxTextWidthHeld 7 40".into(), "Release 40 0".into()])
-        );
-        let (r, log) = run(Op::SaveNew, [5, 0, 0, 0, 0, 0], &|op| if op == Op::SaveAlloc { 80 } else { 0 });
-        assert_eq!((r, log), (Some(80), vec!["SaveAlloc 0 0".into(), "SaveSetFile 80 5".into()]));
-        let (r, log) = run(Op::SaveLength, [80, 0, 0, 0, 0, 0], &|op| if op == Op::SaveLengthValue { 1234 } else { 0 });
-        assert_eq!(
-            (r, log),
-            (Some(1234), vec!["SaveLengthClear 0 0".into(), "SaveGetLength 80 0".into(), "SaveLengthValue 0 0".into()])
-        );
-        let (r, log) = run(Op::SaveLoadHeader, [80, 0, 0, 0, 0, 0], &|op| (op == Op::SaveLoadFile) as isize);
-        assert_eq!((r, log.len(), log[0].as_str()), (Some(1), 3, "SaveSetMajor 80 0"));
-        let (_, log) = run(Op::PlayerColor, [3, 1000, 0, 0, 0, 0], &|_| 0);
-        assert_eq!(
-            log,
-            vec!["PlayerColorGet 3 0", "PlayerColorRed 1000 0", "PlayerColorGreen 1004 0", "PlayerColorBlue 1008 0"]
-        );
         let (_, log) = run(Op::LocksRelease, [0; 6], &|_| 0);
         assert_eq!(log, vec!["WorldWriteUnlock 0 0", "UiUnlockCopy 0 0"]);
         let (_, log) = run(Op::LocksRetake, [0; 6], &|_| 0);
         assert_eq!(log, vec!["UiLockCopy 0 0", "WorldWriteLock 0 0"]);
-        let (_, log) = run(Op::AddResources, [0; 6], &|_| 0);
-        assert_eq!((log.len(), log[0].as_str(), log[8].as_str()), (9, "ResInit 0 0", "ResDone 0 0"));
-        let (r, log) = run(Op::FindDialog, [9, 1, 0, 0, 0, 0], &|_| 55);
-        assert_eq!((r, log), (Some(55), vec!["FindConnectDialog 9 0".into()]));
-        let (_, log) = run(Op::FindDialog, [9, 0, 0, 0, 0, 0], &|_| 55);
-        assert_eq!(log, vec!["FindFileDialog 9 0"]);
         let (_, log) = run(Op::DeleteCommunications, [0; 6], &|_| 0);
         assert_eq!(log, vec!["CommDelete 0 0", "CommClear 0 0"]);
         assert_eq!(run(Op::MyGame, [0; 6], &|_| 0).0, None);

@@ -5,7 +5,7 @@ use crate::gfx::effect_2d::{effect2d, effect2d_file};
 use crate::gfx::effect_confirm::{EeGfxConfirmGoal, EeGfxConfirmUnit};
 use crate::gfx::effect_state::{set_random_seed, EE_GFX_EFFECT_KIND_WATER_RIPPLE};
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -37,7 +37,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         0.0
@@ -61,16 +61,16 @@ impl Effect2DHost for Host {
     fn terrain_z(&mut self, _x: f32, _y: f32) -> f32 {
         0.0
     }
-    fn command_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn command_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn object_media(&mut self) -> i32 {
         self.calls.push("media".into());
         self.media
     }
-    fn object_texture(&mut self, index: u32) -> EeGfxModel {
+    fn object_texture(&mut self, index: u32) -> EeGfxTexture {
         self.calls.push(format!("texture {index}"));
-        std::ptr::null_mut()
+        EeGfxTexture::NONE
     }
     fn tag_count(&mut self, kind: u32) -> i32 {
         self.calls.push(format!("tags {kind}"));
@@ -133,7 +133,7 @@ fn frames() -> EeGfxFrames {
 
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: the record is live and only reached through this pointer during the call
-    effect2d(op, r, g, h, x)
+    x.drawn(op.draws(), |l| effect2d(op, r, g, h, l))
 }
 
 #[test]
@@ -214,7 +214,6 @@ fn impact_queues_and_draws() {
             "ambient 0.5 0.5 0.5",
             "transform 1 2 3",
             "scale 4",
-            "prepare",
             "draw 1",
             "fog 0"
         ]
@@ -330,7 +329,7 @@ fn lightning_flickers_and_stops_on_a_failed_load() {
     r.sprite.draw_frame = 2;
     let mut x = LogRaster::default();
     run(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, &mut x);
-    assert_eq!(x.calls.len(), 13);
+    assert_eq!(x.calls.len(), 12);
     let mut m = Mem { items: vec![0, 1], ..Default::default() };
     let mut failing = Host { media: 5, ..Default::default() };
     assert_eq!(effect2d_file(EeGfxEffect3DOp::Load, &mut r, &mut m, 0, 0, &mut failing), 5);
@@ -410,6 +409,7 @@ fn ripple_sits_at_water_level_while_its_tile_is_blocked() {
 
 #[test]
 fn fire_trail_drifts_rises_and_glows() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(1);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_FIRE_TRAIL);
     let mut h = Host { complex: true, ..Default::default() };

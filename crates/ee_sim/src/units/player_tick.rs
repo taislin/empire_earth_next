@@ -1,8 +1,7 @@
 //! The player's tick and reset over its saved record: `EEPlayer::UpdatePlayer` (0x56be3f) and the record's part of
 //! `EEPlayer::Reset` (0x565813).
 //!
-//! `UpdatePlayer` ([`update_player`]) is one sequence over a host ([`PlayerTickHost`], its own operation numbers;
-//! in the game every operation is Rust's: player_native.rs `tick`, player/tech round 10): the selections' validation (one C++ operation: no decision in it), the herds' updates and
+//! The player tick validates the selections, then processes the herds and
 //! the end of a herd in state 0xb, the air traffic and the events (one operation), the queued improvements' timers
 //! (each entry's count down, the instant build's cap, the improvement applied when it runs out, the next one
 //! started or the entry erased) and the wonders' healing (the timer in the record, the heal amount from the world
@@ -21,142 +20,48 @@
 // `c_ulong` is 32 bits on Windows and 64 elsewhere
 #![allow(clippy::unnecessary_cast)]
 
+use crate::units::player_save::EeUnitsPlayerSaved;
 use std::ops::Bound::{Excluded, Unbounded};
-
-use crate::units::player::EeUnitsPlayerFields;
-
-use crate::units::player_save::{EeUnitsPlayerSaveIo, EeUnitsPlayerSaved};
-
-/// the viewed units released when only the player holds them, the active, selected, saved and running groups
-/// validated
-pub const EE_UNITS_PLAYER_TICK_VALIDATE: i32 = 1;
-/// `mHerds.size()` (the result)
-pub const EE_UNITS_PLAYER_TICK_HERD_COUNT: i32 = 2;
-/// `gPhysics->mGameTime` into `io.i`
-pub const EE_UNITS_PLAYER_TICK_GAME_TIME: i32 = 3;
-/// herd `index`: its `mNextUpdateTime` into `io.i`, `mIsActive` into `io.b`
-pub const EE_UNITS_PLAYER_TICK_HERD_DUE: i32 = 4;
-/// herd `index`'s `Update(io.i)`
-pub const EE_UNITS_PLAYER_TICK_HERD_UPDATE: i32 = 5;
-/// herd `index`'s `mState` (the result)
-pub const EE_UNITS_PLAYER_TICK_HERD_STATE: i32 = 6;
-/// `KillHerdUnits(mHerds[index], 0)`
-pub const EE_UNITS_PLAYER_TICK_HERD_KILL: i32 = 7;
-/// `UpdateAirTraffic()`, then `mEvents.TickEvents(this, gPhysics->mTickTime)`
-pub const EE_UNITS_PLAYER_TICK_AIR_AND_EVENTS: i32 = 8;
-/// `gPhysics->GetTickTime()` into `io.f`
-pub const EE_UNITS_PLAYER_TICK_TICK_TIME: i32 = 13;
-/// `ApplyImprovement(io.i, index, false)` (the queue's first improvement of unit type `io.i`)
-pub const EE_UNITS_PLAYER_TICK_QUEUED_APPLY: i32 = 15;
-/// `AdvanceImprovement(io.i)` (the result)
-pub const EE_UNITS_PLAYER_TICK_QUEUED_ADVANCE: i32 = 16;
-/// `gPhysics->mTickTimeMs` into `io.i`
-pub const EE_UNITS_PLAYER_TICK_TICK_MS: i32 = 18;
-/// the heal's numbers by `index`: 0 `kWorldWonderHealAmount`, 1 the tech tree's `mCurrentEpoch`, 2
-/// `kWorldWonderHealEpochStep` into `io.i`; 3 `kWorldWonderHealEpochFactor` into `io.f`
-pub const EE_UNITS_PLAYER_TICK_HEAL_VALUE: i32 = 19;
-/// the player's unit list: from `io.i` 0 its first unit, else the unit after unit `io.i`; that unit into `io.i` (0
-/// at the end), the result 1 when the healed unit set holds its class's type
-pub const EE_UNITS_PLAYER_TICK_UNIT_NEXT: i32 = 20;
-/// unit `io.i`'s `mHitPoints` (`index` 0) or its stats' `mMaxHitPoints` (1) (the result)
-pub const EE_UNITS_PLAYER_TICK_UNIT_HIT_POINTS: i32 = 21;
-/// unit `io.i`'s `SetHitPoints(index as long)`
-pub const EE_UNITS_PLAYER_TICK_UNIT_SET_HIT_POINTS: i32 = 22;
-// the compound operations' one-statement parts (the groups lane, round 2: [`split`])
-/// `mViewedUnit` is there and held by the player only
-pub const EE_UNITS_PLAYER_TICK_X_VIEWED_ALONE: i32 = 40;
-/// `UpdateSelection(NULL, true)`
-pub const EE_UNITS_PLAYER_TICK_X_UNVIEW: i32 = 41;
-/// `mSelectedViewedUnit` is there and held by the player only
-pub const EE_UNITS_PLAYER_TICK_X_SELECTED_VIEWED_ALONE: i32 = 42;
-/// `SetSelectedViewedUnit(NULL)`
-pub const EE_UNITS_PLAYER_TICK_X_SELECTED_UNVIEW: i32 = 43;
-/// `ee_units_groups_player(this, 4)` (group_obj.rs validate_player)
-pub const EE_UNITS_PLAYER_TICK_X_VALIDATE_GROUPS: i32 = 44;
-/// `UpdateAirTraffic()`
-pub const EE_UNITS_PLAYER_TICK_X_AIR: i32 = 45;
-/// `mEvents.TickEvents(this, gPhysics->mTickTime)`
-pub const EE_UNITS_PLAYER_TICK_X_EVENTS: i32 = 46;
-/// `kWorldWonderHealAmount` into `io.i`
-pub const EE_UNITS_PLAYER_TICK_X_HEAL_AMOUNT: i32 = 47;
-/// the tech tree's `mCurrentEpoch` into `io.i`
-pub const EE_UNITS_PLAYER_TICK_X_EPOCH: i32 = 48;
-/// `kWorldWonderHealEpochStep` into `io.i`
-pub const EE_UNITS_PLAYER_TICK_X_HEAL_STEP: i32 = 49;
-/// `kWorldWonderHealEpochFactor` into `io.f`
-pub const EE_UNITS_PLAYER_TICK_X_HEAL_FACTOR: i32 = 50;
-/// the first unit (`io.i` 0) or the one after unit `io.i`, into `io.i`
-pub const EE_UNITS_PLAYER_TICK_X_NEXT_UNIT: i32 = 51;
-/// `mHealedUnitSet->Contains(unit io.i's class's mUnitType)`
-pub const EE_UNITS_PLAYER_TICK_X_HEALED: i32 = 52;
-
-/// Operation `op` over the one-statement operations of `f` when it is a compound one (its answer); `None` for the
-/// others. The bodies and their tests ask the compound ones.
-pub(crate) fn split(
-    op: i32,
-    index: u32,
-    io: &mut EeUnitsPlayerSaveIo,
-    f: &mut dyn FnMut(i32, u32, &mut EeUnitsPlayerSaveIo) -> i32,
-) -> Option<i32> {
-    let ask = |f: &mut dyn FnMut(i32, u32, &mut EeUnitsPlayerSaveIo) -> i32, op: i32| {
-        f(op, 0, &mut EeUnitsPlayerSaveIo::default())
-    };
-    match op {
-        EE_UNITS_PLAYER_TICK_VALIDATE => {
-            if ask(f, EE_UNITS_PLAYER_TICK_X_VIEWED_ALONE) != 0 {
-                ask(f, EE_UNITS_PLAYER_TICK_X_UNVIEW);
-            }
-            if ask(f, EE_UNITS_PLAYER_TICK_X_SELECTED_VIEWED_ALONE) != 0 {
-                ask(f, EE_UNITS_PLAYER_TICK_X_SELECTED_UNVIEW);
-            }
-            ask(f, EE_UNITS_PLAYER_TICK_X_VALIDATE_GROUPS);
-            Some(0)
-        }
-        EE_UNITS_PLAYER_TICK_AIR_AND_EVENTS => {
-            ask(f, EE_UNITS_PLAYER_TICK_X_AIR);
-            ask(f, EE_UNITS_PLAYER_TICK_X_EVENTS);
-            Some(0)
-        }
-        EE_UNITS_PLAYER_TICK_HEAL_VALUE => {
-            let x = match index {
-                0 => EE_UNITS_PLAYER_TICK_X_HEAL_AMOUNT,
-                1 => EE_UNITS_PLAYER_TICK_X_EPOCH,
-                2 => EE_UNITS_PLAYER_TICK_X_HEAL_STEP,
-                _ => EE_UNITS_PLAYER_TICK_X_HEAL_FACTOR,
-            };
-            Some(f(x, 0, io))
-        }
-        EE_UNITS_PLAYER_TICK_UNIT_NEXT => {
-            f(EE_UNITS_PLAYER_TICK_X_NEXT_UNIT, 0, io);
-            Some(if io.i != 0 && f(EE_UNITS_PLAYER_TICK_X_HEALED, 0, io) != 0 { 1 } else { 0 })
-        }
-        _ => None,
-    }
-}
 
 /// `kPlayerHealInterval` (ms)
 pub const EE_UNITS_PLAYER_HEAL_INTERVAL: f32 = 10000.0;
 
-/// The player's C++ side for its tick: one call per operation.
+/// A list entry and its live area fields captured together. The index can
+/// resolve to a different herd after an update, so re-read it before killing.
+pub struct HerdTick<T> {
+    pub due: Option<T>,
+    /// Snapshot only the terminal roster. Killing any member can reenter the simulation.
+    pub ended_members: Option<Vec<u64>>,
+}
+
+/// Snapshot only one phase at a time. Events and improvements may change
+/// the queue, the active unit list, or the next operation's inputs.
 pub trait PlayerTickHost {
-    fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32;
-    fn heal_timer(&self) -> f32;
+    type Herd;
+    /// Record the pre-update player and inspect both view references.
+    fn begin_tick(&self) -> (bool, bool);
+    fn selected_view_alone(&self) -> bool;
+    fn unview(&mut self);
+    fn unselect_viewed(&mut self);
+    fn validate_groups(&mut self);
+    fn herd_count(&self) -> i32;
+    fn game_time(&self) -> u32;
+    fn herd(&self, index: usize, time: Option<u32>) -> Option<HerdTick<Self::Herd>>;
+    fn update_herd(&mut self, herd: Self::Herd, time: u32);
+    fn kill_herd(&mut self, members: &[u64]);
+    fn update_air_traffic(&mut self);
+    fn tick_events(&mut self);
+    fn apply_improvement(&mut self, key: u32, improvement: u32);
+    fn advance_improvement(&mut self, key: u32) -> bool;
+    fn tick_ms(&self) -> i32;
+    fn healing(&self, ticks: i32) -> Option<(f32, i32)>;
+    fn heal_amount(&self, epoch: i32) -> i32;
+    fn next_healed(&self, previous: u64) -> Option<(u64, i32, i32)>;
+    fn set_hit_points(&mut self, unit: u64, value: i32);
     fn set_heal_timer(&mut self, value: f32);
-    fn instant_build(&self) -> bool;
-    fn heals_units(&self) -> bool;
-    fn queued_next(&self, after: Option<u32>) -> Option<(u32, f32)>;
-    fn queued_set_timer(&mut self, key: u32, timer: f32) -> Option<u32>;
+    fn queued_due(&mut self, after: Option<u32>) -> Option<(u32, QueuedStep)>;
     fn queued_finish(&mut self, key: u32, pop: bool);
     fn queued_remove(&mut self, key: u32);
-
-    fn op(&mut self, op: i32, index: u32) -> i32 {
-        self.call(op, index, &mut EeUnitsPlayerSaveIo::default())
-    }
-    fn query(&mut self, op: i32, index: u32) -> EeUnitsPlayerSaveIo {
-        let mut io = EeUnitsPlayerSaveIo::default();
-        self.call(op, index, &mut io);
-        io
-    }
 }
 
 /// x86's `cvttss2si`: the truncation, the integer indefinite (`i32::MIN`) for NaN and out of range.
@@ -176,46 +81,61 @@ pub fn heal_amount(amount: i32, epoch: i32, step: i32, factor: f32) -> i32 {
 
 /// The herds from the last: each one due and active updated at the game time, each one in state 0xb ended.
 fn tick_herds<H: PlayerTickHost + ?Sized>(h: &mut H) {
-    let mut herd = h.op(EE_UNITS_PLAYER_TICK_HERD_COUNT, 0).wrapping_sub(1);
-    while herd >= 0 {
-        let time = h.query(EE_UNITS_PLAYER_TICK_GAME_TIME, 0).i as u32;
-        let due = h.query(EE_UNITS_PLAYER_TICK_HERD_DUE, herd as u32);
-        if (due.i as u32) <= time && due.b != 0 {
-            let mut io = EeUnitsPlayerSaveIo { i: i64::from(time), ..Default::default() };
-            h.call(EE_UNITS_PLAYER_TICK_HERD_UPDATE, herd as u32, &mut io);
+    for herd in (0..h.herd_count()).rev() {
+        let index = herd as usize;
+        let time = h.game_time();
+        let Some(mut entry) = h.herd(index, Some(time)) else { continue };
+        if let Some(herd) = entry.due {
+            h.update_herd(herd, time);
+            let Some(current) = h.herd(index, None) else { continue };
+            entry = current;
         }
-        if h.op(EE_UNITS_PLAYER_TICK_HERD_STATE, herd as u32) as u32 == 0xb {
-            h.op(EE_UNITS_PLAYER_TICK_HERD_KILL, herd as u32);
+        if let Some(members) = entry.ended_members {
+            h.kill_herd(&members);
         }
-        herd -= 1;
     }
 }
 
-/// The queued improvements in key order (the record's Rust queue): a running timer counts down by the tick (capped
-/// at 1 with instant build) and when it runs out the list's first improvement is applied (dropped, the timer 0);
-/// then an entry whose queue `AdvanceImprovement` finds empty is erased. The walk goes on to the next key after each
-/// host call, so the C++ (`ApplyImprovement`, the virtual `AdvanceImprovement`: player.rs) may use the queue.
+pub enum QueuedStep {
+    Advance,
+    Finish(Option<u32>),
+}
+
+/// Count down in key order only as far as the first external call. Both
+/// improvement callbacks can edit the queue or toggle instant build.
+fn next_due(
+    queue: &mut super::player::EeUnitsQueued,
+    after: Option<u32>,
+    elapsed: f32,
+    instant: bool,
+) -> Option<(u32, QueuedStep)> {
+    for (&key, (timer, list)) in queue.map.range_mut((after.map_or(Unbounded, Excluded), Unbounded)) {
+        if *timer == 0.0 {
+            return Some((key, QueuedStep::Advance));
+        }
+        *timer -= elapsed;
+        if instant && *timer > 1.0 {
+            *timer = 1.0;
+        }
+        if *timer > 0.0 {
+            continue;
+        }
+        return Some((key, QueuedStep::Finish(list.first().copied())));
+    }
+    None
+}
+
 fn tick_queued<H: PlayerTickHost + ?Sized>(h: &mut H) {
-    let mut cursor: Option<u32> = None;
-    while let Some((key, timer)) = h.queued_next(cursor) {
+    let mut cursor = None;
+    while let Some((key, step)) = h.queued_due(cursor) {
         cursor = Some(key);
-        if timer != 0.0 {
-            let mut timer = timer - h.query(EE_UNITS_PLAYER_TICK_TICK_TIME, 0).f;
-            if h.instant_build() && timer > 1.0 {
-                timer = 1.0;
-            }
-            let front = h.queued_set_timer(key, timer);
-            if timer > 0.0 {
-                continue;
-            }
+        if let QueuedStep::Finish(front) = step {
             if let Some(front) = front {
-                let mut io = EeUnitsPlayerSaveIo { i: key as i64, ..Default::default() };
-                h.call(EE_UNITS_PLAYER_TICK_QUEUED_APPLY, front, &mut io);
+                h.apply_improvement(key, front);
             }
             h.queued_finish(key, front.is_some());
         }
-        let mut io = EeUnitsPlayerSaveIo { i: key as i64, ..Default::default() };
-        if h.call(EE_UNITS_PLAYER_TICK_QUEUED_ADVANCE, 0, &mut io) != 0 {
+        if h.advance_improvement(key) {
             h.queued_remove(key);
         }
     }
@@ -224,40 +144,19 @@ fn tick_queued<H: PlayerTickHost + ?Sized>(h: &mut H) {
 /// The wonders' healing: when the heal timer runs out, every living unit of a healed type gains the heal amount up
 /// to its maximum, and the timer restarts.
 fn tick_heal<H: PlayerTickHost + ?Sized>(h: &mut H) {
-    let mut ticks = h.query(EE_UNITS_PLAYER_TICK_TICK_MS, 0).i as i32;
-    if ticks <= 0 {
-        ticks = 0;
-    }
-    if !h.heals_units() {
-        return;
-    }
-    let mut time = h.heal_timer() - ticks as f32;
+    let ticks = h.tick_ms().max(0);
+    let Some((mut time, epoch)) = h.healing(ticks) else { return };
     if time <= 0.0 {
-        let amount = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 0).i as i32;
-        let epoch = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 1).i as i32;
-        let step = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 2).i as i32;
-        let factor = h.query(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 3).f;
-        let heal = heal_amount(amount, epoch, step, factor);
-        let mut unit: i64 = 0;
-        loop {
-            let mut io = EeUnitsPlayerSaveIo { i: unit, ..Default::default() };
-            let healed = h.call(EE_UNITS_PLAYER_TICK_UNIT_NEXT, 0, &mut io) != 0;
-            unit = io.i;
-            if unit == 0 {
-                break;
-            }
-            if !healed {
-                continue;
-            }
-            let mut at = EeUnitsPlayerSaveIo { i: unit, ..Default::default() };
-            let hit_points = h.call(EE_UNITS_PLAYER_TICK_UNIT_HIT_POINTS, 0, &mut at);
-            let max = h.call(EE_UNITS_PLAYER_TICK_UNIT_HIT_POINTS, 1, &mut at);
+        let heal = h.heal_amount(epoch);
+        let mut previous = 0;
+        while let Some((unit, hit_points, max)) = h.next_healed(previous) {
+            previous = unit;
             let mut value = hit_points.wrapping_add(heal);
             if value > max {
                 value = max;
             }
             if hit_points > 0 {
-                h.call(EE_UNITS_PLAYER_TICK_UNIT_SET_HIT_POINTS, value as u32, &mut at);
+                h.set_hit_points(unit, value);
             }
         }
         time = EE_UNITS_PLAYER_HEAL_INTERVAL;
@@ -267,22 +166,31 @@ fn tick_heal<H: PlayerTickHost + ?Sized>(h: &mut H) {
 
 /// `UpdatePlayer` over the host.
 pub fn update_player<H: PlayerTickHost + ?Sized>(h: &mut H) {
-    h.op(EE_UNITS_PLAYER_TICK_VALIDATE, 0);
+    let (viewed, mut selected) = h.begin_tick();
+    if viewed {
+        h.unview();
+        // Unview can release references to the selected unit.
+        selected = h.selected_view_alone();
+    }
+    if selected {
+        h.unselect_viewed();
+    }
+    h.validate_groups();
     tick_herds(h);
-    h.op(EE_UNITS_PLAYER_TICK_AIR_AND_EVENTS, 0);
+    h.update_air_traffic();
+    h.tick_events();
     tick_queued(h);
     tick_heal(h);
 }
 
-/// `Reset`'s fields of the record: part 0 those set before the events' clear (`player_id` makes `mEnemies`: every
-/// other player an enemy), part 1 those zeroed after it.
-pub fn reset(r: &mut EeUnitsPlayerSaved, player_id: u32, part: u32) {
-    if part == 1 {
-        r.mResourceTrade = [0; 5];
-        r.mInsuranceRefunds = [0; 5];
-        r.mNumVitalBuildings = 0;
-        return;
-    }
+/// The counters reset after clearing player events.
+pub fn reset_trade_and_buildings(r: &mut EeUnitsPlayerSaved) {
+    r.mResourceTrade = [0; 5];
+    r.mInsuranceRefunds = [0; 5];
+    r.mNumVitalBuildings = 0;
+}
+/// Initial reset before clearing player events. Every other player starts as an enemy.
+pub fn reset(r: &mut EeUnitsPlayerSaved, player_id: u32) {
     // port (the player lane, round 2; a deliberate change): all seven words, where the original set 2..6 and left 0
     // and 1 (never written) holding the memory the player was made in, which `EEPlayer::GetChecksum` sums
     r.mResourceCaps = [0; 7];
@@ -310,50 +218,157 @@ pub fn reset(r: &mut EeUnitsPlayerSaved, player_id: u32, part: u32) {
     r.mScenarioVariables = [0; 10];
 }
 
-struct FnHost {
-    /// the player: its herds' count and a herd's kill answered here (player_lists.rs, player_rest.rs)
-    #[cfg_attr(test, allow(dead_code))]
-    player: u64,
+/// Clock values fixed for one physics tick. No physics borrow spans a player callback.
+#[derive(Clone, Copy)]
+pub struct PlayerTick {
+    pub game_time: u32,
+    pub tick_ms: i32,
+    pub elapsed: f32,
 }
 
-impl FnHost {
-    fn with_queued<R>(&self, f: impl FnOnce(&mut crate::units::player::EeUnitsQueued) -> R) -> Option<R> {
-        crate::units::rec::with_player_mut(self.player, |p| f(&mut p.fields.mQueued))
+#[cfg(not(test))]
+struct LivePlayer<'a> {
+    owner: &'a dyn crate::world::game_hooks::GameWorld,
+    initial_view: (bool, bool),
+    player: u64,
+    tick: PlayerTick,
+}
+
+#[derive(Clone, Copy)]
+struct HealClock(i32);
+
+impl super::player::PlayerQuery for HealClock {
+    type Output = Option<(f32, i32)>;
+    fn read(self, w: &crate::World, player: u64) -> Self::Output {
+        let p = w.player(w.player_id_of_addr(player as usize)?)?;
+        if !p.fields.mHealsUnits {
+            return None;
+        }
+        let time = p.saved.mHealTimer - self.0 as f32;
+        let epoch = if time <= 0.0 {
+            // The timer belongs to the slot, but use the caller's tech tree
+            // even while a replacement player is staged at the same slot.
+            w.player_by_handle(player)
+                .and_then(|owner| owner.objects.mTechnologies)
+                .map_or(0, |tree| w.tech().tree_fields(tree).mCurrentEpoch as i32)
+        } else {
+            0
+        };
+        Some((time, epoch))
     }
 }
 
-impl PlayerTickHost for FnHost {
-    fn heal_timer(&self) -> f32 {
-        crate::units::rec::with_player_ref(self.player, |p| p.saved.mHealTimer).unwrap_or(0.0)
+/// Skip ineligible units in one read. Re-resolve the link after each hit-point
+/// callback, which can change the player's list.
+#[derive(Clone, Copy)]
+struct NextHealed(u64);
+
+impl super::player::PlayerQuery for NextHealed {
+    type Output = Option<(u64, i32, i32)>;
+    fn read(self, w: &crate::World, player: u64) -> Self::Output {
+        let p = w.player_by_handle(player)?;
+        let units = w.units();
+        let mut link = if self.0 == 0 {
+            units.id_of_handle(p.objects.mFirstUnit.raw() as u64)
+        } else {
+            units.get_by_handle(self.0)?.rts.mNext
+        };
+        while let Some(id) = link {
+            let unit = units.get(id)?;
+            link = unit.rts.mNext;
+            let Some(c) = unit.unit.mUnitClass.and_then(|id| w.class(id)) else { continue };
+            if !crate::app::unit_sets::contains_handle_in(
+                w,
+                p.objects.mHealedUnitSet.raw() as u64,
+                c.fields.mUnitType as u32,
+            ) {
+                continue;
+            }
+            let max = w
+                .upgrade(crate::ids::StatsHandle::opt_u64(unit.unit.mStats))
+                .map_or(0, |s| s.fields.mMaxHitPoints as i32);
+            return Some((unit.as_handle(), unit.unit.mHitPoints as i32, max));
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ViewedUnits {
+    Begin(u32),
+    AfterUnview,
+}
+
+impl super::player::PlayerQuery for ViewedUnits {
+    type Output = (bool, bool);
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        let player = world.player_by_handle(player);
+        if let Self::Begin(time) = self {
+            crate::app::player_capture::capture_player_state(&world.shared.recording, player, time);
+        }
+        let Some(p) = player else { return (false, false) };
+        let alone = |unit: usize| {
+            crate::units::rec::unit_id_in(world, unit as u64).and_then(|id| world.units().holders(id)) == Some(1)
+        };
+        (alone(p.objects.mViewedUnit.raw()), alone(p.objects.mSelectedViewedUnit.raw()))
+    }
+}
+
+#[cfg(not(test))]
+#[derive(Clone, Copy)]
+struct HerdAt {
+    index: usize,
+    time: Option<u32>,
+}
+
+#[cfg(not(test))]
+impl super::player::PlayerQuery for HerdAt {
+    type Output = Option<HerdTick<crate::astar::objects::HerdSnapshot>>;
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        let lists = world.player_by_handle(player)?.lists.as_deref()?;
+        let handle = *lists[super::player_lists::PlayerList::Herds].get(self.index)?;
+        crate::astar::objects::HerdSnapshot::inspect(world, handle, self.time)
+    }
+}
+
+#[cfg(not(test))]
+impl LivePlayer<'_> {
+    #[track_caller]
+    fn observe<Q: super::player::PlayerQuery + Copy>(&self, query: Q) -> Q::Output {
+        let mut result = None;
+        self.owner.read(std::panic::Location::caller(), &mut |world| result = Some(query.read(world, self.player)));
+        result.expect("player tick observation")
+    }
+
+    /// Timers and the build queue belong to the installed slot. Resolve it
+    /// again after each improvement callback, even if the handle is staged.
+    #[track_caller]
+    fn edit_slot<R>(&self, edit: impl Fn(&mut crate::world::Player) -> R) -> Option<R> {
+        let mut result = None;
+        self.owner.write(std::panic::Location::caller(), &mut |world| {
+            if let Some(id) = world.player_id_of_addr(self.player as usize) {
+                result = world.player_mut(id).map(&edit);
+            }
+        });
+        result
+    }
+}
+
+#[cfg(not(test))]
+impl PlayerTickHost for LivePlayer<'_> {
+    type Herd = crate::astar::objects::HerdSnapshot;
+    fn healing(&self, ticks: i32) -> Option<(f32, i32)> {
+        self.observe(HealClock(ticks))
     }
     fn set_heal_timer(&mut self, value: f32) {
-        crate::units::rec::with_player_mut(self.player, |p| p.saved.mHealTimer = value);
+        self.edit_slot(|p| p.saved.mHealTimer = value);
     }
-    fn instant_build(&self) -> bool {
-        crate::units::rec::with_player_ref(self.player, |p| p.fields.mInstantBuild).unwrap_or(false)
-    }
-    fn heals_units(&self) -> bool {
-        crate::units::rec::with_player_ref(self.player, |p| p.fields.mHealsUnits).unwrap_or(false)
-    }
-    fn queued_next(&self, after: Option<u32>) -> Option<(u32, f32)> {
-        self.with_queued(|q| {
-            match after {
-                None => q.map.iter().next(),
-                Some(k) => q.map.range((Excluded(k), Unbounded)).next(),
-            }
-            .map(|(k, e)| (*k, e.0))
-        })
-        .flatten()
-    }
-    fn queued_set_timer(&mut self, key: u32, timer: f32) -> Option<u32> {
-        self.with_queued(|q| {
-            q.entry(key).0 = timer;
-            q.entry(key).1.first().copied()
-        })
-        .flatten()
+    fn queued_due(&mut self, after: Option<u32>) -> Option<(u32, QueuedStep)> {
+        self.edit_slot(|p| next_due(&mut p.fields.mQueued, after, self.tick.elapsed, p.fields.mInstantBuild)).flatten()
     }
     fn queued_finish(&mut self, key: u32, pop: bool) {
-        self.with_queued(|q| {
+        self.edit_slot(|p| {
+            let q = &mut p.fields.mQueued;
             if let Some(e) = q.map.get_mut(&key) {
                 if pop && !e.1.is_empty() {
                     e.1.remove(0);
@@ -363,132 +378,129 @@ impl PlayerTickHost for FnHost {
         });
     }
     fn queued_remove(&mut self, key: u32) {
-        self.with_queued(|q| {
+        self.edit_slot(|p| {
+            let q = &mut p.fields.mQueued;
             q.map.remove(&key);
         });
     }
-    fn call(&mut self, op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-        if op == EE_UNITS_PLAYER_TICK_UNIT_HIT_POINTS {
-            // the unit's `mHitPoints` (index 0) or its stats' `mMaxHitPoints`, through the world views (lane P)
-            let hit = crate::units::rec::with_read(|t| {
-                crate::units::rec::unit_view(t, io.i as u64).map(|u| {
-                    if index == 0 {
-                        u.hit_points()
-                    } else {
-                        u.stats().map_or(0, |s| s.max_hit_points())
-                    }
-                })
-            });
-            if let Some(v) = hit {
-                return v as i32;
-            }
+    fn begin_tick(&self) -> (bool, bool) {
+        self.initial_view
+    }
+    fn selected_view_alone(&self) -> bool {
+        self.observe(ViewedUnits::AfterUnview).1
+    }
+    fn unview(&mut self) {
+        crate::units::selection::update_selection(&mut crate::units::group_host::GameGroups, self.player, 0, true);
+    }
+    fn unselect_viewed(&mut self) {
+        crate::units::player_body::set_selected_viewed_unit(&mut crate::units::group_host::GameGroups, self.player, 0);
+    }
+    fn validate_groups(&mut self) {
+        crate::units::group_obj::validate_player(&mut crate::units::group_host::GameGroups, self.player);
+    }
+    fn herd_count(&self) -> i32 {
+        let mut count = 0;
+        self.owner.read(std::panic::Location::caller(), &mut |world| {
+            let lists =
+                world.player_by_handle(self.player).and_then(|p| p.lists.as_deref()).expect("live player for mLists");
+            count = lists[super::player_lists::PlayerList::Herds].len() as i32;
+        });
+        count
+    }
+    fn game_time(&self) -> u32 {
+        self.tick.game_time
+    }
+    fn herd(&self, index: usize, time: Option<u32>) -> Option<HerdTick<Self::Herd>> {
+        self.observe(HerdAt { index, time })
+    }
+    fn update_herd(&mut self, herd: Self::Herd, time: u32) {
+        crate::cp::herd_game::update(self.owner, herd, time);
+    }
+    fn kill_herd(&mut self, members: &[u64]) {
+        crate::units::player_rest::kill_herd_units(&mut crate::units::player_rest::game::Game, members, false);
+    }
+    fn update_air_traffic(&mut self) {
+        crate::units::player_rest::update_air_traffic(&mut crate::units::player_rest::game::Game, self.player);
+    }
+    fn tick_events(&mut self) {
+        crate::units::player_events::tick(self.player, self.tick.elapsed);
+    }
+    fn apply_improvement(&mut self, key: u32, improvement: u32) {
+        if let Some(refs) = crate::units::player::refs_of(self.player) {
+            refs.economy(|e| e.apply(key as i32, improvement as i32, false));
         }
-        #[cfg(not(test))]
-        {
-            use crate::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_HERDS};
-            use crate::units::player_rest::EE_UNITS_PLAYER_REST_KILL_HERD_UNITS;
-            match op {
-                EE_UNITS_PLAYER_TICK_HERD_COUNT => {
-                    return player_op(self.player, EE_UNITS_LISTS_HERDS, ListOp::Len) as i32
-                }
-                EE_UNITS_PLAYER_TICK_HERD_KILL => {
-                    let herd = player_op(self.player, EE_UNITS_LISTS_HERDS, ListOp::At(index as usize));
-                    crate::units::player_rest::game::run_rest(
-                        self.player,
-                        EE_UNITS_PLAYER_REST_KILL_HERD_UNITS,
-                        (herd, 0, 0),
-                    );
-                    return 0;
-                }
-                _ => {}
-            }
-        }
-        #[cfg_attr(test, allow(unused_variables))]
-        let player = self.player;
-        // the player's own Rust bodies and plain reads (player_native.rs); another operation was the C++'s default: 0
-        #[cfg_attr(test, allow(unused_variables))]
-        let mut call = |op: i32, index: u32, io: &mut EeUnitsPlayerSaveIo| {
-            #[cfg(not(test))]
-            // SAFETY: the C++ hands the live player, and holds the world while the tick runs
-            if let Some(r) = crate::units::player_native::tick(op, player, index, io) {
-                return r;
-            }
-            0
-        };
-        // the compound operations as the C++'s one-statement ones ([`split`])
-        if let Some(r) = split(op, index, io, &mut call) {
-            return r;
-        }
-        call(op, index, io)
+    }
+    fn advance_improvement(&mut self, key: u32) -> bool {
+        crate::units::player::refs_of(self.player).is_some_and(|refs| refs.economy(|e| e.advance(key)))
+    }
+    fn tick_ms(&self) -> i32 {
+        self.tick.tick_ms
+    }
+    fn heal_amount(&self, epoch: i32) -> i32 {
+        use ee_data::{tables::ee_data_world_entry as entry, world_constants::EEWorldConstant as W};
+        let amount = entry(W::kWorldWonderHealAmount as u32).mLongValue as i32;
+        let step = entry(W::kWorldWonderHealEpochStep as u32).mLongValue as i32;
+        let factor = entry(W::kWorldWonderHealEpochFactor as u32).mFloatValue;
+        heal_amount(amount, epoch, step, factor)
+    }
+    fn next_healed(&self, previous: u64) -> Option<(u64, i32, i32)> {
+        self.observe(NextHealed(previous))
+    }
+    fn set_hit_points(&mut self, unit: u64, value: i32) {
+        crate::units::eu_body::game::set_hit_points(unit, i64::from(value));
     }
 }
 
-/// `EEPlayer::UpdatePlayer` (see [`update_player`]).
-///
-/// # Safety
-/// `rec` is the player's record (as [`update_player`]), `fields` the same player's.
-pub fn ee_units_player_update(_rec: *mut EeUnitsPlayerSaved, fields: *mut EeUnitsPlayerFields) {
-    let at = std::mem::offset_of!(crate::world::player_fields::EePlayerHead, fields);
-    let player = (fields as usize).wrapping_sub(at) as u64;
-    update_player(&mut FnHost { player });
+/// Start collision scheduling and observe the first occupied player before
+/// any update callback. The tick still begins when the roster is empty.
+#[derive(Clone, Copy)]
+struct BeginTick {
+    detection_unit: u32,
+    game_time: u32,
+    first: Option<u64>,
+}
+
+impl BeginTick {
+    fn prepare(self, w: &mut crate::World) -> Option<(u64, (bool, bool))> {
+        use super::player::PlayerQuery;
+        super::tick::begin_unit_tick(w, self.detection_unit);
+        let first = self.first?;
+        Some((first, ViewedUnits::Begin(self.game_time).read(w, first)))
+    }
+}
+
+#[cfg(not(test))]
+impl PlayerTick {
+    /// Only the player count is fixed at entry. A player callback can
+    /// change both the next slot and the references on its viewed units.
+    pub fn update_units(
+        self,
+        owner: &dyn crate::world::game_hooks::GameWorld,
+        view: crate::world::WorldView<'_>,
+        detection_unit: u32,
+        step: &mut dyn FnMut(u32, usize),
+    ) {
+        use super::player::PlayerQuery;
+        let mut players = (0..view.num_players() as usize).filter_map(|i| view.player(i).map(|p| p.handle()));
+        let begin = BeginTick { detection_unit, game_time: self.game_time, first: players.next() };
+        let mut first = None;
+        owner.write(std::panic::Location::caller(), &mut |world| first = begin.prepare(world));
+        let later = players.map(|player| {
+            let mut view = None;
+            owner.read(std::panic::Location::caller(), &mut |world| {
+                view = Some(ViewedUnits::Begin(self.game_time).read(world, player))
+            });
+            (player, view.expect("player view"))
+        });
+        super::tick::run_ordered_units(
+            owner,
+            first.into_iter().chain(later),
+            |(player, initial_view)| update_player(&mut LivePlayer { owner, player, tick: self, initial_view }),
+            step,
+        );
+    }
 }
 
 #[cfg(test)]
 #[path = "player_tick_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod split_tests {
-    use super::*;
-
-    fn run(op: i32, index: u32, i: i64, answers: &[(i32, i32, i64)]) -> (Option<i32>, i64, Vec<i32>) {
-        let mut log = Vec::new();
-        let mut queue = answers.to_vec();
-        let mut f = |op: i32, _index: u32, io: &mut EeUnitsPlayerSaveIo| {
-            log.push(op);
-            match queue.iter().position(|a| a.0 == op) {
-                Some(k) => {
-                    let (_, r, v) = queue.remove(k);
-                    io.i = v;
-                    r
-                }
-                None => 0,
-            }
-        };
-        let mut io = EeUnitsPlayerSaveIo { i, ..Default::default() };
-        let r = split(op, index, &mut io, &mut f);
-        (r, io.i, log)
-    }
-
-    #[test]
-    fn the_tick_operations_split_in_the_original_order() {
-        let (_, _, log) =
-            run(EE_UNITS_PLAYER_TICK_VALIDATE, 0, 0, &[(EE_UNITS_PLAYER_TICK_X_SELECTED_VIEWED_ALONE, 1, 0)]);
-        assert_eq!(
-            log,
-            vec![
-                EE_UNITS_PLAYER_TICK_X_VIEWED_ALONE,
-                EE_UNITS_PLAYER_TICK_X_SELECTED_VIEWED_ALONE,
-                EE_UNITS_PLAYER_TICK_X_SELECTED_UNVIEW,
-                EE_UNITS_PLAYER_TICK_X_VALIDATE_GROUPS,
-            ]
-        );
-        assert_eq!(
-            run(EE_UNITS_PLAYER_TICK_AIR_AND_EVENTS, 0, 0, &[]).2,
-            vec![EE_UNITS_PLAYER_TICK_X_AIR, EE_UNITS_PLAYER_TICK_X_EVENTS]
-        );
-        assert_eq!(run(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 2, 0, &[]).2, vec![EE_UNITS_PLAYER_TICK_X_HEAL_STEP]);
-        assert_eq!(run(EE_UNITS_PLAYER_TICK_HEAL_VALUE, 3, 0, &[]).2, vec![EE_UNITS_PLAYER_TICK_X_HEAL_FACTOR]);
-        // the next unit, healed; the end of the list asks no set
-        let r = run(
-            EE_UNITS_PLAYER_TICK_UNIT_NEXT,
-            0,
-            0,
-            &[(EE_UNITS_PLAYER_TICK_X_NEXT_UNIT, 0, 0x40), (EE_UNITS_PLAYER_TICK_X_HEALED, 1, 0x40)],
-        );
-        assert_eq!((r.0, r.1), (Some(1), 0x40));
-        let r = run(EE_UNITS_PLAYER_TICK_UNIT_NEXT, 0, 0x40, &[(EE_UNITS_PLAYER_TICK_X_NEXT_UNIT, 0, 0)]);
-        assert_eq!((r.0, r.1, r.2.len()), (Some(0), 0, 1));
-        assert_eq!(run(EE_UNITS_PLAYER_TICK_HERD_COUNT, 0, 0, &[]).0, None);
-    }
-}

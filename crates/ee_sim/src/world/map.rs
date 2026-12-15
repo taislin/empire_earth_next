@@ -26,8 +26,8 @@ pub struct Tile {
     units: Vec<u64>,
     /// Per-tile visibility words (two players per `u32`, low byte of each 16-bit half).
     visibility: Vec<u32>,
-    /// Building doppelganger handles visible on this tile.
-    doppelgangers: Vec<usize>,
+    /// Building doppelgangers visible on this tile.
+    doppelgangers: Vec<crate::ids::DoppelgangerId>,
 }
 
 impl Tile {
@@ -91,6 +91,11 @@ impl Tile {
     #[inline]
     pub fn units(&self) -> &[u64] {
         &self.units
+    }
+
+    /// Copy the unit handles in traversal order before callbacks can change the tile.
+    pub fn unit_snapshot(&self) -> Vec<u64> {
+        self.units().to_vec()
     }
 
     /// True if no units are on this tile.
@@ -206,20 +211,20 @@ impl Tile {
 
     // ---- Doppelgangers ----
 
-    /// Building doppelganger handles on this tile.
+    /// Building doppelgangers on this tile.
     #[inline]
-    pub fn doppelgangers(&self) -> &[usize] {
+    pub fn doppelgangers(&self) -> &[crate::ids::DoppelgangerId] {
         &self.doppelgangers
     }
 
-    /// Appends a doppelganger handle to this tile.
+    /// Appends a doppelganger to this tile.
     #[inline]
-    pub fn add_doppelganger(&mut self, dop: usize) {
+    pub fn add_doppelganger(&mut self, dop: crate::ids::DoppelgangerId) {
         self.doppelgangers.push(dop);
     }
 
-    /// Removes the first matching doppelganger handle, if present.
-    pub fn remove_doppelganger(&mut self, dop: usize) {
+    /// Removes the first matching doppelganger, if present.
+    pub fn remove_doppelganger(&mut self, dop: crate::ids::DoppelgangerId) {
         if let Some(pos) = self.doppelgangers.iter().position(|&d| d == dop) {
             self.doppelgangers.remove(pos);
         }
@@ -233,9 +238,45 @@ impl Tile {
     }
 }
 
+/// The state a renderer keeps per map (the simulation never reads it): one value of the renderer's own type, set
+/// when the map is made and dropped with it.
+#[derive(Default)]
+pub struct MapRenderSlot(Option<Box<dyn std::any::Any + Send + Sync>>);
+
+impl MapRenderSlot {
+    /// The slot's value, replacing any.
+    pub fn set<T: std::any::Any + Send + Sync>(&mut self, value: T) {
+        self.0 = Some(Box::new(value));
+    }
+
+    /// The value, if one of type `T` is set.
+    pub fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.as_ref().and_then(|v| v.downcast_ref())
+    }
+
+    /// The value to change, if one of type `T` is set.
+    pub fn get_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
+        self.0.as_mut().and_then(|v| v.downcast_mut())
+    }
+
+    /// The value dropped.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl std::fmt::Debug for MapRenderSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "MapRenderSlot(set)" } else { "MapRenderSlot(empty)" })
+    }
+}
+
 /// Owned game map (`EEMap` + `RTSMap`) stored inside [`World`](crate::world::World).
 #[derive(Debug)]
 pub struct Map {
+    /// Sight notifications for this map go to its owning session, even
+    /// while another map is being staged.
+    pub(crate) sight_display: Option<crate::app::minimap::SightDisplay>,
     /// Engine map scalars (dimensions, tile size, `mSize`, player count, tiles-created flag).
     pub rts: EeUnitsRtsMapFields,
     /// Game map scalars (characteristics, base/cliff terrain, checksum cursor, tile counters).
@@ -246,16 +287,17 @@ pub struct Map {
     grid: Vec<Option<u32>>,
     /// Number of visibility words per tile (`(players + 1) / 2`).
     words_per_tile: usize,
-    /// Unit spatial regions handle (`*mut EeCombatUnitRegions` stored as `usize`; 0 = null).
-    unit_regions: usize,
+    /// Owned unit spatial regions (`EEMap::mUnitRegions`).
+    unit_regions: Option<Box<crate::combat::regions::EeCombatUnitRegions>>,
     /// Effect spatial regions handle (`*mut c_void` stored as `usize`; 0 = null).
     effect_regions: usize,
-    /// Terrain mesh handle (`*mut EeCxxTerrainMesh` stored as `usize`; 0 = null).
-    terrain_mesh: usize,
-    /// Coloured tile rectangles (`mColoredRectangles`).
-    pub colored_rectangles: Vec<EeMapColoredRectangle>,
-    /// Coloured rectangles critical section handle (`*mut EeCxxCriticalSection` stored as `usize`; 0 = null).
-    colored_rectangles_lock: usize,
+    /// The map's terrain (`mTerrainMesh`'s height field, tiles and colours; its drawing half is the renderer's,
+    /// `render`).
+    pub terrain: crate::terrain::TerrainField,
+    /// The renderer's per-map state (its terrain's: textures, colours, the visible frame), opaque to the simulation.
+    pub render: MapRenderSlot,
+    /// Shared by terrain updates and the graphics snapshot.
+    pub colored_rectangles: std::sync::Mutex<Vec<EeMapColoredRectangle>>,
     /// Continent outline tile runs (`mTileRuns`).
     pub tile_runs: Vec<EeMapTileRun>,
     /// Legacy `mL1955EC` member (zeroed on construct).
@@ -269,20 +311,26 @@ impl Default for Map {
 }
 
 impl Map {
+    /// The installing session records terrain edits even on a staged map.
+    pub fn recording(&self) -> Option<&crate::app::capture::Recording> {
+        self.sight_display.as_ref().map(|display| display.recording.as_ref())
+    }
+
     /// Creates an empty map with the given tile scale (`mF1955F4`).
     pub fn new(scale: f32) -> Self {
         let rts = EeUnitsRtsMapFields { mF1955F4: scale, ..Default::default() };
         Self {
+            sight_display: None,
             rts,
             fields: EeUnitsMapFields::default(),
             tiles: Vec::new(),
             grid: Vec::new(),
             words_per_tile: 0,
-            unit_regions: 0,
+            unit_regions: None,
             effect_regions: 0,
-            terrain_mesh: 0,
-            colored_rectangles: Vec::new(),
-            colored_rectangles_lock: 0,
+            terrain: crate::terrain::TerrainField::default(),
+            render: MapRenderSlot::default(),
+            colored_rectangles: std::sync::Mutex::default(),
             tile_runs: Vec::new(),
             l1955ec: 0,
         }
@@ -459,14 +507,34 @@ impl Map {
 
     // ---- Opaque external handles stored as `usize` for `Send + Sync` ----
 
+    /// Owned unit spatial regions (`None` before `init_unit_regions`).
     #[inline]
-    pub fn unit_regions_handle(&self) -> usize {
-        self.unit_regions
+    pub fn unit_regions_ref(&self) -> Option<&crate::combat::regions::EeCombatUnitRegions> {
+        self.unit_regions.as_deref()
     }
 
+    /// Mutable access to the owned unit spatial regions.
     #[inline]
-    pub fn set_unit_regions_handle(&mut self, handle: usize) {
-        self.unit_regions = handle;
+    pub fn unit_regions_mut(&mut self) -> Option<&mut crate::combat::regions::EeCombatUnitRegions> {
+        self.unit_regions.as_deref_mut()
+    }
+
+    /// Allocates a fresh unit regions table of `side * side` regions of `size` tiles, dropping any previous table.
+    #[inline]
+    pub fn init_unit_regions(&mut self, side: u32, size: i32) {
+        self.unit_regions = Some(Box::new(crate::combat::regions::EeCombatUnitRegions::new(side, size)));
+    }
+
+    /// Drops the owned unit spatial regions table, if any.
+    #[inline]
+    pub fn clear_unit_regions(&mut self) {
+        self.unit_regions = None;
+    }
+
+    /// Transitional raw address of the owned unit regions (`0` if none).
+    #[inline]
+    pub fn unit_regions_handle(&self) -> usize {
+        self.unit_regions.as_deref().map_or(0, |r| std::ptr::from_ref(r) as usize)
     }
 
     #[inline]
@@ -479,99 +547,28 @@ impl Map {
         self.effect_regions = handle;
     }
 
-    #[inline]
-    pub fn terrain_mesh_handle(&self) -> usize {
-        self.terrain_mesh
-    }
-
-    #[inline]
-    pub fn set_terrain_mesh_handle(&mut self, handle: usize) {
-        self.terrain_mesh = handle;
-    }
-
-    #[inline]
-    pub fn colored_rectangles_lock_handle(&self) -> usize {
-        self.colored_rectangles_lock
-    }
-
-    #[inline]
-    pub fn set_colored_rectangles_lock_handle(&mut self, handle: usize) {
-        self.colored_rectangles_lock = handle;
-    }
-}
-
-/// Snapshot cursor over a [`Tile`]'s unit list for legacy `FIRST_NODE` / `NODE_UNIT` / `NODE_NEXT`
-/// op handlers, replacing raw `TileUnitNode` linked lists and `NODE_POOL`.
-///
-/// Uses a fixed 128-slot ring buffer so early loop breaks never leak and mutations to `tile.units`
-/// during iteration cannot invalidate the cursor.
-pub mod tile_cursor {
-    use std::sync::Mutex;
-
-    use super::Tile;
-
-    const SLOTS: usize = 4096;
-
-    struct Ring {
-        slots: Vec<Vec<u64>>,
-        next: usize,
-    }
-
-    impl Ring {
-        const fn new() -> Self {
-            Self { slots: Vec::new(), next: 0 }
-        }
-    }
-
-    static RING: Mutex<Ring> = Mutex::new(Ring::new());
-
-    /// Starts a cursor over `tile`'s units in H5 order, or returns `0` if empty.
-    pub fn first(tile: &Tile) -> u64 {
-        let units = tile.units();
-        if units.is_empty() {
-            return 0;
-        }
-        let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        if ring.slots.is_empty() {
-            ring.slots.resize_with(SLOTS, Vec::new);
-        }
-        let slot = ring.next & (SLOTS - 1);
-        ring.next = ring.next.wrapping_add(1);
-        ring.slots[slot].clear();
-        ring.slots[slot].extend_from_slice(units);
-        (slot as u64 + 1) << 32
-    }
-
-    /// Returns the unit handle at `cursor` (`0` if invalid or `0`).
-    pub fn unit(cursor: u64) -> u64 {
-        if cursor == 0 {
-            return 0;
-        }
-        let slot = ((cursor >> 32) as usize).wrapping_sub(1);
-        let idx = (cursor & 0xFFFF_FFFF) as usize;
-        let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        ring.slots.get(slot).and_then(|v| v.get(idx).copied()).unwrap_or(0)
-    }
-
-    /// Advances `cursor` to the next unit, or returns `0` at the end.
-    pub fn next(cursor: u64) -> u64 {
-        if cursor == 0 {
-            return 0;
-        }
-        let slot = ((cursor >> 32) as usize).wrapping_sub(1);
-        let next_idx = ((cursor & 0xFFFF_FFFF) as usize).wrapping_add(1);
-        let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-        if ring.slots.get(slot).is_some_and(|v| next_idx < v.len()) {
-            ((slot as u64 + 1) << 32) | (next_idx as u64)
-        } else {
-            0
-        }
+    /// Remove expired highlights and copy the live ones in drawing order.
+    pub fn colored_rectangle_snapshot(&self) -> Vec<EeMapColoredRectangle> {
+        let mut active = self.colored_rectangles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|rectangle| rectangle.mOpacity != 0.0);
+        active.iter().rev().copied().collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_drop_expired_highlights_without_reversing_stored_order() {
+        let map = Map::default();
+        let rect = |opacity| EeMapColoredRectangle { mOpacity: opacity, ..Default::default() };
+        map.colored_rectangles.lock().unwrap().extend([rect(0.5), rect(0.0), rect(1.0)]);
+        let expected = [rect(1.0), rect(0.5)];
+        assert_eq!(map.colored_rectangle_snapshot(), expected);
+        assert_eq!(map.colored_rectangle_snapshot(), expected);
+        assert_eq!(*map.colored_rectangles.lock().unwrap(), [rect(0.5), rect(1.0)]);
+    }
 
     #[test]
     fn tile_unit_list_preserves_h5_prepend_order() {
@@ -596,6 +593,22 @@ mod tests {
     }
 
     #[test]
+    fn tile_walk_survives_mutations_and_nested_walks() {
+        let mut tile = Tile::default();
+        tile.add_unit_raw(4);
+        tile.add_unit_raw(7);
+        let outer = tile.unit_snapshot();
+        tile.remove_unit_raw(7);
+        tile.add_unit_raw(8);
+        for _ in 0..4097 {
+            assert_eq!(tile.unit_snapshot(), [8, 4]);
+        }
+        tile.remove_all_units();
+        assert!(tile.unit_snapshot().is_empty());
+        assert_eq!(outer, [7, 4]);
+    }
+
+    #[test]
     fn tile_visibility_and_resize_preserve_values() {
         let mut t = Tile::with_visibility_words(words_per_tile(3));
         assert_eq!(t.visibility_words().len(), 2);
@@ -616,15 +629,17 @@ mod tests {
 
     #[test]
     fn tile_doppelgangers_add_and_remove() {
+        use crate::ids::DoppelgangerId as D;
+        let (a, b, c) = (D::from_parts(0, 1), D::from_parts(1, 1), D::from_parts(2, 1));
         let mut t = Tile::default();
-        t.add_doppelganger(101);
-        t.add_doppelganger(202);
-        t.add_doppelganger(303);
-        assert_eq!(t.doppelgangers(), &[101, 202, 303]);
-        t.remove_doppelganger(202);
-        assert_eq!(t.doppelgangers(), &[101, 303]);
+        t.add_doppelganger(a);
+        t.add_doppelganger(b);
+        t.add_doppelganger(c);
+        assert_eq!(t.doppelgangers(), &[a, b, c]);
+        t.remove_doppelganger(b);
+        assert_eq!(t.doppelgangers(), &[a, c]);
         t.remove_doppelganger_at(0);
-        assert_eq!(t.doppelgangers(), &[303]);
+        assert_eq!(t.doppelgangers(), &[c]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! `RTSWorld`'s bodies (LLE round 8, from `src/RTS Engine/RTS Engine/RTSWorld.cpp`): the world's construction and
 //! teardown, the population limit split, the players' and the map's clearing, the checksum, the player and unit
-//! lookups, the placement queue and the player slots. Simulation code (the oracle's seeds run every one of them).
+//! lookups and the player slots. Simulation code (the oracle's seeds run every one of them).
 //!
 //! The class is `EEWorld` (`ee/EEWorld.h`: the original's pair EEWorld > RTSWorld folded into one class with no
 //! virtuals, scenario/RTS lane round 3); RTSWorld's plain members are the Rust record `EeRtsWorldFields` (ee_sim
@@ -10,6 +10,7 @@
 use core::ffi::c_void;
 
 use ee_sim::records::EeRtsWorldFields;
+use ee_sim::units::player_body::TreeBinding;
 
 /// `player_clear`'s shim: the player's `Clear` (ee_sim player_kind.rs).
 #[cfg(not(test))]
@@ -18,11 +19,17 @@ fn player_clear(player: usize) {
     ee_sim::units::player_kind::ee_units_player_clear(player as *mut core::ffi::c_void)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PopulationRoster([u64; PLAYERS - 1]);
+
+#[cfg(test)]
+impl ee_base::shim::ShimArg for PopulationRoster {}
+
 ee_base::cpp_shims! {
     trait WorldCpp;
     fn fields(world: usize) -> *mut EeRtsWorldFields = rust::fields;
-    fn player_is_active(player: usize) -> bool = rust::player_is_active;
-    fn player_recount(player: usize) = rust::player_recount;
+    fn active_players(roster: PopulationRoster) -> u32 = rust::active_players;
+    fn player_recount(roster: PopulationRoster) = rust::player_recount;
     fn player_delete(player: usize) = rust::player_delete;
     fn player_clear(player: usize) = self::player_clear;
     fn player_checksum(player: usize, checksum: usize) = rust::player_checksum;
@@ -30,15 +37,11 @@ ee_base::cpp_shims! {
     fn map_delete(map: usize) = rust::map_delete;
     fn checksum_add_world(checksum: usize, players: u32) = rust::checksum_add_world;
     fn update_population_limit(world: usize, recount: bool) = rust::update_population_limit;
-    fn place_queued_units(world: usize) = rust::place_queued_units;
-    fn unit_reference(unit: usize) = ee_sim::units::unit_calls::shims::reference;
-    fn unit_dereference(unit: usize) = ee_sim::units::unit_calls::shims::dereference;
 }
 
 /// The calls [`WorldCpp`] answers in Rust: what were the world's virtuals (EEWorld's bodies).
 #[cfg(not(test))]
 mod rust {
-    use core::ffi::c_void;
     use ee_sim::records::EeRtsWorldFields;
     /// `EEWorld` derives from `EeRtsWorldFields` at offset 0 (no virtuals).
     pub fn fields(world: usize) -> *mut EeRtsWorldFields {
@@ -47,16 +50,21 @@ mod rust {
     /// `delete (EEMap*)map`
     pub fn map_delete(map: usize) {
         if map != 0 {
-            crate::gamecpp::h(crate::gamecpp::EeGameCpp::StDeleteMap, map, &[]);
+            unreachable!("owned WorldHost deletes maps ({map:#x})");
         }
     }
-    /// `ioChecksum->AddChecksum("RTSWorld", inPlayers)`
-    pub fn checksum_add_world(checksum: usize, players: u32) {
-        // SAFETY: live `ESChecksum*` (pointer to `EeErrorChecksum` at offset 0)
-        unsafe {
-            let c = *(checksum as *const *mut ee_base::error::checksum::EeErrorChecksum);
-            (*c).add(b"RTSWorld", players);
+    struct Checksum(usize);
+
+    impl ee_sim::units::player_rest::ChecksumTarget for Checksum {
+        fn target(&mut self) -> &mut ee_base::error::checksum::EeErrorChecksum {
+            // SAFETY: RTSWorld supplies a live ESChecksum whose first member
+            // points to the output. Each borrow ends before any game callback.
+            unsafe { &mut **(self.0 as *const *mut ee_base::error::checksum::EeErrorChecksum) }
         }
+    }
+    pub fn checksum_add_world(checksum: usize, players: u32) {
+        use ee_sim::units::player_rest::ChecksumTarget;
+        Checksum(checksum).target().add(b"RTSWorld", players);
     }
     /// `EEPlayer::Delete` (gamecpp player_alloc.rs)
     pub fn player_delete(player: usize) {
@@ -64,37 +72,28 @@ mod rust {
     }
     /// `UpdatePlayerPopulationLimit` (EEWorld inherited RTSWorld's)
     pub fn update_population_limit(world: usize, recount: bool) {
-        // SAFETY: the live world
-        unsafe { super::ffi::ee_rts_world_update_population_limit(world as *mut c_void, recount) }
-    }
-    /// `EEWorld::PlaceQueuedUnits`
-    pub fn place_queued_units(world: usize) {
-        crate::gamecpp::world::ee_gamecpp_world_place_queued(world as *mut c_void)
+        super::update_population_limit(&mut ee_base::shim::ShimFfi, world, recount)
     }
     /// `EEPlayer::IsActive`: not an observer, or the game over for it
-    pub fn player_is_active(player: usize) -> bool {
-        use ee_sim::world::player_fields::{rts_of, saved_of};
-        // SAFETY: the world's live player
-        unsafe { !(*rts_of(player as u64)).mObserverMode || (*saved_of(player as u64)).mGameResult != 0 }
+    pub fn active_players(roster: super::PopulationRoster) -> u32 {
+        ee_sim::units::player_units::active_player_count(&roster.0)
     }
-    /// `EEPlayer::RecountPopulation` (`EEPlayerUnits(player, 4)`)
-    pub fn player_recount(player: usize) {
-        if let Some(refs) = ee_sim::units::player::refs_of(player as u64) {
-            // SAFETY: the live player's refs
-            unsafe {
-                ee_sim::units::player_units::ee_units_player_units(&refs, 4, core::ptr::null_mut(), false, false)
-            };
-        }
+    /// `EEPlayer::RecountPopulation`
+    pub fn player_recount(roster: super::PopulationRoster) {
+        ee_sim::units::player_units::recount_roster(&roster.0);
     }
     /// `EEPlayer::GetChecksum` (player_rest.rs)
     pub fn player_checksum(player: usize, checksum: usize) {
-        use ee_sim::units::player_rest::{game::ee_units_player_rest, EE_UNITS_PLAYER_REST_CHECKSUM};
         // SAFETY: the live player and checksum
-        ee_units_player_rest(player as *mut c_void, EE_UNITS_PLAYER_REST_CHECKSUM, checksum as u64, 0, 0);
+        ee_sim::units::player_rest::checksum(
+            &mut ee_sim::units::player_rest::game::Game,
+            player as u64,
+            &mut Checksum(checksum),
+        );
     }
     /// `EEPlayer::GetUnit` (`RTSPlayer::GetUnit`)
     pub fn player_unit(player: usize, id: u32) -> usize {
-        crate::rts::units::ffi::ee_rts_player_unit(player as *mut c_void, id) as usize
+        ee_sim::units::player_units::player_unit(player as u64, id) as usize
     }
 }
 
@@ -103,27 +102,31 @@ const PLAYERS: usize = 17;
 
 /// The world's record (`RTSWorld`'s first base).
 fn f<'a, C: WorldCpp>(c: &mut C, world: usize) -> &'a mut EeRtsWorldFields {
-    // SAFETY: the C++ object's record, used before the next C++ call
-    unsafe { &mut *c.fields(world) }
+    crate::gamecpp::records::at_head_mut(c.fields(world) as usize, 0)
 }
 fn player<C: WorldCpp>(c: &mut C, world: usize, i: usize) -> usize {
     f(c, world).mPlayers[i] as usize
 }
-fn set_player_slot<C: WorldCpp>(c: &mut C, world: usize, i: usize, p: usize) {
+fn set_player_slot<C: WorldCpp>(
+    c: &mut C,
+    world: usize,
+    i: usize,
+    p: usize,
+    binding: TreeBinding,
+) -> Option<ee_sim::ids::TechTreeId> {
     f(c, world).mPlayers[i] = p as *mut _;
     #[cfg(not(test))]
-    if let Some(id) = ee_sim::ids::PlayerId::from_index(i) {
-        let _old = crate::sim_world::with_world_mut(|w| {
-            if p != 0 {
-                // SAFETY: `p` was allocated as `Box<Player>` by `player_alloc::new` and ownership transfers to `World`
-                let boxed = unsafe { Box::from_raw(p as *mut ee_sim::world::player::Player) };
-                w.set_player(id, boxed)
-            } else {
-                w.take_player(id)
-            }
-        });
+    {
+        let slot = ee_sim::ids::PlayerId::from_index(i)?;
+        ee_sim::units::player_body::game::install_player(Some(slot), p as u64, binding)
+    }
+    #[cfg(test)]
+    {
+        let _ = binding;
+        None
     }
 }
+
 fn count<C: WorldCpp>(c: &mut C, world: usize) -> u32 {
     f(c, world).mNumPlayers
 }
@@ -132,11 +135,17 @@ fn count<C: WorldCpp>(c: &mut C, world: usize) -> u32 {
 pub fn construct<C: WorldCpp>(
     c: &mut C,
     world: usize,
-    new_lock: &mut dyn FnMut(*mut *mut c_void) -> i32,
+    new_lock: &mut dyn FnMut() -> Result<*mut c_void, i32>,
     verify: &mut dyn FnMut(bool),
 ) {
     let r = f(c, world);
-    verify(new_lock(&mut r.mLock as *mut _ as *mut *mut c_void) == 0);
+    match new_lock() {
+        Ok(lock) => {
+            r.mLock = lock.cast();
+            verify(true);
+        }
+        Err(_) => verify(false),
+    }
     r.mPlayers = [core::ptr::null_mut(); PLAYERS];
     r.mGameSpeed = 1.0;
     r.mCameraYaw = 0.0;
@@ -159,23 +168,16 @@ pub fn destruct<C: WorldCpp>(c: &mut C, world: usize, free_lock: &mut dyn FnMut(
 /// none), then optionally every player's population recounted.
 pub fn update_population_limit<C: WorldCpp>(c: &mut C, world: usize, recount: bool) {
     let n = count(c, world);
-    let mut active: u32 = 0;
+    let mut roster = PopulationRoster([0; PLAYERS - 1]);
     for i in 1..n as usize {
-        let p = player(c, world, i);
-        if p != 0 && c.player_is_active(p) {
-            active += 1;
-        }
+        roster.0[i - 1] = player(c, world, i) as u64;
     }
+    let populated = roster.0.iter().any(|&p| p != 0);
+    let active = if populated { c.active_players(roster) } else { 0 };
     let r = f(c, world);
     r.mPlayerPopulationLimit = (r.mPopulationLimit as u32).checked_div(active).map_or(0, |v| v as i32);
-    if !recount {
-        return;
-    }
-    for i in 1..n as usize {
-        let p = player(c, world, i);
-        if p != 0 {
-            c.player_recount(p);
-        }
+    if recount && populated {
+        c.player_recount(roster);
     }
 }
 
@@ -186,7 +188,7 @@ pub fn clear<C: WorldCpp>(c: &mut C, world: usize) {
         if p != 0 {
             c.player_delete(p);
         }
-        set_player_slot(c, world, i, 0);
+        set_player_slot(c, world, i, 0, TreeBinding::Keep);
     }
     delete_map(c, world);
 }
@@ -244,49 +246,26 @@ pub fn unit<C: WorldCpp>(c: &mut C, world: usize, id: u32) -> usize {
     0
 }
 
-/// The placement queue (the C++'s `RTSWorld::mQueuedPlacements`, a `std::vector` at +0x04 that put every later
-/// member's offset at the standard library's mercy): (the unit, the unit to place it after), referenced while queued.
-/// One world (gWorld).
-static QUEUED: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
-
-fn queue() -> std::sync::MutexGuard<'static, Vec<(usize, usize)>> {
-    QUEUED.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The queued placements in their order (EEWorld::PlaceQueuedUnits' walk).
-pub fn queued() -> Vec<(usize, usize)> {
-    queue().clone()
-}
-
-/// The queue emptied -> its entries (the caller releases their units).
-pub fn take_queued() -> Vec<(usize, usize)> {
-    std::mem::take(&mut *queue())
-}
-
-/// `RTSWorld::FlushQueuedPlacements`: the queued units placed (a virtual), then released and the queue emptied.
-pub fn flush_queued_placements<C: WorldCpp>(c: &mut C, world: usize) {
-    c.place_queued_units(world);
-    for (u, _) in take_queued() {
-        c.unit_dereference(u);
-    }
-}
-
-/// `RTSWorld::AddUnitEntry`: the unit referenced and queued for placement after another.
-pub fn add_unit_entry<C: WorldCpp>(c: &mut C, _world: usize, unit: usize, after: usize) {
-    c.unit_reference(unit);
-    queue().push((unit, after));
-}
-
 /// `RTSWorld::SetPlayer`: the old player deleted unless it is the same one.
-pub fn set_player<C: WorldCpp>(c: &mut C, world: usize, index: usize, p: usize) {
+pub fn set_player<C: WorldCpp>(
+    c: &mut C,
+    world: usize,
+    index: usize,
+    p: usize,
+    binding: TreeBinding,
+) -> Option<ee_sim::ids::TechTreeId> {
     let old = player(c, world, index);
     if p == old {
-        return;
+        #[cfg(not(test))]
+        if matches!(binding, TreeBinding::Bind) {
+            return ee_sim::units::player_body::game::install_player(None, p as u64, binding);
+        }
+        return None;
     }
     if old != 0 {
         c.player_delete(old);
     }
-    set_player_slot(c, world, index, p);
+    set_player_slot(c, world, index, p, binding)
 }
 
 /// `RTSWorld::SetNumPlayers`: the count, then the limit re-split with a recount (a virtual).
@@ -315,11 +294,9 @@ pub(crate) mod ffi {
     use ee_base::shim::ShimFfi as Ffi;
 
     /// `RTSWorld::RTSWorld`.
-    ///
-    /// # Safety
-    /// `world` is the C++ object under construction.
-    pub unsafe fn ee_rts_world_construct(world: *mut c_void) {
-        let mut lock = |slot: *mut *mut c_void| unsafe { ee_base::ts::ee_ts_lock_new(slot.cast()) };
+    pub fn construct_direct(world: usize) {
+        crate::sim_world::mark_lock_ready(true);
+        let mut lock = || Ok(core::ptr::null_mut());
         let mut verify = |ok: bool| {
             if !ok {
                 ee_base::error::verify(
@@ -329,67 +306,74 @@ pub(crate) mod ffi {
                 );
             }
         };
-        construct(&mut Ffi, world as usize, &mut lock, &mut verify)
+        construct(&mut Ffi, world, &mut lock, &mut verify)
     }
 
-    /// `RTSWorld::~RTSWorld`.
-    ///
-    /// `RTSWorld::UpdatePlayerPopulationLimit`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_update_population_limit(world: *mut c_void, recount: bool) {
-        update_population_limit(&mut Ffi, world as usize, recount)
+    struct WorldHost<'a>(&'a crate::sim_world::WorldCell);
+
+    impl WorldCpp for WorldHost<'_> {
+        fn fields(&mut self, world: usize) -> *mut EeRtsWorldFields {
+            Ffi.fields(world)
+        }
+        fn active_players(&mut self, roster: PopulationRoster) -> u32 {
+            Ffi.active_players(roster)
+        }
+        fn player_recount(&mut self, roster: PopulationRoster) {
+            Ffi.player_recount(roster);
+        }
+        fn player_delete(&mut self, player: usize) {
+            Ffi.player_delete(player);
+        }
+        fn player_clear(&mut self, player: usize) {
+            Ffi.player_clear(player);
+        }
+        fn player_checksum(&mut self, player: usize, checksum: usize) {
+            Ffi.player_checksum(player, checksum);
+        }
+        fn player_unit(&mut self, player: usize, id: u32) -> usize {
+            Ffi.player_unit(player, id)
+        }
+        fn map_delete(&mut self, map: usize) {
+            if map != 0 {
+                crate::gamecpp::app_direct_ops::st_delete_map(self.0, map);
+            }
+        }
+        fn checksum_add_world(&mut self, checksum: usize, players: u32) {
+            Ffi.checksum_add_world(checksum, players);
+        }
+        fn update_population_limit(&mut self, world: usize, recount: bool) {
+            Ffi.update_population_limit(world, recount);
+        }
     }
 
     /// `RTSWorld::Clear`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_clear(world: *mut c_void) {
-        clear(&mut Ffi, world as usize)
+    pub fn clear_direct(owner: &crate::sim_world::WorldCell, world: usize) {
+        clear(&mut WorldHost(owner), world)
     }
 
     /// `RTSWorld::Reset`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_reset(world: *mut c_void) {
-        reset(&mut Ffi, world as usize)
+    pub fn reset_direct(owner: &crate::sim_world::WorldCell, world: usize) {
+        reset(&mut WorldHost(owner), world)
     }
 
     /// `RTSWorld::GetChecksum`.
-    ///
-    /// # Safety
-    /// `world` is the live object, `checksum` an `ESChecksum*`.
-    pub unsafe fn ee_rts_world_checksum(world: *mut c_void, checksum: *mut c_void) {
-        super::checksum(&mut Ffi, world as usize, checksum as usize)
-    }
-
-    /// `RTSWorld::FlushQueuedPlacements`.
-    pub fn ee_rts_world_flush_queued_placements(world: *mut c_void) {
-        flush_queued_placements(&mut Ffi, world as usize)
-    }
-
-    /// `RTSWorld::AddUnitEntry`.
-    pub fn ee_rts_world_add_unit_entry(world: *mut c_void, unit: *mut c_void, after: *mut c_void) {
-        add_unit_entry(&mut Ffi, world as usize, unit as usize, after as usize)
+    pub fn checksum_direct(world: usize, checksum: usize) {
+        super::checksum(&mut Ffi, world, checksum)
     }
 
     /// `RTSWorld::SetPlayer`.
-    ///
-    /// # Safety
-    /// `world` is the live object; `index` < 17.
-    pub unsafe fn ee_rts_world_set_player(world: *mut c_void, index: i32, player: *mut c_void) {
-        set_player(&mut Ffi, world as usize, index as usize, player as usize)
+    pub fn set_player_direct(
+        world: usize,
+        index: usize,
+        player: usize,
+        binding: TreeBinding,
+    ) -> Option<ee_sim::ids::TechTreeId> {
+        set_player(&mut Ffi, world, index, player, binding)
     }
 
     /// `RTSWorld::SetNumPlayers`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_set_num_players(world: *mut c_void, n: u32) {
-        set_num_players(&mut Ffi, world as usize, n)
+    pub fn set_num_players_direct(world: usize, n: u32) {
+        set_num_players(&mut Ffi, world, n)
     }
 }
 
@@ -421,13 +405,13 @@ mod tests {
     fn the_limit_is_split_among_the_active_players_but_player_0() {
         let mut w = world();
         let mut c = fake(&mut w);
-        c.answer("player_is_active", &[1, 1]);
+        c.answer("active_players", &[2]);
         update_population_limit(&mut c, 1, true);
         assert_eq!(w.mPlayerPopulationLimit, 400);
         let calls = c.calls();
-        assert!(calls.contains("player_is_active(11)") && calls.contains("player_is_active(13)"));
-        assert!(!calls.contains("player_is_active(10)"));
-        assert_eq!(c.count("player_recount"), 2);
+        assert!(calls.contains("active_players(PopulationRoster([11, 0, 13, 0,"));
+        assert!(calls.contains("player_recount(PopulationRoster([11, 0, 13, 0,"));
+        assert_eq!(c.count("player_recount"), 1);
         let mut c = fake(&mut w);
         update_population_limit(&mut c, 1, false);
         assert_eq!(w.mPlayerPopulationLimit, 0, "no active player");
@@ -450,9 +434,9 @@ mod tests {
             c.log.iter().map(|l| l.split('(').next().unwrap()).filter(|n| n.contains("checksum")).collect();
         assert_eq!(names, ["player_checksum", "player_checksum", "player_checksum", "checksum_add_world"]);
         let mut c = fake(&mut w);
-        set_player(&mut c, 1, 3, 13);
+        set_player(&mut c, 1, 3, 13, TreeBinding::Bind);
         assert_eq!(c.count("player_delete"), 0);
-        set_player(&mut c, 1, 3, 14);
+        set_player(&mut c, 1, 3, 14, TreeBinding::Bind);
         assert!(c.calls().contains("player_delete(13)"));
         assert_eq!(w.mPlayers[3] as usize, 14);
     }
@@ -471,19 +455,5 @@ mod tests {
         assert_eq!(c.count("player_delete"), 3);
         assert!(w.mPlayers.iter().all(|p| p.is_null()));
         assert!(c.calls().contains("map_delete(113)"));
-    }
-
-    #[test]
-    fn the_queue_is_placed_released_and_emptied() {
-        let mut c = ShimFake::default();
-        add_unit_entry(&mut c, 1, 5, 8);
-        add_unit_entry(&mut c, 1, 6, 5);
-        assert_eq!(queued(), [(5, 8), (6, 5)]);
-        flush_queued_placements(&mut c, 1);
-        assert_eq!(
-            c.calls(),
-            "unit_reference(5)\nunit_reference(6)\nplace_queued_units(1)\nunit_dereference(5)\nunit_dereference(6)"
-        );
-        assert!(queued().is_empty());
     }
 }

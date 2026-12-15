@@ -5,8 +5,6 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is 32 bits on Windows, 64 elsewhere
 
-pub use crate::units::goal_calls::vector_pointers;
-
 /// The uu entry points the adapters call (uu_ffi.rs's, each with its note).
 pub trait UuCalls {
     fn find_free_farm(&mut self, unit: u64, free_only: bool, ring: &mut i32) -> u64;
@@ -224,18 +222,6 @@ mod game {
 
 // The entry points (each the C++ adapter's whole body; every handle live or 0, every pointer writable).
 
-/// `EEGetDopplerPitch(unit, sound, outVolume, outPan, outPitch)`: the pitch of the unit's complex unit's velocity
-/// and location from the camera (`camera` the world's transformation's position).
-#[cfg(not(test))]
-pub(crate) fn doppler_pitch_of(unit: u64, volume: f32, camera: [f32; 3], pitch: &mut f32) {
-    let (velocity, location) = crate::units::unit_geom::with_unit(unit, |u| {
-        let c = u.complex_unit().expect("a unit's complex unit");
-        (c.complex_fields().mVelocity, c.transform())
-    })
-    .expect("a live unit");
-    crate::units::uu_ffi::doppler_pitch(unit, volume, velocity, &location, camera, pitch);
-}
-
 /// `EEFindFreeFarm`
 #[cfg(not(test))]
 pub fn ee_units_uu_find_free_farm_at(unit: u64, free_only: bool, ring: &mut i32) -> u64 {
@@ -364,18 +350,6 @@ mod tests {
         fn editor_can_place(&mut self, player: u64, t: i32, at: [f32; 3], x: i32, y: i32) -> bool {
             self.log.push(format!("editor {player} {t} {at:?} {x} {y}"));
             false
-        }
-    }
-
-    #[test]
-    fn a_vectors_pointers_are_read_from_its_begin_and_end() {
-        let items: Vec<usize> = vec![0x10, 0x20, 0x30];
-        let words = [items.as_ptr() as usize, items.as_ptr() as usize + 3 * std::mem::size_of::<usize>(), 0];
-        let empty = [0usize; 3];
-        // SAFETY: vector-shaped locals
-        unsafe {
-            assert_eq!(vector_pointers(words.as_ptr() as *const core::ffi::c_void), [0x10, 0x20, 0x30]);
-            assert!(vector_pointers(empty.as_ptr() as *const core::ffi::c_void).is_empty());
         }
     }
 

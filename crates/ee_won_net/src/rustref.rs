@@ -10,8 +10,7 @@ use std::ptr::null_mut;
 use crate::platlock::PlatLock;
 
 use crate::cppcore::{EeWonCoreHooks, EeWonCoreObject};
-use crate::httpcpp;
-use crate::httpengine::{EeWonHttpConn, EeWonHttpSession};
+use crate::httpget::HttpSession;
 use crate::rckind::EeWonRcKind;
 
 /// The kind's Rust object for the C++ reference `obj` (its calls over the core table): an `HTTPConnection`'s
@@ -25,9 +24,9 @@ pub unsafe fn ee_won_rustref_new(
     lock: *mut c_void,
     core: *const EeWonCoreHooks,
 ) -> *mut c_void {
+    let _ = core;
     let x: *mut c_void = match kind {
-        EeWonCoreObject::HttpConn => Box::into_raw(httpcpp::new_conn(obj, core)).cast(),
-        EeWonCoreObject::HttpSession => Box::into_raw(httpcpp::new_session(obj, core)).cast(),
+        EeWonCoreObject::HttpSession => Box::into_raw(Box::new(HttpSession::new())).cast(),
         _ => null_mut(),
     };
     // the look-up's (objreg.rs): the kind's object and the reference's lock
@@ -45,11 +44,9 @@ pub unsafe fn ee_won_rustref_free(kind: EeWonCoreObject, p: *mut c_void) {
         return;
     }
     crate::objreg::leave_object(p);
-    match kind {
+    if kind == EeWonCoreObject::HttpSession {
         // SAFETY: the contract
-        EeWonCoreObject::HttpConn => drop(unsafe { Box::from_raw(p.cast::<EeWonHttpConn>()) }),
-        EeWonCoreObject::HttpSession => drop(unsafe { Box::from_raw(p.cast::<EeWonHttpSession>()) }),
-        _ => {}
+        drop(unsafe { Box::from_raw(p.cast::<HttpSession>()) });
     }
 }
 
@@ -87,14 +84,12 @@ pub unsafe fn ee_won_rustref_make(which: EeWonCoreObject, core: *const EeWonCore
     r.cast()
 }
 
-/// The core table's `new_http_conn`: a new connection's reference (no reference taken yet).
+/// Legacy `new_http_conn` hook slot (unused after C2.5 replaced `HTTPEngine` with `reqwest`).
 ///
 /// # Safety
-/// The core table is bound.
+/// No-op returning null.
 pub unsafe extern "C" fn ee_won_rustref_new_conn() -> *mut c_void {
-    let core = crate::cppcore::core().map_or(std::ptr::null(), |c| c as *const EeWonCoreHooks);
-    // SAFETY: the bound table
-    unsafe { ee_won_rustref_make(EeWonCoreObject::HttpConn, core) }
+    null_mut()
 }
 
 /// A reference [`ee_won_rustref_make`] made, freed at its last reference: its object, then its lock.

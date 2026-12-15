@@ -1,12 +1,12 @@
 //! `EEUnit::UpdateHidden` and `EEComplexUnit::UpdateHidden` whole (the units' round 1, branch rust-units1): the
 //! hidden flags (`EEUnit::mHiddenFlags`: bit 4 moved, bit 5 hidden, bits 0-1 the check's phase) of the obstacles
 //! behind a unit and of a unit behind them, read and written through the world views. The renderer's opacity
-//! (ee_render fill.rs) and `EEUnit::MoveTo` call it; the C++ virtuals are one call of [`ee_units_update_hidden`].
+//! (ee_render fill.rs) and `EEUnit::MoveTo` both use [`update_hidden_in`] with their existing world borrow.
 //!
 //! The walk is over [`HiddenHost`] (the views in the game, a mock in the tests): the same tiles in the same order,
 //! each flag written as the original wrote it (a later read of the same unit sees it).
 
-use crate::world::view::{UnitView, WorldRead, WorldView};
+use crate::world::view::{UnitView, WorldView};
 
 /// `kHiddenFlagPhaseMask`, `kHiddenFlagMoved`, `kHiddenFlagHidden` (ee/EEUnitClassIDs.h)
 pub const EE_UNITS_HIDDEN_PHASE_MASK: u8 = 3;
@@ -205,26 +205,22 @@ pub fn update_hidden(host: &mut dyn HiddenHost, unit: u64, me: &HiddenSelf) -> b
     host.flags(unit) & EE_UNITS_HIDDEN_HIDDEN == EE_UNITS_HIDDEN_HIDDEN && !me.foundation
 }
 
-// ---- over the world views
-
-/// The views as the walk's world (the caller's token; the writes go to the units' `EEUnit` records in place).
-pub struct ViewHidden<'t> {
-    t: &'t WorldRead,
-    world: Option<WorldView<'t>>,
+/// World-backed [`HiddenHost`] reading and updating `Unit::hidden_flags` atomically under `&World`.
+struct WorldHidden<'w> {
+    world: &'w crate::World,
+    view: Option<WorldView<'w>>,
 }
 
-impl<'t> ViewHidden<'t> {
-    pub fn new(t: &'t WorldRead) -> Self {
-        ViewHidden { t, world: WorldView::global(t) }
+impl<'w> WorldHidden<'w> {
+    fn new(world: &'w crate::World) -> Self {
+        Self { world, view: WorldView::from_world(world) }
     }
-    fn unit(&self, unit: u64) -> Option<UnitView<'t>> {
-        // SAFETY: the walk's handles are live units: the caller's, the tiles' nodes' and their pointer members
-        crate::units::rec::unit_view(self.t, unit)
+    fn unit(&self, unit: u64) -> Option<UnitView<'w>> {
+        UnitView::from_world_handle(self.world, unit)
     }
-    /// What the walk reads of `unit` itself.
-    pub fn me(&self, unit: u64) -> Option<HiddenSelf> {
+    fn me(&self, unit: u64) -> Option<HiddenSelf> {
         let u = self.unit(unit)?;
-        let class = u.class()?;
+        let class = u.class_in(self.world)?;
         let mut me = HiddenSelf {
             complex: u.is_complex(),
             tile: u.tile_xy(),
@@ -236,9 +232,9 @@ impl<'t> ViewHidden<'t> {
             me.can_be_hidden = c.mCanBeHidden;
             me.cloaked = u.cloakable() && u.cloaked();
             me.foundation = c.mIsFoundation;
-            me.next_part = u.next_part_handle();
-            let local = self.world.and_then(|w| w.current_player());
-            me.seen_by_local = match (local, u.player()) {
+            me.next_part = u.next_part_id().and_then(|id| self.world.units().get(id)).map_or(0, |n| n.as_handle());
+            let local = self.view.and_then(|w| w.current_player_in(self.world));
+            me.seen_by_local = match (local, u.player_in(self.world)) {
                 (Some(l), Some(p)) => l.handle() == p.handle() || p.enemy(l.id() as usize) == 0,
                 (None, _) => true,
                 (Some(_), None) => false,
@@ -248,16 +244,16 @@ impl<'t> ViewHidden<'t> {
     }
 }
 
-impl HiddenHost for ViewHidden<'_> {
+impl HiddenHost for WorldHidden<'_> {
     fn in_cinematic(&self) -> bool {
-        self.world.is_some_and(|w| w.in_cinematic())
+        self.view.is_some_and(|w| w.in_cinematic())
     }
     fn game_time(&self) -> i32 {
-        self.world.map_or(0, |w| w.game_time() as i32)
+        self.view.map_or(0, |w| w.game_time() as i32)
     }
     fn tile_units(&self, x: i64, y: i64) -> Option<Vec<u64>> {
-        let tile = self.world?.map()?.tile(x, y)?;
-        Some(tile.units().flatten().map(|u| u.handle()).collect())
+        let tile = self.view?.map()?.tile(x, y)?;
+        Some(tile.units_in(self.world).flatten().map(|u| u.handle()).collect())
     }
     fn facts(&self, unit: u64) -> HiddenFacts {
         let Some(u) = self.unit(unit) else { return HiddenFacts::default() };
@@ -265,12 +261,12 @@ impl HiddenHost for ViewHidden<'_> {
             resource_type: u.resource_type(),
             resource_amount: u.resource_amount(),
             hit_points: u.hit_points(),
-            owner: u.player().map_or(0, |p| p.id()),
+            owner: u.player_in(self.world).map_or(0, |p| p.id()),
             ..HiddenFacts::default()
         };
         if u.is_unit() {
-            f.complex = u.complex_unit_handle();
-            if let Some(c) = u.class() {
+            f.complex = u.complex_unit_handle_in(self.world);
+            if let Some(c) = u.class_in(self.world) {
                 let cf = &c.unit_class().fields;
                 f.obstacle = cf.mIsObstacle;
                 f.projectile = cf.mIsProjectile;
@@ -280,7 +276,7 @@ impl HiddenHost for ViewHidden<'_> {
         }
         if u.is_complex() {
             f.can_be_hidden = u.complex_fields().mCanBeHidden;
-            f.next_part = u.next_part_handle();
+            f.next_part = u.next_part_id().and_then(|id| self.world.units().get(id)).map_or(0, |n| n.as_handle());
         }
         f
     }
@@ -288,27 +284,19 @@ impl HiddenHost for ViewHidden<'_> {
         self.unit(unit).map_or(0, |u| u.hidden_flags())
     }
     fn set_flags(&mut self, unit: u64, flags: u8) {
-        crate::units::rec::with_unit_mut(unit, |u| u.unit.mHiddenFlags = flags);
+        if let Some(u) = self.unit(unit) {
+            u.set_hidden_flags(flags);
+        }
     }
 }
 
-/// The unit's `UpdateHidden()` (an `EEUnit*` or `EEComplexUnit*`, by its object kind) over the world views, with
-/// the caller's token.
-pub fn update_hidden_view(t: &WorldRead, unit: u64) -> bool {
-    let mut host = ViewHidden::new(t);
+/// Runs `UpdateHidden` directly over `&World` without acquiring any global hook or mutable `World` borrow.
+pub fn update_hidden_in(world: &crate::World, unit: u64) -> bool {
+    let mut host = WorldHidden::new(world);
     match host.me(unit) {
         Some(me) => update_hidden(&mut host, unit, &me),
         None => false,
     }
-}
-
-/// `EEUnit::UpdateHidden()` and `EEComplexUnit::UpdateHidden()` of `unit` (an `EEUnit*`; its object kind picks
-/// the body).
-///
-/// # Safety
-/// `unit` is a live unit; the caller holds the world (the simulation thread, or the renderer's read).
-pub fn ee_units_update_hidden(unit: u64) -> bool {
-    crate::units::goal_obj::with_world_read(|t| update_hidden_view(t, unit))
 }
 
 #[cfg(test)]

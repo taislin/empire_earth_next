@@ -9,11 +9,11 @@ use crate::units::host::{Host, HostRef, EE_UNIT_ID_NONE};
 use crate::units::rally::selected;
 
 /// `kTechNone`
-const TECH_NONE: i64 = 100000;
+const TECH_NONE: i32 = 100000;
 /// `kActionIdle`
 const ACTION_IDLE: i32 = 5000;
 /// the best building's queue before any (`theBestQueue`)
-const NO_QUEUE: i64 = 10000;
+const NO_QUEUE: usize = 10000;
 
 /// A technology node as the research order reads it (`player->GetTechTree()->Get(technology)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,7 +37,7 @@ fn interrupt(host: &mut impl Host, player: HostRef, other: u32, complex: u32) {
     if current != TECH_NONE
         && selected(host, other).is_some_and(|u| u.hit_points > 0)
         && !disabled
-        && host.research_node(player, current as i32).is_some_and(|n| n.makes_unit)
+        && host.research_node(player, current).is_some_and(|n| n.makes_unit)
     {
         host.unit_start_action(complex, ACTION_IDLE);
     }
@@ -84,9 +84,9 @@ pub fn research_technology(
             continue;
         }
         for _ in 0..count {
-            if all || (node.hero && !host.scenario_game()) {
+            if all || (node.hero && !host.scenario_game(player)) {
                 let (queue, current, _) = host.unit_research_state(complex);
-                let queue = queue + (current != TECH_NONE) as i64;
+                let queue = queue + usize::from(current != TECH_NONE);
                 if queue < best_queue {
                     best_queue = queue;
                     best = Some((other, complex));
@@ -99,7 +99,7 @@ pub fn research_technology(
             }
         }
     }
-    if all || (node.hero && !host.scenario_game()) {
+    if all || (node.hero && !host.scenario_game(player)) {
         if let Some((other, complex)) = best {
             if power2 {
                 interrupt(host, player, other, complex);

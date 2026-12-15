@@ -98,10 +98,22 @@ const TICK_PACKET: u32 = 0x240;
 pub trait ServerHost: QHost {
     /// `TSEvent::WaitAny`: the index of the set event (the lowest), WAIT_ANY_TIMEOUT or WAIT_ANY_FAILED
     fn wait_any(&self, events: &[Ev], timeout: u32) -> i32;
+    /// Real-time (unscaled) millisecond clock for transport timeouts, pings, and RTT measurement.
+    fn real_time(&self) -> u32 {
+        self.time()
+    }
+    /// Real-time (unscaled) `TSEvent::WaitAny` for transport timeouts.
+    fn wait_any_real(&self, events: &[Ev], timeout: u32) -> i32 {
+        self.wait_any(events, timeout)
+    }
     /// `SetPriority(PLAT_PRIORITY_TIME_CRITICAL)`
     fn thread_priority(&self, t: Thr);
     /// `PlatSleep(ms)`
     fn sleep(&self, ms: u32);
+    /// Real-time (unscaled) sleep for transport transfer pacing.
+    fn sleep_real(&self, ms: u32) {
+        self.sleep(ms);
+    }
     /// `gPlatSimMode` (TEST ONLY: the headless simulation's physics thread sends the ticks)
     fn sim_mode(&self) -> bool;
     /// the message manager's calls out that reach the C++ (the messages, the protocol server, the base class, the
@@ -149,21 +161,9 @@ pub trait ServerHost: QHost {
     /// Optional cleanup hook after broadcasting an exported message (used by golden replay tests).
     fn bytes_free(&self) {}
     /// `NEMessageManager` xfer send with raw block slice
-    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool {
-        self.mm(EeNetMmOp::XferSend, slot as usize, status as usize, data.as_ptr() as usize, data.len()) != 0
-    }
-    fn mm_file_read(&self, f: usize, buf: &mut [u8; 0x400]) -> Option<u32> {
-        let r = self.mm(EeNetMmOp::FileRead, f, buf.as_mut_ptr() as usize, 0, 0);
-        (r >= 0).then_some(r as u32)
-    }
-    fn mm_file_name(&self, f: usize) -> Vec<u8> {
-        let mut buf = [0u8; 512];
-        let n = self.mm(EeNetMmOp::FileName, f, buf.as_mut_ptr() as usize, buf.len(), 0);
-        if n <= 0 {
-            return Vec::new();
-        }
-        buf[..(n as usize).min(buf.len())].to_vec()
-    }
+    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool;
+    fn mm_file_read(&self, f: usize, buf: &mut [u8; 0x400]) -> Option<u32>;
+    fn mm_file_name(&self, f: usize) -> Vec<u8>;
 
     // the C++ class's virtual members (the game's EEServer)
     fn boot_player(&self, slot: u8, was_booted: bool, game_is_exiting: bool);
@@ -177,6 +177,13 @@ pub trait ServerHost: QHost {
     fn is_player_present(&self, player: u8) -> bool;
     fn report_laggers(&self, slots: &[u8], warning: bool);
     fn process_system_message(&self, m: Msg);
+
+    /// TEST ONLY (the test profile's fixture, `commhold`): the physics tick the communications ticks are to let the
+    /// physics run no further than, the server standing at `pt` (a tick past it goes out with its inputs and fewer
+    /// or no PTs); `None` in a production game.
+    fn test_physics_tick_hold(&self, _pt: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// A weak pointer back to the server for the objects it owns (it frees them first)
@@ -208,7 +215,7 @@ impl<H: ServerHost> MmCall for Back<H> {
                 s.host.event_set(s.ev(EV_WAIT_FOR_RESPONSE));
                 0
             }
-            EeNetMmOp::Time => s.host.time() as isize,
+            EeNetMmOp::Time => s.host.real_time() as isize,
             // the base class's fields
             EeNetMmOp::LastTick => s.comms.last_tick_received() as isize,
             EeNetMmOp::SetLastTick => {
@@ -515,10 +522,48 @@ impl Checks {
     }
 }
 
-/// A queued send-to-all-and-wait: the message (referenced), its answers' timeout and retries
-#[derive(Clone, Copy)]
+/// A freshly allocated game message with one reference. If no server accepts
+/// it or the server goes away before the next tick, the producer's release
+/// function disposes of the unsubmitted message.
+pub struct OwnedMessage(Msg, fn(Msg));
+
+impl OwnedMessage {
+    pub fn new(m: Msg, release: fn(Msg)) -> Self {
+        Self(m, release)
+    }
+}
+
+impl Drop for OwnedMessage {
+    fn drop(&mut self) {
+        (self.1)(self.0);
+    }
+}
+
+enum QueuedMessage {
+    Referenced(Msg),
+    Owned(OwnedMessage),
+}
+
+impl QueuedMessage {
+    fn id(&self) -> Msg {
+        match self {
+            Self::Referenced(m) => *m,
+            Self::Owned(m) => m.0,
+        }
+    }
+
+    /// The server host releases this reference after dispatch. The producer's
+    /// fallback destructor is only for messages that never reach dispatch.
+    fn into_host_reference(self) -> Msg {
+        let m = self.id();
+        core::mem::forget(self);
+        m
+    }
+}
+
+/// A queued send-to-all-and-wait: the message, its answers' timeout and retries
 struct S2aw {
-    m: Msg,
+    m: QueuedMessage,
     timeout: u32,
     retries: u32,
 }
@@ -651,7 +696,7 @@ impl<H: ServerHost> Server<H> {
         let mm = MsgMgr::new(MmVia(Back { srv: me.clone() }));
         let _ = s.mm.set(mm);
         s.mm().register_slot(SLOT_SERVER);
-        s.application_start_time.store(s.host.time(), SeqCst);
+        s.application_start_time.store(s.host.real_time(), SeqCst);
         let tune = Tune::new(Back { srv: me.clone() }, a.send_interval_decrement);
         let _ = s.tune.set(tune);
         for (e, line) in EVENTS_BEFORE_PUBLISH {
@@ -1035,7 +1080,7 @@ impl<H: ServerHost> Server<H> {
         if self.host.server_receive_from(self.server(), &mut buf, &mut size, &mut index) != ERROR_OK {
             return;
         }
-        let m = self.host.msg_from_bytes(Some(&buf));
+        let m = buf.get(..size as usize).map_or(0, |data| self.host.msg_from_bytes(Some(data)));
         if m != 0 {
             self.host.msg_set_slot(m, true, index as u8);
             self.record(m);
@@ -1171,11 +1216,12 @@ impl<H: ServerHost> Server<H> {
             return;
         }
         if !self.processing_s2aw.load(SeqCst) {
-            if let Some(r) = self.with_s2aw(|q| q.first().copied()) {
-                self.host.msg_set_s2aw_id(r.m, self.current_ct.load(SeqCst));
-                self.mm().send_to_all_and_wait(r.m, r.timeout, r.retries);
-                self.host.msg_dereference(r.m);
-                self.with_s2aw(|q| q.remove(0));
+            let next = self.with_s2aw(|q| q.first().map(|r| (r.m.id(), r.timeout, r.retries)));
+            if let Some((m, timeout, retries)) = next {
+                self.host.msg_set_s2aw_id(m, self.current_ct.load(SeqCst));
+                self.mm().send_to_all_and_wait(m, timeout, retries);
+                let sent = self.with_s2aw(|q| q.remove(0));
+                self.host.msg_dereference(sent.m.into_host_reference());
                 self.processing_s2aw.store(true, SeqCst);
             }
         }
@@ -1186,8 +1232,8 @@ impl<H: ServerHost> Server<H> {
             } else {
                 0xff
             };
-            if self.ping.load(SeqCst) && self.host.time().wrapping_sub(self.last_ping_time.load(SeqCst)) > 3000 {
-                let now = self.host.time();
+            if self.ping.load(SeqCst) && self.host.real_time().wrapping_sub(self.last_ping_time.load(SeqCst)) > 3000 {
+                let now = self.host.real_time();
                 self.last_ping_time.store(now, SeqCst);
                 let m = self.host.msg_new(MSG_PLAYER_CONNECTION_CHECK, &[now]);
                 self.process_local_user_input(m, SLOT_NONE);
@@ -1196,7 +1242,11 @@ impl<H: ServerHost> Server<H> {
             && !self.processing_s2aw.load(SeqCst)
             && (!self.host.server_slot28() || !self.multiplayer())
         {
-            pts = self.pts_per_ct.load(SeqCst);
+            let now = self.current_physics_tick.load(SeqCst);
+            pts = match self.host.test_physics_tick_hold(now) {
+                Some(hold) => self.pts_per_ct.load(SeqCst).min(hold.saturating_sub(now).min(0xff) as u8),
+                None => self.pts_per_ct.load(SeqCst),
+            };
             self.current_physics_tick.fetch_add(pts as u32, SeqCst);
         } else {
             pts = 0;
@@ -1277,8 +1327,15 @@ impl<H: ServerHost> Server<H> {
     pub fn send_to_all_and_wait(&self, m: Msg, timeout: u32, retries: u32) -> i32 {
         let _l = self.s2aw_lock.lock();
         self.host.msg_reference(m);
-        self.with_s2aw(|q| q.push(S2aw { m, timeout, retries }));
+        self.with_s2aw(|q| q.push(S2aw { m: QueuedMessage::Referenced(m), timeout, retries }));
         ERROR_OK
+    }
+
+    /// Transfer the original reference. The producer must never decrement a
+    /// non-atomic message count after the communication thread can dequeue it.
+    pub(crate) fn enqueue_owned(&self, message: OwnedMessage, timeout: u32, retries: u32) {
+        let _l = self.s2aw_lock.lock();
+        self.with_s2aw(|q| q.push(S2aw { m: QueuedMessage::Owned(message), timeout, retries }));
     }
 
     /// StartThreads: the main, send and transfer threads of a published server, started and named
@@ -1373,7 +1430,7 @@ impl<H: ServerHost> Server<H> {
         let mut timeout = WAIT_INFINITE;
         loop {
             self.host.fpu_check();
-            match self.host.wait_any(&events, timeout) {
+            match self.host.wait_any_real(&events, timeout) {
                 0 => {
                     self.host.event_clear(events[0]);
                     self.game_state.store(STATE_RUNNING, SeqCst);
@@ -1419,7 +1476,7 @@ impl<H: ServerHost> Server<H> {
                     if wait_state == 1 {
                         timed_out = true;
                     }
-                    if wait_state == 2 && self.host.time() > deadline {
+                    if wait_state == 2 && self.host.real_time() > deadline {
                         self.host.handle_reconnect_wait_timed_out();
                     }
                 }
@@ -1431,14 +1488,14 @@ impl<H: ServerHost> Server<H> {
                         self.host.event_set(self.ev(EV_CHANGE_SEND_INTERVAL));
                     }
                     timeout = saved_send_interval;
-                    deadline = self.host.time().wrapping_add(self.s2aw_timeout.load(SeqCst));
+                    deadline = self.host.real_time().wrapping_add(self.s2aw_timeout.load(SeqCst));
                     retries = 0;
                     wait_state = 1;
                 }
                 6 => {
                     self.host.event_clear(events[6]);
                     timeout = 1000;
-                    deadline = self.host.time().wrapping_add(20000);
+                    deadline = self.host.real_time().wrapping_add(20000);
                     wait_state = 2;
                 }
                 7 => self.host.event_clear(events[7]),
@@ -1449,7 +1506,7 @@ impl<H: ServerHost> Server<H> {
                 9 => {
                     self.host.event_clear(events[9]);
                     self.wait_for_reconnects_time.store(0, SeqCst);
-                    let now = self.host.time();
+                    let now = self.host.real_time();
                     if now < deadline && deadline.wrapping_sub(now) > 3500 {
                         deadline = now.wrapping_add(3000);
                     }
@@ -1483,7 +1540,7 @@ impl<H: ServerHost> Server<H> {
                             self.host.event_set(self.ev(EV_CHANGE_SEND_INTERVAL));
                             timeout = WAIT_INFINITE;
                             wait_state = 0;
-                        } else if self.host.time() > deadline {
+                        } else if self.host.real_time() > deadline {
                             retries = retries.wrapping_add(1);
                             if retries >= self.s2aw_retries.load(SeqCst) {
                                 self.boot_all_laggers(self.s2aw_number.load(SeqCst));
@@ -1492,11 +1549,11 @@ impl<H: ServerHost> Server<H> {
                                 timeout = WAIT_INFINITE;
                             } else {
                                 self.mm().resend(self.s2aw_number.load(SeqCst));
-                                deadline = self.host.time().wrapping_add(self.s2aw_timeout.load(SeqCst));
+                                deadline = self.host.real_time().wrapping_add(self.s2aw_timeout.load(SeqCst));
                             }
                         }
                     }
-                    2 if self.host.time() > deadline => self.host.handle_reconnect_wait_timed_out(),
+                    2 if self.host.real_time() > deadline => self.host.handle_reconnect_wait_timed_out(),
                     _ => {}
                 }
                 timed_out = false;
@@ -1593,7 +1650,7 @@ impl<H: ServerHost> Server<H> {
         let events = [self.ev(EV_XFER_EXIT), self.ev(EV_XFER_STUFF_WAITING)];
         while !exit {
             self.host.fpu_check();
-            match self.host.wait_any(&events, timeout) {
+            match self.host.wait_any_real(&events, timeout) {
                 0 => {
                     self.host.event_clear(events[0]);
                     exit = true;
@@ -1610,7 +1667,7 @@ impl<H: ServerHost> Server<H> {
                             timeout = WAIT_INFINITE;
                         }
                     }
-                    self.host.sleep(1);
+                    self.host.sleep_real(1);
                 }
                 _ => {}
             }
@@ -1648,5 +1705,30 @@ impl<H: ServerHost> Server<H> {
             self.with_s2aw(|q| q.len())
         };
         (i, s)
+    }
+}
+
+#[cfg(test)]
+mod owned_message_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn transferred_reference_is_released_by_exactly_one_owner() {
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+        let message = || {
+            OwnedMessage::new(42, |m| {
+                assert_eq!(m, 42);
+                RELEASES.fetch_add(1, SeqCst);
+            })
+        };
+        crate::net::ffi_server::enqueue_owned(0, message(), 15000, 12);
+        assert_eq!(RELEASES.load(SeqCst), 1);
+        drop(QueuedMessage::Owned(message()));
+        assert_eq!(RELEASES.load(SeqCst), 2);
+        let queued = QueuedMessage::Owned(message());
+        assert_eq!(queued.id(), 42);
+        assert_eq!(queued.into_host_reference(), 42);
+        assert_eq!(RELEASES.load(SeqCst), 2);
     }
 }

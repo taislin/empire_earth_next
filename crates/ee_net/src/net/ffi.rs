@@ -4,6 +4,28 @@ use crate::net::msgmgr::{File, Host, Msg};
 use crate::net::native;
 use crate::net::qhost::{Ev, FileH, Msg as QMsg, QHost, Thr};
 
+/// Shared operations for the lock-step client, server, and playback queues.
+/// A received packet is decoded by the session that owns the network queue.
+pub type MessageImporter = dyn Fn(&[u8]) -> Msg + Send + Sync;
+
+/// Message and file handles are opaque. The caller owns all buffers, including
+/// the returned transfer block, so callbacks never retain temporary addresses.
+pub struct MessageIo {
+    pub export: fn(Msg) -> Vec<u8>,
+    pub import: Box<MessageImporter>,
+    pub make_fixed: fn(u8, &[u32]) -> Msg,
+    pub wait_id: fn(Msg, &mut u32) -> bool,
+    pub player_input: fn(Msg, u32, &mut Msg) -> i32,
+    pub import_transfer: fn(&[u8]) -> Msg,
+    pub transfer_data: fn(Msg) -> Vec<u8>,
+    pub set_transfer_data: fn(Msg, &[u8]),
+    pub create_transfer_file: fn(&[u8], u32) -> FileH,
+    pub file_name: fn(FileH) -> Vec<u8>,
+    pub file_write: fn(FileH, &[u8]) -> (i32, u32),
+    pub file_read: fn(FileH, &mut [u8]) -> (i32, u32),
+    pub file_read_u32: fn(FileH, &mut u32) -> i32,
+}
+
 /// A message manager's calls out (`msgmgr::Host`); a, b, c, d as each op says, the answer as isize.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,21 +93,9 @@ pub type EeNetMmHostFn = fn(ctx: usize, op: EeNetMmOp, a: usize, b: usize, c: us
 /// The message manager's calls out as one function.
 pub trait MmCall {
     fn mm_call(&self, op: EeNetMmOp, a: usize, b: usize, c: usize, d: usize) -> isize;
-    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool {
-        self.mm_call(EeNetMmOp::XferSend, slot as usize, status as usize, data.as_ptr() as usize, data.len()) != 0
-    }
-    fn mm_file_read(&self, f: File, buf: &mut [u8; 0x400]) -> Option<u32> {
-        let r = self.mm_call(EeNetMmOp::FileRead, f, buf.as_mut_ptr() as usize, 0, 0);
-        (r >= 0).then_some(r as u32)
-    }
-    fn mm_file_name(&self, f: File) -> Vec<u8> {
-        let mut buf = [0u8; 512];
-        let n = self.mm_call(EeNetMmOp::FileName, f, buf.as_mut_ptr() as usize, buf.len(), 0);
-        if n <= 0 {
-            return Vec::new();
-        }
-        buf[..(n as usize).min(buf.len())].to_vec()
-    }
+    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool;
+    fn mm_file_read(&self, f: File, buf: &mut [u8; 0x400]) -> Option<u32>;
+    fn mm_file_name(&self, f: File) -> Vec<u8>;
 }
 
 /// The manager's host (`msgmgr::Host`) over a call.
@@ -218,10 +228,6 @@ pub enum EeNetQOp {
     MsgDereference = 13,
     /// a message -> ExportSize()
     MsgExportSize = 14,
-    /// a message, a buffer, its size: ExportMessage, at most that many bytes copied -> the export's size
-    MsgExport = 15,
-    /// bytes (NULL or a buffer), their count -> NEMessage::ConvertMemoryToMessage(bytes)
-    MsgFromBytes = 16,
     /// kind (0 the lag simulator's receive callback, 1 its send callback, 2 the recorder's callback), a message ->
     /// the send callback's result
     Deliver = 17,
@@ -233,14 +239,8 @@ pub enum EeNetQOp {
     FileOpen = 20,
     /// a file: Close()
     FileClose = 21,
-    /// a file, bytes, their count -> Write(bytes, count, written)
-    FileWrite = 22,
     /// a file, a value -> Write(value) (4 bytes)
     FileWriteU32 = 23,
-    /// a file, a uint32_t* -> Read(*value)
-    FileReadU32 = 24,
-    /// a file, a buffer, its size -> Read(buffer, size, read)
-    FileRead = 25,
 }
 
 pub type EeNetQHostFn = fn(ctx: usize, op: EeNetQOp, a: usize, b: usize, c: usize, d: usize) -> isize;
@@ -250,6 +250,7 @@ pub type EeNetQHostFn = fn(ctx: usize, op: EeNetQOp, a: usize, b: usize, c: usiz
 pub struct QFfiHost {
     pub ctx: usize,
     pub f: EeNetQHostFn,
+    pub io: MessageIo,
     pub native: bool,
 }
 
@@ -342,11 +343,13 @@ impl QHost for QFfiHost {
         self.call(EeNetQOp::MsgExportSize, m, 0, 0, 0) as u32
     }
     fn msg_export(&self, m: QMsg, buf: &mut [u8]) -> u32 {
-        self.call(EeNetQOp::MsgExport, m, buf.as_mut_ptr() as usize, buf.len(), 0) as u32
+        let bytes = (self.io.export)(m);
+        let n = buf.len().min(bytes.len());
+        buf[..n].copy_from_slice(&bytes[..n]);
+        bytes.len() as u32
     }
     fn msg_from_bytes(&self, data: Option<&[u8]>) -> QMsg {
-        let (p, n) = data.map_or((0, 0), |d| (d.as_ptr() as usize, d.len()));
-        self.call(EeNetQOp::MsgFromBytes, p, n, 0, 0) as QMsg
+        data.map_or(0, &self.io.import)
     }
     fn deliver(&self, kind: u32, m: QMsg) -> i32 {
         self.call(EeNetQOp::Deliver, kind as usize, m, 0, 0) as i32
@@ -364,15 +367,15 @@ impl QHost for QFfiHost {
         self.call(EeNetQOp::FileClose, f, 0, 0, 0);
     }
     fn file_write(&self, f: FileH, data: &[u8]) -> i32 {
-        self.call(EeNetQOp::FileWrite, f, data.as_ptr() as usize, data.len(), 0) as i32
+        (self.io.file_write)(f, data).0
     }
     fn file_write_u32(&self, f: FileH, value: u32) -> i32 {
         self.call(EeNetQOp::FileWriteU32, f, value as usize, 0, 0) as i32
     }
     fn file_read_u32(&self, f: FileH, value: &mut u32) -> i32 {
-        self.call(EeNetQOp::FileReadU32, f, value as *mut u32 as usize, 0, 0) as i32
+        (self.io.file_read_u32)(f, value)
     }
     fn file_read(&self, f: FileH, buf: &mut [u8]) -> i32 {
-        self.call(EeNetQOp::FileRead, f, buf.as_mut_ptr() as usize, buf.len(), 0) as i32
+        (self.io.file_read)(f, buf).0
     }
 }

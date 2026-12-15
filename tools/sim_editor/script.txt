@@ -1,5 +1,5 @@
 # The scripted scenario editor gate's script (tools/sim_editor.py; EE-SIM.exe --editor-script; the commands:
-# src/Empire Earth/Empire Earth/EESimEditor.cpp). Terrains are dbterrain ids, unit types dbobjects rows, technologies
+# crates/ee_game/src/sim_driver/sed_steps.rs). Terrains are dbterrain ids, unit types dbobjects rows, technologies
 # dbtechtree mIDs; players 1 (the human) and 2 (a computer). A 40 x 40 blank map is a diamond in an 80 x 80 square:
 # its tiles lie around (40, 40).
 tab 0
@@ -322,7 +322,7 @@ radio 0x170                        # AI settings: all players' cheat and citizen
 check 409 1
 slider 416 40
 buttonup 0x144
-edit 442 1234                      # player 2's food cap
+edit 443 1234                      # player 2's food cap
 tab 0                              # leave: Store, ApplyPlayerSettings
 players
 tab 5                              # Enter
@@ -1414,12 +1414,12 @@ form 0 9999 7
 media
 edit 0x453 Do_this_first
 edit 0x455 After_it_all
-edit %889 Hint_one
-edit %890 Long_ago
+edit 0x457 Hint_one
+edit 0x10457 Long_ago
 tab 0
 media
 edit 0x453 changed
-edit %890 changed_too
+edit 0x10457 changed_too
 tab 6
 form 0 9999 7
 media

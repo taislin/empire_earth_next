@@ -4,7 +4,7 @@ use super::*;
 use crate::gfx::effect_2d::effect2d;
 use crate::gfx::effect_state::identity;
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -36,7 +36,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         self.calls.push("selection".into());
@@ -64,9 +64,9 @@ impl Effect2DHost for Host {
         self.calls.push(format!("terrain {x} {y}"));
         7.0
     }
-    fn command_texture(&mut self, index: u32) -> EeGfxModel {
+    fn command_texture(&mut self, index: u32) -> EeGfxTexture {
         self.calls.push(format!("command texture {index}"));
-        std::ptr::null_mut()
+        EeGfxTexture::NONE
     }
 }
 
@@ -91,7 +91,7 @@ fn host() -> Host {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, Vec<String>) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, no other reference during the call
-    let res = effect2d(op, r, g, h, &mut x);
+    let res = x.drawn(op.draws(), |l| effect2d(op, r, g, h, l));
     (res, x.calls)
 }
 

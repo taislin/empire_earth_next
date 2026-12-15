@@ -51,9 +51,7 @@ pub fn dump_stack() -> i32 {
     let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) else {
         return EE_WON_DEBUG_CONTINUE_SEARCH;
     };
-    let mut now = ee_base::plat_core::time::PlatDateTime::default();
-    // SAFETY: a writable value
-    unsafe { ee_base::plat_core::time::PlatGetLocalTime(&mut now) };
+    let now = ee_base::plat_core::time::local_time();
     let trace = std::backtrace::Backtrace::force_capture().to_string();
     let _ = file.write_all(dump_text(&time_text(&now), &trace).as_bytes());
     EE_WON_DEBUG_CONTINUE_SEARCH

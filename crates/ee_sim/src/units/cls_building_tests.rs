@@ -68,9 +68,9 @@ impl BuildingHost for Mock {
         let u = self.u(obj);
         EeUnitsUuUnit {
             obj,
-            rts: &*u.rts,
-            unit: &*u.unit,
-            class_fields: &*u.class,
+            rts: *u.rts,
+            unit: *u.unit,
+            class_fields: Some(*u.class),
             complex: obj,
             player: u.player,
             player_id: u.player_id,
@@ -79,9 +79,10 @@ impl BuildingHost for Mock {
             ..Default::default()
         }
     }
-    fn gate_unit_info(&mut self, obj: u64) -> (i32, u8, u32, f32) {
-        let u = self.u(obj);
-        (u.unit.mHitPoints, u.class.mDomains, u.class.mUnitType, u.class.mInnerCollisionSphere)
+    fn gate_unit(&mut self, obj: u64) -> (EeUnitsUuUnit, bool) {
+        let unit = self.unit(obj);
+        let member = self.set.contains(&unit.class_fields.unwrap().mUnitType);
+        (unit, member)
     }
     fn map_tile(&mut self, x: i32, y: i32) -> u64 {
         if (0..self.size).contains(&x) && (0..self.size).contains(&y) {
@@ -117,9 +118,6 @@ impl BuildingHost for Mock {
     }
     fn units_near(&mut self, _point: [f32; 3], _radius: f32) -> Vec<u64> {
         (1..=self.units.len() as u64).map(|i| i * 0x100).collect()
-    }
-    fn unit_set_contains(&mut self, unit_type: u32, set: i32) -> bool {
-        set == GATE_SET && self.set.contains(&unit_type)
     }
     fn enemy(&mut self, player: u64, other_id: i32) -> bool {
         self.enemies.contains(&(player, other_id))

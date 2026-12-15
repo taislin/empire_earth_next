@@ -6,31 +6,29 @@
 //!
 //! Only a game with a window runs these (the tour, gates.sh): EE-SIM draws nothing.
 
-#![allow(clippy::unnecessary_cast, clippy::if_same_then_else)]
+#![allow(clippy::unnecessary_cast)]
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 
-use crate::rts::graphics::EeRtsGraphicsFields;
+use crate::rts::graphics::signals;
+use std::sync::atomic::Ordering;
 
+#[cfg(not(test))]
 use super::rast::rast;
-use super::{h, Owned, O, P};
+use super::P;
 
 /// `kErrorAlreadyExists`.
 const GFX_ALREADY_EXISTS: i64 = 2;
 
-/// The frame lock mode (`mLockMode`).
+/// The graphics thread reads only the shared frame lock mode.
 fn lock_mode(g: P) -> i32 {
-    // SAFETY: the live graphics object's record (volatile: message 0x502 stores it)
-    unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*(g as *const EeRtsGraphicsFields)).mLockMode)) }
+    signals(g).map_or(0, |state| state.lock_mode.load(Ordering::Acquire))
 }
 
 /// The engine's render objects' pass `which` (RTSGraphics::FrameStarting 0, FrameDone 3).
 fn engine_pass(g: P, which: u32) {
     #[cfg(not(test))]
-    // SAFETY: the live graphics object
-    unsafe {
-        crate::rts::graphics::ee_rts_graphics_objects_pass(g as *mut c_void, which)
-    };
+    crate::rts::graphics::objects_pass_direct(g, which);
     #[cfg(test)]
     let _ = (g, which);
 }
@@ -38,8 +36,7 @@ fn engine_pass(g: P, which: u32) {
 /// A message posted to the graphics object's thread.
 fn post(g: P, message: u32) -> i32 {
     #[cfg(not(test))]
-    // SAFETY: the live graphics object
-    return unsafe { crate::rts::graphics::post(g as *mut c_void, message, 0, 0) };
+    return crate::rts::graphics::post_direct(g, message, (0, 0));
     #[cfg(test)]
     {
         let _ = (g, message);
@@ -47,23 +44,16 @@ fn post(g: P, message: u32) -> i32 {
     }
 }
 
-/// EEGraphics::FrameStarting: the whole UI redrawn when needed, then the frame's data copied under the world lock
+/// EEGraphics::FrameStarting: the frame's data copied under the world lock
 /// (the read lock and the UI's for modes 0 and 1, the write lock for 2 and 3; 1 and 3 keep it until FrameDone).
 pub fn ee_gamecpp_gfx_frame_starting(g: *mut c_void) {
     let g = g as P;
-    if crate::gamecpp::globals::have!(gUIManager) && h(O::UiCurrentFormPresent, 0, &[]) != 0 {
-        if super::global_objects::with_pref(|p| p.mAntiAliasing) {
-            h(O::UiRedrawAll, 0, &[]);
-        } else if !rast().dirty_rectangle_support() {
-            h(O::UiRedrawAll, 0, &[]);
-        }
-    }
     let mode = lock_mode(g);
     if mode == 0 || mode == 1 {
-        h(O::UiLockForCopy, 0, &[]);
-        h(O::WorldReadLock, 0, &[]);
+        crate::frame::enter();
+        super::world_read_lock(true);
     } else {
-        h(O::WorldWriteLock, 0, &[]);
+        super::world_write_lock(true);
     }
     super::globals::set!(gB529066, false);
     super::globals::set!(gB529068, false);
@@ -71,10 +61,10 @@ pub fn ee_gamecpp_gfx_frame_starting(g: *mut c_void) {
     engine_pass(g, 0);
     let mode = lock_mode(g);
     if mode == 0 {
-        h(O::WorldReadUnlock, 0, &[]);
-        h(O::UiUnlockForCopy, 0, &[]);
+        super::world_read_lock(false);
+        crate::frame::leave();
     } else if mode == 2 {
-        h(O::WorldWriteUnlock, 0, &[]);
+        super::world_write_lock(false);
     }
 }
 
@@ -84,16 +74,23 @@ pub fn ee_gamecpp_gfx_frame_done(g: *mut c_void) {
     engine_pass(g, 3);
     let mode = lock_mode(g);
     if mode == 1 {
-        h(O::WorldReadUnlock, 0, &[]);
-        h(O::UiUnlockForCopy, 0, &[]);
+        super::world_read_lock(false);
+        crate::frame::leave();
     } else if mode == 3 {
-        h(O::WorldWriteUnlock, 0, &[]);
+        super::world_write_lock(false);
     }
 }
 
 /// EEGraphics::HandleMessage: the game's graphics messages (the fades, the letterbox, the scene's start and
 /// release, the UI's redraw, a screenshot, the lock mode, the queue-done signal); the others RTSGraphics'.
-pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_void, p2: *mut c_void) {
+pub fn ee_gamecpp_gfx_handle_message(
+    owner: &crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+    g: *mut c_void,
+    message: u32,
+    p1: *mut c_void,
+    p2: *mut c_void,
+) {
     let (g, p1, p2) = (g as P, p1 as P, p2 as P);
     match message {
         0x506 => {
@@ -109,46 +106,31 @@ pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_vo
             super::render_object::ee_gamecpp_ro_letterbox(true, p1 as u32);
         }
         0x503 => {
-            super::render_object::ee_gamecpp_ro_initialise_scene();
+            super::render_object::ee_gamecpp_ro_initialise_scene(&session.camera);
         }
         0x504 => {
             super::render_object::ee_gamecpp_ro_release_scene();
         }
-        0x50b => {
-            if crate::gamecpp::globals::have!(gUIManager) {
-                h(O::UiLockForCopy, 0, &[]);
-                h(O::UiRedrawAll, 0, &[]);
-                h(O::UiUnlockForCopy, 0, &[]);
+        0x50b => crate::frame::request_redraw(),
+        0x505 => screenshot(owner, g, p1, session),
+        0x501 => {}
+        0x502 => {
+            if let Some(state) = signals(g) {
+                state.lock_mode.store(p1 as i32, Ordering::Release);
             }
         }
-        0x505 => ee_gamecpp_gfx_screenshot(g as *mut c_void, p1 as *mut c_void),
-        0x502 => {
-            // SAFETY: the live graphics object's record (volatile: FrameStarting and FrameDone read it)
-            unsafe {
-                core::ptr::write_volatile(
-                    core::ptr::addr_of_mut!((*(g as *mut EeRtsGraphicsFields)).mLockMode),
-                    p1 as i32,
-                )
-            };
-        }
         0x50a => {
-            // SAFETY: the live graphics object's event (its ctor made it)
-            unsafe { ee_base::ts::ee_ts_event_set((*(g as *const EeRtsGraphicsFields)).mMessageQueueDone.cast()) };
+            if let Some(state) = signals(g) {
+                if let Some(done) = &state.queue_done {
+                    done.set(&ee_base::ts::PlatHost);
+                }
+            }
         }
-        0x501 => {}
         _ => {
             #[cfg(not(test))]
-            // SAFETY: the live graphics object
-            unsafe {
-                crate::rts::graphics::ee_rts_graphics_handle_message(
-                    g as *mut c_void,
-                    message as u32,
-                    p1 as *mut c_void,
-                    p2 as *mut c_void,
-                )
-            };
+            crate::rts::graphics::handle_message_direct(g, message, p1, p2);
             #[cfg(test)]
-            let _ = (p1, p2);
+            let _ = p2;
         }
     }
 }
@@ -157,14 +139,11 @@ pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_vo
 fn mouse_frame(begin: bool) {
     #[cfg(not(test))]
     {
-        let mouse = super::globals::get!(gMouse);
-        // SAFETY: gMouse is set before the graphics thread runs
-        unsafe {
-            if begin {
-                crate::rts::mouse::ffi::ee_rts_mouse_begin_frame(mouse)
-            } else {
-                crate::rts::mouse::ffi::ee_rts_mouse_end_frame(mouse)
-            }
+        let mouse = super::globals::get!(gMouse) as usize;
+        if begin {
+            crate::rts::mouse::begin_frame_direct(mouse)
+        } else {
+            crate::rts::mouse::end_frame_direct(mouse)
         }
     }
     #[cfg(test)]
@@ -177,8 +156,7 @@ pub fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
     let g = g as P;
     let was_drawing = crate::rts::mouse_pointer::shown();
     #[cfg(not(test))]
-    // SAFETY: the live graphics object
-    let result = unsafe { crate::rts::graphics::engine_restore_surfaces(g as *mut c_void) };
+    let result = crate::rts::graphics::restore_surfaces_direct(g);
     #[cfg(test)]
     let result: i32 = 0;
     if result == 0 {
@@ -189,15 +167,15 @@ pub fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
         while crate::rts::mouse_pointer::shown() {
             ee_base::plat_core::time::PlatSleep(1);
         }
-        h(O::WorldWriteLock, 0, &[]);
-        h(O::UiRedrawAll, 0, &[]);
+        super::world_write_lock(true);
+        crate::frame::request_redraw();
         post(g, 0x50b);
         post(g, 0x50b);
         mouse_frame(true);
         #[cfg(not(test))]
         super::ro_views::ee_gamecpp_mo_load(super::globals::get!(gMouse) as *mut c_void, rast().screen_object());
         mouse_frame(false);
-        h(O::WorldWriteUnlock, 0, &[]);
+        super::world_write_lock(false);
         if was_drawing {
             crate::rts::mouse_pointer::post(0x404, core::ptr::null_mut());
         }
@@ -207,13 +185,12 @@ pub fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
 
 /// EEGraphics::SaveScreenShot: the capture rendered into the first free file EE###.bmp (or .jpg), or
 /// EEPostGame-M-D-Y-###.jpg for the post-game map, then the capture signalled done.
-pub fn ee_gamecpp_gfx_screenshot(g: *mut c_void, capture: *mut c_void) {
-    let (g, capture) = (g as P, capture as P);
-    let file = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
-    let mut now = [0 as u32; 6];
-    // SAFETY: a TMTime is six unsigned longs
-    unsafe { ee_base::time::ee_time_of_day(now.as_mut_ptr().cast()) };
-    let post_game = super::render_to::capture_of(capture).post_game;
+fn screenshot(owner: &crate::sim_world::WorldCell, g: P, id: usize, session: &ee_sim::world::game_hooks::SharedWorld) {
+    let Some(mut capture) = super::render_to::ScreenCapture::get(id) else { return };
+    let file = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
+    let t = super::time_of_day();
+    let now = [t.mMonth, t.mDay, t.mYear, t.mHour, t.mMinute, t.mSecond];
+    let post_game = capture.post_game;
     let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || post_game;
     let extension = if jpg { "jpg" } else { "bmp" };
     let mut index: i32 = 0;
@@ -224,24 +201,17 @@ pub fn ee_gamecpp_gfx_screenshot(g: *mut c_void, capture: *mut c_void) {
         } else {
             format!("EE{:03}.{}", index, extension)
         };
-        let name = CString::new(name).unwrap_or_default();
-        super::spec_set_file(file.0, name.as_ptr());
+        super::spec_set_file(file.0, name.as_bytes());
         index += 1;
-        if h(O::FileSpecCreate, file.0, &[]) != GFX_ALREADY_EXISTS {
+        if super::cpp_file_create(file.0) != GFX_ALREADY_EXISTS {
             break;
         }
     }
-    super::render_to::ee_gamecpp_gfx_render_to(g as *mut c_void, capture as *mut c_void);
-    let capture = super::render_to::capture_of(capture);
-    let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || capture.post_game;
-    // kImageFileJPG, kImageFileBMP; the event the requester waits on (a TSEvent* is its Rust event)
-    // SAFETY: the capture's surface and event, the live spec
-    unsafe {
-        ee_render::openformats::surface_file::surf_save(
-            capture.surface,
-            file.0 as *mut c_void,
-            if jpg { 2 } else { 1 },
-        );
-        ee_base::ts::ee_ts_event_set(capture.done as *const ee_base::ts::EeTsEvent);
+    super::render_to::ee_gamecpp_gfx_render_to(owner, g, &mut capture, session);
+    #[cfg(not(test))]
+    {
+        let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || capture.post_game;
+        crate::rts::ge_direct::save_capture(&mut capture, &mut ee_base::fs::CppFile(file.0 as *mut _), jpg);
     }
+    capture.complete(id);
 }

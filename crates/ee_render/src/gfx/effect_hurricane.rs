@@ -11,11 +11,12 @@
 
 use ee_base::math::um::lrintf;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_orbit::{copy_orbitals, keep_angles, turn_orbitals, update_orbitals};
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{identity, random, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, CULL_CW, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, CULL_CW, ZBUFFER_TEST_AND_WRITE};
 
 /// `kEffect3DHurricane`.
 pub const EE_GFX_EFFECT_KIND_HURRICANE: i32 = 0x24;
@@ -29,12 +30,12 @@ const LEAST: f32 = 0.1;
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn hurricane<H: Effect3DHost, R: Raster>(
+pub(crate) fn hurricane<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     match op {
@@ -167,7 +168,7 @@ fn spawn_point<H: Effect3DHost>(h: &mut H, frame: u32) -> ee_base::math::types::
 ///
 /// # Safety
 /// As `hurricane`.
-fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) -> i32 {
+fn draw<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     let model = h.model();
     let culling = x.get_culling();
     x.set_alpha_ref(if g.has_object { g.alpha_ref } else { 0.0 });
@@ -188,7 +189,6 @@ fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
     turn_orbitals(r, x);
     let texture = h.texture();
     x.model_own_texture(model, texture);
-    x.model_prepare(model);
     let result = x.model_draw(model, 1.0);
     x.set_culling(culling);
     result

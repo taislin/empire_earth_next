@@ -1,9 +1,4 @@
-//! The Graphics Engine's text (`GEText.cpp`, `GEFontBitmap.cpp`): a text's measured extent, the glyph atlas's
-//! cell layout and its alpha pass, and the bitmap font's draw as a plan of glyph draws. `GEFont`, `GEText` and
-//! `GEFontBitmap` stay the C++ objects callers use (their members, reference counts, textures, surfaces and the
-//! `GEBitmap` that draws); the C++ measures with `PlatFont`, renders each cell, creates the textures and runs the plan's
-//! bitmap calls. The UI and the renderer use this (never the simulation); the C++'s `f32` operations and their order
-//! are kept, so menus measure and draw as before.
+//! GEText measures native text for layout. GEFontBitmap atlas packing and glyph drawing remain only for replays.
 //!
 //! Text is UTF-8 (decision D6). The character stepping and decoding are the platform's (`PlatMbsNInc`,
 //! `PlatUtf8Decode`, `PlatCp1252ByteOf`, `ee_plat_core`), reached through `TextOps` so this crate keeps no platform
@@ -11,12 +6,17 @@
 
 use std::ffi::c_int;
 
+#[cfg(test)]
 use crate::ge::pixel;
-use ee_base::math::types::{Ge2DPoint, GeRectangle};
+#[cfg(test)]
+use ee_base::math::types::Ge2DPoint;
+use ee_base::math::types::GeRectangle;
 
 /// The glyph atlas textures' pixel format (`kPixelFormatA4R4G4B4`).
+#[cfg(test)]
 pub const GE_FONT_ATLAS_FORMAT: u32 = 2;
 /// The glyph atlas textures' side in pixels (`CreateNewFontTexture`).
+#[cfg(test)]
 pub const GE_FONT_ATLAS_SIZE: f32 = 256.0;
 /// `ComputeTextExtent` measures a long text in chunks of this many characters (GDI's limit once).
 pub const GE_TEXT_MEASURE_CHUNK: u32 = 256;
@@ -61,6 +61,7 @@ pub fn text_extent(
 /// The glyph atlas layout of `GEFontBitmap`'s constructor: the pen in the current texture and the row's height so far.
 /// Starts zeroed (no texture yet).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(test)]
 pub struct GeFontPacker {
     pub x: f32,
     pub y: f32,
@@ -69,6 +70,7 @@ pub struct GeFontPacker {
     pub has_texture: bool,
 }
 
+#[cfg(test)]
 impl GeFontPacker {
     /// Places the next cell of the given extent: a new row when it would reach the texture's right edge, a new
     /// texture (`true`; the pen back at the top left) when there is none yet or it would reach the bottom edge.
@@ -99,6 +101,7 @@ impl GeFontPacker {
 /// `GEFontBitmap::CreateSurfaceAlpha` over a locked surface's pixels (A4R4G4B4, `bytes_per_row` apart): a pixel whose
 /// green is 0 becomes transparent black, any other white with that green as its alpha. `pixels` covers the rows
 /// (the last one without its padding).
+#[cfg(test)]
 pub fn surface_alpha(pixels: &mut [u16], width: u32, height: u32, bytes_per_row: u32) {
     let skip = bytes_per_row.wrapping_sub(width.wrapping_mul(2)) / 2;
     let mut at = 0usize;
@@ -117,6 +120,7 @@ pub fn surface_alpha(pixels: &mut [u16], width: u32, height: u32, bytes_per_row:
 }
 
 /// The pixels `surface_alpha` touches: the rows' units, without the last row's padding.
+#[cfg(test)]
 pub fn surface_alpha_len(width: u32, height: u32, bytes_per_row: u32) -> usize {
     if height == 0 || width == 0 {
         return 0;
@@ -127,14 +131,18 @@ pub fn surface_alpha_len(width: u32, height: u32, bytes_per_row: u32) -> usize {
 
 /// A glyph draw's kind: the cell's own coordinates and scale, a part of it stretched, or nothing drawn (the texture
 /// is still set and the pen still advances).
+#[cfg(test)]
 pub const GE_GLYPH_FULL: u32 = 0;
+#[cfg(test)]
 pub const GE_GLYPH_CLIPPED: u32 = 1;
+#[cfg(test)]
 pub const GE_GLYPH_SKIPPED: u32 = 2;
 
 /// One glyph of `GEFontBitmap::Draw`: the cell (an index into `mCharacters`), where the bitmap goes (`location`, the
 /// destination's top left), and for a clipped glyph the destination and source rectangles of
 /// `ComputeStretchedCoordsAndScale(destination, destination, source)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(test)]
 pub struct GeGlyphDraw {
     pub kind: u32,
     pub cell: u32,
@@ -148,6 +156,7 @@ pub struct GeGlyphDraw {
 /// `None`) every glyph is drawn whole at the pen. Clipped, a glyph whose cell rectangle (inclusive: width and height
 /// less one) lies inside `clip` is drawn whole, one that meets it is cut to it, one fully outside is not drawn.
 /// The pen advances by the cell's width either way. `cells` gives each cell's rectangle in its texture.
+#[cfg(test)]
 pub fn draw_plan(
     text: &[u8],
     first_character: u32,

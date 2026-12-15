@@ -190,11 +190,23 @@ mod tests {
     fn rust_constants() -> Vec<(String, String, String)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("units");
         let mut out = Vec::new();
-        let mut files: Vec<_> = std::fs::read_dir(&dir).expect("src").flatten().map(|e| e.path()).collect();
+        let mut files = Vec::new();
+        let mut pending = vec![dir.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(folder).expect("unit sources") {
+                let entry = entry.expect("source entry");
+                let path = entry.path();
+                if entry.file_type().expect("entry type").is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
         files.sort();
         for path in files {
             let text = std::fs::read_to_string(&path).expect("source");
-            let file = path.file_name().unwrap().to_string_lossy().to_string();
+            let file = path.strip_prefix(&dir).unwrap().display().to_string();
             for line in text.lines() {
                 let l = line.trim_start();
                 let l = l.strip_prefix("pub(crate) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);
@@ -208,6 +220,42 @@ mod tests {
         out
     }
 
+    /// A goal or action constant may name a variant directly. Verify the variant spelling
+    /// as well as its discriminant, including checked conversions to u8 or u32.
+    fn rust_value(defs: &BTreeMap<String, Vec<String>>, expected: &str, expr: &str) -> Option<i64> {
+        if let Some(variant) = expr.strip_prefix("crate::unit_ids::EEUnitGoalKind::") {
+            let name = variant.strip_suffix(" as u8")?;
+            if name != expected {
+                return None;
+            }
+            let value = *header_value(defs, name, 0).first()?;
+            return u8::try_from(value).ok().map(i64::from);
+        }
+        if let Some(variant) = expr.strip_prefix("crate::unit_ids::EEUnitActionID::") {
+            if let Some(name) = variant.strip_suffix(" as u32") {
+                if name != expected {
+                    return None;
+                }
+                let value = *header_value(defs, name, 0).first()?;
+                return u32::try_from(value).ok().map(i64::from);
+            }
+            let name = variant.strip_suffix(" as i64")?;
+            if name != expected {
+                return None;
+            }
+            return header_value(defs, name, 0).first().copied();
+        }
+        if let Some(variant) = expr.strip_prefix("crate::game_ids::EETerrainType::") {
+            let name = variant.strip_suffix(" as i32")?;
+            if name != expected {
+                return None;
+            }
+            let value = *header_value(defs, name, 0).first()?;
+            return i32::try_from(value).ok().map(i64::from);
+        }
+        eval(expr, &|_| None)
+    }
+
     #[test]
     fn copied_constants_equal_the_headers() {
         let defs = header_definitions();
@@ -219,7 +267,7 @@ mod tests {
                 continue;
             }
             let Some(cpp) = header_name(&name) else { continue };
-            let Some(rust) = eval(&expr, &|_| None) else {
+            let Some(rust) = rust_value(&defs, &cpp, &expr) else {
                 errors.push(format!("{file}: {name} = {expr}: not an integer expression"));
                 continue;
             };
@@ -238,6 +286,18 @@ mod tests {
     #[test]
     fn the_checker_catches_the_known_slips() {
         let defs = header_definitions();
+        let cliff = "crate::game_ids::EETerrainType::kTerrainCliff as i32";
+        assert!(rust_value(&defs, "kTerrainCliff", cliff).is_some());
+        assert_eq!(rust_value(&defs, "kTerrainSpace", cliff), None);
+        let action = "crate::unit_ids::EEUnitActionID::kActionIdle as i64";
+        assert_eq!(rust_value(&defs, "kActionIdle", action), Some(5000));
+        assert_eq!(rust_value(&defs, "kActionAttack", action), None);
+        let action = "crate::unit_ids::EEUnitActionID::kActionIdle as u32";
+        assert_eq!(rust_value(&defs, "kActionIdle", action), Some(5000));
+        assert_eq!(rust_value(&defs, "kActionAttack", action), None);
+        let typed = "crate::unit_ids::EEUnitGoalKind::kGoalHealUnit as u8";
+        assert_eq!(rust_value(&defs, "kGoalHealUnit", typed), Some(15));
+        assert_eq!(rust_value(&defs, "kGoalAttackUnit", typed), None);
         assert_eq!(header_value(&defs, "kGoalHealUnit", 0), vec![15]);
         assert_eq!(header_value(&defs, "kMovementSeaOrSpace", 0), vec![12]);
         assert_eq!(header_name("GOAL_HEAL_UNIT").as_deref(), Some("kGoalHealUnit"));

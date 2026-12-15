@@ -3,7 +3,7 @@
 use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::GeVector;
 
 #[derive(Default)]
@@ -32,14 +32,14 @@ impl Effect3DHost for Host {
         self.media
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -52,15 +52,13 @@ impl Effect3DHost for Host {
         false
     }
     fn place_linked(&mut self, _point: &Ge3DPoint) {}
-    fn volcano_build(&mut self, points: *mut Ge3DPoint, heights: *mut f32, count: u32) -> i32 {
-        self.calls.push(format!("build {count}"));
-        // SAFETY: the record's lists, `count` long
-        unsafe {
-            for i in 0..count as usize {
-                *points.add(i) = Ge3DPoint { x: i as f32, y: 1.0, z: 2.0 };
-                *heights.add(i) = 10.0;
-            }
+    fn volcano_build(&mut self, points: &mut [Ge3DPoint], heights: &mut [f32]) -> i32 {
+        self.calls.push(format!("build {}", points.len()));
+        assert_eq!(points.len(), heights.len());
+        for (i, p) in points.iter_mut().enumerate() {
+            *p = Ge3DPoint { x: i as f32, y: 1.0, z: 2.0 };
         }
+        heights.fill(10.0);
         0
     }
 }
@@ -80,7 +78,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, not otherwise borrowed during the call
-    unsafe { effect3d(op, r, &facts(), h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, &facts(), h, l)) }
 }
 
 fn made() -> EeGfxEffectRecord {

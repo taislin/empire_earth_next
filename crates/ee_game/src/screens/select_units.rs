@@ -9,13 +9,14 @@ use ee_render::gfx::select;
 use crate::screens::hud_ctl::{
     EeScreensPoint, EeScreensRect, HudHost, HudOps, Rec, EE_SCREENS_HC_ADD_DIRTY, EE_SCREENS_HC_CAPTURE_KEYBOARD,
     EE_SCREENS_HC_CAPTURE_MOUSE, EE_SCREENS_HC_COPY_BASE, EE_SCREENS_HC_DISPLAY_MODE, EE_SCREENS_HC_DOUBLE_BASE,
-    EE_SCREENS_HC_DRAW_BASE, EE_SCREENS_HC_FORM_REDRAW, EE_SCREENS_HC_HIDDEN, EE_SCREENS_HC_MODIFIERS,
-    EE_SCREENS_HC_MOUSE_BOUNDS, EE_SCREENS_HC_MOUSE_BOUNDS_WINDOW, EE_SCREENS_HC_RECT, EE_SCREENS_HC_RELEASE_KEYBOARD,
-    EE_SCREENS_HC_RELEASE_MOUSE, EE_SCREENS_HC_SET_DISPLAY_MODE, EE_SCREENS_HC_SET_RECTANGLE, EE_SCREENS_HC_SHOWN,
-    EE_SCREENS_HC_UPDATE_MOUSE, EE_SCREENS_HC_VIEW_HAS_MOUSE, EE_SCREENS_HC_VIEW_RECT,
+    EE_SCREENS_HC_FORM_REDRAW, EE_SCREENS_HC_HIDDEN, EE_SCREENS_HC_MODIFIERS, EE_SCREENS_HC_MOUSE_BOUNDS,
+    EE_SCREENS_HC_MOUSE_BOUNDS_WINDOW, EE_SCREENS_HC_RECT, EE_SCREENS_HC_RELEASE_KEYBOARD, EE_SCREENS_HC_RELEASE_MOUSE,
+    EE_SCREENS_HC_SET_DISPLAY_MODE, EE_SCREENS_HC_SET_RECTANGLE, EE_SCREENS_HC_SHOWN, EE_SCREENS_HC_UPDATE_MOUSE,
+    EE_SCREENS_HC_VIEW_HAS_MOUSE, EE_SCREENS_HC_VIEW_RECT,
 };
 
 /// The eight lines set from f[0..32] (start x, y, end x, y each) and drawn -> the draw's result.
+#[cfg(test)]
 pub const EE_SCREENS_SU_DRAW_LINES: u32 = 60;
 /// -> the unit under the mouse (referenced; 0: none).
 pub const EE_SCREENS_SU_PICK: u32 = 61;
@@ -42,7 +43,6 @@ pub const EE_SCREENS_SU_L_DOWN: u32 = 81;
 
 /// `ee_screens_select_units`' members (`hud_ctl_ffi.rs`).
 pub const EE_SCREENS_SU_DO_COPY_DATA: u32 = 0;
-pub const EE_SCREENS_SU_DO_DRAW: u32 = 1;
 pub const EE_SCREENS_SU_DO_DOUBLE_CLICK: u32 = 2;
 pub const EE_SCREENS_SU_DO_MOUSE_L_UP: u32 = 3;
 pub const EE_SCREENS_SU_DO_MOUSE_MOVE: u32 = 4;
@@ -99,7 +99,9 @@ pub fn copy_data(rec: &R, h: &mut impl HudHost) -> i64 {
 }
 
 /// `DrawPolygons`: the snapshot's eight lines, then the base's.
+#[cfg(test)]
 pub fn draw(rec: &R, h: &mut impl HudHost) -> i64 {
+    use crate::screens::hud_ctl::EE_SCREENS_HC_DRAW_BASE;
     if rec.get(|r| r.mD1) {
         let lines = select::box_lines(&rec.get(|r| r.mRA0).ge());
         let mut f = [0.0; 32];

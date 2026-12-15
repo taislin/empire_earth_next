@@ -10,8 +10,6 @@
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
-use crate::ustring::{ee_ustring_assign, ee_ustring_init_text};
-
 use crate::fs::spec::*;
 use crate::fs::status;
 
@@ -24,8 +22,8 @@ static LOCK: Mutex<()> = Mutex::new(());
 struct Replay {
     root_dir: String, // the root's directory part ("\...\")
     root: String,     // volume + directory
-    volume: EeFsString,
-    directory: EeFsString,
+    volume: crate::ustring::OwnedUString,
+    directory: crate::ustring::OwnedUString,
     slots: Vec<Option<TempSpec>>,
 }
 
@@ -45,18 +43,12 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-fn mk(text: &[u8]) -> EeFsString {
-    let mut t = text.to_vec();
-    t.push(0);
-    let mut s = EeFsString::blank();
-    // SAFETY: a record to initialise, a C string
-    unsafe { ee_ustring_init_text(s.us(), t.as_ptr().cast()) };
-    s
+fn mk(text: &[u8]) -> crate::ustring::OwnedUString {
+    crate::ustring::OwnedUString::from_bytes(text)
 }
 
-fn free(mut s: EeFsString) {
-    // SAFETY: a live record
-    unsafe { s.free() };
+fn free(s: crate::ustring::OwnedUString) {
+    drop(s);
 }
 
 impl Replay {
@@ -168,31 +160,37 @@ impl Replay {
 
     fn drop_slot(&mut self, k: usize) {
         if let Some(mut s) = self.slots[k].take() {
-            // SAFETY: a live record
-            unsafe { ee_fs_spec_finish(&mut s.0) };
+            s.0.finish();
         }
     }
 
     fn fresh(&self) -> TempSpec {
         let mut s = TempSpec::new();
-        // SAFETY: live records
-        unsafe {
-            ee_fs_basic_init(&mut s.0);
-            ee_fs_spec_init(&mut s.0, &self.volume, &self.directory);
-        }
+        s.0.basic_init();
+        s.0.init(&self.volume, &self.directory);
         s
     }
 
-    fn spec(&mut self, k: usize) -> *mut EeFsSpec {
+    fn spec_mut(&mut self, k: usize) -> &mut EeFsSpec {
         &mut self.slots[k].as_mut().unwrap().0
     }
 
+    fn spec_pair_mut(&mut self, k: usize, j: usize) -> (&mut EeFsSpec, &mut EeFsSpec) {
+        assert_ne!(k, j);
+        if k < j {
+            let (lo, hi) = self.slots.split_at_mut(j);
+            (&mut lo[k].as_mut().unwrap().0, &mut hi[0].as_mut().unwrap().0)
+        } else {
+            let (lo, hi) = self.slots.split_at_mut(k);
+            (&mut hi[0].as_mut().unwrap().0, &mut lo[j].as_mut().unwrap().0)
+        }
+    }
+
     /// Replays one line (after `seq`); returns the regenerated line without its `ne` part.
-    unsafe fn line(&mut self, w: &[&str]) -> String {
+    fn line(&mut self, w: &[&str]) -> String {
         let op = w[0];
         let k: usize = w[1].parse().unwrap();
         let n = |i: usize| -> i64 { w[i].parse().unwrap() };
-        let x = if op.starts_with("new") { std::ptr::null_mut() } else { self.spec(k) };
         let ok = |r: i32| r.to_string();
         match op {
             "newd" | "newp" | "newc" => {
@@ -206,7 +204,7 @@ impl Replay {
                         free(p);
                         s
                     }
-                    _ => TempSpec::copy_of(self.spec(n(2) as usize)),
+                    _ => TempSpec::clone_from(&self.slots[n(2) as usize].as_ref().unwrap().0),
                 };
                 self.drop_slot(k);
                 self.slots[k] = Some(fresh);
@@ -218,59 +216,60 @@ impl Replay {
             "asg" => {
                 let j = n(2) as usize;
                 if j != k {
-                    ee_fs_spec_assign(x, self.spec(j));
+                    let (dst, src) = self.spec_pair_mut(k, j);
+                    dst.assign(src);
                 }
                 format!("asg {k} {j} {}", self.state(k))
             }
             "setf" | "setd" | "setv" => {
-                let t = mk(&self.decode(w[2]));
+                let decoded = self.decode(w[2]);
+                let x = self.spec_mut(k);
                 let target = match op {
-                    "setf" => &mut (*x).file,
-                    "setd" => &mut (*x).directory,
-                    _ => &mut (*x).volume,
+                    "setf" => &mut x.file,
+                    "setd" => &mut x.directory,
+                    _ => &mut x.volume,
                 };
-                ee_ustring_assign(target.us(), t.usc());
-                free(t);
+                target.assign_bytes(&decoded);
                 format!("{op} {k} {} {}", w[2], self.state(k))
             }
             "create" | "mkdir" | "del" | "rmdir" | "lock" | "unlock" | "close" => {
+                let x = self.spec_mut(k);
                 let r = match op {
-                    "create" => (*x).create(),
-                    "mkdir" => (*x).create_directory(),
-                    "del" => (*x).basic_delete(),
-                    "rmdir" => (*x).delete_directory(),
-                    "lock" => (*x).lock(),
-                    "unlock" => (*x).unlock(),
-                    _ => (*x).close(),
+                    "create" => x.create(),
+                    "mkdir" => x.create_directory(),
+                    "del" => x.basic_delete(),
+                    "rmdir" => x.delete_directory(),
+                    "lock" => x.lock(),
+                    "unlock" => x.unlock(),
+                    _ => x.close(),
                 };
                 format!("{op} {k} = {} {}", ok(r), self.state(k))
             }
-            "isdir" => format!("isdir {k} = {} {}", ee_fs_spec_is_directory(x) as i32, self.state(k)),
+            "isdir" => format!("isdir {k} = {} {}", self.spec_mut(k).is_directory() as i32, self.state(k)),
             "copy" => {
                 let d = std::ffi::CString::new(self.decode(w[2])).unwrap();
-                let r = (*x).copy_to(&d, n(3) != 0, n(4) != 0);
+                let r = self.spec_mut(k).copy_to(&d, n(3) != 0, n(4) != 0);
                 format!("copy {k} {} {} {} = {} {}", w[2], w[3], w[4], ok(r), self.state(k))
             }
             "open" => {
-                if !(*x).handle.is_null() {
-                    (*x).close_search();
+                let x = self.spec_mut(k);
+                if !x.handle.is_null() {
+                    x.close_search();
                 }
-                let r = (*x).open(n(2) as u32);
+                let r = x.open(n(2) as u32);
                 format!("open {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "fopen" => {
-                let r = (*x).fopen(MODES[n(2) as usize]);
+                let r = self.spec_mut(k).fopen(MODES[n(2) as usize]);
                 format!("fopen {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "read" => {
                 let len = n(2) as usize;
                 let mut data = vec![0xccu8; len + 1];
-                let (r, got) = (*x).read_bytes(&mut data[..len]);
-                let read = if (*x).is_open && !(*x).handle.is_null() && (*x).file_access & FS_ACCESS_READ != 0 {
-                    got
-                } else {
-                    0xdead
-                };
+                let x = self.spec_mut(k);
+                let (r, got) = x.read_bytes(&mut data[..len]);
+                let read =
+                    if x.is_open && !x.handle.is_null() && x.file_access & FS_ACCESS_READ != 0 { got } else { 0xdead };
                 let shown = if read as usize <= len { self.hex(&data[..(read as usize).min(64)]) } else { "?".into() };
                 format!("read {k} {len} = {} {read} {shown} {}", ok(r), self.state(k))
             }
@@ -280,62 +279,80 @@ impl Replay {
                 let data: Vec<u8> = (0..=len)
                     .map(|i| (seed.wrapping_add((i as u32).wrapping_mul(2_654_435_761)) >> 13) as u8)
                     .collect();
-                let mut written: u32 = 0xdead;
-                let r = ee_fs_spec_write(x, data.as_ptr(), len as u32, &mut written);
+                let x = self.spec_mut(k);
+                let (r, count) = x.write_bytes(&data[..len]);
+                let written = if x.is_open && !x.handle.is_null() && x.file_access & 6 != 0 { count } else { 0xdead };
                 format!("write {k} {len} {seed} = {} {written} {}", ok(r), self.state(k))
             }
             "rds" => {
                 let t = n(2) as usize;
                 let size = [4, 4, 2, 2, 1, 1, 4, 8, 1][t];
                 let mut v = [0xccu8; 8];
-                let r = (*x).read_value_bytes(&mut v[..size]);
+                let r = self.spec_mut(k).read_value_bytes(&mut v[..size]);
                 format!("rds {k} {t} = {} {} {}", ok(r), self.hex(&v), self.state(k))
             }
             "wrs" => {
                 let t = n(2) as usize;
                 let size = [4, 4, 2, 2, 1, 1, 4, 8, 1][t];
                 let v = unhex(w[3]);
-                let r = (*x).write_value_bytes(&v[..size]);
+                let r = self.spec_mut(k).write_value_bytes(&v[..size]);
                 format!("wrs {k} {t} {} = {} {}", w[3], ok(r), self.state(k))
             }
             "len" => {
                 let mut l: u32 = 0xdead;
-                let r = (*x).get_length(&mut l);
+                let r = self.spec_mut(k).get_length(&mut l);
                 format!("len {k} = {} {l} {}", ok(r), self.state(k))
             }
             "pos" => {
                 let mut p: i32 = 0xdead;
-                let r = (*x).get_position(&mut p);
+                let r = self.spec_mut(k).get_position(&mut p);
                 format!("pos {k} = {} {p} {}", ok(r), self.state(k))
             }
             "setlen" => {
-                let r = (*x).set_length(n(2) as u32);
+                let r = self.spec_mut(k).set_length(n(2) as u32);
                 format!("setlen {k} {} = {} {}", w[2], ok(r), self.state(k))
             }
             "setpos" => {
-                let r = (*x).set_position(n(2) as i32, n(3) as u32, n(4) != 0);
+                let r = self.spec_mut(k).set_position(n(2) as i32, n(3) as u32, n(4) != 0);
                 format!("setpos {k} {} {} {} = {} {}", w[2], w[3], w[4], ok(r), self.state(k))
             }
             "first" => {
                 let (pi, j) = (n(2) as usize, n(3) as usize);
-                if !(*x).handle.is_null() {
-                    (*x).close_search();
-                }
-                let mut pattern = if pi == 0 { "*.*" } else { PATTERNS[pi - 1] }.as_bytes().to_vec();
-                pattern.push(0);
-                let r = ee_fs_spec_first_file(x, pattern.as_ptr().cast(), self.spec(j), &self.volume, &self.directory);
+                let pattern = std::ffi::CString::new(if pi == 0 { "*.*" } else { PATTERNS[pi - 1] }).unwrap();
+                let (volume, directory) = (&self.volume, &self.directory);
+                let r = {
+                    let (x, out) = if k < j {
+                        let (lo, hi) = self.slots.split_at_mut(j);
+                        (&mut lo[k].as_mut().unwrap().0, &mut hi[0].as_mut().unwrap().0)
+                    } else {
+                        let (lo, hi) = self.slots.split_at_mut(k);
+                        (&mut hi[0].as_mut().unwrap().0, &mut lo[j].as_mut().unwrap().0)
+                    };
+                    if !x.handle.is_null() {
+                        x.close_search();
+                    }
+                    x.first_file(&pattern, out, volume, directory)
+                };
                 format!("first {k} {pi} {j} = {} {} {}", ok(r), self.state(k), self.state(j))
             }
             "next" => {
                 let j = n(2) as usize;
-                let r = ee_fs_spec_next_file(x, self.spec(j));
+                let (x, out) = self.spec_pair_mut(k, j);
+                let r = x.next_file(out);
                 format!("next {k} {j} = {} {} {}", ok(r), self.state(k), self.state(j))
             }
             "parent" => {
                 let j = n(2) as usize;
-                (*x).parent(&mut *self.spec(j));
+                if k == j {
+                    let mut out = self.fresh();
+                    self.spec_mut(k).parent(&mut out.0);
+                    self.spec_mut(j).assign(&out.0);
+                } else {
+                    let (x, out) = self.spec_pair_mut(k, j);
+                    x.parent(out);
+                }
                 let line = format!("parent {k} {j} {} {}", self.state(k), self.state(j));
-                if !(*self.spec(j)).directory.bytes().starts_with(self.root_dir.as_bytes()) {
+                if !self.slots[j].as_ref().unwrap().0.directory.bytes().starts_with(self.root_dir.as_bytes()) {
                     let fresh = self.fresh();
                     self.drop_slot(j);
                     self.slots[j] = Some(fresh);
@@ -344,14 +361,15 @@ impl Replay {
             }
             "lenc" => {
                 // GetLengthFromClosedFile (C++: the virtuals Open, GetLength, Close)
+                let x = self.spec_mut(k);
                 let l: u32;
-                let r = if ee_fs_spec_open(x, FS_ACCESS_READ) != status::OK {
+                let r = if x.open(FS_ACCESS_READ) != status::OK {
                     l = 0;
                     status::OK
                 } else {
                     let mut length: u32 = 0;
-                    (*x).get_length(&mut length);
-                    (*x).close();
+                    x.get_length(&mut length);
+                    x.close();
                     l = length;
                     status::OK
                 };
@@ -359,25 +377,26 @@ impl Replay {
             }
             "less" => {
                 // operator< on one spec (C++: the virtuals Open and Close)
+                let x = self.spec_mut(k);
                 let mut opened_this = false;
                 let mut opened_other = false;
-                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK {
+                if x.handle.is_null() && x.open(1) == status::OK {
                     opened_this = true;
                 }
-                if (*x).handle.is_null() && ee_fs_spec_open(x, 1) == status::OK {
+                if x.handle.is_null() && x.open(1) == status::OK {
                     opened_other = true;
                 }
-                let result = (*x).handle.is_null(); // both handles set: the same time, not less
+                let result = x.handle.is_null(); // both handles set: the same time, not less
                 if opened_this {
-                    ee_fs_spec_close(x);
+                    x.close();
                 }
                 if opened_other {
-                    ee_fs_spec_close(x);
+                    x.close();
                 }
                 format!("less {k} = {} {}", result as i32, self.state(k))
             }
             "csh" => {
-                (*x).close_search();
+                self.spec_mut(k).close_search();
                 format!("csh {k} {}", self.state(k))
             }
             _ => panic!("unknown line {op}"),
@@ -406,8 +425,7 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
             continue;
         }
         let w: Vec<&str> = line.split(' ').collect();
-        // SAFETY: the slots are live records; every call's contract is kept by the trace's guards
-        let mine = unsafe { r.line(&w) };
+        let mine = r.line(&w);
         let ne = LAST_NATIVE.with(|l| l.get());
         let mine = format!("{mine} ne {ne}");
         if mine != line {
@@ -422,8 +440,8 @@ fn replay(golden: &str, tag: &str) -> Result<usize, String> {
         r.drop_slot(k);
     }
     r.remove_root();
-    free(std::mem::replace(&mut r.volume, EeFsString::blank()));
-    free(std::mem::replace(&mut r.directory, EeFsString::blank()));
+    free(std::mem::replace(&mut r.volume, crate::ustring::OwnedUString(EeFsString::blank())));
+    free(std::mem::replace(&mut r.directory, crate::ustring::OwnedUString(EeFsString::blank())));
     Ok(sequences)
 }
 

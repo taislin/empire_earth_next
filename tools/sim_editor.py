@@ -1,4 +1,4 @@
-"""TEST ONLY: the scripted scenario editor gate (EE-SIM.exe --editor-script; rust/crates/ee_game/src/sim_driver/sed_steps.rs).
+"""TEST ONLY: the scripted scenario editor gate (EE-SIM.exe --editor-script; crates/ee_game/src/sim_driver/sed_steps.rs).
 
 EE-SIM opens the scenario editor from the main menu as a person does, runs tools/sim_editor/script.txt (one editor
 action per line: a blank and a random map, terrain, elevation and bulldozer paint, unit placement, selection,
@@ -6,13 +6,16 @@ rotation, deletion, moves, walls, gates, the trigger area's rectangle, a quick s
 effect controls, every effect type and action shown, stored and loaded back) and prints a digest of the world
 after each group: the map's tiles and mesh, every unit, the selection, the paint area and the game's save chunks, and
 the quick saved file's chunks. The gate passes when the output equals tools/sim_editor/expected.txt line for line.
+The comparison keeps the original <CR> marker for trigger report line endings and one spelling of the hidden
+effect label's negative NaN. The raw output stays in --out.
 The physics never runs and the UI thread's clock is pinned while a step runs, so the output is the same on every run.
 
   python -I tools/sim_editor.py              # run and compare: PASS or the first differences
   python -I tools/sim_editor.py --update     # run and write expected.txt (a declared change of the editor's output)
   python -I tools/sim_editor.py --exe build/game/EE-SIM.exe --data DIR --out FILE
-  python -I tools/sim_editor.py --civbuilder # the civilization builder's gate: civbuilder.txt against
-                                             # civbuilder_expected.txt (ee_game sim_driver sed_civ.rs: the "cb" steps)
+
+(The civilization builder's gate, --civbuilder, went with the builder's toolkit forms: they are model-backed,
+crates/ee_game/src/screens/civ_builder_model.rs, and its decisions are the Rust tests'.)
 """
 import argparse
 import difflib
@@ -24,6 +27,25 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HERE = ROOT / "tools" / "sim_editor"
 
 
+def digest_lines(output):
+    """Canonicalize the two platform-dependent spellings in the raw EE-SIM digest."""
+    lines = output.splitlines()
+    report = False
+    effect = False
+    for i, line in enumerate(lines):
+        if line.startswith("step "):
+            command = line.split()[2:4]
+            report = command[:1] == ["trigreport"]
+            effect = command == ["ui", "e"]
+        # ScenarioTriggers.txt uses text mode. sed_digest spells a CR before LF as <CR>.
+        # Keep trailing spaces, embedded CRs, a missing LF and unrelated exports observable.
+        elif report and line.startswith("  | ") and not line.endswith(("<CR>", "<no LF>")):
+            lines[i] = line + "<CR>"
+        elif effect and line == "  label12 mode=0 '-nan(ind)'":
+            lines[i] = "  label12 mode=0 '-nan'"
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n", 2)[2])
@@ -33,15 +55,9 @@ def main():
     ap.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "sim_editor" / "out.txt")
     ap.add_argument("--exe", help="EE-SIM.exe (tools/sim.py's default)")
     ap.add_argument("--data", default="open", help="the data tree (tools/sim.py --data)")
-    ap.add_argument("--slot", help="the stage's name (one per concurrent run; default sim-editor, sim-editor-cb)")
-    ap.add_argument("--civbuilder", action="store_true",
-                    help="the civilization builder's gate (civbuilder.txt, civbuilder_expected.txt)")
+    ap.add_argument("--slot", help="the stage's name (one per concurrent run; default sim-editor)")
     a = ap.parse_args()
-    a.slot = a.slot or ("sim-editor-cb" if a.civbuilder else "sim-editor")   # (a run deletes its stage at the end)
-    if a.civbuilder:
-        a.script, a.expected = HERE / "civbuilder.txt", HERE / "civbuilder_expected.txt"
-        if a.out == ROOT / "build" / "sim_editor" / "out.txt":
-            a.out = ROOT / "build" / "sim_editor" / "civbuilder_out.txt"
+    a.slot = a.slot or "sim-editor"   # (a run deletes its stage at the end)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.unlink(missing_ok=True)
     cmd = [sys.executable, "-I", str(ROOT / "tools" / "sim.py"), "--data", a.data, "--slot", a.slot]
@@ -52,12 +68,12 @@ def main():
     code = subprocess.run(cmd, timeout=900).returncode
     if code != 0 or not a.out.exists():
         sys.exit(f"sim_editor: EE-SIM exited {code} (report {a.out.with_suffix('.json')})")
-    got = a.out.read_text(encoding="utf-8").splitlines()
+    got = digest_lines(a.out.read_text(encoding="utf-8"))
     if a.update:
         a.expected.write_text("\n".join(got) + "\n", encoding="utf-8", newline="\n")
         print(f"sim_editor: wrote {a.expected} ({len(got)} lines)")
         return
-    want = a.expected.read_text(encoding="utf-8").splitlines()
+    want = digest_lines(a.expected.read_text(encoding="utf-8"))
     if got == want:
         print(f"sim_editor: PASS ({len(got)} lines)")
         return

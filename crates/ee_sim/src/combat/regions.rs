@@ -175,46 +175,39 @@ impl EeCombatUnitRegions {
     }
 }
 
-/// A unit's id for the saved order (the unit store's `mUnitID`; -1 without a record).
-fn unit_id(unit: EeCombatHandle) -> u32 {
-    crate::combat::store::unit_of(unit).map_or(u32::MAX, |r| r.id)
+/// A unit's id for the saved order (the unit's `mUnitID` in `w`; `u32::MAX` without a record).
+fn unit_id_in(w: &crate::World, unit: EeCombatHandle) -> u32 {
+    crate::combat::store::unit_of_in(w, unit).map_or(u32::MAX, |r| r.id)
 }
 
-// ---- the C interface: `table` is a pointer `ee_combat_regions_new` returned and not yet freed (the map's)
-
-/// A new table of `side * side` regions of `size` tiles (`EEMap`'s; freed by `ee_combat_regions_free`).
-pub fn ee_combat_regions_new(side: u32, size: i32) -> *mut EeCombatUnitRegions {
-    Box::into_raw(Box::new(EeCombatUnitRegions::new(side, size)))
-}
-
-/// Frees a table (none for null).
-///
-/// # Safety
-/// `table` is null or a live table, not used after.
-pub unsafe fn ee_combat_regions_free(table: *mut EeCombatUnitRegions) {
-    if !table.is_null() {
-        drop(Box::from_raw(table));
+/// [`regions_order`] operating directly on `w`.
+pub fn regions_order_in(w: &crate::World, table: Option<&EeCombatUnitRegions>) -> Vec<u32> {
+    match table {
+        Some(t) => t.order(|u| unit_id_in(w, u)),
+        None => vec![0],
     }
 }
 
 /// The saved order (see [`EeCombatUnitRegions::order`]; `None`: no region).
 pub fn regions_order(table: Option<&EeCombatUnitRegions>) -> Vec<u32> {
-    match table {
-        Some(t) => t.order(unit_id),
-        None => vec![0],
-    }
+    crate::combat::world_views::read_world(|w| regions_order_in(w, table))
 }
 
-/// Puts back saved region `index`'s order from `ids`: 1 put back, 0 the region holds other
-/// units, -1 no table or no such region (the load stops putting back).
-pub fn regions_restore(table: Option<&mut EeCombatUnitRegions>, index: u32, ids: &[u32]) -> i32 {
+/// [`regions_restore`] operating directly on `w`.
+pub fn regions_restore_in(w: &crate::World, table: Option<&mut EeCombatUnitRegions>, index: u32, ids: &[u32]) -> i32 {
     let Some(t) = table else {
         return -1;
     };
     if index as usize >= t.count() {
         return -1;
     }
-    i32::from(t.restore(index as usize, ids, unit_id))
+    i32::from(t.restore(index as usize, ids, |u| unit_id_in(w, u)))
+}
+
+/// Puts back saved region `index`'s order from `ids`: 1 put back, 0 the region holds other
+/// units, -1 no table or no such region (the load stops putting back).
+pub fn regions_restore(table: Option<&mut EeCombatUnitRegions>, index: u32, ids: &[u32]) -> i32 {
+    crate::combat::world_views::read_world(|w| regions_restore_in(w, table, index, ids))
 }
 
 #[cfg(test)]

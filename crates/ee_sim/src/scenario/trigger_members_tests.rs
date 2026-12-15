@@ -1,164 +1,59 @@
 use super::*;
-
-/// A fake trigger: its texts, numbers and two entry lists of (first, second, operator).
-#[derive(Default, Clone)]
-struct Trig {
-    name: String,
-    text: String,
-    f: EeScenarioTriggerFields,
-    lists: [Vec<[i64; 3]>; 2],
-    deleted: usize,
-}
-
-/// Triggers 1.. (handle t is index t - 1); the timed effects added; the statements in order.
-#[derive(Default)]
-struct World {
-    t: Vec<Trig>,
-    timed: Vec<(i64, i64, bool)>,
-    ops: Vec<u32>,
-    cinematic: bool,
-}
-
-impl World {
-    fn run<R>(&mut self, f: impl FnOnce(&mut TrX) -> R) -> R {
-        let me = self as *mut World;
-        let mut x = |op: u32, t: i64, i: i64, v: i64| -> i64 {
-            // SAFETY: the test's own world, alive through the call
-            let w = unsafe { &mut *me };
-            w.ops.push(op);
-            let ti = (t - 1) as usize;
-            if op >= EE_SCENARIO_TR_NAME_EMPTY {
-                return match op {
-                    EE_SCENARIO_TR_NAME_EMPTY => {
-                        w.t[ti].name.clear();
-                        0
-                    }
-                    EE_SCENARIO_TR_TEXT_EMPTY => {
-                        w.t[ti].text.clear();
-                        0
-                    }
-                    EE_SCENARIO_TR_COPY_NAME => {
-                        w.t[ti].name = w.t[(i - 1) as usize].name.clone();
-                        0
-                    }
-                    EE_SCENARIO_TR_COPY_TEXT => {
-                        w.t[ti].text = w.t[(i - 1) as usize].text.clone();
-                        0
-                    }
-                    EE_SCENARIO_TR_FIELDS => &mut w.t[ti].f as *mut _ as usize as i64,
-                    EE_SCENARIO_TR_ADD_TIMED => {
-                        let c = w.t[ti].f.mIsInCinematic;
-                        w.timed.push((i, v, c));
-                        0
-                    }
-                    EE_SCENARIO_TR_WORLD_CINEMATIC => w.cinematic as i64,
-                    _ => panic!("op {op}"),
-                };
-            }
-            let k = (op >= EE_SCENARIO_TR_EFFECTS) as usize;
-            let n = op - if k == 1 { EE_SCENARIO_TR_EFFECTS } else { EE_SCENARIO_TR_CONDITIONS };
-            let tr = &mut w.t[ti];
-            let l = &mut tr.lists[k];
-            let iu = i as usize;
-            match n {
-                EE_SCENARIO_TR_COUNT => l.len() as i64,
-                EE_SCENARIO_TR_PUSH_NEW => {
-                    l.push([0, 0, 0]);
-                    0
-                }
-                EE_SCENARIO_TR_BACK_EXISTS => 1,
-                EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
-                    tr.deleted += 1;
-                    0
-                }
-                EE_SCENARIO_TR_POP => {
-                    l.pop();
-                    0
-                }
-                EE_SCENARIO_TR_ERASE => {
-                    l.remove(iu);
-                    0
-                }
-                EE_SCENARIO_TR_SET_FIRST => {
-                    l[iu][0] = if k == 0 { (v != 0) as i64 } else { v };
-                    0
-                }
-                EE_SCENARIO_TR_SET_SECOND => {
-                    l[iu][1] = v;
-                    0
-                }
-                EE_SCENARIO_TR_SET_OPERATOR => {
-                    l[iu][2] = v;
-                    0
-                }
-                EE_SCENARIO_TR_FIRST => l[iu][0],
-                EE_SCENARIO_TR_SECOND => l[iu][1],
-                EE_SCENARIO_TR_OPERATOR => l[iu][2],
-                EE_SCENARIO_TR_AT => 1000 * (k as i64 + 1) + i,
-                _ => panic!("op {op}"),
-            }
-        };
-        f(&mut x)
-    }
-}
-
-fn world(n: usize) -> World {
-    World { t: vec![Trig::default(); n], ..Default::default() }
-}
+use crate::scenario::host::ScenarioRead;
+use crate::scenario::lists::ScenarioElementKind;
 
 #[test]
 fn construct_makes_one_entry_of_each_kind_and_destroy_frees_them() {
-    let mut w = world(1);
-    w.t[0].name = "x".into();
-    w.t[0].f.mID = 9;
-    w.t[0].f.mHasFired = true;
-    w.run(|x| member(x, 1, EE_SCENARIO_TRM_CONSTRUCT, 0, 0, 0, 0));
-    let t = &w.t[0];
-    assert_eq!((t.name.as_str(), t.f.mIsOn, t.f.mHasFired, t.f.mID), ("", true, false, 0));
-    assert_eq!(t.lists, [vec![[0, 0, 0]], vec![[0, 0, 0]]]);
-    w.run(|x| member(x, 1, EE_SCENARIO_TRM_DESTROY, 0, 0, 0, 0));
-    assert_eq!((w.t[0].lists[0].len(), w.t[0].lists[1].len(), w.t[0].deleted), (0, 0, 2));
+    let mut s = ScenarioStore::new();
+    let t = s.new_element(ScenarioElementKind::Triggers);
+    let tr = s.trigger(t);
+    assert!(tr.mName.bytes_vec().is_empty() && tr.mFields.mIsOn && !tr.mFields.mHasFired && tr.mFields.mID == 0);
+    for k in [Conditions, Effects] {
+        assert_eq!(s.entry_count(t, k), 1);
+        assert_eq!(s.trigger_entry(t, k, 0), EeScenarioEntry::default());
+    }
+    let c = tr.mConditions.items[0];
+    let e = tr.mEffects.items[0];
+    s.remove_element(t);
+    assert!(s.cond_entry(c).is_none() && s.eff_entry(e).is_none());
 }
 
 #[test]
 fn an_operator_on_the_last_entry_appends_one_and_deleting_the_last_ends_the_chain() {
-    let mut w = world(1);
-    w.run(|x| construct(x, 1));
-    w.run(|x| {
-        set_operator(x, 1, 0, 0, 1);
-        set_entry(x, 1, 0, 1, 1, 7);
-        set_operator(x, 1, 0, 1, 2);
-    });
-    assert_eq!(w.t[0].lists[0], vec![[0, 0, 1], [1, 7, 2], [0, 0, 0]]);
-    // an operator 0 on the last appends nothing
-    w.run(|x| set_operator(x, 1, 0, 2, 0));
-    assert_eq!(w.t[0].lists[0].len(), 3);
-    w.run(|x| delete_entry(x, 1, 0, 2));
-    assert_eq!(w.t[0].lists[0], vec![[0, 0, 1], [1, 7, 0]]);
-    // deleting a middle entry leaves the last's operator
-    w.run(|x| delete_entry(x, 1, 0, 0));
-    assert_eq!(w.t[0].lists[0], vec![[1, 7, 0]]);
-    assert_eq!(w.run(|x| get_entry(x, 1, 1, 0)), 2000);
-    assert_eq!(w.run(|x| get_entry(x, 1, 1, 1)), 0);
+    let mut s = ScenarioStore::new();
+    let t = s.new_element(ScenarioElementKind::Triggers);
+    s.trigger_entries(t).set_operator(Conditions, 0, 1);
+    s.trigger_entries(t).set_condition(1, true, 7);
+    s.trigger_entries(t).set_operator(Conditions, 1, 2);
+    s.trigger_entries(t).set_operator(Conditions, 2, 0);
+    assert_eq!(s.entry_count(t, Conditions), 3);
+    assert_eq!(s.trigger_entry(t, Conditions, 1), EeScenarioEntry { first: 1, value: 7, op: 2 });
+    let tail = s.trigger(t).mConditions.items[2];
+    s.trigger_entries(t).delete(Conditions, 2);
+    assert!(s.cond_entry(tail).is_none());
+    assert_eq!(s.trigger_entry(t, Conditions, 1).op, 0);
+    s.trigger_entries(t).delete(Conditions, 0);
+    assert_eq!(s.trigger_entry(t, Conditions, 0), EeScenarioEntry { first: 1, value: 7, op: 0 });
+    assert!(s.trigger(t).mEffects.items.get(1).is_none());
+    s.remove_element(t);
 }
 
 #[test]
 fn copy_takes_texts_entries_and_numbers_but_the_start_time() {
-    let mut w = world(2);
-    w.run(|x| {
-        construct(x, 1);
-        construct(x, 2);
-        set_entry(x, 2, 1, 0, 30, 4);
-        set_operator(x, 2, 1, 0, 1);
-        set_entry(x, 2, 1, 1, 0, 5);
-        set_operator(x, 2, 0, 0, 0);
-        // trigger 1 has three conditions to drop
-        set_operator(x, 1, 0, 0, 1);
-        set_operator(x, 1, 0, 1, 1);
-    });
-    w.t[1].name = "src".into();
-    w.t[1].text = "txt".into();
-    w.t[1].f = EeScenarioTriggerFields {
+    let mut s = ScenarioStore::new();
+    let t = s.new_element(ScenarioElementKind::Triggers);
+    let from = s.new_element(ScenarioElementKind::Triggers);
+    s.trigger_entries(from).set_effect(0, 30, 4);
+    s.trigger_entries(from).set_operator(Effects, 0, 1);
+    s.trigger_entries(from).set_effect(1, 0, 5);
+    s.trigger_entries(t).set_operator(Conditions, 0, 1);
+    s.trigger_entries(t).set_operator(Conditions, 1, 1);
+    s.trigger_mut(t).mFields.mConditionStartTime = 21;
+    let first = s.trigger(t).mConditions.items[0];
+    let src = s.trigger_mut(from);
+    src.mName.assign_str("src");
+    src.mText.assign_str("txt");
+    src.mFields = super::super::fields::EeScenarioTriggerFields {
         mConditionDuration: 6,
         mConditionStartTime: 77,
         mID: 3,
@@ -167,44 +62,239 @@ fn copy_takes_texts_entries_and_numbers_but_the_start_time() {
         mIsLooping: true,
         mIsInCinematic: true,
     };
-    w.run(|x| member(x, 1, EE_SCENARIO_TRM_COPY, 0, 2, 0, 0));
-    let t = &w.t[0];
-    assert_eq!((t.name.as_str(), t.text.as_str()), ("src", "txt"));
-    assert_eq!(t.lists[0], vec![[0, 0, 0]]);
-    assert_eq!(t.lists[1], vec![[30, 4, 1], [0, 5, 0]]);
-    assert_eq!((t.f.mConditionDuration, t.f.mConditionStartTime, t.f.mID), (6, 0, 3));
-    assert_eq!((t.f.mIsOn, t.f.mHasFired, t.f.mIsLooping, t.f.mIsInCinematic), (false, true, true, true));
-}
-
-/// A host whose condition reads answer 1 (true).
-struct Conditions;
-
-impl Host for Conditions {
-    fn read4(&mut self, _op: u32, _a: i32, _b: i32, _c: i32, _d: i32) -> i64 {
-        1
-    }
+    s.copy_trigger(t, from);
+    let tr = s.trigger(t);
+    assert_eq!(tr.mName.bytes_vec(), b"src");
+    assert_eq!(tr.mText.bytes_vec(), b"txt");
+    assert_eq!(tr.mConditions.items, [first]);
+    assert_eq!(s.trigger_entry(t, Conditions, 0), EeScenarioEntry::default());
+    assert_eq!(s.trigger_entry(t, Effects, 0), EeScenarioEntry { first: 30, op: 1, value: 4 });
+    assert_eq!(s.trigger_entry(t, Effects, 1), EeScenarioEntry { first: 0, op: 0, value: 5 });
+    let f = tr.mFields;
+    assert_eq!((f.mConditionDuration, f.mConditionStartTime, f.mID), (6, 21, 3));
+    assert_eq!((f.mIsOn, f.mHasFired, f.mIsLooping, f.mIsInCinematic), (false, true, true, true));
+    s.remove_element(t);
+    s.remove_element(from);
 }
 
 #[test]
-fn evaluate_fires_and_adds_the_timed_effects() {
-    let mut w = world(1);
-    w.run(|x| {
-        construct(x, 1);
-        set_entry(x, 1, 1, 0, 2, 8);
+fn entry_wire_values_keep_signed_operator_and_full_delay() {
+    let mut s = ScenarioStore::new();
+    let t = s.new_element(ScenarioElementKind::Triggers);
+    let entry = EeScenarioEntry { first: u32::MAX, op: -2, value: 9 };
+    s.trigger_entries(t).put(Conditions, 0, entry);
+    s.trigger_entries(t).put(Effects, 0, entry);
+    assert_eq!(s.trigger_entry(t, Conditions, 0), EeScenarioEntry { first: 1, ..entry });
+    assert_eq!(s.trigger_entry(t, Effects, 0), entry);
+    s.remove_element(t);
+}
+
+#[test]
+fn evaluate_snapshots_entries_before_callbacks_then_commits_state() {
+    struct Reader(ScenarioElementId);
+    impl Host for Reader {
+        fn read(&mut self, op: ScenarioRead) -> i64 {
+            assert!(matches!(op, ScenarioRead::Condition(0)));
+            crate::scenario::world_views::write_world(|world| {
+                let s = world.scenario_mut();
+                assert!(!s.trigger(self.0).mFields.mHasFired);
+                s.trigger_entries(self.0).set_effect(0, 0, 99);
+            });
+            1
+        }
+    }
+    let t = store::new_element(ScenarioElementKind::Triggers);
+    crate::scenario::world_views::write_world(|world| {
+        let s = world.scenario_mut();
+        s.trigger_mut(t).mFields.mIsInCinematic = true;
+        s.trigger_entries(t).set_effect(0, 2, 8);
     });
-    w.t[0].f.mIsInCinematic = true;
-    w.run(|x| evaluate(&mut Conditions, x, 1, 10.0));
-    assert!(w.t[0].f.mHasFired);
-    assert_eq!(w.timed.len(), 1);
-    assert_eq!((w.timed[0].0, w.timed[0].2), (8, true));
-    // the state is read before the entries and written after them
-    let first_fields = w.ops.iter().position(|&o| o == EE_SCENARIO_TR_FIELDS).unwrap();
-    let cinematic = w.ops.iter().position(|&o| o == EE_SCENARIO_TR_WORLD_CINEMATIC).unwrap();
-    assert!(first_fields < cinematic);
-    // an off trigger does nothing
-    let mut w = world(1);
-    w.run(|x| construct(x, 1));
-    w.t[0].f.mIsOn = false;
-    w.run(|x| evaluate(&mut Conditions, x, 1, 10.0));
-    assert!(w.timed.is_empty() && !w.t[0].f.mHasFired);
+    let timed = evaluate(crate::scenario::world_views::fixture_scene(None).owner(), &mut Reader(t), t, 10., || true);
+    assert_eq!(timed, [trigger::EeScenarioTimedEffect { effect: 8, time: 2010 }]);
+    crate::scenario::world_views::read_world(|world| {
+        let s = world.scenario();
+        assert!(s.trigger(t).mFields.mHasFired);
+        assert_eq!(s.trigger_entry(t, Effects, 0).value, 99);
+    });
+    assert!(evaluate(crate::scenario::world_views::fixture_scene(None).owner(), &mut Reader(t), t, 10., || false)
+        .is_empty());
+    store::remove_element(t);
+}
+
+#[test]
+fn two_independent_worlds_isolate_identical_scenario_ids_and_reentrant_callbacks() {
+    use crate::scenario::lists::{names_in, NameList};
+    use crate::scenario::objeval::{self, ObjectTable};
+    use crate::scenario::store::during_load_for;
+    use crate::world::game_hooks::GameWorld;
+    use std::sync::Mutex;
+
+    struct TestOwner(Mutex<crate::World>);
+
+    impl GameWorld for TestOwner {
+        fn read(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&crate::World)) {
+            f(&self.0.try_lock().expect("non-reentrant World read"));
+        }
+        fn write(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&mut crate::World)) {
+            f(&mut self.0.try_lock().expect("non-reentrant World write"));
+        }
+    }
+
+    struct ReentrantHost<'a> {
+        owner: &'a dyn GameWorld,
+        trigger: ScenarioElementId,
+        object: ScenarioElementId,
+        rewritten_effect: u32,
+        units: Vec<i32>,
+    }
+
+    impl Host for ReentrantHost<'_> {
+        fn object_unit(&mut self, _: i32) -> Option<crate::scenario::host::ObjectUnit> {
+            Some(crate::scenario::host::ObjectUnit { alive: true, complex: true, ..Default::default() })
+        }
+
+        fn read(&mut self, op: ScenarioRead) -> i64 {
+            match op {
+                ScenarioRead::Condition(0) => {
+                    // Re-enter the same world mid-trigger-evaluation (as Pacific scenario
+                    // callbacks do) without tripping a nested borrow or touching the other world.
+                    self.owner.update(|world| {
+                        let s = world.scenario_mut();
+                        assert!(!s.trigger(self.trigger).mFields.mHasFired);
+                        s.trigger_entries(self.trigger).set_effect(0, 0, self.rewritten_effect);
+                    });
+                    1
+                }
+                ScenarioRead::ContextUnitCount => self.units.len() as i64,
+                ScenarioRead::ContextUnitAt(i) => i64::from(self.units[i as usize]),
+                _ => 0,
+            }
+        }
+
+        fn rebuild_player_units(
+            &mut self,
+            _players: &[i32],
+            _filter: &crate::scenario::object::EeScenarioObjectFilter,
+        ) {
+            // Re-enter the same world mid-object-evaluation and mutate the object's fields.
+            self.owner.update(|world| {
+                let obj = world.scenario_mut().element_mut(self.object).unwrap().as_object_mut().unwrap();
+                obj.mFields.mMaxCount = 1;
+            });
+            self.units = vec![101, 202];
+        }
+
+        fn edit_object(&mut self, edit: objeval::ObjectEdit) {
+            match edit {
+                objeval::ObjectEdit::Clear => self.units.clear(),
+                objeval::ObjectEdit::Truncate(n) => self.units.truncate(n),
+                _ => {}
+            }
+        }
+    }
+
+    let cell_a = TestOwner(Mutex::new(crate::World::new()));
+    let cell_b = TestOwner(Mutex::new(crate::World::new()));
+    let world_a: &dyn GameWorld = &cell_a;
+    let world_b: &dyn GameWorld = &cell_b;
+
+    let setup = |owner: &dyn GameWorld, trig_name: &str, obj_name: &str, delay: u32, effect_id: u32| {
+        owner.update(|w| {
+            let s = w.scenario_mut();
+            let mgr = s.new_manager();
+            let trig = s.new_element(ScenarioElementKind::Triggers);
+            let obj = s.new_element(ScenarioElementKind::Objects);
+            let cond = s.new_element(ScenarioElementKind::Conditions);
+            s.trigger_mut(trig).mName.assign_str(trig_name);
+            s.trigger_mut(trig).mFields.mIsInCinematic = true;
+            s.trigger_entries(trig).set_effect(0, delay, effect_id);
+            {
+                let o = s.element_mut(obj).unwrap().as_object_mut().unwrap();
+                o.mName.assign_str(obj_name);
+                o.mFields.mIsSelectOnMap = false;
+                o.mFields.mIsDynamic = true;
+                o.mFields.mMaxCount = 2;
+            }
+            {
+                let c = s.element_mut(cond).unwrap().as_condition_mut().unwrap();
+                c.mFields.mType = 1;
+                c.mFields.mObjectIndex = 0;
+            }
+            let m = s.manager_mut(mgr).unwrap();
+            m.lists.list_mut(ScenarioElementKind::Triggers).push(trig);
+            m.lists.list_mut(ScenarioElementKind::Objects).push(obj);
+            m.lists.list_mut(ScenarioElementKind::Conditions).push(cond);
+            (mgr, trig, obj, cond)
+        })
+    };
+
+    let (mgr_a, trig_a, obj_a, cond_a) = setup(world_a, "MeatGrinder", "CarrierA", 2, 11);
+    let (mgr_b, trig_b, obj_b, cond_b) = setup(world_b, "CarrierStrike", "CarrierB", 5, 22);
+
+    // Identical generational IDs in both worlds.
+    assert_eq!((mgr_a, trig_a, obj_a, cond_a), (mgr_b, trig_b, obj_b, cond_b));
+
+    // Scoped loading flag on world_a never touches world_b or the global fallback world.
+    during_load_for(world_a, true, || {
+        assert!(world_a.inspect(|w| w.scenario().loading_scenario()));
+        assert!(!world_b.inspect(|w| w.scenario().loading_scenario()));
+        assert!(!crate::scenario::world_views::read_world(|w| w.scenario().loading_scenario()));
+    });
+    assert!(!world_a.inspect(|w| w.scenario().loading_scenario()));
+
+    // Name resolution stays isolated across identical manager/element IDs.
+    assert_eq!(world_a.update(|w| names_in(w.scenario_mut(), mgr_a, NameList::Triggers)), [b"MeatGrinder".to_vec()]);
+    assert_eq!(world_b.update(|w| names_in(w.scenario_mut(), mgr_b, NameList::Triggers)), [b"CarrierStrike".to_vec()]);
+    assert_eq!(
+        world_a.update(|w| names_in(w.scenario_mut(), mgr_a, NameList::Conditions)),
+        [b"<CarrierA Exists>".to_vec()],
+    );
+    assert_eq!(
+        world_b.update(|w| names_in(w.scenario_mut(), mgr_b, NameList::Conditions)),
+        [b"<CarrierB Exists>".to_vec()],
+    );
+
+    // Re-entrant object evaluation on world_a updates mMaxCount -> 1 and truncates only world_a's list.
+    let mut obj_table_a = ObjectTable {
+        owner: world_a,
+        host: ReentrantHost { owner: world_a, trigger: trig_a, object: obj_a, rewritten_effect: 77, units: Vec::new() },
+        object: obj_a,
+    };
+    assert!(objeval::evaluate(&mut obj_table_a, false));
+    assert_eq!(obj_table_a.host.units, [101]);
+    assert_eq!(world_b.inspect(|w| w.scenario().element(obj_b).unwrap().as_object().unwrap().mFields.mMaxCount), 2,);
+
+    // Interleaved re-entrant trigger evaluation across world_a and world_b.
+    let timed_a = evaluate(
+        world_a,
+        &mut ReentrantHost { owner: world_a, trigger: trig_a, object: obj_a, rewritten_effect: 77, units: Vec::new() },
+        trig_a,
+        10.0,
+        || true,
+    );
+    assert_eq!(timed_a, [trigger::EeScenarioTimedEffect { effect: 11, time: 2010 }]);
+
+    // world_b's identical trigger ID has NOT fired yet and still holds its own effect (22).
+    world_b.inspect(|w| {
+        assert!(!w.scenario().trigger(trig_b).mFields.mHasFired);
+        assert_eq!(w.scenario().trigger_entry(trig_b, Effects, 0).value, 22);
+    });
+
+    let timed_b = evaluate(
+        world_b,
+        &mut ReentrantHost { owner: world_b, trigger: trig_b, object: obj_b, rewritten_effect: 88, units: Vec::new() },
+        trig_b,
+        20.0,
+        || true,
+    );
+    assert_eq!(timed_b, [trigger::EeScenarioTimedEffect { effect: 22, time: 5020 }]);
+
+    world_a.inspect(|w| {
+        assert!(w.scenario().trigger(trig_a).mFields.mHasFired);
+        assert_eq!(w.scenario().trigger_entry(trig_a, Effects, 0).value, 77);
+    });
+    world_b.inspect(|w| {
+        assert!(w.scenario().trigger(trig_b).mFields.mHasFired);
+        assert_eq!(w.scenario().trigger_entry(trig_b, Effects, 0).value, 88);
+    });
 }

@@ -31,7 +31,7 @@ end (gPhysics->mBE6).
 """
 import json,pathlib,re,time
 
-LOBBY=26;GAME=11
+LOBBY=26;GAME=11   # the lobby's form is model-backed: its controls take the fixture's mselect / mcheck / mclick
 PLAYER_TYPE=30            # + slot: player-type combo (slot 0: host menu [name, OBSERVE]; others [Open, Computer, Closed])
 NAMED={'map_size':177,'map_type':179,'difficulty':207}
 VISIBLE_SLOTS=8           # LobbyShowName shows slots < 8
@@ -54,12 +54,14 @@ DEFAULTS={175:'Random Map',177:'Small',179:'Continental',181:'Standard - High',1
 # EEUIECBCancelChanges 0x67cf3d: Fn27FF7C(false): unpause, no Apply, close);
 # control 17 is AcceptChanges (would request the civilization's upgrades: a simulation input). Cancel.
 # An unknown form is recorded (form<id>.txt in the evidence) and, if it stalls physics for 90 s, fails the run.
-DISMISS={35:'click 35 0',7:'click 7 16'}
+# the civilization choice and builder are model-backed (no toolkit form): their Cancel and Exit screen events
+# (EE_SCREENS_PDCS_CANCEL 0x2305, EE_SCREENS_CB_CANCEL_CHANGES 0x710)
+DISMISS={35:'screenevent 35 8965',7:'screenevent 7 1808'}
 OPTIONS=28                # in-game options (EE_SCREENS_MG_DISPLAY_OPTIONS on main-form control 3); control 0 = EEUIEMGOEReturnToGame
 
 
 def parse_state(text):
-    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={},iced={})
+    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={},iced={},iced_top_form=None,editor_tab=None,editor_trigger_sub=None,editor_players_page=None,editor_ui_hidden=None,iced_editor_tab=None,iced_trigger_sub=None,iced_players_page=None,iced_ui_hidden=None)
     for line in text.splitlines():
         part=line.split(' ')
         try:
@@ -67,11 +69,24 @@ def parse_state(text):
             elif part[0]=='command':out['command']=int(part[1])
             elif part[0]=='pid':out['pid']=int(part[1])
             elif part[0]=='stack':out['stack']=[int(v) for v in part[1:]]
+            elif part[0]=='iced_top_form' and len(part)>=2:out['iced_top_form']=int(part[1])
+            elif part[0]=='editor' and len(part)>=5 and part[1]=='tab' and part[3]=='trigger_sub':
+                out['editor_tab']=int(part[2]);out['editor_trigger_sub']=int(part[4])
+                if len(part)>=9 and part[5]=='players_page' and part[7]=='ui_hidden':
+                    out['editor_players_page']=int(part[6]);out['editor_ui_hidden']=int(part[8])
+            elif part[0]=='iced_editor_tab' and len(part)>=4 and part[2]=='iced_trigger_sub':
+                out['iced_editor_tab']=int(part[1]);out['iced_trigger_sub']=int(part[3])
+                if len(part)>=8 and part[4]=='iced_players_page' and part[6]=='iced_ui_hidden':
+                    out['iced_players_page']=int(part[5]);out['iced_ui_hidden']=int(part[7])
             elif part[0]=='control':
                 out['controls'][int(part[1])]=part[3]
                 if len(part)>=6 and part[4]=='screen':out['screens'][int(part[1])]=int(part[5],16)   # EEScreenEvent's code
             elif part[0]=='check':out['checks'][int(part[1])]=int(part[2])
-            elif part[0]=='iced':out['iced'][int(part[1])]=dict(key=part[2],rect=[float(v) for v in part[3:7]])   # an iced screen's widget
+            elif part[0]=='iced':
+                widget=dict(key=part[2],rect=[float(v) for v in part[3:7]])
+                if len(part)==9 and part[7]=='checked' and part[8] in ('0','1'):
+                    widget['checked']=part[8]=='1'
+                out['iced'][int(part[1])]=widget
             elif part[0]=='combo':
                 head,_,tail=line.partition(' lines ')
                 count,_,names=tail.partition(' ')
@@ -167,7 +182,7 @@ def run_ai_game(stage,evidence,addresses,options,ui,results,play_seconds):
             if combo is None:raise RuntimeError(f'{label}: control {control} is not a combo on form {st["form"]}')
             index=resolve(value,combo['lines'],label)
             if combo['sel']!=index:
-                seq=ui['command'](f'select {LOBBY} {control} {index}');ui['wait'](LOBBY,seq,timeout=30)
+                seq=ui['command'](f'mselect {LOBBY} {control} {index}');ui['wait'](LOBBY,seq,timeout=30)
                 end=time.monotonic()+20
                 while True:
                     st=current()
@@ -182,7 +197,7 @@ def run_ai_game(stage,evidence,addresses,options,ui,results,play_seconds):
             st=current()
             if control not in st['checks']:raise RuntimeError(f'lobby check {control} is not a check box on form {st["form"]}: {sorted(st["checks"])}')
             if st['checks'][control]!=value:
-                seq=ui['command'](f'check {LOBBY} {control} {value}');ui['wait'](LOBBY,seq,timeout=30)
+                seq=ui['command'](f'mcheck {LOBBY} {control} {value}');ui['wait'](LOBBY,seq,timeout=30)
                 end=time.monotonic()+20
                 while current()['checks'].get(control)!=value:
                     if time.monotonic()>end:raise RuntimeError(f'lobby check {control} = {value} did not stick')
@@ -195,7 +210,7 @@ def run_ai_game(stage,evidence,addresses,options,ui,results,play_seconds):
         (evidence/'lobby.json').write_text(json.dumps(dict(chosen=chosen,combos=st['combos'],checks=st['checks']),indent=2)+'\n',encoding='utf-8')
         ui['capture']('ai-lobby',LOBBY)
         # 2. start
-        seq=ui['command'](f'click {LOBBY} 10');note('UI ACTION Start Game queued')
+        seq=ui['command'](f'mclick {LOBBY} 10 0');note('UI ACTION Start Game queued')
         deadline=time.monotonic()+600
         while True:
             st=current()

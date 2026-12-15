@@ -8,10 +8,7 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::scenario::stream::{
-    Seq, Stream, EE_SCENARIO_ELEMENT_AREAS, EE_SCENARIO_ELEMENT_CONDITIONS, EE_SCENARIO_ELEMENT_EFFECTS,
-    EE_SCENARIO_ELEMENT_OBJECTS, EE_SCENARIO_ELEMENT_PENDING, EE_SCENARIO_ELEMENT_TRIGGERS,
-};
+use crate::scenario::stream::{ScenarioElementKind, Seq, Stream};
 
 /// The manager's string slots in its stream: `mExportFileName`, `mLastChatText`.
 pub const EE_SCENARIO_MANAGER_EXPORT_NAME: u32 = 0;
@@ -26,14 +23,8 @@ pub struct EeScenarioUnitClassMedia {
     pub mUnitClass: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeScenarioManagerFields {
-    /// The element lists (`mTriggers` .. `mPendingEffects`), Rust-owned ([`EeScenarioLists`]; the constructor makes
-    /// them, the destructor frees them).
-    pub mLists: *mut EeScenarioLists,
-    /// The timed effects, sorted by time ([`EeScenarioTimedQueue`]; the constructor makes it; was the class's member
-    /// at +0x164 until scenario/RTS round 5).
-    pub mTimedEffects: *mut EeScenarioTimedQueue,
     pub mGameResult: i32,
     /// The camera zoom `StartCinematic` saves.
     pub mSavedZoom: f32,
@@ -58,64 +49,23 @@ pub struct EeScenarioManagerFields {
     pub mIsEndingCinematic: bool,
 }
 
-impl Default for EeScenarioManagerFields {
-    fn default() -> Self {
-        EeScenarioManagerFields {
-            mLists: std::ptr::null_mut(),
-            mTimedEffects: std::ptr::null_mut(),
-            mGameResult: 0,
-            mSavedZoom: 0.0,
-            mStartX: 0.0,
-            mStartY: 0.0,
-            mTime: 0.0,
-            mTriggerTimer: 0.0,
-            mCinematicStartTime: 0.0,
-            mSavedCameraMode: 0,
-            mNextTriggerID: 0,
-            mNextConditionID: 0,
-            mNextEffectID: 0,
-            mNextObjectID: 0,
-            mNextAreaID: 0,
-            mB234: false,
-            mIsMovingCamera: false,
-            mShowDebugIDs: false,
-            mIsShowingDialog: false,
-            mIsEndingCinematic: false,
-        }
-    }
-}
-
-/// The manager's element lists (once its six `std::vector`s of C++ objects): by `EE_SCENARIO_LIST_*`
-/// (lists.rs), the elements' addresses in order. Opaque to C++, which reaches them through
-/// `ee_scenario_lists_*`.
+/// The manager's element lists (once its six `std::vector`s of C++ objects): by `ScenarioElementKind`
+/// (lists.rs), the elements' typed generational ids in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioLists {
-    pub lists: [Vec<usize>; 6],
+    pub lists: [Vec<crate::ids::ScenarioElementId>; 6],
 }
 
 impl EeScenarioLists {
-    /// List `list` (`EE_SCENARIO_LIST_*`; an unknown one is the pending effects', never reached).
-    pub fn list(&self, list: u32) -> &Vec<usize> {
-        &self.lists[(list as usize).min(5)]
+    /// List `list` (`ScenarioElementKind`).
+    pub fn list(&self, list: crate::scenario::lists::ScenarioElementKind) -> &Vec<crate::ids::ScenarioElementId> {
+        &self.lists[list as usize]
     }
-    pub fn list_mut(&mut self, list: u32) -> &mut Vec<usize> {
-        &mut self.lists[(list as usize).min(5)]
-    }
-}
-
-/// `new EEScenarioManager`'s lists (empty).
-pub fn ee_scenario_lists_new() -> *mut EeScenarioLists {
-    Box::into_raw(Box::default())
-}
-
-/// The lists freed (the elements are the C++'s to delete first).
-///
-/// # Safety
-/// `lists` is NULL or from [`ee_scenario_lists_new`], not used again.
-pub unsafe fn ee_scenario_lists_free(lists: *mut EeScenarioLists) {
-    if !lists.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(lists) });
+    pub fn list_mut(
+        &mut self,
+        list: crate::scenario::lists::ScenarioElementKind,
+    ) -> &mut Vec<crate::ids::ScenarioElementId> {
+        &mut self.lists[list as usize]
     }
 }
 
@@ -227,7 +177,7 @@ pub fn reset(f: &mut EeScenarioManagerFields, q: &mut EeScenarioTimedQueue) {
 
 /// A list of elements read as the original's: its count, then each element's `Load` (the C++ creates it and keeps
 /// or drops it) until one fails.
-fn load_elements<S: Stream>(q: &mut Seq<S>, kind: u32) {
+fn load_elements<S: Stream>(q: &mut Seq<S>, kind: ScenarioElementKind) {
     let mut count: u32 = 0;
     q.ulong(&mut count);
     let mut i: u32 = 0;
@@ -246,11 +196,11 @@ pub fn load<S: Stream>(
     push: &mut dyn FnMut(EeScenarioTimedEntry),
 ) -> i32 {
     let mut q = Seq::new(s);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_TRIGGERS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_CONDITIONS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_EFFECTS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_OBJECTS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_AREAS);
+    load_elements(&mut q, ScenarioElementKind::Triggers);
+    load_elements(&mut q, ScenarioElementKind::Conditions);
+    load_elements(&mut q, ScenarioElementKind::Effects);
+    load_elements(&mut q, ScenarioElementKind::Objects);
+    load_elements(&mut q, ScenarioElementKind::Areas);
     let mut count: u32 = 0;
     q.ulong(&mut count);
     let mut i: u32 = 0;
@@ -265,7 +215,7 @@ pub fn load<S: Stream>(
         push(EeScenarioTimedEntry { mEffectIndex: effect, mTime: time, mIsInCinematic: cinematic, mHasRun: false });
         i += 1;
     }
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_PENDING);
+    load_elements(&mut q, ScenarioElementKind::Pending);
     q.ulong(&mut f.mNextTriggerID);
     q.ulong(&mut f.mNextConditionID);
     q.ulong(&mut f.mNextEffectID);
@@ -293,7 +243,7 @@ pub fn load<S: Stream>(
 
 /// One section of the manager's save: the count (always written), then elements `first..count + first` until one
 /// fails; the section's result.
-fn save_elements<S: Stream>(s: &mut S, kind: u32, first: u32) -> i32 {
+fn save_elements<S: Stream>(s: &mut S, kind: ScenarioElementKind, first: u32) -> i32 {
     let count = s.element_count(kind).wrapping_sub(first);
     let mut r = s.write_ulong(count);
     if r == 0 {
@@ -317,11 +267,11 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
     let mut first = 0;
     let mut r = 0;
     for (kind, from) in [
-        (EE_SCENARIO_ELEMENT_TRIGGERS, 0),
-        (EE_SCENARIO_ELEMENT_CONDITIONS, 1),
-        (EE_SCENARIO_ELEMENT_EFFECTS, 1),
-        (EE_SCENARIO_ELEMENT_OBJECTS, 1),
-        (EE_SCENARIO_ELEMENT_AREAS, 2),
+        (ScenarioElementKind::Triggers, 0),
+        (ScenarioElementKind::Conditions, 1),
+        (ScenarioElementKind::Effects, 1),
+        (ScenarioElementKind::Objects, 1),
+        (ScenarioElementKind::Areas, 2),
     ] {
         r = save_elements(s, kind, from);
         if first == 0 {
@@ -349,12 +299,12 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
     if first == 0 {
         first = r;
     }
-    let count = s.element_count(EE_SCENARIO_ELEMENT_PENDING);
+    let count = s.element_count(ScenarioElementKind::Pending);
     r = s.write_ulong(count);
     if r == 0 {
         let mut k: u32 = 0;
         while k < count {
-            r = s.element_save(EE_SCENARIO_ELEMENT_PENDING, k);
+            r = s.element_save(ScenarioElementKind::Pending, k);
             if r != 0 {
                 break;
             }

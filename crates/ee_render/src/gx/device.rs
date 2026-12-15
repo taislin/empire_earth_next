@@ -45,9 +45,6 @@ pub struct Device {
     pub render_state: [u64; GXRS_COUNT],
     pub stage_state: [[u64; GXTSS_COUNT]; 2],
     pub texture: [Option<SurfaceId>; 2],
-    pub material: GxMaterial,
-    pub lights: [GxLight; 8],
-    pub light_on: [bool; 8],
     pub uniform_dirty: bool,
     pub uniform_offset: u64,
     pub uniform_serial: u64,
@@ -64,9 +61,6 @@ impl Default for Device {
             render_state: [0; GXRS_COUNT],
             stage_state: [[0; GXTSS_COUNT]; 2],
             texture: [None; 2],
-            material: GxMaterial::default(),
-            lights: [GxLight::default(); 8],
-            light_on: [false; 8],
             uniform_dirty: true,
             uniform_offset: 0,
             uniform_serial: 0,
@@ -114,9 +108,6 @@ impl Device {
             viewport: &self.viewport,
             render_state: &self.render_state,
             stage_state: &self.stage_state[0],
-            material: &self.material,
-            lights: &self.lights,
-            light_on: &self.light_on,
             texture_has_key: has_key,
         }
     }
@@ -385,6 +376,9 @@ pub fn draw<B: Backend, P: Platform>(
     });
 
     gx.begin_pass(target, depth);
+    if depth.is_some() {
+        gx.scene_target = Some(target);
+    }
     let v = device.viewport;
     let (target_width, target_height) = (gx.s(target).width as f32, gx.s(target).height as f32);
     let mut x = (v.dwX as f32).min(target_width);

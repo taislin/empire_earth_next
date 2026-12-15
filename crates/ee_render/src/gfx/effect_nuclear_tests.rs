@@ -4,7 +4,7 @@
 use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::GeVector;
 
 #[derive(Default)]
@@ -38,16 +38,16 @@ impl Effect3DHost for Host {
         3
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
+    fn texture(&mut self) -> EeGfxTexture {
         self.calls.push("texture 0".into());
-        std::ptr::null_mut()
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, index: u32) -> EeGfxModel {
         self.calls.push(format!("model {index}"));
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -75,9 +75,9 @@ impl Effect3DHost for Host {
             4.0
         }
     }
-    fn texture_at(&mut self, index: u32) -> EeGfxModel {
+    fn texture_at(&mut self, index: u32) -> EeGfxTexture {
         self.calls.push(format!("texture {index}"));
-        std::ptr::null_mut()
+        EeGfxTexture::NONE
     }
     fn unit_hidden(&mut self) -> bool {
         self.hidden
@@ -111,7 +111,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -167,7 +167,11 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
     r.blast.draw_flash = 0.5;
     let mut x = LogRaster { fog: 1, fog_value: 0.8, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, &mut x) };
+    let result = unsafe {
+        x.drawn(EeGfxEffect3DOp::DrawPass6.draws(), |l| {
+            effect3d(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, l)
+        })
+    };
     assert_eq!(result, 0);
     assert_eq!(h.calls, ["model 11", "model 9", "texture 9", "texture 0"]);
     let opacity = 1.0f32 - 0.25;
@@ -189,9 +193,7 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
         format!("opacity {opacity}"),
         format!("shift v {}", opacity * 0.2),
         format!("shift v {}", -(opacity * 0.2)),
-        "prepare".into(),
         "draw 1".into(),
-        "prepare".into(),
         "draw 1".into(),
         "lighting White".into(),
         "fogfactor 1 2 3 1".into(),
@@ -206,7 +208,6 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
         "transform 1 2 3".into(),
         "scale 2".into(),
         "texture".into(),
-        "prepare".into(),
         "draw 1".into(),
         "fog 1".into(),
         "depth 0 1".into(),

@@ -91,7 +91,19 @@ fn the_rings_are_the_ceiling_distances() {
     assert_eq!(r[1], vec![(-1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 0.0)]);
     // ring 2: distance in (1, 2]: the diagonals and the axis points at 2
     assert_eq!(r[2].len(), 8);
-    let total: usize = r.iter().map(Vec::len).sum();
+    for (radius, offsets) in r.iter().enumerate() {
+        let mut expected = Vec::new();
+        for x in -32i32..=32 {
+            for y in -32i32..=32 {
+                let distance = f64::from(x * x + y * y).sqrt() as f32;
+                if distance.ceil() as usize == radius {
+                    expected.push((x as f32, y as f32));
+                }
+            }
+        }
+        assert_eq!(*offsets, expected, "radius {radius}");
+    }
+    let total: usize = r.iter().map(|ring| ring.len()).sum();
     let within = (-32i32..=32).flat_map(|x| (-32i32..=32).map(move |y| (x, y))).filter(|&(x, y)| x * x + y * y <= 1024);
     assert_eq!(total, within.count());
 }
@@ -180,4 +192,41 @@ fn fog_explore_and_the_save_pass() {
     prepare_save(&mut m);
     // players 1..3 (the map's 4 players but player 0): every explored-only tile back to 0
     assert!(m.words.iter().all(|w| *w == [0, 0, 0]));
+}
+
+#[test]
+fn staged_owner_visibility_keeps_exploration_distinct_from_raw_tile_counts() {
+    use crate::units::player::PlayerQuery;
+    let mut w = crate::World::new();
+    let mut map = Box::new(crate::world::Map::new(1.));
+    map.rts.mSize = 1;
+    map.rts.mU19561C = 2;
+    map.reserve_tiles(1);
+    map.reset_grid(1);
+    let (index, _) = map.take_next_tile(0.).unwrap();
+    map.set_grid_slot(0, 0, Some(index));
+    let tile = map.tile_mut(0, 0).unwrap();
+    tile.resize_visibility(1);
+    tile.set_visibility_word(0, (1 << 16) | 2);
+    let query = VisibleTile(tile.as_handle());
+    w.install_map(map);
+    let id = crate::ids::PlayerId::new(1).unwrap();
+    let mut player = Box::new(crate::world::Player::new());
+    player.rts.mPlayerID = 1;
+    let player = w.register_unplaced_player(player);
+    w.stage_player(id, player as usize);
+    let mut unit = Box::new(crate::world::Unit::new(true));
+    unit.rts.mPlayer = Some(id);
+    let (_, unit) = w.units_mut().insert(unit, true);
+    assert!(query.for_owner(&w, unit));
+    assert!(!query.for_owner(&w, 0));
+    assert!(query.read(&w, player));
+    assert!(!sees_tile_in(&w, player, [0, 0], true));
+    assert!(sees_tile_in(&w, 0, [0, 0], false));
+    assert!(!sees_tile_in(&w, 0, [0, 0], true));
+    w.player_by_handle_mut(player).unwrap().rts.mSeesAll = true;
+    assert!(sees_tile_in(&w, player, [0, 0], true));
+    assert!(!sees_tile_in(&w, player, [0, 0], false));
+    assert!(!sees_tile_in(&w, player, [-1, 0], true));
+    assert!(!VisibleTile(0).read(&w, player));
 }

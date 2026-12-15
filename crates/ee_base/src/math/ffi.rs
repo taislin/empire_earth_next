@@ -1,10 +1,7 @@
 //! Thin math FFI wrappers still called by a handful of `ee_game` / `ee_render` sites.
 //! All other math callers use the safe Rust methods on `crate::math::types::*` and `crate::math::um::*` directly.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
-use crate::math::transform::RotationOrder;
-use crate::math::types::{GeRectangle, GeTransformation, GeVector};
+use crate::math::types::GeVector;
 use crate::math::um;
 use crate::math::vector::{build_quantized_table, quantized_index, QUANT_COUNT};
 
@@ -49,42 +46,12 @@ pub fn quantized_vector(v: GeVector) -> Option<&'static GeVector> {
     }
 }
 
-// ---- GETransformation ----
-
-/// `GETransformation::SetOrientation{PRY,PYR,RPY,RYP,YPR,YRP}` (`order` 0..5 in that order).
-///
-/// # Safety
-/// `t` is valid.
-pub unsafe fn ee_ge_t_set_orientation(t: *mut GeTransformation, order: u32, yaw: f32, pitch: f32, roll: f32) {
-    let order = match order {
-        0 => RotationOrder::Pry,
-        1 => RotationOrder::Pyr,
-        2 => RotationOrder::Rpy,
-        3 => RotationOrder::Ryp,
-        4 => RotationOrder::Ypr,
-        _ => RotationOrder::Yrp,
-    };
-    // SAFETY: the function's contract
-    unsafe { (*t).set_orientation(order, yaw, pitch, roll) }
-}
-
-// ---- GERectangle ----
-
-/// `GERectangle::And(rectangle, out)`: `out` written only when they overlap.
-///
-/// # Safety
-/// The pointers are valid; `out` may equal either input.
-pub unsafe fn ee_ge_rect_and(r: *const GeRectangle, other: *const GeRectangle, out: *mut GeRectangle) -> bool {
-    // SAFETY: the function's contract (inputs copied before the store)
-    unsafe {
-        match (*r).and(&*other) {
-            Some(v) => {
-                *out = v;
-                true
-            }
-            None => false,
-        }
-    }
+/// The table index of a vector `quantized_vector` returned (`None` for the shared zero vector or any other vector).
+pub fn quantized_table_index(q: &GeVector) -> Option<usize> {
+    let table = QUANT_TABLE.get()?;
+    let offset = std::ptr::from_ref(q).addr().wrapping_sub(table.as_ptr().addr());
+    let index = offset / std::mem::size_of::<GeVector>();
+    (index < table.len() && offset % std::mem::size_of::<GeVector>() == 0).then_some(index)
 }
 
 #[cfg(test)]

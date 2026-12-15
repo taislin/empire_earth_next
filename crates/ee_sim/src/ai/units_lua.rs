@@ -88,7 +88,7 @@ impl Default for EeAiUnitsFilter<'_> {
 }
 
 /// `EECPUnitsClassArg`: an integer (a class id) or a class name at `index` -> the class (negative: none).
-pub(crate) fn class_arg(l: LuaCtx<'_>, index: i32, by_name: fn(&CStr) -> i32) -> i32 {
+pub(crate) fn class_arg(l: LuaCtx<'_>, index: i32, by_name: impl Fn(&CStr) -> i32 + Copy) -> i32 {
     if l.type_of(index) == LUA_TNUMBER && l.is_integer(index) {
         return l.to_integer(index) as i32;
     }
@@ -225,6 +225,7 @@ pub(crate) fn set_bool(l: LuaCtx<'_>, key: &CStr, value: bool) {
 
 /// `EECPUnitsPushSorted`: sorts the pairs in place (by key, then id) and pushes the first `limit` ids (negative:
 /// all) as a Lua array.
+#[cfg(test)]
 pub(crate) fn push_sorted(l: LuaCtx<'_>, entries: &mut [EeAiUnitsSortEntry], limit: i32) {
     if !entries.is_empty() {
         entries.sort();
@@ -277,7 +278,12 @@ fn opt_flag(l: LuaCtx<'_>, table: i32, key: &CStr, out: &mut i32) {
 }
 
 /// `EECPUnitsReadFilter`: the filter table at `table` into `f` (the fields it names; the rest as they were).
-pub(crate) fn read_filter<'a>(l: LuaCtx<'a>, table: i32, f: &mut EeAiUnitsFilter<'a>, by_name: fn(&CStr) -> i32) {
+pub(crate) fn read_filter<'a>(
+    l: LuaCtx<'a>,
+    table: i32,
+    f: &mut EeAiUnitsFilter<'a>,
+    by_name: impl Fn(&CStr) -> i32 + Copy,
+) {
     if l.type_of(table) != LUA_TTABLE {
         return;
     }
@@ -340,41 +346,9 @@ mod tests {
     //! golden_units_lua.txt: what the scratch driver over the unmodified helpers printed (build/ai3_golden, git
     //! c265af97), replayed here on the Rust helpers over the vendored Lua (lua_host's test link).
     use super::*;
-    use std::cell::RefCell;
+    use crate::ai::lua_host::{replay, replay_output, LuaHost};
+    use std::ffi::c_int;
     use std::fmt::Write;
-
-    thread_local! {
-        static OUT: RefCell<String> = const { RefCell::new(String::new()) };
-        static BYTES: RefCell<usize> = const { RefCell::new(0) };
-        static IDS: RefCell<Vec<i32>> = RefCell::new(vec![0; MAX_IDS]);
-    }
-
-    fn out(s: &str) {
-        OUT.with(|o| o.borrow_mut().push_str(s));
-    }
-
-    fn bytes() -> usize {
-        BYTES.with(|b| *b.borrow())
-    }
-
-    unsafe extern "C" fn alloc(_: *mut c_void, block: *mut c_void, old: usize, new: usize) -> *mut c_void {
-        let old = if block.is_null() { 0 } else { old };
-        if new == 0 {
-            libc::free(block);
-            BYTES.with(|b| *b.borrow_mut() -= old);
-            return std::ptr::null_mut();
-        }
-        let p = libc::realloc(block, new);
-        if !p.is_null() {
-            BYTES.with(|b| {
-                let mut b = b.borrow_mut();
-                *b = *b - old + new;
-            });
-        }
-        p
-    }
-
-    use std::ffi::{c_char, c_int, c_void};
 
     fn class_by_name(name: &CStr) -> i32 {
         match name.to_bytes() {
@@ -455,21 +429,22 @@ mod tests {
         let mut s = String::new();
         match h {
             0 => {
-                let (n, bad) = IDS.with(|ids| read_ids(ctx, 1, &mut ids.borrow_mut()));
-                let ids: Vec<i32> = IDS.with(|ids| ids.borrow()[..n].to_vec());
+                let mut scratch = [0; MAX_IDS];
+                let (n, bad) = read_ids(ctx, 1, &mut scratch);
+                let ids = &scratch[..n];
                 write!(s, "ids bad={bad} n={n}").unwrap();
                 for x in ids.iter().take(6) {
                     write!(s, " {x}").unwrap();
                 }
-                write!(s, " hash={}", hash(&ids)).unwrap();
+                write!(s, " hash={}", hash(ids)).unwrap();
             }
             1 => {
                 // printed as it goes, as the driver: a raising __index leaves the line cut
-                out("optint");
+                replay_output(ctx, "optint");
                 for k in [c"x", c"limit", c"near", c"player", c"food"] {
                     let mut v: i32 = -77;
                     let f = opt_int(ctx, 1, k, &mut v);
-                    out(&format!(" {}={}/{v}", k.to_str().unwrap(), f as i32));
+                    replay_output(ctx, &format!(" {}={}/{v}", k.to_str().unwrap(), f as i32));
                 }
             }
             2 => {
@@ -529,11 +504,11 @@ mod tests {
                 .unwrap();
             }
         }
-        out(&s);
+        replay_output(ctx, &s);
         0
     }
 
-    fn others(ctx: LuaCtx<'_>) {
+    fn others(ctx: LuaCtx<'_>, host: &LuaHost) {
         let top = ctx.get_top();
         for reason in 0..=10 {
             for id in [0, 5, -2] {
@@ -543,7 +518,7 @@ mod tests {
                     s += " ";
                     s += &value(ctx, k);
                 }
-                out(&format!("{s} top={} bytes={}\n", ctx.get_top(), bytes()));
+                replay_output(ctx, &format!("{s} top={} bytes={}\n", ctx.get_top(), host.memory_used()));
                 ctx.set_top(top);
             }
         }
@@ -556,7 +531,7 @@ mod tests {
         set_bool(ctx, c"f", false);
         set_int(ctx, c"a", 6);
         let v = value(ctx, ctx.get_top());
-        out(&format!("set {v} top={} bytes={}\n", ctx.get_top(), bytes()));
+        replay_output(ctx, &format!("set {v} top={} bytes={}\n", ctx.get_top(), host.memory_used()));
         ctx.set_top(top);
         let mut g: u64 = 12345;
         for size in [0, 1, 2, 5, 40, 1000] {
@@ -577,13 +552,16 @@ mod tests {
                     v.push(ctx.to_integer(-1) as i32);
                     ctx.pop(1);
                 }
-                out(&format!(
-                    "sorted {size} {limit}: n={n} hash={} first={} top={} bytes={}\n",
-                    hash(&v),
-                    v.first().copied().unwrap_or(0),
-                    ctx.get_top(),
-                    bytes()
-                ));
+                replay_output(
+                    ctx,
+                    &format!(
+                        "sorted {size} {limit}: n={n} hash={} first={} top={} bytes={}\n",
+                        hash(&v),
+                        v.first().copied().unwrap_or(0),
+                        ctx.get_top(),
+                        host.memory_used()
+                    ),
+                );
                 ctx.set_top(top);
             }
         }
@@ -592,16 +570,13 @@ mod tests {
     #[test]
     fn helpers_as_the_cpp() {
         let cases = include_str!("golden_units_lua_cases.lua");
-        unsafe {
-            let l = lua_newstate(alloc, std::ptr::null_mut(), 0x5eed_5eed);
-            let ctx = LuaCtx::from_raw(l);
-            luaL_requiref(l, c"_G".as_ptr(), luaopen_base, 1);
-            luaL_requiref(l, c"table".as_ptr(), luaopen_table, 1);
-            luaL_requiref(l, c"string".as_ptr(), luaopen_string, 1);
-            luaL_requiref(l, c"math".as_ptr(), luaopen_math, 1);
+        let got = replay(|ctx, host| {
+            ctx.requiref(c"_G", luaopen_base, true);
+            ctx.requiref(c"table", luaopen_table, true);
+            ctx.requiref(c"string", luaopen_string, true);
+            ctx.requiref(c"math", luaopen_math, true);
             ctx.set_top(0);
-            let st =
-                luaL_loadbufferx(l, cases.as_ptr().cast::<c_char>(), cases.len(), c"=cases".as_ptr(), c"t".as_ptr());
+            let st = ctx.load_buffer_text(cases.as_bytes(), c"=cases");
             assert_eq!(st, LUA_OK);
             assert_eq!(ctx.pcall(0, 1, 0), LUA_OK);
             let all = ctx.get_top();
@@ -609,28 +584,26 @@ mod tests {
             for c in 1..=n {
                 ctx.raw_geti(all, c);
                 let v = value(ctx, ctx.get_top());
-                out(&format!("case {c}: {v}\n"));
+                replay_output(ctx, &format!("case {c}: {v}\n"));
                 let at = ctx.get_top();
                 for h in 0..=8 {
                     ctx.push_integer(h);
                     ctx.push_cclosure(run_helper, 1);
                     ctx.push_value(at);
-                    out("  ");
+                    replay_output(ctx, "  ");
                     let st = ctx.pcall(1, 0, 0);
                     if st != LUA_OK {
-                        out(&format!("ERROR {st} {}", opt_text(ctx.to_cstr(-1))));
+                        replay_output(ctx, &format!("ERROR {st} {}", opt_text(ctx.to_cstr(-1))));
                         ctx.pop(1);
                     }
-                    out(&format!(" top={} bytes={}\n", ctx.get_top(), bytes()));
+                    replay_output(ctx, &format!(" top={} bytes={}\n", ctx.get_top(), host.memory_used()));
                 }
                 ctx.set_top(all);
             }
             ctx.set_top(0);
-            others(ctx);
-            out(&format!("end bytes={}\n", bytes()));
-            lua_close(l);
-        }
-        let got = OUT.with(|o| o.borrow().clone());
+            others(ctx, host);
+            replay_output(ctx, &format!("end bytes={}\n", host.memory_used()));
+        });
         if std::env::var_os("EE_LUA_GOLDEN_WRITE").is_some() {
             // a declared re-baseline (another Lua version)
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai/golden_units_lua.txt");

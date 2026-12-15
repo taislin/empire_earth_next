@@ -15,10 +15,11 @@ use std::sync::Mutex;
 use ee_base::math::types::Ge3DPoint;
 use ee_base::random::{float_to_long, URandom};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
 use crate::gfx::volcano::{sizes, EeGfxVolcanoArea};
 
 /// `kEffect3DVolcano`
@@ -88,27 +89,27 @@ static JITTER: Mutex<URandom> = Mutex::new(URandom { seed: 1 });
 /// # Safety
 /// As `effect_rising::effect3d`.
 unsafe fn build<H: Effect3DHost>(r: *mut EeGfxEffectRecord, h: &mut H) -> i32 {
-    // SAFETY: the function's contract; the lists are not touched by the host except through the pointers handed to it
-    let (points, heights, n) = unsafe {
+    // SAFETY: the function's contract; the lists are not touched by the host except through the slices handed to it
+    let (points, heights) = unsafe {
         let n = sizes((*r).volcano.area.right - (*r).volcano.area.left).vertices.max(0) as usize;
         let m = mesh(r);
         m.points.resize(n, Ge3DPoint::default());
         m.heights.resize(n, 0.0);
-        (m.points.as_mut_ptr(), m.heights.as_mut_ptr(), n)
+        (&mut m.points[..], &mut m.heights[..])
     };
-    h.volcano_build(points, heights, n as u32)
+    h.volcano_build(points, heights)
 }
 
 /// The volcano's virtuals.
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub unsafe fn volcano<H: Effect3DHost, R: Raster>(
+pub unsafe fn volcano<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: *mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     unsafe {

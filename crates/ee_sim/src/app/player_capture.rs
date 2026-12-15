@@ -4,12 +4,10 @@
 //! the player holds (the statistics, the events, the queue).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use crate::app::capture;
 use crate::units::player::ee_units_queued_digest;
-use crate::units::player_events::{ee_units_events_digest, EeUnitsPlayerEvents};
+use crate::units::player_events::ee_units_events_digest;
 use crate::units::player_stats::EeUnitsPlayerStats;
-use crate::world::view::PlayerView;
-use crate::world::WorldRead;
+use crate::world::player::Player;
 
 /// The FNV-1a of the C++ digest (`EEPlayerDigest`).
 pub struct Digest(pub u64);
@@ -61,8 +59,8 @@ fn put_hash(out: &mut Vec<u8>, h: u64) {
 }
 
 /// The plain members' digest (the C++'s order).
-fn fields_digest(p: &PlayerView) -> u64 {
-    let f = &p.player().fields;
+fn fields_digest(p: &Player) -> u64 {
+    let f = &p.fields;
     let mut d = Digest::default();
     d.u32(f.mHackUnitClass as u32);
     d.f32(f.mConversionFactor);
@@ -102,33 +100,22 @@ fn fields_digest(p: &PlayerView) -> u64 {
     d.0
 }
 
-/// PLST for the player `player` (an `EEPlayer*`): `game_time` the physics' game time (0 without physics), `stats`
-/// and `end_time` its statistics (`mSavedGroups`), `events` its event list's Rust object.
-///
-/// # Safety
-/// The caller holds the player (its physics tick); the pointers are its live members.
-pub unsafe fn ee_app_capture_player_state(
-    player: u64,
-    game_time: u32,
-    stats: *const EeUnitsPlayerStats,
-    end_time: u32,
-    events: *const EeUnitsPlayerEvents,
-) {
-    if !capture::ee_app_capture_active() {
+/// Record the player, statistics and events from a single world snapshot.
+/// The economy records (PLEC) come from this same tick thread.
+pub(crate) fn capture_player_state(owner: &super::capture::Recording, player: Option<&Player>, game_time: u32) {
+    if !owner.active() {
         return;
     }
-    // the economy's records (PLEC) come from this thread (player_econ.rs)
-    crate::units::player_econ::note_capture_thread();
+    owner.with_economy(crate::units::player_econ::EconCapture::note_tick);
+    let Some(pl) = player else { return };
+    let Some(events) = pl.events.events.as_deref() else { return };
     let mut r = Vec::new();
-    let token = WorldRead::begin();
-    let Some(p) = PlayerView::of(&token, player) else { return };
-    let pl = p.player();
     put(&mut r, pl.rts.mPlayerID as u32);
     put(&mut r, game_time);
-    put_hash(&mut r, statistics_digest(&*stats, end_time));
-    put_hash(&mut r, ee_units_events_digest(&*events));
+    put_hash(&mut r, statistics_digest(&pl.stats_store, pl.statistics.mEndTime));
+    put_hash(&mut r, ee_units_events_digest(events));
     put_hash(&mut r, ee_units_queued_digest(&pl.fields.mQueued));
-    put_hash(&mut r, fields_digest(&p));
+    put_hash(&mut r, fields_digest(pl));
     let s = &pl.saved;
     for v in &s.mResourceCaps[2..7] {
         put(&mut r, *v as u32);
@@ -137,7 +124,7 @@ pub unsafe fn ee_app_capture_player_state(
     for v in counts {
         put(&mut r, v as u32);
     }
-    capture::commit(u32::from_le_bytes(*b"PLST"), &r);
+    owner.commit(u32::from_le_bytes(*b"PLST"), &r);
 }
 
 #[cfg(test)]

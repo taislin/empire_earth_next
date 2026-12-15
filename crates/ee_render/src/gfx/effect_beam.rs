@@ -7,12 +7,13 @@
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um::{um_arccos, um_arctan2};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_shot::{load_line, save_line};
 use crate::gfx::effect_state::{identity, load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_ONE, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{BLEND_ONE, ZBUFFER_TEST_ONLY};
 
 /// The citizen beam.
 pub const EE_GFX_EFFECT_KIND_CITIZEN_BEAM: i32 = 0x33;
@@ -34,12 +35,12 @@ pub struct EeGfxBeamUnit {
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn beam<H: Effect3DHost, R: Raster>(
+pub(crate) fn beam<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept
     match op {
@@ -84,7 +85,8 @@ pub(crate) fn beam<H: Effect3DHost, R: Raster>(
             x.set_shading_source(0);
             x.set_blending(BLEND_ONE, BLEND_ONE);
             x.lighting(EeGfxLighting::White);
-            x.model_own_texture(model, h.texture());
+            let texture = h.texture();
+            x.model_own_texture(model, texture);
             let location = s.location;
             let value = x.fog_factor(&location, fog);
             t.m[0][3] = location.x;
@@ -93,7 +95,6 @@ pub(crate) fn beam<H: Effect3DHost, R: Raster>(
             x.model_transform(model, &t);
             x.model_scale(model, s.scale);
             x.set_ambient(EeGfxColor { red: value, green: value, blue: value });
-            x.model_prepare(model);
             let result = x.model_draw(model, 1.0);
             x.set_fog(fog);
             result

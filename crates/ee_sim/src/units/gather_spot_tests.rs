@@ -41,17 +41,17 @@ impl SpotWorld for World {
         self.flag_reads += 1;
         self.flags
     }
-    fn tile_height(&mut self, x: i32, y: i32) -> Option<f32> {
-        (!self.no_tile.contains(&[x, y])).then_some(x as f32 * 0.25)
-    }
-    fn place_on_tile(&mut self, _unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> bool {
+    fn place_on_tile(&mut self, _unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> Option<f32> {
+        if self.no_tile.contains(&[x, y]) {
+            return None;
+        }
         self.placed.push([x, y]);
         if self.room.contains(&[x, y]) {
             io[0] = x as f32 + 0.5;
             io[1] = y as f32 + 0.5;
-            true
+            Some(x as f32 * 0.25)
         } else {
-            false
+            None
         }
     }
 }

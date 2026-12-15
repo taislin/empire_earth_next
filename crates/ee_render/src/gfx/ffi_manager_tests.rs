@@ -8,18 +8,12 @@
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::*;
-use crate::gfx::effect_obj::tests::{addr, setup, take, unused};
+use crate::gfx::effect_obj::tests::{setup, take, unused};
 
 static CURRENT: AtomicPtr<EeGfxEffectManager> = AtomicPtr::new(std::ptr::null_mut());
 
-fn detail(_: i64) -> u32 {
-    0xff
-}
 fn current_manager() -> *mut EeGfxEffectManager {
     CURRENT.load(Ordering::Relaxed)
-}
-fn no_capture(_: EeGfxCaptureOp, _: u32, _: *const u8, _: u32) -> u32 {
-    0
 }
 fn player_zero(_: *mut c_void) -> u32 {
     0
@@ -33,7 +27,6 @@ fn world_once() {
     ONCE.call_once(|| {
         let w = Box::leak(Box::new(EeGfxManagerWorld {
             damaged_tick: unused(),
-            effect_detail: detail,
             current: current_manager,
             goals: EeGfxGoalHost {
                 context: std::ptr::null_mut(),
@@ -47,12 +40,7 @@ fn world_once() {
                 unit_location: unused(),
                 target: unused(),
                 ground: unused(),
-                create: unused(),
-                destroy: unused(),
-                move_line: unused(),
-                move_icon: unused(),
             },
-            capture: no_capture,
             memory_file: unused(),
             memory_file_data: unused(),
             memory_file_rewind: unused(),
@@ -67,21 +55,29 @@ fn world_once() {
 
 #[test]
 fn entry_points_register_effects_that_the_queue_or_their_step_ends() {
-    let (_l, mut g, _o) = setup();
+    let (_l, g, _o) = setup();
     world_once();
-    let m = ee_gfx_manager_new();
+    let token = EffectScope {
+        world: &ee_sim::world::WorldRead::unpublished(),
+        session: &ee_sim::world::game_hooks::test_shared(),
+    };
+    let session = ee_sim::world::game_hooks::test_shared();
+    session.graphic_effects.set_detail(0xff);
+    let baseline = std::sync::Arc::strong_count(&session);
+    let m = ee_gfx_manager_new(std::sync::Arc::clone(&session));
+    assert!(std::sync::Arc::ptr_eq(&session, &super::session(m)));
     CURRENT.store(m, Ordering::Relaxed);
     // a kind the unit entry does not make: refused, nothing made
-    g.fields.mKind = 0x50;
-    let args = EeGfxEffectArgs { graphic_effect: addr(&*g), ..EeGfxEffectArgs::default() };
+    token.graphic(g.0).set_kind(0x50);
+    let args = EeGfxEffectArgs { graphic_effect: g.0 as u64, ..EeGfxEffectArgs::default() };
     let mut handle = 0u32;
-    assert_eq!(create(m, &args, &mut handle), 10);
+    assert_eq!(create(token, m, &args, &mut handle), 10);
     assert_eq!((handle, ee_gfx_manager_count(m, false)), (0, 0));
     // the explosion (4) on no unit: made, set up and registered under handles 1 and 2, newest first
-    g.fields.mKind = 4;
-    assert_eq!(create(m, &args, &mut handle), 0);
+    token.graphic(g.0).set_kind(4);
+    assert_eq!(create(token, m, &args, &mut handle), 0);
     assert_eq!(handle, 1);
-    assert_eq!(create(m, &args, &mut handle), 0);
+    assert_eq!(create(token, m, &args, &mut handle), 0);
     assert_eq!(handle, 2);
     let (first, second) = (ee_gfx_manager_find(m, 1), ee_gfx_manager_find(m, 2));
     assert!(!first.is_null() && !second.is_null() && first != second);
@@ -91,16 +87,17 @@ fn entry_points_register_effects_that_the_queue_or_their_step_ends() {
     ee_gfx_manager_destroy(m, 1);
     assert_eq!(ee_gfx_manager_count(m, true), 1);
     // the update destroys the first; the second, an explosion without parts, ends at its first step (7)
-    ee_gfx_manager_update(m);
+    ee_gfx_manager_update(token.world, m);
     assert_eq!((ee_gfx_manager_count(m, false), ee_gfx_manager_count(m, true)), (0, 0));
     assert!(ee_gfx_manager_find(m, 1).is_null() && ee_gfx_manager_find(m, 2).is_null());
-    assert_eq!(create(m, &args, &mut handle), 0);
+    assert_eq!(create(token, m, &args, &mut handle), 0);
     assert_eq!((handle, ee_gfx_manager_count(m, false)), (3, 1));
-    ee_gfx_manager_clear(m);
+    ee_gfx_manager_clear(token.world, m);
     assert_eq!(ee_gfx_manager_count(m, false), 0);
     CURRENT.store(std::ptr::null_mut(), Ordering::Relaxed);
     // SAFETY: the manager, not used again
-    unsafe { ee_gfx_manager_free(m) };
+    unsafe { ee_gfx_manager_free(token.world, m) };
+    assert_eq!(std::sync::Arc::strong_count(&session), baseline);
     take();
 }
 
@@ -112,4 +109,10 @@ fn the_sweeps_cases_are_the_captures() {
     assert_eq!((c[0], c[11], c[69]), ((0x18, 0, 0, false), (0x43, 3, 0x18, false), (0x0f, 0, 0x10, false)));
     assert_eq!(c.iter().filter(|x| x.3).count(), 5, "the armed unit's");
     assert!(c.iter().all(|x| x.1 <= 6), "the C++ entry numbers");
+}
+
+#[test]
+fn capture_preserves_header_endianness_and_appends_save_bytes() {
+    assert_eq!(capture_payload(&[EFMU, EFST, 0x7856_3412], &[0, 0xff]), b"EFMUEFST\x12\x34\x56\x78\0\xff");
+    assert_eq!(capture_payload(&[EFST], &[]), b"EFST");
 }

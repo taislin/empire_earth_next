@@ -172,71 +172,32 @@ fn owner() -> *mut c_void {
 }
 
 #[test]
-fn material_textures_name_fields_and_destruction() {
-    take_log();
-    // SAFETY: the recording host serves the material
-    unsafe {
-        let m = ee_ge_mat_new(host, owner(), 2, 3);
-        assert_eq!(take_log(), ["StrNew 0"]);
-        assert_eq!(*ee_ge_mat_color(m).add(2), 1.0);
-        assert_eq!(ee_ge_mat_opacity(m), 1.0);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::LodCount, 0), 3);
-        let (t1, t2) = (counted(std::ptr::null_mut()), counted(std::ptr::null_mut()));
-        ee_ge_mat_set_texture(m, t1 as *mut c_void, 1);
-        assert_eq!(refcount(t1), 2);
-        ee_ge_mat_set_texture(m, t2 as *mut c_void, 1);
-        ee_ge_mat_set_texture(m, std::ptr::null_mut(), 0);
-        assert_eq!(take_log(), ["deref 1"]);
-        assert_eq!((refcount(t1), refcount(t2)), (1, 2));
-        assert_eq!(ee_ge_mat_texture(m, 1), t2 as *mut c_void);
-        assert!(ee_ge_mat_texture(m, 5).is_null());
-        ee_ge_mat_set(m, EeGeMatField::PolygonStart, 2, 44);
-        ee_ge_mat_set(m, EeGeMatField::PolygonLength, 9, 1);
-        ee_ge_mat_set(m, EeGeMatField::VertexLength, 0, 7);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::PolygonStart, 2), 44);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::PolygonLength, 9), 0);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::VertexLength, 0), 7);
-        let n = string(b"stone");
-        ee_ge_mat_set_name(m, n as *const c_void);
-        assert_eq!(text_of(ee_ge_mat_name(m) as usize), "stone");
-        let name_size = cppobj::str_size_of(ee_ge_mat_name(m) as usize);
-        let size = ee_ge_mat_size_of(m, 0x48, 0x10, 4, 4);
-        assert_eq!(size, crate::ge::texture::material_size_of(0x48, 0x10, name_size, 2, 4, 3, 4));
-        ee_ge_mat_destroy(m);
-        assert_eq!(take_log(), ["deref 1", "StrDelete 'stone'"]);
-        testing::delete_ustring(n);
-        testing::delete_counted(t1);
-        testing::delete_counted(t2);
-    }
-}
-
-#[test]
 fn font_creation_compare_bitmap_and_destruction() {
     take_log();
     // SAFETY: the recording host serves the fonts
     unsafe {
         let name = string(b"Arial");
-        let f = ee_ge_font_new(host, owner(), name as *const c_void, 12, 0b101, 2);
+        let mut f = ee_ge_font_new(host, owner(), name as *const c_void, 12, 0b101, 2);
         assert_eq!(take_log(), ["copy 'Arial'", "create 'Arial' -12 0xd", "metrics"]);
-        assert_eq!(ee_ge_font_value(f, EeGeFontValue::Height), 15);
-        assert_eq!(ee_ge_font_value(f, EeGeFontValue::Style), 5);
-        assert_eq!(text_of(ee_ge_font_name(f) as usize), "Arial");
-        assert!(!ee_ge_font_compare(f, name as *const c_void, 5, 1, 12));
-        assert!(ee_ge_font_compare(f, name as *const c_void, 5, 2, 12));
+        assert_eq!(f.height, 15);
+        assert_eq!(f.style, 5);
+        assert_eq!(text_of(f.name), "Arial");
+        assert!(!ee_ge_font_compare(&f, name as *const c_void, 5, 1, 12));
+        assert!(ee_ge_font_compare(&f, name as *const c_void, 5, 2, 12));
         let other = string(b"Arial Bold");
-        assert!(!ee_ge_font_compare(f, other as *const c_void, 5, 2, 12));
+        assert!(!ee_ge_font_compare(&f, other as *const c_void, 5, 2, 12));
         assert_eq!(take_log(), Vec::<String>::new());
         let bitmap = counted(std::ptr::null_mut());
-        ee_ge_font_set_bitmap(f, bitmap as *mut c_void);
-        assert_eq!(ee_ge_font_bitmap(f), bitmap as *mut c_void);
+        ee_ge_font_set_bitmap(&mut f, bitmap as *mut c_void);
+        assert_eq!(f.bitmap, bitmap);
         assert_eq!(refcount(bitmap), 2);
         ee_ge_font_destroy(f);
         assert_eq!(take_log(), ["destroy 0x7000", "deref 1", "StrDelete 'Arial'"]);
         let missing = string(b"Xnone");
         let g = ee_ge_font_new(host, owner(), missing as *const c_void, 3, 0, 0);
         assert_eq!(take_log(), ["copy 'Xnone'", "create 'Xnone' -3 0x0"]);
-        assert_eq!(ee_ge_font_value(g, EeGeFontValue::Height), 0);
-        assert!(ee_ge_font_os(g).is_null());
+        assert_eq!(g.height, 0);
+        assert_eq!(g.font, 0);
         ee_ge_font_destroy(g);
         assert_eq!(take_log(), ["destroy 0x0", "StrDelete 'Xnone'"]);
         for s in [name, other, missing] {
@@ -252,40 +213,40 @@ fn text_extent_font_switch_assignment_and_destruction() {
     // SAFETY: the recording host serves the fonts and texts
     unsafe {
         let name = string(b"Arial");
-        let f = ee_ge_font_new(host, owner(), name as *const c_void, 10, 0, 0);
+        let mut f = ee_ge_font_new(host, owner(), name as *const c_void, 10, 0, 0);
         let none = string(b"Xno");
-        let g = ee_ge_font_new(host, owner(), none as *const c_void, 10, 0, 0);
+        let mut g = ee_ge_font_new(host, owner(), none as *const c_void, 10, 0, 0);
         // the C++ fonts around the objects (their Rust objects read in place)
-        let (cf, cg) = (counted(f as *mut c_void), counted(g as *mut c_void));
+        let (cf, cg) = (counted(std::ptr::from_mut(&mut f).cast()), counted(std::ptr::from_mut(&mut g).cast()));
         take_log();
-        let t = ee_ge_text_new(host, owner(), cf as *mut c_void);
+        let mut t = ee_ge_text_new(host, owner(), cf as *mut c_void);
         assert_eq!(take_log(), ["WStrNew 256"]);
         assert_eq!(refcount(cf), 2);
-        assert_eq!(*ee_ge_text_color(t, true), 1.0);
-        assert_eq!(ee_ge_text_alignment(t), 0);
+        assert_eq!(t.foreground[0], 1.0);
+        assert_eq!(t.alignment, 0);
         let s = wide(b"abcd");
-        ee_ge_text_set_text(t, s as *const c_void);
+        ee_ge_text_set_text(&mut t, s as *const c_void);
         assert_eq!(take_log(), ["metrics"]);
-        assert_eq!(wtext_of(ee_ge_text_string(t) as usize), "abcd");
-        assert_eq!((*ee_ge_text_extent_of(t)).right, 28.0);
-        assert_eq!((*ee_ge_text_extent_of(t)).bottom, 15.0);
-        ee_ge_text_set_font(t, cg as *mut c_void);
+        assert_eq!(wtext_of(t.text), "abcd");
+        assert_eq!(t.extent.right, 28.0);
+        assert_eq!(t.extent.bottom, 15.0);
+        ee_ge_text_set_font(&mut t, cg as *mut c_void);
         assert_eq!(take_log(), ["deref 1"]);
         assert_eq!((refcount(cf), refcount(cg)), (1, 2));
         // no platform font: the extent is kept
-        assert_eq!((*ee_ge_text_extent_of(t)).right, 28.0);
-        let u = ee_ge_text_new(host, owner(), cf as *mut c_void);
-        (*ee_ge_text_location(u)).x = 3.5;
-        ee_ge_text_set_alignment(u, 2);
-        ee_ge_text_set_transparent(u, true);
+        assert_eq!(t.extent.right, 28.0);
+        let mut u = ee_ge_text_new(host, owner(), cf as *mut c_void);
+        u.location.x = 3.5;
+        u.alignment = 2;
+        u.transparent = true;
         take_log();
-        ee_ge_text_assign(t, u);
+        ee_ge_text_assign(&mut t, &u);
         assert_eq!(take_log(), ["deref 1"]);
-        assert_eq!(wtext_of(ee_ge_text_string(t) as usize), "");
-        assert_eq!((*ee_ge_text_location(t)).x, 3.5);
-        assert_eq!(ee_ge_text_alignment(t), 2);
-        assert!(ee_ge_text_transparent(t));
-        assert_eq!(ee_ge_text_font(t), cf as *mut c_void);
+        assert_eq!(wtext_of(t.text), "");
+        assert_eq!(t.location.x, 3.5);
+        assert_eq!(t.alignment, 2);
+        assert!(t.transparent);
+        assert_eq!(t.font, cf);
         assert_eq!(refcount(cf), 3);
         ee_ge_text_destroy(t);
         assert_eq!(take_log(), ["deref 2", "WStrDelete ''"]);
@@ -308,18 +269,25 @@ fn window_origin_resize_and_destruction() {
     // SAFETY: the recording host serves the windows
     unsafe {
         let w = ee_ge_win_new(host, owner(), 0x400 as *mut c_void, 640, 480, 1, true);
+        assert_eq!(window_client_size(0), None);
+        assert_eq!(window_client_size(owner() as usize), Some((640, 480)));
         assert_eq!(ee_ge_win_size(w, false), 640);
         assert_eq!(ee_ge_win_size(w, true), 480);
         assert_eq!(ee_ge_win_os(w), 0x400 as *mut c_void);
         let o = ee_ge_win_origin(w);
         assert_eq!(*o, Ge2DPoint { x: 12.0, y: -4.0 });
         ee_ge_win_resize(w, 800, 600);
+        let owner_id = owner() as usize;
+        assert_eq!(std::thread::spawn(move || window_client_size(owner_id)).join().unwrap(), Some((800, 600)));
         assert_eq!(ee_ge_win_size(w, false), 800);
         assert_eq!(take_log(), ["window position", "window size 800 600"]);
         ee_ge_win_destroy(w);
+        assert_eq!(window_client_size(owner_id), None);
         assert_eq!(take_log(), ["window destroy 0x400"]);
         let v = ee_ge_win_new(host, owner(), 0x500 as *mut c_void, 1, 1, 0, false);
+        assert_eq!(window_client_size(owner_id), Some((1, 1)));
         ee_ge_win_destroy(v);
+        assert_eq!(window_client_size(owner_id), None);
         assert_eq!(take_log(), Vec::<String>::new());
     }
 }

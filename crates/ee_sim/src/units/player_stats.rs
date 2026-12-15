@@ -16,10 +16,7 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use crate::units::player_save::{
-    EeUnitsPlayerSaveIo, EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_ULONG,
-    EE_UNITS_PLAYER_SAVE_WRITE_BOOL, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
-};
+use crate::units::save_prim::SaveIo;
 
 /// The series of a player's statistics.
 pub const EE_UNITS_STATS_SERIES: usize = 31;
@@ -58,26 +55,19 @@ impl Default for Series {
     }
 }
 
-use crate::units::player_objects::UWideStringHandle;
+use crate::wide_text::WideText;
 
-crate::units::player_objects::define_player_handle! {
-    /// `Send`-safe opaque handle to [`EeUnitsPlayerStats`].
-    PlayerStatsHandle => EeUnitsPlayerStats;
-}
-
-/// `EEPlayerStatistics`'s members: the 31 series (Rust's), the end time and the name (saved).
+/// End time and name metadata. The series are owned directly by `Player::stats_store`.
 #[allow(non_snake_case)]
 #[derive(Debug)]
 pub struct EeUnitsPlayerStatistics {
-    pub mStats: PlayerStatsHandle,
     pub mEndTime: u32,
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
 }
 
 impl Default for EeUnitsPlayerStatistics {
-    /// no series, a null name handle (the test fakes' state; the constructor makes them)
     fn default() -> Self {
-        EeUnitsPlayerStatistics { mStats: PlayerStatsHandle::NONE, mEndTime: 0, mName: UWideStringHandle::null() }
+        EeUnitsPlayerStatistics { mEndTime: 0, mName: WideText::null() }
     }
 }
 
@@ -188,33 +178,23 @@ impl EeUnitsPlayerStats {
 }
 
 /// `Load` after the name: the end time, the count, each series' maximum, flag (dropped) and points.
-pub fn load<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(
-    stats: &mut EeUnitsPlayerStats,
-    end_time: &mut u32,
-    mut prim: F,
-) -> i32 {
-    let read = |value: &mut u32, prim: &mut F| {
-        let mut io = EeUnitsPlayerSaveIo { i: *value as i64, ..Default::default() };
-        let r = prim(EE_UNITS_PLAYER_SAVE_READ_ULONG, &mut io);
-        *value = io.i as u32;
-        r
-    };
-    let mut result = read(end_time, &mut prim);
+pub fn load(stats: &mut EeUnitsPlayerStats, end_time: &mut u32, prim: &mut impl SaveIo) -> i32 {
+    let mut result = prim.read_ulong(end_time);
     let mut count: u32 = 0;
     if result == 0 {
-        result = read(&mut count, &mut prim);
+        result = prim.read_ulong(&mut count);
     }
     let mut points: u32 = 0;
     let mut scratch = Series::default();
     let mut i: u32 = 0;
     while i < count && result == 0 {
         let s = stats.series.get_mut(i as usize).unwrap_or(&mut scratch);
-        result = read(&mut s.max, &mut prim);
+        result = prim.read_ulong(&mut s.max);
         if result == 0 {
-            result = prim(EE_UNITS_PLAYER_SAVE_READ_BOOL, &mut EeUnitsPlayerSaveIo::default());
+            result = prim.read_bool(&mut false);
         }
         if result == 0 {
-            result = read(&mut points, &mut prim);
+            result = prim.read_ulong(&mut points);
         }
         if result == 0 {
             s.points.resize(points as usize, EeUnitsStatPoint::default());
@@ -223,9 +203,9 @@ pub fn load<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(
         while p < points && result == 0 {
             let s = stats.series.get_mut(i as usize).unwrap_or(&mut scratch);
             let mut point = s.points.get(p as usize).copied().unwrap_or_default();
-            result = read(&mut point.value, &mut prim);
+            result = prim.read_ulong(&mut point.value);
             if result == 0 {
-                result = read(&mut point.time, &mut prim);
+                result = prim.read_ulong(&mut point.time);
             }
             if let Some(slot) = s.points.get_mut(p as usize) {
                 *slot = point;
@@ -238,123 +218,142 @@ pub fn load<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(
 }
 
 /// `Save` after the name: the end time, 31, each series' maximum, flag and points.
-pub fn save<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(
-    stats: &EeUnitsPlayerStats,
-    end_time: u32,
-    mut prim: F,
-) -> i32 {
-    let ulong = |value: u32, prim: &mut F| {
-        prim(EE_UNITS_PLAYER_SAVE_WRITE_ULONG, &mut EeUnitsPlayerSaveIo { i: value as i64, ..Default::default() })
-    };
-    let mut result = ulong(end_time, &mut prim);
+pub fn save(stats: &EeUnitsPlayerStats, end_time: u32, prim: &mut impl SaveIo) -> i32 {
+    let mut result = prim.write_ulong(end_time);
     if result == 0 {
-        result = ulong(EE_UNITS_STATS_SERIES as u32, &mut prim);
+        result = prim.write_ulong(EE_UNITS_STATS_SERIES as u32);
     }
     for s in &stats.series {
         if result != 0 {
             break;
         }
-        result = ulong(s.max, &mut prim);
+        result = prim.write_ulong(s.max);
         if result == 0 {
-            result = prim(
-                EE_UNITS_PLAYER_SAVE_WRITE_BOOL,
-                &mut EeUnitsPlayerSaveIo { b: u8::from(s.keep), ..Default::default() },
-            );
+            result = prim.write_bool(s.keep);
         }
         if result == 0 {
-            result = ulong(s.points.len() as u32, &mut prim);
+            result = prim.write_ulong(s.points.len() as u32);
         }
         for p in &s.points {
             if result != 0 {
                 break;
             }
-            result = ulong(p.value, &mut prim);
+            result = prim.write_ulong(p.value);
             if result == 0 {
-                result = ulong(p.time, &mut prim);
+                result = prim.write_ulong(p.time);
             }
         }
     }
     result
 }
 
-fn index(series: i32) -> usize {
-    usize::try_from(series).unwrap_or(usize::MAX)
+/// One resource transfer, recorded separately for the sender and recipient.
+#[derive(Clone, Copy, Debug)]
+pub struct Tribute {
+    pub resource: i32,
+    pub amount: i32,
 }
 
-/// A new player's statistics (cleared).
-pub fn ee_units_stats_new() -> *mut EeUnitsPlayerStats {
-    Box::into_raw(Box::default())
-}
+impl Tribute {
+    /// The five resources start at food (id 2), followed by the same five received.
+    fn credit(self, tributes: &mut [u32; 10], received: bool) {
+        let at = (i32::from(received) * 5 + self.resource - 2) as usize;
+        tributes[at] = tributes[at].wrapping_add(self.amount as u32);
+    }
 
-/// # Safety
-/// `s` came from [`ee_units_stats_new`] (or is null) and is not used after.
-pub unsafe fn ee_units_stats_free(s: *mut EeUnitsPlayerStats) {
-    if !s.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(s) });
+    /// Update the lifetime total even when gameplay statistics are suppressed.
+    #[cfg(not(test))]
+    pub fn record(self, player: u64, received: bool) {
+        series(player, 0x11 + i32::from(received)).write(SeriesChange::Tribute(self, received));
     }
 }
 
-/// `Set(series, value)` (`op` 0), `Reset(series, value)` (1: raised by it) or `Lower(series, value)` (2) at `time`
-/// under `flags` (`EE_UNITS_STATS_*`).
-pub fn ee_units_stats_set(s: &mut EeUnitsPlayerStats, op: u32, series: i32, value: i32, time: u32, flags: u32) {
-    let i = index(series);
-    match op {
-        0 => s.set(i, value as u32, time, flags),
-        1 => s.raise(i, value as u32, time, flags),
-        _ => s.lower(i, value as u32, time, flags),
+enum SeriesChange {
+    Set(u32),
+    Raise(u32),
+    Lower(u32),
+    Tribute(Tribute, bool),
+}
+
+impl SeriesChange {
+    fn record(self, pl: &mut crate::world::Player, index: usize, time: u32, flags: u32) {
+        let stats = &mut pl.stats_store;
+        match self {
+            Self::Set(value) => stats.set(index, value, time, flags),
+            Self::Raise(amount) => stats.raise(index, amount, time, flags),
+            Self::Lower(amount) => stats.lower(index, amount, time, flags),
+            Self::Tribute(transfer, received) => {
+                transfer.credit(&mut pl.saved.mTributes, received);
+                stats.raise(index, transfer.amount as u32, time, flags);
+            }
+        }
     }
 }
 
-/// `EEPlayerStatistics::Record` (`Set` 0, `Reset` 1, `Lower` 2 of `series` by `value`) of statistics `s`: Set's gate
-/// (a shutdown, a saved game loading, the scenario editor outside the game screen) and the game time
-/// (`gPhysics->mGameTime`, 0 without the physics), then [`ee_units_stats_set`].
 #[cfg(not(test))]
-pub fn ee_units_stats_record(s: &EeUnitsPlayerStatistics, op: u32, series: i32, value: i32) {
-    let in_editor = || (crate::host::game().ee_screens_ui_in_scenario_editor)();
-    let (time, loading, active) = if crate::world::game_hooks::is_installed() {
-        crate::units::rec::with_read(|t| {
-            crate::world::WorldView::global(t)
-                .map_or((0, false, false), |w| (w.game_time(), w.loading_saved_game(), w.game_screen_active()))
-        })
-    } else {
-        (0, false, false)
-    };
-    let flags = if ee_base::util::system::ee_util_shutdown_in_progress() {
-        EE_UNITS_STATS_SHUTDOWN
-    } else if loading {
-        EE_UNITS_STATS_LOADING
-    } else if in_editor() && !active {
-        EE_UNITS_STATS_EDITOR
-    } else {
-        0
-    };
-    let stats_ptr = s.mStats.as_ptr();
-    if !stats_ptr.is_null() {
-        // SAFETY: `mStats` is a live `EeUnitsPlayerStats` allocation owned by `s`.
-        let stats = unsafe { &mut *stats_ptr };
-        ee_units_stats_set(stats, op, series, value, time as i32 as u32, flags);
+pub struct PlayerSeries {
+    player: super::player_units::Roster,
+    index: usize,
+}
+
+#[cfg(not(test))]
+pub fn series(player: impl Into<super::player_units::Roster>, index: i32) -> PlayerSeries {
+    PlayerSeries { player: player.into(), index: index as usize }
+}
+
+#[cfg(not(test))]
+impl PlayerSeries {
+    pub fn set(self, value: i32) {
+        self.write(SeriesChange::Set(value as u32));
+    }
+    pub fn raise(self, amount: i32) {
+        self.write(SeriesChange::Raise(amount as u32));
+    }
+    pub fn lower(self, amount: i32) {
+        self.write(SeriesChange::Lower(amount as u32));
+    }
+
+    fn write(self, change: SeriesChange) {
+        use super::player_native::PlayerMutation;
+        use super::player_units::Roster;
+        if matches!(self.player, Roster::Player(0) | Roster::OwnerOf(0)) {
+            return;
+        }
+        Record { series: self, change }.apply();
     }
 }
 
-/// [`ee_units_stats_record`] on player `player`'s statistics (`mSavedGroups`).
 #[cfg(not(test))]
-pub fn player_record(player: u64, op: u32, series: i64, value: i64) {
-    crate::units::player::with_player(player, |pl| {
-        ee_units_stats_record(&pl.statistics, op, series as i32, value as i32);
-    });
+struct Record {
+    series: PlayerSeries,
+    change: SeriesChange,
 }
 
-/// A series' number: `what` 0 `GetValue` (its maximum), 1 `GetLastValue`, 2 `CountIncreases`, 3 its points' count,
-/// 4 whether it keeps its history.
-pub fn ee_units_stats_value(s: &EeUnitsPlayerStats, series: u32, what: u32) -> u32 {
-    let i = series as usize;
-    match what {
-        0 => s.max(i),
-        1 => s.last(i),
-        2 => s.count_increases(i),
-        3 => s.series.get(i).map_or(0, |x| x.points.len() as u32),
-        _ => u32::from(s.series.get(i).is_some_and(|x| x.keep)),
+#[cfg(not(test))]
+impl super::player_native::PlayerMutation for Record {
+    type Output = ();
+    fn apply_in(self, world: &mut crate::World) {
+        let player = self.series.player.resolve(world);
+        if player == 0 {
+            return;
+        }
+        // Endpoint::current releases its registration lock before the atomic read.
+        // No UI callback runs inside the player mutation.
+        let editor = world.shared.editor.in_editor();
+        let state = crate::world::WorldView::from_world(world);
+        let flags = if world.shared.shutting_down() {
+            EE_UNITS_STATS_SHUTDOWN
+        } else if state.as_ref().is_some_and(|v| v.loading_saved_game()) {
+            EE_UNITS_STATS_LOADING
+        } else if editor && !state.as_ref().is_some_and(|v| v.game_screen_active()) {
+            EE_UNITS_STATS_EDITOR
+        } else {
+            0
+        };
+        let time = state.map_or(0, |v| v.game_time() as u32);
+        if let Some(pl) = world.player_by_handle_mut(player) {
+            self.change.record(pl, self.series.index, time, flags);
+        }
     }
 }
 

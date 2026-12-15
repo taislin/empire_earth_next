@@ -1,13 +1,71 @@
 //! The texture manager's golden replay (`golden_texman.txt`): sequences of calls recorded by a C++ driver over the
 //! original GETextureManager.cpp with traced fakes of the objects it calls (the lock, the paths, the textures and
 //! their surfaces and frames, the file lookup), replayed here on the Rust object through a mock host that must make
-//! the trace's calls in its order. The line kinds are `manobj_tests.rs`'s; a texture's fields the original read or
+//! the trace's calls in its order. The line kinds are those of the model manager's replay (retired with the model
+//! manager, R4.5b step 6); a texture's fields the original read or
 //! wrote directly are a world the lines keep (`~tex` after a load, `~surf` for a surface), checked against the
 //! driver's `state` lines after every call.
 
 use super::*;
-use crate::ge::manobj::tests::{cat, cstr, id, num, sequences, split_named, tok};
+use crate::ge::managers::c_bytes;
 use std::collections::BTreeMap as Map;
+use std::ffi::c_char;
+
+// ---- the trace's tokens (were the model manager's replay's, shared)
+
+/// A trace token's object (`M5`: the letter in the high bits, the number in the low ones; `0`: none).
+fn id(tok: &[u8]) -> usize {
+    if tok == b"0" {
+        return 0;
+    }
+    let n: usize = std::str::from_utf8(&tok[1..]).unwrap().parse().unwrap();
+    ((tok[0] as usize) << 32) | n
+}
+
+/// The trace token of an object.
+fn tok(v: usize) -> Vec<u8> {
+    if v == 0 {
+        return b"0".to_vec();
+    }
+    let mut s = vec![(v >> 32) as u8];
+    s.extend_from_slice((v & 0xffff_ffff).to_string().as_bytes());
+    s
+}
+
+fn cat(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+fn cstr(p: isize) -> Vec<u8> {
+    // SAFETY: the Rust object passes NUL-terminated names
+    unsafe { c_bytes(p as *const c_char) }.to_vec()
+}
+
+/// The bracketed name of a line and the tokens around it.
+fn split_named(line: &[u8]) -> (Vec<&[u8]>, Vec<u8>, Vec<&[u8]>) {
+    let open = line.iter().position(|&c| c == b'[').unwrap();
+    let close = line.iter().rposition(|&c| c == b']').unwrap();
+    let before = line[..open].split(|&c| c == b' ').filter(|t| !t.is_empty()).collect();
+    let after = line[close + 1..].split(|&c| c == b' ').filter(|t| !t.is_empty()).collect();
+    (before, line[open + 1..close].to_vec(), after)
+}
+
+fn num(t: &[u8]) -> i64 {
+    std::str::from_utf8(t).unwrap().parse().unwrap()
+}
+
+fn sequences(golden: &[u8]) -> Vec<(usize, Vec<Vec<u8>>)> {
+    let mut out: Vec<(usize, Vec<Vec<u8>>)> = Vec::new();
+    for line in golden.split(|&c| c == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(n) = line.strip_prefix(b"seq ") {
+            out.push((num(n) as usize, Vec::new()));
+        } else if !line.is_empty() {
+            out.last_mut().unwrap().1.push(line.to_vec());
+        }
+    }
+    out
+}
 
 #[derive(Clone, Default)]
 struct Tex {
@@ -143,7 +201,7 @@ impl Replay {
             b"ext" => match t[1] {
                 b"ref" => self.t(id(t[2])).refs += 1,
                 b"deref" => self.t(id(t[2])).refs -= 1,
-                b"made" => managers::set_numbers_for_test(Some(unum(t[2]) as u32), None),
+                b"made" => managers::set_texture_number_for_test(unum(t[2]) as u32),
                 b"pack" => {
                     let (_, dir, after) = split_named(line);
                     let dir = if dir == b"(null)" { Vec::new() } else { dir };
@@ -375,7 +433,6 @@ impl Replay {
             }
             O::TexAllocatedSize => self.t(obj).alloc as isize,
             O::TexPackLog => 0,
-            _ => self.fail(&format!("a model operation {op:?}")),
         }
     }
 
@@ -403,46 +460,47 @@ impl Replay {
         let ret: Vec<u8> = unsafe {
             match t[1] {
                 b"new" => {
-                    self.mgr = EeGeTextureManager::create(host, me, id(t[2]));
+                    self.mgr = ee_ge_texman_new(host, me, id(t[2]) as *mut c_void);
+                    (*self.mgr).direct = false;
                     Vec::new()
                 }
                 b"free" => {
-                    EeGeTextureManager::destroy(p);
+                    ee_ge_texman_free(p);
                     Vec::new()
                 }
                 b"load" | b"reload" => {
                     let (_, name, after) = split_named(&line);
                     let d = Self::description(&after);
-                    let cname = crate::ge::manobj::c_string(&name);
+                    let cname = crate::ge::managers::c_string(&name);
                     if t[1] == b"load" {
-                        tok((*p).load(cname.as_ptr().cast(), &d))
+                        tok(ee_ge_texman_load(p, cname.as_ptr().cast(), &d) as usize)
                     } else {
-                        (*p).reload(cname.as_ptr().cast(), &d).to_string().into_bytes()
+                        ee_ge_texman_reload(p, cname.as_ptr().cast(), &d).to_string().into_bytes()
                     }
                 }
-                b"make" => tok((*p).make(id(t[2]))),
-                b"promote" => (*p).promote(id(t[2])).to_string().into_bytes(),
-                b"refresh_all" => (*p).refresh_all().to_string().into_bytes(),
-                b"remove" => (*p).remove(id(t[2])).to_string().into_bytes(),
-                b"remove_all" => (*p).remove_all().to_string().into_bytes(),
+                b"make" => tok(ee_ge_texman_make(p, id(t[2]) as *mut c_void) as usize),
+                b"promote" => ee_ge_texman_promote(p, id(t[2]) as *mut c_void).to_string().into_bytes(),
+                b"refresh_all" => ee_ge_texman_refresh_all(p).to_string().into_bytes(),
+                b"remove" => ee_ge_texman_remove(p, id(t[2]) as *mut c_void).to_string().into_bytes(),
+                b"remove_all" => ee_ge_texman_remove_all(p).to_string().into_bytes(),
                 b"set_path" => {
-                    (*p).set_path(id(t[2]));
+                    ee_ge_texman_set_path(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
                 b"update_mip" => {
-                    (*p).update_mip_filter(unum(t[2]) as u32);
+                    ee_ge_texman_update_mip_filter(p, unum(t[2]) as u32);
                     Vec::new()
                 }
                 b"dump" => {
                     self.last_dump = id(t[2]);
-                    (*p).dump(id(t[2]));
+                    ee_ge_texman_dump(p, id(t[2]) as *mut c_void);
                     Vec::new()
                 }
-                b"footprint" => ee_ge_texman_footprint(p).to_string().into_bytes(),
-                b"count" => ee_ge_texman_count(p).to_string().into_bytes(),
-                b"screen" => tok(ee_ge_texman_screen(p) as usize),
-                b"path" => tok(ee_ge_texman_path(p) as usize),
-                b"at" => tok(ee_ge_texman_at(p, unum(t[2]) as u32) as usize),
+                b"footprint" => ee_ge_texman_footprint(&*p).to_string().into_bytes(),
+                b"count" => ee_ge_texman_count(&*p).to_string().into_bytes(),
+                b"screen" => tok(ee_ge_texman_screen(&*p) as usize),
+                b"path" => tok((*p).texture_path() as usize),
+                b"at" => tok(ee_ge_texman_at(&*p, unum(t[2]) as u32) as usize),
                 b"set_screen" => {
                     ee_ge_texman_set_screen(p, id(t[2]) as *mut c_void);
                     Vec::new()
@@ -649,7 +707,11 @@ fn a_cpp_managers_texture_operations_are_the_forwarders_calls() {
         d(EeGeManOp::TexSetStage, EeGeTexStage::MipMapBias as isize, 1.5f32.to_bits() as isize);
         assert_eq!((*tex::ee_ge_tex_stage(t)).mip_map_bias, 1.5);
         assert_eq!(d(EeGeManOp::TexStage, EeGeTexStage::MipMapBias as isize, 0), Some(1.5f32.to_bits() as isize));
-        assert_eq!(d(EeGeManOp::TexFrame, 0, 0), Some(tex::ee_ge_tex_frame_texture(t, 0) as isize), "GetFrameTexture");
+        assert_eq!(
+            d(EeGeManOp::TexFrame, 0, 0),
+            Some(tex::ee_ge_tex_frame_texture(&*t, 0) as isize),
+            "GetFrameTexture"
+        );
         // the surface description from the texture's surface, through the texture's own host (here 0s)
         let mut desc = EeGeSurfaceDescription { pixel_format: 7, kind: 5, ..Default::default() };
         assert_eq!(d(EeGeManOp::TexSurfaceDescription, &mut desc as *mut EeGeSurfaceDescription as isize, 0), Some(0));

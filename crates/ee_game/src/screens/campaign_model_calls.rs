@@ -134,42 +134,40 @@ fn check(c: &mut impl Cpp, quiet: u32, t: EeScreensShimText) -> bool {
 /// extension.
 pub(crate) fn text(c: &mut impl Cpp, which: u32, arg: u32) -> Vec<u8> {
     let mut out = Vec::new();
-    let o = EeScreensShimOut::of(&mut out);
     match which {
         EE_SCREENS_CEM_TEXT_FIELD => match arg {
-            EE_SCREENS_CE_FIELD_NAME => c.cem_name(o),
-            EE_SCREENS_CE_FIELD_AUTHOR => c.cem_author(o),
-            EE_SCREENS_CE_FIELD_EMAIL => c.cem_email(o),
-            EE_SCREENS_CE_FIELD_BACKGROUND => c.cem_background(o),
-            EE_SCREENS_CE_FIELD_CIVILIZATION => c.cem_civilization(o),
-            EE_SCREENS_CE_FIELD_DESCRIPTION => c.cem_description(o),
-            _ => c.cem_password(o),
+            EE_SCREENS_CE_FIELD_NAME => c.cem_name(EeScreensShimOut::of(&mut out)),
+            EE_SCREENS_CE_FIELD_AUTHOR => c.cem_author(EeScreensShimOut::of(&mut out)),
+            EE_SCREENS_CE_FIELD_EMAIL => c.cem_email(EeScreensShimOut::of(&mut out)),
+            EE_SCREENS_CE_FIELD_BACKGROUND => c.cem_background(EeScreensShimOut::of(&mut out)),
+            EE_SCREENS_CE_FIELD_CIVILIZATION => c.cem_civilization(EeScreensShimOut::of(&mut out)),
+            EE_SCREENS_CE_FIELD_DESCRIPTION => c.cem_description(EeScreensShimOut::of(&mut out)),
+            _ => c.cem_password(EeScreensShimOut::of(&mut out)),
         },
         EE_SCREENS_CEM_TEXT_SCENARIOS => {
             for i in 0..c.cem_scenario_count() {
-                c.cem_scenario(i, o);
-                // SAFETY: `out` lives; the shim's append is over
-                unsafe { (*(o.0 as *mut Vec<u8>)).push(0) };
+                c.cem_scenario(i, EeScreensShimOut::of(&mut out));
+                out.push(0);
             }
         }
-        EE_SCREENS_CEM_TEXT_KEPT => c.cem_kept(o),
+        EE_SCREENS_CEM_TEXT_KEPT => c.cem_kept(EeScreensShimOut::of(&mut out)),
         EE_SCREENS_CEM_TEXT_LINES => {
             for i in 0..c.cem_line_count() {
-                c.cem_line(i, o);
-                unsafe { (*(o.0 as *mut Vec<u8>)).push(0) };
+                c.cem_line(i, EeScreensShimOut::of(&mut out));
+                out.push(0);
             }
         }
         EE_SCREENS_CEM_TEXT_FILES => {
             for i in 0..c.cem_file_count() {
-                c.cem_file_name(i, o);
-                unsafe { (*(o.0 as *mut Vec<u8>)).push(0) };
+                c.cem_file_name(i, EeScreensShimOut::of(&mut out));
+                out.push(0);
             }
         }
         EE_SCREENS_CEM_TEXT_EXTENSION => {
             if arg != 0 {
-                c.cem_scenario_extension(o)
+                c.cem_scenario_extension(EeScreensShimOut::of(&mut out))
             } else {
-                c.cem_campaign_extension(o)
+                c.cem_campaign_extension(EeScreensShimOut::of(&mut out))
             }
         }
         _ => {}

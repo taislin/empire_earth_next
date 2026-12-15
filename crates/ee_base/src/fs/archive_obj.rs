@@ -22,7 +22,7 @@ mod code {
 
 /// cbindgen:ignore
 mod sys {
-    pub use crate::plat_sys::file::imp::{PlatFileMap, PlatFileUnmap};
+    pub use crate::plat_sys::file::imp::{file_map, file_unmap};
 }
 
 const FILE: &CStr = c"C:\\EEX\\Low-Level Engine\\File System\\FSArchive.cpp";
@@ -37,15 +37,15 @@ fn verify(condition: bool, line: u32, expression: &CStr) {
 /// `FSArchive` record.
 pub struct EeFsArchiveObj {
     /// `mArchiveFile` (an `FSFileSpec` by value)
-    pub archive_file: EeFsSpec,
+    archive_file: TempSpec,
     /// `mTable`: the file and tag tables
-    pub table: *mut Archive,
+    table: Archive,
     /// `mMapping`: `PlatFileMap`'s mapping
-    pub mapping: *mut c_void,
+    mapping: *mut c_void,
     /// `mView`
-    pub view: *const u8,
+    view: *const u8,
     /// `mViewLength`
-    pub view_length: u32,
+    view_length: u32,
 }
 
 /// The archive file as an `FSFile` for the tables' readers and writers.
@@ -73,36 +73,29 @@ impl FsWrite for SpecFile<'_> {
 }
 
 /// A local `EeFsString`, freed on drop.
-struct Local(EeFsString);
+struct Local(crate::ustring::OwnedUString);
 
 impl Local {
     fn capacity(capacity: u32) -> Local {
-        Local(EeFsString::with_capacity(capacity))
+        Local(crate::ustring::OwnedUString::with_capacity(capacity))
     }
     fn concat(a: &EeFsString, b: &EeFsString) -> Local {
         let mut buf = Vec::with_capacity(a.bytes().len() + b.bytes().len());
         buf.extend_from_slice(a.bytes());
         buf.extend_from_slice(b.bytes());
-        Local(EeFsString::from_bytes(&buf))
+        Local(crate::ustring::OwnedUString::from_bytes(&buf))
     }
     fn concat_bytes(a: &EeFsString, b: &[u8]) -> Local {
         let mut buf = Vec::with_capacity(a.bytes().len() + b.len());
         buf.extend_from_slice(a.bytes());
         buf.extend_from_slice(b);
-        Local(EeFsString::from_bytes(&buf))
+        Local(crate::ustring::OwnedUString::from_bytes(&buf))
     }
     fn copy_of(a: &EeFsString) -> Local {
-        Local(EeFsString::from_bytes(a.bytes()))
+        Local(crate::ustring::OwnedUString::from_bytes(a.bytes()))
     }
     fn text(text: &[u8]) -> Local {
-        Local(EeFsString::from_bytes(text))
-    }
-}
-
-impl Drop for Local {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a live local handle owned by this `Local`.
-        unsafe { self.0.free() };
+        Local(crate::ustring::OwnedUString::from_bytes(text))
     }
 }
 
@@ -206,20 +199,33 @@ impl<W: std::io::Write> std::io::Write for TextMode<W> {
     }
 }
 
+impl Drop for EeFsArchiveObj {
+    fn drop(&mut self) {
+        // The mapping must be released before the file and its strings.
+        self.close();
+    }
+}
+
 impl EeFsArchiveObj {
-    fn table_ref(&self) -> &Archive {
-        // SAFETY: `self.table` is initialized by `init` and live until `finish`.
-        unsafe { &*self.table }
+    /// Own a closed file spec and empty tables. Copies never share a mapping.
+    pub fn new(file: Option<&EeFsSpec>) -> Self {
+        let archive_file = if let Some(file) = file {
+            let mut copy = TempSpec::new();
+            copy.0.assign(file);
+            copy
+        } else {
+            TempSpec::startup()
+        };
+        Self { archive_file, table: Archive::new(), mapping: ptr::null_mut(), view: ptr::null(), view_length: 0 }
     }
 
-    fn table_mut(&mut self) -> &mut Archive {
-        // SAFETY: `self.table` is initialized by `init` and live until `finish`.
-        unsafe { &mut *self.table }
+    pub fn archive_file(&self) -> &EeFsSpec {
+        &self.archive_file.0
     }
 
     fn fat(&self) -> Vec<(Vec<u8>, FatEntry)> {
         let mut out = Vec::new();
-        self.table_ref().for_each_fat(|name, entry| out.push((name.to_vec(), entry)));
+        self.table.for_each_fat(|name, entry| out.push((name.to_vec(), entry)));
         out
     }
 
@@ -232,88 +238,61 @@ impl EeFsArchiveObj {
         }
     }
 
-    /// `FSArchive()`'s body: empty tables, nothing mapped.
-    pub fn init(&mut self) {
-        self.table = Box::into_raw(Box::new(Archive::new()));
-        self.mapping = ptr::null_mut();
-        self.view = ptr::null();
-        self.view_length = 0;
-    }
-
-    /// `FSArchive(const FSFileSpec&)`'s body: as [`Self::init`], then the archive file assigned.
-    pub fn init_file(&mut self, file: &EeFsSpec) {
-        self.init();
-        self.archive_file.assign(file);
-    }
-
-    /// `~FSArchive()`'s body: closed, the tables freed.
-    pub fn finish(&mut self) {
-        self.close();
-        if !self.table.is_null() {
-            // SAFETY: `self.table` was allocated by `Box::into_raw` in `init`.
-            drop(unsafe { Box::from_raw(self.table) });
-            self.table = ptr::null_mut();
-        }
-    }
-
     /// `operator=`: closed, then the other archive's file name (not its contents).
     pub fn assign(&mut self, from: &EeFsArchiveObj) {
         self.close();
-        self.archive_file.assign(&from.archive_file);
+        self.archive_file.0.assign(from.archive_file());
     }
 
     /// `SetArchive`: closed, then pointed at another archive file.
     pub fn set_archive(&mut self, file: &EeFsSpec) -> i32 {
         self.close();
-        self.archive_file.assign(file);
+        self.archive_file.0.assign(file);
         status::OK
     }
 
     /// `Reset`: the view unmapped, the archive file closed, the file table emptied.
     fn reset(&mut self) {
         if !self.mapping.is_null() {
-            // SAFETY: `self.mapping` and `self.view` came from `PlatFileMap`.
-            unsafe { sys::PlatFileUnmap(self.mapping.cast(), self.view.cast()) };
+            sys::file_unmap(self.mapping.cast(), self.view.cast());
             self.mapping = ptr::null_mut();
         }
         self.view = ptr::null();
         self.view_length = 0;
-        self.archive_file.close();
-        self.table_mut().clear_fat();
+        self.archive_file.0.close();
+        self.table.clear_fat();
     }
 
     /// `Close`: reset and the tags dropped.
     pub fn close(&mut self) -> i32 {
         self.reset();
-        self.table_mut().clear_tags();
+        self.table.clear_tags();
         status::OK
     }
 
     /// `Open`: the archive file opened for reading, its header, file table and tags read, the file mapped; the file
     /// closed again on any failure. kErrorAlreadyExists when open.
     pub fn open(&mut self) -> i32 {
-        if self.archive_file.is_open {
+        if self.archive_file.0.is_open {
             return code::ALREADY_EXISTS;
         }
-        let mut result = self.archive_file.open(FS_ACCESS_READ);
+        let mut result = self.archive_file.0.open(FS_ACCESS_READ);
         if result != status::OK {
             return result;
         }
-        // SAFETY: `self.table` is disjoint from `self.archive_file` and live until `finish`.
-        let table = unsafe { &mut *self.table };
-        result = table.read_header(&mut SpecFile(&mut self.archive_file));
+        let (table, archive_file) = (&mut self.table, &mut self.archive_file.0);
+        result = table.read_header(&mut SpecFile(archive_file));
         if result == status::OK {
-            result = table.read_fat(&mut SpecFile(&mut self.archive_file));
+            result = table.read_fat(&mut SpecFile(archive_file));
         }
         if result == status::OK {
-            result = table.read_tags(&mut SpecFile(&mut self.archive_file));
+            result = table.read_tags(&mut SpecFile(archive_file));
         }
         if result == status::OK {
-            let mut view: *const c_void = ptr::null();
             let mut length: u32 = 0;
-            self.archive_file.get_length(&mut length);
-            // SAFETY: `self.archive_file.handle` is an open `PlatFile*`.
-            self.mapping = unsafe { sys::PlatFileMap(self.archive_file.handle.cast(), &mut view) }.cast();
+            self.archive_file.0.get_length(&mut length);
+            let (mapping, view) = sys::file_map(self.archive_file.0.handle.cast());
+            self.mapping = mapping.cast();
             if !self.mapping.is_null() {
                 self.view = view.cast();
                 self.view_length = length;
@@ -323,7 +302,7 @@ impl EeFsArchiveObj {
             }
         }
         if result != status::OK {
-            self.archive_file.close();
+            self.archive_file.0.close();
         }
         result
     }
@@ -331,7 +310,7 @@ impl EeFsArchiveObj {
     /// `FindFile`'s search on a lower-cased name: on a hit returns `(status, Some(member))` (always `Some` on a hit,
     /// even when decompression failed); on a miss returns `(status::NOT_FOUND, None)`.
     pub fn find_member(&self, name: &[u8]) -> (i32, Option<EeFsMemFile>) {
-        let Some(entry) = self.table_ref().fat_find(name) else {
+        let Some(entry) = self.table.fat_find(name) else {
             return (status::NOT_FOUND, None);
         };
         let (result, file) = Archive::read_member(self.view_bytes(), entry);
@@ -341,7 +320,7 @@ impl EeFsArchiveObj {
     /// `FindFile`'s names for the member found (`SetVolume`, `SetDirectory`, `SetFile`): the archive's volume, its
     /// directory and file name as a directory, the lower-cased name.
     pub fn name_member(&self, member: &mut EeFsSpec, name: &EeFsString) {
-        let file = &self.archive_file;
+        let file = self.archive_file();
         member.volume.assign_bytes(file.volume.bytes());
         let directory = Local::concat(&file.directory, &file.file);
         let directory = Local::concat_bytes(&directory.0, b"\\");
@@ -351,17 +330,17 @@ impl EeFsArchiveObj {
 
     /// Lists all archive member names matching `pattern`.
     pub fn list_matching(&self, pattern: &[u8]) -> Vec<Vec<u8>> {
-        self.table_ref().list_matching(pattern).into_iter().map(|s| s.to_vec()).collect()
+        self.table.list_matching(pattern).into_iter().map(|s| s.to_vec()).collect()
     }
 
     /// Sets an archive tag.
     pub fn set_tag(&mut self, name: &[u8], value: &[u8]) {
-        self.table_mut().set_tag(name, value);
+        self.table.set_tag(name, value);
     }
 
     /// Reads an archive tag.
     pub fn get_tag(&self, name: &[u8]) -> Option<&[u8]> {
-        self.table_ref().get_tag(name)
+        self.table.get_tag(name)
     }
 
     /// The table entry for one file: its compressed length under its lower-cased relative name.
@@ -373,7 +352,7 @@ impl EeFsArchiveObj {
             r.change_case(false);
         }
         verify(key.0.length() == name.0.length(), line, c"theKey.GetLength() == theFilename.GetLength()");
-        self.table_mut().fat_insert(key.0.bytes(), FatEntry { start: 0, end: 0, length: length as i32 });
+        self.table.fat_insert(key.0.bytes(), FatEntry { start: 0, end: 0, length: length as i32 });
     }
 
     /// `BuildFAT(root, directory, pattern, level, recursive)`: every file under the directory matching the pattern
@@ -416,7 +395,7 @@ impl EeFsArchiveObj {
     fn write_fat_files(&mut self, root: &EeFsSpec, level: u32) -> i32 {
         let entries = self.fat();
         let mut file = TempSpec::clone_from(root);
-        let archive_file = &mut self.archive_file;
+        let archive_file = &mut self.archive_file.0;
         let mut result = status::OK;
         for (name, entry) in &entries {
             if result != status::OK {
@@ -489,23 +468,22 @@ impl EeFsArchiveObj {
     /// The common end of both `Create`s: offsets planned, the archive file recreated and written, reopened and checked.
     fn finish_create(&mut self, root: &EeFsSpec, level: u32) -> i32 {
         let header_end = {
-            let t = self.table_mut();
+            let t = &mut self.table;
             let offset = t.tags_size().wrapping_add(t.fat_size()).wrapping_add(12);
             t.set_file_offsets(offset);
             offset
         };
         let _ = header_end;
-        self.archive_file.basic_delete();
-        self.archive_file.create();
-        let result = self.archive_file.open(FS_ACCESS_WRITE);
+        self.archive_file.0.basic_delete();
+        self.archive_file.0.create();
+        let result = self.archive_file.0.open(FS_ACCESS_WRITE);
         if result != status::OK {
             return result;
         }
-        // SAFETY: `self.table` is disjoint from `self.archive_file` and live until `finish`.
-        let table = unsafe { &*self.table };
-        let header_ok = table.write_header(&mut SpecFile(&mut self.archive_file)) == status::OK
-            && table.write_fat(&mut SpecFile(&mut self.archive_file)) == status::OK
-            && table.write_tags(&mut SpecFile(&mut self.archive_file)) == status::OK;
+        let (table, archive_file) = (&mut self.table, &mut self.archive_file.0);
+        let header_ok = table.write_header(&mut SpecFile(archive_file)) == status::OK
+            && table.write_fat(&mut SpecFile(archive_file)) == status::OK
+            && table.write_tags(&mut SpecFile(archive_file)) == status::OK;
         if header_ok {
             self.write_fat_files(root, level);
         }
@@ -554,8 +532,7 @@ impl EeFsArchiveObj {
         startup_volume: &EeFsString,
         startup_directory: &EeFsString,
     ) -> i32 {
-        // SAFETY: flushing stdout with NULL is always defined in libc.
-        unsafe { libc::fflush(ptr::null_mut()) };
+        let _ = std::io::stdout().flush();
         let mut out = TextMode(std::io::stdout().lock());
         let result = self.extract_all_to(destination, startup_volume, startup_directory, &mut out);
         let _ = out.flush();
@@ -638,87 +615,10 @@ impl EeFsArchiveObj {
     }
 }
 
-// ------------------------------------------------------------------------------------------- FFI shims (kept intact for Stage 2 callers)
-
-/// `FSArchive()`'s body: empty tables, nothing mapped.
-///
-/// # Safety
-/// `a` is a live record (its archive file constructed).
-pub unsafe fn ee_fs_arch_init(a: *mut EeFsArchiveObj) {
-    (*a).init();
-}
-
-/// `FSArchive(const FSFileSpec&)`'s body: as [`ee_fs_arch_init`], then the archive file assigned.
-///
-/// # Safety
-/// As [`ee_fs_arch_init`]; `file` is a live spec.
-pub unsafe fn ee_fs_arch_init_file(a: *mut EeFsArchiveObj, file: *const EeFsSpec) {
-    (*a).init_file(&*file);
-}
-
-/// `~FSArchive()`'s body: closed, the tables freed.
-///
-/// # Safety
-/// `a` is a live record; its tables are dead afterwards.
-pub unsafe fn ee_fs_arch_finish(a: *mut EeFsArchiveObj) {
-    (*a).finish();
-}
-
-/// `SetArchive`: closed, then pointed at another archive file.
-///
-/// # Safety
-/// `a` is a live record, `file` a live spec.
-pub unsafe fn ee_fs_arch_set_archive(a: *mut EeFsArchiveObj, file: *const EeFsSpec) -> i32 {
-    (*a).set_archive(&*file)
-}
-
-/// `Close`: reset and the tags dropped.
-///
-/// # Safety
-/// `a` is a live record.
-pub unsafe fn ee_fs_arch_close(a: *mut EeFsArchiveObj) -> i32 {
-    (*a).close()
-}
-
-/// `Open`: the archive file opened for reading, its header, file table and tags read, the file mapped.
-///
-/// # Safety
-/// `a` is a live record.
-pub unsafe fn ee_fs_arch_open(a: *mut EeFsArchiveObj) -> i32 {
-    (*a).open()
-}
-
-/// `Create(root, files, level)`: the archive built from the listed files under the root.
-///
-/// # Safety
-/// `a` is a live record, `root` a live spec, `files` an array of `count` live `UString`s.
-pub unsafe fn ee_fs_arch_create_list(
-    a: *mut EeFsArchiveObj,
-    root: *const EeFsSpec,
-    files: *const EeFsString,
-    count: usize,
-    level: u32,
-) -> i32 {
-    let slice = if count == 0 { &[] } else { std::slice::from_raw_parts(files, count) };
-    (*a).create_list(&*root, slice, level)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fs::spec::tests::text;
-
-    fn archive(file: &EeFsSpec) -> Box<EeFsArchiveObj> {
-        let mut a = Box::new(EeFsArchiveObj {
-            archive_file: TempSpec::new().into_inner(),
-            table: ptr::null_mut(),
-            mapping: ptr::null_mut(),
-            view: ptr::null(),
-            view_length: 0,
-        });
-        a.init_file(file);
-        a
-    }
 
     #[test]
     fn an_archive_round_trips_through_a_real_directory() {
@@ -738,7 +638,7 @@ mod tests {
         file.0.file.assign_bytes(b"t.ssa");
         let mut root = startup.spec();
         root.0.init(&vin, &din);
-        let mut a = archive(&file.0);
+        let mut a = EeFsArchiveObj::new(Some(&file.0));
         a.set_tag(b"Name", b"value");
         assert_eq!(a.create_walk(&root.0, c"*.*", 0x1000, true, &v, &d), 0);
         assert_eq!(a.open(), 0);
@@ -760,8 +660,33 @@ mod tests {
         sub_out.0.create_directory();
         assert_eq!(a.extract_all(&out.0, &v, &d), 0);
         assert_eq!(std::fs::read(dir.join("out").join("sub").join("b.dat")).unwrap(), vec![7u8; 5000]);
-        a.finish();
-        drop(TempSpec(a.archive_file));
+        // A path copies the file name, not the open mapping or in-memory tags.
+        a.close();
+        a.set_tag(b"Name", b"private");
+        let mut path = crate::fs::path_obj::EeFsPath::default();
+        path.add_archive(&a, true);
+        drop(a);
+        assert_eq!(path.archive(0).unwrap().get_tag(b"Name"), Some(&b"value"[..]));
+        let mut found = ptr::null_mut();
+        let mut source = startup.spec();
+        let name = crate::ustring::OwnedUString::from_bytes(b"A.TXT");
+        assert_eq!(path.find_file(&name, &mut found, &mut source.0), status::OK);
+        assert_eq!(source.0.file.bytes(), b"t.ssa");
+        let mut owned = path.find_owned(b"A.TXT").unwrap();
+        assert!(matches!(path.find_owned(b"absent"), Err(status::NOT_FOUND)));
+        drop(path);
+        assert_eq!(owned.file().file_name_bytes(), b"a.txt");
+        assert_eq!(owned.file_mut().open(1), status::OK);
+        let mut prefix = [0; 5];
+        assert_eq!(owned.file_mut().read_bytes(&mut prefix), (status::OK, Some(5)));
+        assert_eq!(&prefix, b"hello");
+        assert_eq!(owned.file_mut().close(), status::OK);
+        // A found memory file owns both its lowered name and its decompressed bytes.
+        let file = crate::fs::CppFile(found.cast());
+        assert_eq!(file.file_name_bytes(), b"a.txt");
+        let FsFileRef::Mem(member) = file.as_file() else { panic!("expected an archive member") };
+        assert_eq!(member.state().contents(), b"hello hello hello hello hello");
+        crate::fs::path_obj::delete_found_file_handle(found as usize);
         crate::plat_core::test_remove_dir(&dir);
     }
 }

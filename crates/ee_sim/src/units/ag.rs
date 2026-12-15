@@ -14,6 +14,19 @@
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um;
 
+/// A local order marker. It must be shown synchronously, while the group
+/// and its newly queued goals still describe this command.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct GroupMarker {
+    pub group: u64,
+    pub target: u64,
+    pub player_id: u32,
+    pub command: i32,
+    pub queue: i32,
+}
+
+pub type MarkerSender = fn(GroupMarker);
+
 // ---- the original's constants (checked against the headers by header_consts.rs)
 const ACTION_IDLE: i32 = 5000;
 const ACTION_DISBAND: i32 = 7001;
@@ -36,7 +49,7 @@ const ACTION_TURN_TO_FACE_HEALEE: i32 = 16002;
 const ACTION_GET_NEXT_PATROL_POINT: i32 = 8020;
 const GOAL_LOCATION: i32 = 1;
 const GOAL_UNLOAD_TRANSPORT: i32 = 8;
-const GOAL_GATHER: i32 = 6;
+pub(super) const GOAL_GATHER: i32 = 6;
 const CATEGORY_AIRPLANE: u32 = 3;
 const CATEGORY_PLANET_SPACESHIP: u32 = 0x22;
 const CATEGORY_LAND_CITIZEN: u32 = 6;
@@ -66,8 +79,7 @@ const SLOW_SPEED: f32 = 0.5;
 const QUARTER_TURN: f32 = 1.5707964;
 const FLT_MAX: f32 = 3.402_823_5e38;
 
-/// A unit as the bodies read it: its members, its class's and its stats' (`ee_units_ag_host`'s `EE_UNITS_AG_UNIT`
-/// fills it from the objects at the moment of the read).
+/// The unit, class and stats fields at the moment of the read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsAgUnit {
     pub obj: u64,
@@ -166,6 +178,37 @@ pub struct Slot {
     pub heading: f32,
 }
 
+/// Read the heading from the original goal after any contained aircraft
+/// have left. For unloading it depends on the first remaining member.
+pub enum FormationFacing {
+    Current,
+    Location(u64),
+    Unload(u64),
+}
+
+pub(super) fn unload_heading((dx, dy): (i32, i32), (x, y): (i32, i32)) -> f32 {
+    um::um_arctan2(-(dx as f32 - x as f32), dy as f32 - y as f32)
+}
+
+/// The formation and its source geometry after contained aircraft have left.
+/// Assignment and angle captures use these values without borrowing the group.
+pub struct Arrangement {
+    pub slots: Vec<Slot>,
+    pub members: Vec<FormationMember>,
+    pub speed: f32,
+    pub moves_together: bool,
+}
+
+/// The group's complex-unit anchor can differ from the virtual GetPosition
+/// used to rank slots, especially for simple units.
+pub struct FormationMember {
+    pub unit: u64,
+    pub location: [f32; 3],
+    pub position: [f32; 3],
+    pub max_velocity: f32,
+    pub inner_sphere: f32,
+}
+
 /// The new location goal's arguments (`EEUGRust::NewLocation(point, b1c, forced, face, yaw, auto, group state)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NewLocation {
@@ -189,6 +232,11 @@ pub trait AgHost {
     // the group
     fn group(&mut self, g: u64) -> EeUnitsAgGroup;
     fn group_unit(&mut self, g: u64, i: u32) -> u64;
+    /// Resolve a member and its planning fields at the same point in the order.
+    fn member(&mut self, g: u64, i: u32) -> (u64, EeUnitsAgUnit) {
+        let u = self.group_unit(g, i);
+        (u, self.unit(u))
+    }
     /// `RemoveUnit(u)` (the virtual)
     fn remove(&mut self, g: u64, u: u64);
     fn finish(&mut self, g: u64);
@@ -197,8 +245,8 @@ pub trait AgHost {
     fn request_paths(&mut self, g: u64, units: &[u64]);
     /// `EESendGroupCommand(g, target, mPlayer->GetPlayerID(), command, 0)`
     fn send_command(&mut self, g: u64, target: u64, command: u32);
-    /// the formation's centre (and heading and orientation when `yaw` is some), then `Arrange(g, slots)`
-    fn arrange(&mut self, g: u64, center: [f32; 3], yaw: Option<f32>) -> Vec<Slot>;
+    /// Update the formation and arrange its members, or skip a now empty group.
+    fn arrange(&mut self, g: u64, center: [f32; 3], facing: FormationFacing) -> Option<Arrangement>;
     /// `new EEActiveGroup(g's mPlayer)`
     fn new_group(&mut self, g: u64) -> u64;
     /// `Add(u)` (the virtual)
@@ -209,17 +257,6 @@ pub trait AgHost {
     /// `EESendGroupCommand(ng, target, ..., command, 0)`, then a random unit's acknowledgement when it has units
     #[allow(clippy::too_many_arguments)] // the C++ statements' operands
     fn launch(&mut self, g: u64, ng: u64, goal: u64, queued: bool, action: i32, target: u64, command: u32);
-    /// the reserved destinations (`mDestinations` in its order)
-    fn destinations(&mut self, g: u64) -> Vec<(u32, [f32; 3])>;
-    /// `gWorld.GetUnit(id)`'s class's inner collision sphere (None: no unit)
-    fn world_unit_sphere(&mut self, id: u32) -> Option<f32>;
-    /// `ee_combat_regions_size(gWorld.mMap->mUnitRegions)`
-    fn regions_size(&mut self) -> i32;
-    /// `gWorldTable.GetFloatValue(kWorldGroupSpeedCapFactor)`
-    fn cap_factor(&mut self) -> f32;
-    /// the 17 values `mSpeed .. mCapFactor`
-    fn set_values(&mut self, g: u64, values: &[f32; 17]);
-
     // the units
     fn unit(&mut self, u: u64) -> EeUnitsAgUnit;
     fn queued_goal(&mut self, u: u64, q: u32) -> u64;
@@ -261,8 +298,6 @@ pub trait AgHost {
     fn command_type(&mut self, u: u64) -> i32;
     /// `GetComplexUnit()->GetNumCargoUnits()`
     fn num_cargo(&mut self, u: u64) -> u32;
-    /// `GetPosition(p)`
-    fn position(&mut self, u: u64) -> [f32; 3];
     /// `EEGetAngleFromNorth(&from, &to)`
     fn angle_from_north(&mut self, from: [f32; 3], to: [f32; 3]) -> f32;
     /// the units on tile (x, y) (its `mUnits` chain; empty for no tile)
@@ -280,7 +315,6 @@ pub trait AgHost {
     fn rect_closest(&mut self, bounds: Rect, p: [f32; 2]) -> [f32; 2];
 
     // the goals
-    fn goal_kind(&mut self, goal: u64) -> i32;
     fn clone_goal(&mut self, goal: u64) -> u64;
     fn delete_goal(&mut self, goal: u64);
     fn location_fields(&mut self, goal: u64) -> LocationFields;
@@ -291,14 +325,9 @@ pub trait AgHost {
     /// `EEUGRust::NewUnloadTransport(u, x, y, true)`
     fn new_unload(&mut self, u: u64, x: i32, y: i32) -> u64;
     fn can_unload_at_destination(&mut self, goal: u64) -> bool;
-    /// `GetUnloadTransport(&x, &y)`'s tile
-    fn unload_destination(&mut self, goal: u64) -> (i32, i32);
-    /// `mB1D = true`
-    fn set_b1d(&mut self, goal: u64);
-    /// `SetGroupPathState(0)`
-    fn clear_group_path_state(&mut self, goal: u64);
-    fn gather_storage(&mut self, goal: u64) -> u64;
-    fn gather_resource(&mut self, goal: u64) -> u64;
+    /// Mark an immediate goal or reset path state for a queued location.
+    fn prepare_formation_goal(&mut self, goal: u64, behind: bool);
+    fn gather_targets(&mut self, goal: u64) -> Option<(u64, u64)>;
     fn set_gather_storage(&mut self, goal: u64, storage: u64);
     fn attack_target(&mut self, goal: u64) -> u64;
     fn is_convert_attack(&mut self, goal: u64) -> bool;
@@ -349,27 +378,22 @@ fn first_unit<H: AgHost + ?Sized>(h: &mut H, g: u64) -> u64 {
 
 /// `ComputeValues`: the group's mean, maximum and minimum speeds, turn speeds and accelerations, each mean capped
 /// at the world table's factor times the slowest unit's value, and the four inverses.
-pub fn compute_values<H: AgHost + ?Sized>(h: &mut H, g: u64) {
-    let cap = h.cap_factor();
+pub fn compute_values(cap: f32, members: impl ExactSizeIterator<Item = [f32; 4]>) -> [f32; 17] {
     let mut v = [0.0f32; 17];
     v[16] = cap;
     v[2] = FLT_MAX;
     v[5] = FLT_MAX;
     v[8] = FLT_MAX;
     v[11] = FLT_MAX;
-    let count = units(h, g);
+    let count = members.len();
     if count == 0 {
-        h.set_values(g, &v);
-        return;
+        return v;
     }
-    for i in 0..count {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
-        v[0] += s.max_velocity;
-        v[3] += s.acceleration;
-        v[6] += s.max_angular_velocity;
-        v[9] += s.angular_acceleration;
-        let stats = [s.max_velocity, s.acceleration, s.max_angular_velocity, s.angular_acceleration];
+    for stats in members {
+        v[0] += stats[0];
+        v[3] += stats[1];
+        v[6] += stats[2];
+        v[9] += stats[3];
         for (k, value) in stats.into_iter().enumerate() {
             if value > v[3 * k + 1] {
                 v[3 * k + 1] = value;
@@ -394,15 +418,14 @@ pub fn compute_values<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         let mean = v[3 * k];
         v[12 + k] = if mean > 0.0 { 1.0 / mean } else { 0.0 };
     }
-    h.set_values(g, &v);
+    v
 }
 
 /// The C++ index loop that removes the units failing `keep` (the index stays on a removal).
 fn keep_where<H: AgHost + ?Sized>(h: &mut H, g: u64, mut keep: impl FnMut(&mut H, &EeUnitsAgUnit) -> bool) {
     let mut i = 0;
     while i < units(h, g) {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+        let (u, s) = h.member(g, i);
         if keep(h, &s) {
             i += 1;
         } else {
@@ -472,8 +495,7 @@ pub fn spread_around_unit<H: AgHost + ?Sized>(h: &mut H, g: u64, target: u64, x:
     keep_attackers(h, g);
     let mut i = 0;
     while i < units(h, g) {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+        let (u, s) = h.member(g, i);
         let slow = s.range > s.line_of_sight;
         if s.hit_points <= 0 {
             h.remove(g, u);
@@ -516,8 +538,7 @@ fn split_off<H: AgHost + ?Sized>(
 ) {
     let mut i = 0;
     while i < units(h, g) {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+        let (u, s) = h.member(g, i);
         if s.commandable != 0 && s.hit_points > 0 && stays(&s) {
             i += 1;
         } else {
@@ -622,8 +643,7 @@ pub fn split_calamity_casters<H: AgHost + ?Sized>(h: &mut H, g: u64, calamity: u
     let mut ng = 0;
     let mut i = 0;
     while i < units(h, g) {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+        let (u, s) = h.member(g, i);
         if s.commandable != 0 && s.hit_points > 0 && s.has_special_attack != 0 && h.can_cast(u, calamity, node) {
             i += 1;
         } else {
@@ -647,13 +667,20 @@ pub fn split_calamity_casters<H: AgHost + ?Sized>(h: &mut H, g: u64, calamity: u
 }
 
 /// `IsReserved`: a reserved destination at the point, or one whose unit's half inner radius reaches it.
-pub fn is_reserved<H: AgHost + ?Sized>(h: &mut H, g: u64, p: [f32; 3]) -> bool {
+pub(super) fn is_reserved(world: &crate::World, group: &crate::world::Group, p: [f32; 3]) -> bool {
+    reserved_by(group, p, |id| {
+        let unit = world.units().get_by_saved(crate::ids::SavedUnitId::new(id))?;
+        Some(world.class(unit.unit.mUnitClass?)?.fields.mInnerCollisionSphere)
+    })
+}
+
+fn reserved_by(group: &crate::world::Group, p: [f32; 3], sphere: impl Fn(u32) -> Option<f32>) -> bool {
     let mut result = false;
-    for (id, d) in h.destinations(g) {
+    for (&id, &d) in &group.destinations {
         if d == p {
             return true;
         }
-        let Some(radius) = h.world_unit_sphere(id) else { continue };
+        let Some(radius) = sphere(id) else { continue };
         let point = Ge3DPoint { x: p[0], y: p[1], z: p[2] };
         let half = radius * 0.5;
         if point.distance_to_squared(Ge3DPoint { x: d[0], y: d[1], z: d[2] }) < half * (radius * 0.5) {
@@ -664,15 +691,22 @@ pub fn is_reserved<H: AgHost + ?Sized>(h: &mut H, g: u64, p: [f32; 3]) -> bool {
 }
 
 /// `IsCellTaken`: a reserved destination at the point or in its unit region cell.
-pub fn is_cell_taken<H: AgHost + ?Sized>(h: &mut H, g: u64, p: [f32; 3]) -> bool {
+pub(super) fn is_cell_taken(world: &crate::World, group: &crate::world::Group, p: [f32; 3]) -> bool {
+    let size = crate::world::WorldView::from_world(world)
+        .and_then(|w| w.map())
+        .and_then(|m| m.unit_regions_ref())
+        .map_or(0, |r| r.size());
+    cell_taken_by(group, p, size)
+}
+
+fn cell_taken_by(group: &crate::world::Group, p: [f32; 3], size: i32) -> bool {
     let mut result = false;
-    for (_, d) in h.destinations(g) {
+    for &d in group.destinations.values() {
         if d == p {
             return true;
         }
         let (x, y) = (d[0] as i32, d[1] as i32);
         let (px, py) = (p[0] as i32, p[1] as i32);
-        let size = h.regions_size();
         if (x.wrapping_div(size), y.wrapping_div(size)) == (px.wrapping_div(size), py.wrapping_div(size)) {
             result = true;
         }
@@ -706,10 +740,9 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
     match gs.action {
         ACTION_DISBAND => h.finish(g),
         ACTION_DROPOFF_RESOURCE => {
-            let storage = h.gather_storage(goal);
+            let (_, storage) = h.gather_targets(goal).unwrap_or_default();
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.commandable == 0 {
                     continue;
                 }
@@ -719,13 +752,13 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
                     continue;
                 }
                 let action = if s.resource_amount > 0 && h.can_take(storage, u, s.resource_type) {
-                    let current = gather_of(h, s.goal_state);
+                    let gathering = h.gather_targets(s.goal_state).is_some();
                     h.clear_gathered(u);
-                    if current == 0 {
+                    if !gathering {
                         let c = h.clone_goal(goal);
                         h.set_goal(u, c, 0);
                     } else {
-                        h.set_gather_storage(current, storage);
+                        h.set_gather_storage(s.goal_state, storage);
                     }
                     ACTION_MOVE_TO_STORAGE
                 } else {
@@ -746,23 +779,21 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
             }
         }
         ACTION_GATHER_RESOURCE => {
-            let resource = h.gather_resource(goal);
+            let (resource, _) = h.gather_targets(goal).unwrap_or_default();
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.commandable == 0 {
                     continue;
                 }
                 let r = h.unit(resource);
                 if h.can_get_to(u, r.tile_x, r.tile_y) {
-                    let current = gather_of(h, s.goal_state);
-                    let current_resource = if current != 0 { h.gather_resource(current) } else { 0 };
-                    if current == 0 || current_resource != resource {
+                    let current = h.gather_targets(s.goal_state).map(|(resource, _)| resource);
+                    if current != Some(resource) {
                         if queued && s.goal_state != 0 {
                             let c = h.clone_goal(goal);
                             h.queue_goal(u, c, 0);
                         } else {
-                            if current != 0 && current_resource != 0 {
+                            if let Some(current_resource) = current.filter(|&r| r != 0) {
                                 let cr = h.unit(current_resource);
                                 if cr.resource_type != RESOURCE_WOOD && cr.family != FAMILY_ANIMAL {
                                     h.clear_gathered(u);
@@ -787,8 +818,7 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         }
         ACTION_ATTACK_LOCATION => {
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.commandable == 0 || s.can_attack_ground == 0 {
                     continue;
                 }
@@ -813,8 +843,7 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
             let mut healing = false;
             let heal_move = |h: &mut H| h.new_location(NewLocation::plain(location, false));
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.flies() && s.container != 0 {
                     queue_held(h, u, false, heal_move);
                 } else if s.commandable != 0 && h.suits(goal, u) {
@@ -837,8 +866,7 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         ACTION_PREPARE_TO_MOVE => lay_out_formation(h, g),
         ACTION_FIND_UNEXPLORED_AREA => {
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.commandable == 0 {
                     continue;
                 }
@@ -866,8 +894,7 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         }
         ACTION_MOVE_TO_NEXT_PATROL_POINT => {
             for i in 0..count {
-                let u = h.group_unit(g, i);
-                let s = h.unit(u);
+                let (u, s) = h.member(g, i);
                 if s.commandable == 0 {
                     continue;
                 }
@@ -900,15 +927,6 @@ pub fn plan<H: AgHost + ?Sized>(h: &mut H, g: u64) {
     }
 }
 
-/// `EEGatherGoalCast(goal)`
-fn gather_of<H: AgHost + ?Sized>(h: &mut H, goal: u64) -> u64 {
-    if goal != 0 && h.goal_kind(goal) == GOAL_GATHER {
-        goal
-    } else {
-        0
-    }
-}
-
 /// Plan's attack on a unit (`kActionAttackEnemyUnit`).
 fn plan_attack_unit<H: AgHost + ?Sized>(h: &mut H, g: u64, gs: &EeUnitsAgGroup) {
     let goal = gs.goal;
@@ -916,8 +934,7 @@ fn plan_attack_unit<H: AgHost + ?Sized>(h: &mut H, g: u64, gs: &EeUnitsAgGroup) 
     let target = h.attack_target(goal);
     let mut flag = false;
     for i in 0..gs.count {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+        let (u, s) = h.member(g, i);
         if s.commandable == 0 {
             continue;
         }
@@ -1000,8 +1017,7 @@ pub fn lay_out_formation<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         };
         let mut i = 0;
         while i < units(h, g) {
-            let u = h.group_unit(g, i);
-            let s = h.unit(u);
+            let (u, s) = h.member(g, i);
             if !s.flies() || s.container == 0 {
                 i += 1;
                 continue;
@@ -1023,26 +1039,14 @@ pub fn lay_out_formation<H: AgHost + ?Sized>(h: &mut H, g: u64) {
             h.remove(g, u);
         }
     }
-    if units(h, g) == 0 {
-        return;
-    }
-    let yaw = match kind {
-        GOAL_LOCATION => Some(h.location_fields(goal).yaw),
-        GOAL_UNLOAD_TRANSPORT => {
-            if units(h, g) > 0 {
-                let (dx, dy) = h.unload_destination(goal);
-                let first = h.group_unit(g, 0);
-                let f = h.unit(first);
-                let y = dy as f32 - f.tile_y as f32;
-                let x = -(dx as f32 - f.tile_x as f32);
-                Some(um::um_arctan2(x, y))
-            } else {
-                None
-            }
-        }
-        _ => None,
+    let facing = match kind {
+        GOAL_LOCATION => FormationFacing::Location(goal),
+        GOAL_UNLOAD_TRANSPORT => FormationFacing::Unload(goal),
+        _ => FormationFacing::Current,
     };
-    let mut slots = h.arrange(g, location, yaw);
+    let Some(Arrangement { mut slots, members, speed, moves_together }) = h.arrange(g, location, facing) else {
+        return;
+    };
     let num_slots = slots.len();
     let (mut slot_x, mut slot_y) = (0.0f32, 0.0f32);
     for s in &slots {
@@ -1052,13 +1056,11 @@ pub fn lay_out_formation<H: AgHost + ?Sized>(h: &mut H, g: u64) {
     let slot_count = num_slots as f32;
     slot_x /= slot_count;
     slot_y /= slot_count;
-    let num_units = units(h, g);
+    let num_units = members.len();
     let mut bounds = Rect::default();
     let mut size = 0.0f32;
     let (mut center_x, mut center_y) = (0.0f32, 0.0f32);
-    for i in 0..num_units {
-        let u = h.group_unit(g, i);
-        let s = h.unit(u);
+    for (i, s) in members.iter().enumerate() {
         let l = s.location;
         if i != 0 {
             bounds.extend(l[0], l[1]);
@@ -1071,11 +1073,9 @@ pub fn lay_out_formation<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         center_x += l[0];
         center_y += l[1];
     }
-    let gs2 = h.group(g);
-    let speed = gs2.speed;
-    center_x /= gs2.count as f32;
-    center_y /= gs2.count as f32;
-    if gs2.moves_together == 0 || size >= FULL_SLOT_SIZE || speed <= SLOW_SPEED {
+    center_x /= num_units as f32;
+    center_y /= num_units as f32;
+    if !moves_together || size >= FULL_SLOT_SIZE || speed <= SLOW_SPEED {
         let target = [location[0], location[1]];
         let closest = h.rect_closest(bounds, target);
         let distance =
@@ -1084,9 +1084,9 @@ pub fn lay_out_formation<H: AgHost + ?Sized>(h: &mut H, g: u64) {
         let hgt = bounds.right - bounds.left;
         let size = if w > hgt { w } else { hgt };
         if !bounds.contains(target[0], target[1]) && distance > size * size {
-            assign_across(h, g, &mut slots, [slot_x, slot_y], [center_x, center_y]);
+            assign_across(&members, &mut slots, [slot_x, slot_y], [center_x, center_y]);
         } else {
-            assign_nearest(h, g, &mut slots, location);
+            assign_nearest(h, &members, &mut slots, location);
         }
     }
     give_slot_goals(h, g, &gs, &slots, tile);
@@ -1100,7 +1100,7 @@ fn weight(p: [f32; 3], dx: f32, dy: f32, ax: f32, ay: f32) -> f32 {
 }
 
 /// Far from the units: slots and units both in their order across the move direction.
-fn assign_across<H: AgHost + ?Sized>(h: &mut H, g: u64, slots: &mut [Slot], slot_mean: [f32; 2], center: [f32; 2]) {
+fn assign_across(members: &[FormationMember], slots: &mut [Slot], slot_mean: [f32; 2], center: [f32; 2]) {
     let mut dx = slot_mean[0] - center[0];
     let mut dy = center[1] - slot_mean[1];
     let sum = dx.abs() + dy.abs();
@@ -1111,32 +1111,28 @@ fn assign_across<H: AgHost + ?Sized>(h: &mut H, g: u64, slots: &mut [Slot], slot
     let mut slot_order: Vec<(i32, f32)> =
         slots.iter().enumerate().map(|(i, s)| (i as i32, weight(s.position, dx, dy, ax, ay))).collect();
     crate::units::msvc_sort::sort_by(&mut slot_order, |a, b| a.1 < b.1);
-    let count = units(h, g);
-    let mut unit_order = Vec::with_capacity(count as usize);
-    for j in 0..count {
-        let u = h.group_unit(g, j);
-        let l = h.unit(u).location;
-        unit_order.push((j as i32, weight(l, dx, dy, ax, ay)));
+    let mut unit_order = Vec::with_capacity(members.len());
+    for (j, member) in members.iter().enumerate() {
+        unit_order.push((j, weight(member.location, dx, dy, ax, ay)));
     }
     crate::units::msvc_sort::sort_by(&mut unit_order, |a, b| a.1 < b.1);
     for (k, &(slot, _)) in slot_order.iter().enumerate() {
         let Some(&(j, _)) = unit_order.get(k) else { break };
-        slots[slot as usize].unit = h.group_unit(g, j as u32);
+        slots[slot as usize].unit = members[j].unit;
     }
 }
 
 /// Near the units: each unit (slower first, then larger, then by index, ascending when most units are ahead)
 /// takes the nearest free slot.
-fn assign_nearest<H: AgHost + ?Sized>(h: &mut H, g: u64, slots: &mut [Slot], location: [f32; 3]) {
-    let n = units(h, g) as usize;
+fn assign_nearest<H: AgHost + ?Sized>(h: &mut H, members: &[FormationMember], slots: &mut [Slot], location: [f32; 3]) {
+    let n = members.len();
     // (index, unit, class max velocity, inner sphere)
     let mut order: Vec<(u32, u64, f32, f32)> = vec![(0, 0, 0.0, 0.0); n];
     let mut near = 0usize;
     for k in (0..n).rev() {
-        let u = h.group_unit(g, k as u32);
-        let s = h.unit(u);
-        order[k] = (k as u32, u, s.class_max_velocity, s.inner_sphere);
-        let p = h.position(u);
+        let s = &members[k];
+        order[k] = (k as u32, s.unit, s.max_velocity, s.inner_sphere);
+        let p = s.position;
         if h.angle_from_north(p, location) <= QUARTER_TURN {
             near += 1;
         }
@@ -1158,8 +1154,8 @@ fn assign_nearest<H: AgHost + ?Sized>(h: &mut H, g: u64, slots: &mut [Slot], loc
         }
     });
     let mut free: Vec<usize> = (0..slots.len()).collect();
-    for &(_, u, _, _) in &order {
-        let p = h.position(u);
+    for &(i, u, _, _) in &order {
+        let p = members[i as usize].position;
         let point = Ge3DPoint { x: p[0], y: p[1], z: p[2] };
         let mut best: Option<usize> = None;
         let mut best_distance = FLT_MAX;
@@ -1242,15 +1238,11 @@ fn give_slot_goals<H: AgHost + ?Sized>(
         if goal == 0 {
             continue;
         }
-        if !queued || s.goal_state == 0 {
-            h.set_b1d(goal);
-            if queued {
-                queued_units.push(u);
-            }
-        } else if h.goal_kind(goal) == GOAL_LOCATION {
-            h.clear_group_path_state(goal);
-        }
         let behind = queued && s.goal_state != 0;
+        h.prepare_formation_goal(goal, behind);
+        if queued && !behind {
+            queued_units.push(u);
+        }
         if s.carrier() {
             if queued {
                 let q = if on_water { 0 } else { 1 };

@@ -5,8 +5,9 @@
 //! folder's hash and the engine's log lines. The seats' own state (EEComputerPlayer::mEngine, the next state's AI id)
 //! stays with the computer player (EECPNext.cpp).
 
-use std::ffi::{c_char, CStr};
 use std::sync::OnceLock;
+mod modules;
+pub(crate) use modules::lua_modules;
 
 use ee_sim::ai::json;
 use ee_sim::ai::manifest::{self, Entry};
@@ -35,122 +36,58 @@ const CHOICE_FIRST_AI: u64 = 2;
 /// The manifest's entries past this are not offered to the resolve (`kEECPMaxAIs`).
 const MAX_AIS: usize = 64;
 
-/// An AI of the manifest as C++ reads it (`EECPAIEntry`): the texts point into the process's manifest.
-#[derive(Clone, Copy, Debug)]
-pub struct EeCpAiEntry {
-    /// `[a-z0-9_]+`, unique
-    pub id: *const u8,
-    pub id_len: usize,
-    /// the lobby's text (UTF-8)
-    pub name: *const u8,
-    pub name_len: usize,
-    /// the Lua module (dots are folders under Data/ai)
-    pub script: *const u8,
-    pub script_len: usize,
-    /// the lobby's Random may pick it
-    pub random: bool,
-    /// "sees_all"
-    pub sees_all: bool,
-    /// "fills_garrison"
-    pub fills_garrison: bool,
-    /// "classic": the lobby's Classic plays it (the first so marked)
-    pub classic: bool,
-}
-
-// SAFETY: the entries point into the manifest, read once and never changed or freed
-unsafe impl Send for EeCpAiEntry {}
-// SAFETY: as above
-unsafe impl Sync for EeCpAiEntry {}
-
-struct Ais {
-    entries: Vec<Entry>,
-    c: Vec<EeCpAiEntry>,
-}
-
-// ---- the platform: the game's file paths (PlatFOpen), the folder walk (PlatFind*), the C library's environment
-
-/// cbindgen:ignore
-mod sys {
-    use std::ffi::{c_char, c_void};
-
-    pub(super) use ee_base::plat_sys::constants::{PlatFileResult, PlatFindData};
-
-    pub(super) const PLAT_ATTR_DIRECTORY: u32 = 0x10;
-
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFOpen;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindClose;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindFirst;
-    pub(crate) use ee_base::plat_sys::file::imp::PlatFindNext;
-    extern "C" {
-        pub(super) fn fread(buffer: *mut c_void, size: usize, count: usize, stream: *mut c_void) -> usize;
-        pub(super) fn ferror(stream: *mut c_void) -> i32;
-        pub(super) fn fclose(stream: *mut c_void) -> i32;
-        pub(super) fn getenv(name: *const c_char) -> *const c_char;
-    }
-}
-use sys::PLAT_ATTR_DIRECTORY;
-use sys::{fclose, ferror, fread, getenv, PlatFOpen, PlatFindClose, PlatFindData, PlatFindFirst, PlatFindNext};
+// ---- the platform: the game's file paths, folder walk, environment
 
 /// The game's path form in the system's (`EECPAINative`: `\` as `/` off Windows), NUL ended.
+#[cfg(test)]
 fn native(path: &[u8]) -> Vec<u8> {
     let mut p: Vec<u8> = path.iter().map(|&c| if cfg!(windows) || c != b'\\' { c } else { b'/' }).collect();
     p.push(0);
     p
 }
 
+/// Resolve a game path to a native `PathBuf` (case-insensitive via `resolve_path` on Unix).
+fn resolve_native(path: &[u8]) -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let bytes = ee_base::plat_core::path::resolve_path(path)?;
+        Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(windows)]
+    {
+        Some(std::path::PathBuf::from(String::from_utf8_lossy(path).into_owned()))
+    }
+}
+
 /// `EECPAIReadFile`: the whole file in binary mode (None: it does not open or a read fails).
 fn read_file(path: &[u8]) -> Option<Vec<u8>> {
-    let p = native(path);
-    // SAFETY: NUL-ended path and mode
-    let f = unsafe { PlatFOpen(p.as_ptr().cast(), c"rb".as_ptr()) };
-    if f.is_null() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        // SAFETY: the open stream, the buffer's room
-        let n = unsafe { fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), f) };
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&buffer[..n]);
-    }
-    // SAFETY: the open stream, closed once
-    let ok = unsafe { ferror(f) } == 0;
-    // SAFETY: as above
-    unsafe { fclose(f) };
-    ok.then_some(out)
+    std::fs::read(resolve_native(path)?).ok()
 }
 
 /// `EECPAIFileExists`
 fn file_exists(path: &[u8]) -> bool {
-    let p = native(path);
-    // SAFETY: NUL-ended path and mode
-    let f = unsafe { PlatFOpen(p.as_ptr().cast(), c"rb".as_ptr()) };
-    if f.is_null() {
-        return false;
-    }
-    // SAFETY: the open stream
-    unsafe { fclose(f) };
-    true
+    resolve_native(path).is_some_and(|p| std::fs::File::open(p).is_ok())
 }
 
-/// The C library's value of an environment variable (as the C++'s `getenv`: EE-SIM sets some with `_putenv_s`).
-fn env(name: &CStr) -> Option<Vec<u8>> {
-    // SAFETY: a NUL-ended name; the value is copied at once
-    let v = unsafe { getenv(name.as_ptr()) };
-    if v.is_null() {
-        return None;
+/// The process environment variable's value.
+fn env(name: &str) -> Option<Vec<u8>> {
+    let value = std::env::var_os(name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(value.into_vec())
     }
-    // SAFETY: the C library's NUL-ended value
-    Some(unsafe { CStr::from_ptr(v) }.to_bytes().to_vec())
+    #[cfg(windows)]
+    {
+        Some(value.to_string_lossy().into_owned().into_bytes())
+    }
 }
 
 /// EE_AI_SCRIPTS's folder with a trailing separator (empty: unset).
 fn override_folder() -> &'static [u8] {
     static DIR: OnceLock<Vec<u8>> = OnceLock::new();
-    DIR.get_or_init(|| match env(c"EE_AI_SCRIPTS") {
+    DIR.get_or_init(|| match env("EE_AI_SCRIPTS") {
         Some(mut d) if !d.is_empty() => {
             if !matches!(d.last(), Some(b'\\' | b'/')) {
                 d.push(b'\\');
@@ -170,36 +107,12 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
 /// `EECPEngineLog`'s line of an already formatted text (`%s`: up to its first NUL, cut at 899 bytes as the C++'s
 /// 900-byte buffer): "EE-AI engine <text>" to the debug output, the game log when one is open, EE-SIM's stderr.
 pub fn log(text: &[u8]) {
-    let text = &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())];
-    let text = &text[..text.len().min(899)];
-    let mut line = cat(&[b"EE-AI engine ", text, b"\n"]);
-    line.push(0);
-    // `ESDebugOut("%s", text)`: the Error System's filters and the debugger
-    #[cfg(not(test))]
-    crate::gamecpp::h(crate::gamecpp::O::DuDebugOut, 0, &[line.as_ptr() as usize as i64]);
-    if crate::game_log::ee_game_log_on() {
-        // SAFETY: a NUL-ended line
-        unsafe { crate::game_log::ee_game_log_line(line.as_ptr().cast()) };
-    }
-    line.pop();
-    if ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
-        use std::io::Write;
-        let mut e = std::io::stderr().lock();
-        let _ = e.write_all(b"SIM ");
-        let _ = e.write_all(&line);
-        let _ = e.flush();
-    }
-}
-
-/// `EECPEngineLog` of a NUL-ended text (C++ formats it first).
-///
-/// # Safety
-/// `text` is NUL ended.
-pub unsafe fn ee_cp_engine_log(text: *const c_char) {
-    if !text.is_null() {
-        // SAFETY: the caller's contract
-        log(unsafe { CStr::from_ptr(text) }.to_bytes());
-    }
+    // The manifest may be loaded from a menu before a player is assigned.
+    let shared = crate::sim_world::shared();
+    ee_sim::ai::manifest::write_engine_log(&shared.log, text, |_line| {
+        #[cfg(not(test))]
+        ee_base::error::debug_out(_line);
+    });
 }
 
 // ---- the manifest
@@ -275,32 +188,15 @@ fn cs(text: &[u8]) -> &[u8] {
     &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]
 }
 
-fn ais() -> &'static Ais {
-    static AIS: OnceLock<Ais> = OnceLock::new();
-    AIS.get_or_init(|| {
-        let entries = read_manifest();
-        let c = entries
-            .iter()
-            .map(|e| EeCpAiEntry {
-                id: e.id.as_ptr(),
-                id_len: e.id.len(),
-                name: e.name.as_ptr(),
-                name_len: e.name.len(),
-                script: e.script.as_ptr(),
-                script_len: e.script.len(),
-                random: e.random,
-                sees_all: e.sees_all,
-                fills_garrison: e.fills_garrison,
-                classic: e.classic,
-            })
-            .collect();
-        Ais { entries, c }
-    })
+/// Keep the parsed records themselves for the lifetime of the process.
+pub(crate) fn ais() -> &'static [Entry] {
+    static AIS: OnceLock<Vec<Entry>> = OnceLock::new();
+    AIS.get_or_init(read_manifest)
 }
 
 /// `EECPClassicAI`: the manifest's first AI marked "classic".
 pub fn classic() -> Option<usize> {
-    ais().entries.iter().position(|a| a.classic)
+    ais().iter().position(|a| a.classic)
 }
 
 /// `EECPAIByChoice`: choice 0 the "classic" AI, 2 + k the entry k; None for random or out of range.
@@ -309,17 +205,37 @@ pub fn by_choice(choice: u64) -> Option<usize> {
         return classic();
     }
     let k = choice.checked_sub(CHOICE_FIRST_AI)? as usize;
-    (k < ais().entries.len()).then_some(k)
+    (k < ais().len()).then_some(k)
 }
 
 /// `EECPAIByID`
 pub fn by_id(id: &[u8]) -> Option<usize> {
-    ais().entries.iter().position(|a| a.id == id)
+    manifest::find_id(ais(), id)
+}
+
+/// Safe manifest entry lookup by index.
+pub fn entry_at(k: usize) -> Option<&'static Entry> {
+    ais().get(k)
+}
+
+/// Safe manifest entry lookup by id.
+pub fn entry_by_id(id: &[u8]) -> Option<&'static Entry> {
+    by_id(id).and_then(entry_at)
+}
+
+/// Safe manifest entry lookup by lobby choice.
+pub fn entry_by_choice(choice: u64) -> Option<&'static Entry> {
+    by_choice(choice).and_then(entry_at)
+}
+
+/// Safe manifest entry for the "classic" AI.
+pub fn classic_entry() -> Option<&'static Entry> {
+    classic().and_then(entry_at)
 }
 
 /// `EECPEngineChoiceText`'s AI branch: the manifest entry a choice names, its lobby text (the id when it has none).
 pub fn choice_name(choice: u64) -> Option<Vec<u8>> {
-    by_choice(choice).and_then(|k| ais().entries.get(k)).map(|e| e.name.clone())
+    by_choice(choice).and_then(|k| ais().get(k)).map(|e| e.name.clone())
 }
 
 /// `EECPChoiceByName`: classic and random need no manifest (it is read at its first use).
@@ -328,65 +244,18 @@ pub fn choice_by_name(name: &[u8]) -> i64 {
     if choice == CHOICE_CLASSIC as i64 || choice == CHOICE_RANDOM as i64 {
         return choice;
     }
-    let ids: Vec<&[u8]> = ais().entries.iter().map(|a| a.id.as_slice()).collect();
+    let ids: Vec<&[u8]> = ais().iter().map(|a| a.id.as_slice()).collect();
     seat::choice_by_name(name, &ids)
-}
-
-fn entry_ptr(k: Option<usize>) -> *const EeCpAiEntry {
-    k.map_or(std::ptr::null(), |k| &ais().c[k] as *const EeCpAiEntry)
 }
 
 /// `EECPEngineChoiceCount`: 2 + the manifest's entries.
 pub fn ee_cp_engine_choice_count() -> u64 {
-    CHOICE_FIRST_AI + ais().entries.len() as u64
+    CHOICE_FIRST_AI + ais().len() as u64
 }
 
-/// The manifest's entries (EE-SIM's list of ids).
-pub fn ee_cp_engine_ai_count() -> usize {
-    ais().entries.len()
-}
-
-/// The manifest's entry `k` (NULL past them).
-pub fn ee_cp_engine_ai_at(k: usize) -> *const EeCpAiEntry {
-    entry_ptr((k < ais().entries.len()).then_some(k))
-}
-
-/// `EECPAIByChoice` (NULL: random or out of range; choice 0: the "classic" AI, NULL when the manifest marks none).
-pub fn ee_cp_engine_by_choice(choice: u64) -> *const EeCpAiEntry {
-    entry_ptr(by_choice(choice))
-}
-
-/// [`ee_cp_engine_by_choice`] as an address (the screens' `tt_engine_ai`).
-pub fn engine_by_choice_addr(choice: u64) -> usize {
-    ee_cp_engine_by_choice(choice) as usize
-}
-
-/// `EECPClassicAI` (NULL: none).
-pub fn ee_cp_engine_classic() -> *const EeCpAiEntry {
-    entry_ptr(classic())
-}
-
-/// `EECPAIByID` (NULL: not in the manifest).
-///
-/// # Safety
-/// `id` points to `len` bytes.
-pub unsafe fn ee_cp_engine_by_id(id: *const u8, len: usize) -> *const EeCpAiEntry {
-    let id = if id.is_null() || len == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts(id, len) }
-    };
-    entry_ptr(by_id(id))
-}
-
-/// `EECPChoiceByName` (-1: none).
-///
-/// # Safety
-/// `name` is NUL ended.
-pub unsafe fn ee_cp_engine_choice_by_name(name: *const c_char) -> i64 {
-    // SAFETY: the caller's contract
-    choice_by_name(unsafe { CStr::from_ptr(name) }.to_bytes())
+/// The manifest's AI ids in order (EE-SIM's list of ids).
+pub fn engine_ids() -> Vec<String> {
+    ais().iter().map(|e| String::from_utf8_lossy(&e.id).into_owned()).collect()
 }
 
 // ---- the folder's hash
@@ -409,34 +278,31 @@ fn list_files(folder: &[u8], relative: &[u8], depth: u32, out: &mut Vec<Vec<u8>>
     if depth > 8 {
         return;
     }
-    let pattern = native(&cat(&[folder, relative, b"*"]));
-    let mut data = PlatFindData { mName: [0; 260], mAttributes: 0 };
-    // SAFETY: a NUL-ended pattern, a writable entry
-    let find = unsafe { PlatFindFirst(pattern.as_ptr().cast(), &mut data) };
-    if find.is_null() {
-        return;
-    }
-    loop {
-        // SAFETY: the platform's NUL-ended name
-        let name = unsafe { CStr::from_ptr(data.mName.as_ptr().cast()) }.to_bytes().to_vec();
-        if name != b"." && name != b".." {
-            if data.mAttributes & PLAT_ATTR_DIRECTORY != 0 {
-                list_files(folder, &cat(&[relative, &name, b"\\"]), depth + 1, out);
-            } else {
-                let lower = name.to_ascii_lowercase();
-                let lua = lower.len() > 4 && lower.ends_with(b".lua");
-                if lua || (relative.is_empty() && lower == b"ais.json") {
-                    out.push(cat(&[relative, &name]));
-                }
+    let Some(dir_path) = resolve_native(&cat(&[folder, relative])) else { return };
+    let Ok(entries) = std::fs::read_dir(dir_path) else { return };
+    for entry in entries.flatten() {
+        let os_name = entry.file_name();
+        #[cfg(unix)]
+        let name: Vec<u8> = {
+            use std::os::unix::ffi::OsStrExt;
+            os_name.as_bytes().to_vec()
+        };
+        #[cfg(windows)]
+        let name: Vec<u8> = os_name.to_string_lossy().into_owned().into_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir {
+            list_files(folder, &cat(&[relative, &name, b"\\"]), depth + 1, out);
+        } else {
+            let lower = name.to_ascii_lowercase();
+            let lua = lower.len() > 4 && lower.ends_with(b".lua");
+            if lua || (relative.is_empty() && lower == b"ais.json") {
+                out.push(cat(&[relative, &name]));
             }
         }
-        // SAFETY: the open search
-        if unsafe { PlatFindNext(find, &mut data) } != sys::PlatFileResult::Ok {
-            break;
-        }
     }
-    // SAFETY: the open search, closed once
-    unsafe { PlatFindClose(find) };
 }
 
 /// The files' hash order: (the relative path with `/` and in lower case, the path), sorted.
@@ -490,7 +356,7 @@ fn overrides() -> &'static [i64] {
     static CHOICES: OnceLock<Vec<i64>> = OnceLock::new();
     CHOICES.get_or_init(|| {
         let mut out = Vec::new();
-        let Some(value) = env(c"EE_AI_ENGINE").filter(|v| !v.is_empty()) else { return out };
+        let Some(value) = env("EE_AI_ENGINE").filter(|v| !v.is_empty()) else { return out };
         for name in value.split(|&c| c == b',') {
             let choice = choice_by_name(name);
             if choice >= 0 {
@@ -506,7 +372,7 @@ fn overrides() -> &'static [i64] {
 /// `EECPEngineResolve`: the choice a computer player of lobby slot `slot` plays with (seat.rs).
 pub fn ee_cp_engine_resolve(choice: u64, seed: u64, slot: u64, player_id: u64) -> u64 {
     let o = overrides();
-    let random: Vec<bool> = ais().entries.iter().take(MAX_AIS).map(|a| a.random).collect();
+    let random: Vec<bool> = ais().iter().take(MAX_AIS).map(|a| a.random).collect();
     seat::resolve(choice, seed, slot, player_id, o, &random)
 }
 
@@ -516,6 +382,17 @@ mod tests {
 
     fn entry(id: &str, random: bool) -> Entry {
         Entry { id: id.as_bytes().to_vec(), random, ..Default::default() }
+    }
+
+    #[test]
+    fn saved_ai_ids_match_whole_manifest_ids() {
+        use ee_sim::ai::manifest::find_id;
+        let entries = [entry("boom", false), entry("boom_2", true)];
+        assert_eq!(find_id(&entries, b"boom_2"), Some(1));
+        assert_eq!(find_id(&entries, b"boom"), Some(0));
+        assert_eq!(find_id(&entries, b"boom\0suffix"), None);
+        assert_eq!(find_id(&entries, b"BOOM"), None);
+        assert_eq!(find_id(&entries, b""), None);
     }
 
     #[test]

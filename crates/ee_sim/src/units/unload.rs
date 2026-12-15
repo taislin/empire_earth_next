@@ -9,7 +9,9 @@
 //! Determinism (RUST_PLAN 2.1): `UMSquare` is one `f32` product; the range test is `U2DPoint::DistanceToSquaredF`
 //! (`(float)(dx * dx) + (float)(dy * dy)` of 32-bit wrapping products).
 
+use crate::units::goal_obj::GoalOrder;
 use crate::units::rust_goal::{base_condition, hex8, EeUnitsGoalIo, GoalHost, Held};
+use crate::units::rust_goal::{BodySnapshot, GoalAction, GoalUpdate};
 use crate::world::goal::GoalKind;
 
 /// `kActionPrepareToMove`, `kActionUnloadTransport`, `kActionIdle`
@@ -43,7 +45,14 @@ pub struct Unload {
     range: f32,
 }
 
-const EMPTY: Unload = Unload { transport: Held::None, unload: (0, 0), first: (0, 0), destination: (0, 0), range: 0.0 };
+impl Unload {
+    pub(super) fn destination(&self) -> Tile {
+        self.destination
+    }
+}
+
+pub(super) const EMPTY: Unload =
+    Unload { transport: Held::None, unload: (0, 0), first: (0, 0), destination: (0, 0), range: 0.0 };
 
 trait UnloadState {
     fn get(&mut self, goal: u64) -> Unload;
@@ -69,23 +78,33 @@ impl UnloadState for crate::World {
     }
 }
 
-struct GlobalUnload;
-
-impl GlobalUnload {
-    fn with<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
-        crate::world::game_hooks::with_world_mut(f)
-    }
+/// Consume the state copied while resolving the caller's order. The step
+/// command callback must run before fetching the transport, so that path
+/// starts without a snapshot. Any second read after a callback is live.
+struct UnloadOrder<'a> {
+    owner: Option<&'a dyn crate::world::game_hooks::GameWorld>,
+    snapshot: Option<Unload>,
 }
 
-impl UnloadState for GlobalUnload {
+impl UnloadState for UnloadOrder<'_> {
     fn get(&mut self, goal: u64) -> Unload {
-        Self::with(|w| UnloadState::get(w, goal))
+        if let Some(state) = self.snapshot.take() {
+            return state;
+        }
+        match GoalOrder::read_for(self.owner, goal).body {
+            BodySnapshot::Unload(u) => u,
+            _ => EMPTY,
+        }
     }
+
     fn put(&mut self, goal: u64, state: Unload) {
-        Self::with(|w| UnloadState::put(w, goal, state));
+        GoalUpdate::Unload(state).apply_for(self.owner, goal);
     }
     fn take(&mut self, goal: u64) -> Option<Unload> {
-        Self::with(|w| UnloadState::take(w, goal))
+        match crate::units::goal_obj::detach_for(self.owner, goal) {
+            Some(GoalKind::Unload(u)) => Some(u),
+            _ => None,
+        }
     }
 }
 
@@ -162,6 +181,10 @@ fn create_empty(state: &mut impl UnloadState, goal: u64) {
 /// The destructor: the transport released.
 fn destroy(state: &mut impl UnloadState, goal: u64, host: &mut dyn UnloadHost) {
     let Some(u) = state.take(goal) else { return };
+    release(u, host);
+}
+
+pub(super) fn release(u: Unload, host: &mut dyn UnloadHost) {
     if let Held::Object(t) = u.transport {
         host.dereference(t, false);
     }
@@ -443,7 +466,7 @@ fn repair(state: &mut impl UnloadState, goal: u64, major: u32, minor: u32, host:
 }
 
 struct BodyReq {
-    op: i32,
+    op: GoalAction,
     goal: u64,
     a: u64,
     b: u64,
@@ -453,50 +476,50 @@ fn body_with(state: &mut impl UnloadState, req: BodyReq, io: &mut EeUnitsGoalIo,
     use crate::units::rust_goal::*;
     let BodyReq { op, goal, a, b } = req;
     match op {
-        EE_UNITS_GOAL_NEW_UNLOAD => create(state, goal, a, io.i[0] as i32, io.i[1] as i32, host),
-        EE_UNITS_GOAL_UNLOAD_NEW_EMPTY => create_empty(state, goal),
-        EE_UNITS_GOAL_DESTROY => destroy(state, goal, host),
-        EE_UNITS_GOAL_CLONE => {
+        GoalAction::NewUnload => create(state, goal, a, io.i[0] as i32, io.i[1] as i32, host),
+        GoalAction::UnloadNewEmpty => create_empty(state, goal),
+        GoalAction::Destroy => destroy(state, goal, host),
+        GoalAction::Clone => {
             let u = state.get(goal);
             let copy = host.new_goal(GOAL_UNLOAD_TRANSPORT, b != 0);
             create(state, copy, u.transport.object(), u.destination.0, u.destination.1, host);
             return copy as i64;
         }
-        EE_UNITS_GOAL_CHECKSUM => return checksum(state, goal, host),
-        EE_UNITS_GOAL_DUMP => dump(state, goal, host),
-        EE_UNITS_GOAL_DEBUG_LINE => debug_line(state, goal, host),
-        EE_UNITS_GOAL_DEBUG_TEXT => debug_text(state, goal, host),
-        EE_UNITS_GOAL_LOCATION | EE_UNITS_GOAL_DESTINATION => {
+        GoalAction::Checksum => return checksum(state, goal, host),
+        GoalAction::Dump => dump(state, goal, host),
+        GoalAction::DebugLine => debug_line(state, goal, host),
+        GoalAction::DebugText => debug_text(state, goal, host),
+        GoalAction::Location | GoalAction::Destination => {
             let u = state.get(goal);
             // the destination is where the transport stops (no group is told), the location the unload tile
-            let (x, y) = if op == EE_UNITS_GOAL_DESTINATION { u.unload } else { u.destination };
+            let (x, y) = if op == GoalAction::Destination { u.unload } else { u.destination };
             let p = host.tile_location(i64::from(x), i64::from(y));
             io.f[..3].copy_from_slice(&p);
         }
-        EE_UNITS_GOAL_START_ACTION => return ACTION_PREPARE_TO_MOVE,
-        EE_UNITS_GOAL_MAX_PATH_ATTEMPTS => return 9,
-        EE_UNITS_GOAL_STEP => step(state, goal, a, host),
-        EE_UNITS_GOAL_START => start(state, goal, a, host),
-        EE_UNITS_GOAL_SAVE => return i64::from(save(state, goal, host)),
-        EE_UNITS_GOAL_LOAD => return i64::from(load(state, goal, a as u32, b as u32, host)),
-        EE_UNITS_GOAL_REPAIR => return i64::from(repair(state, goal, a as u32, b as u32, host)),
-        EE_UNITS_GOAL_EVALUATE => return i64::from(evaluate(state, goal, a, b as i64, host)),
-        EE_UNITS_GOAL_REPLACE_UNIT => replace_unit(state, goal, a, b, host),
-        EE_UNITS_GOAL_SUITS => return i64::from(state.get(goal).transport.object() != 0 && a != 0),
-        EE_UNITS_GOAL_UNLOAD_SET_TRANSPORT => set_transport(state, goal, a, host),
-        EE_UNITS_GOAL_UNLOAD_CAN_UNLOAD => return i64::from(can_unload_at_destination(&state.get(goal), host)),
-        EE_UNITS_GOAL_UNLOAD_FORGET_TRANSPORT => {
+        GoalAction::StartAction => return ACTION_PREPARE_TO_MOVE,
+        GoalAction::MaxPathAttempts => return 9,
+        GoalAction::Step => step(state, goal, a, host),
+        GoalAction::Start => start(state, goal, a, host),
+        GoalAction::Save => return i64::from(save(state, goal, host)),
+        GoalAction::Load => return i64::from(load(state, goal, a as u32, b as u32, host)),
+        GoalAction::Repair => return i64::from(repair(state, goal, a as u32, b as u32, host)),
+        GoalAction::Evaluate => return i64::from(evaluate(state, goal, a, b as i64, host)),
+        GoalAction::ReplaceUnit => replace_unit(state, goal, a, b, host),
+        GoalAction::Suits => return i64::from(state.get(goal).transport.object() != 0 && a != 0),
+        GoalAction::UnloadSetTransport => set_transport(state, goal, a, host),
+        GoalAction::UnloadCanUnload => return i64::from(can_unload_at_destination(&state.get(goal), host)),
+        GoalAction::UnloadForgetTransport => {
             let mut u = state.get(goal);
             u.transport = Held::None;
             state.put(goal, u);
         }
-        EE_UNITS_GOAL_UNLOAD_SET_DESTINATION => {
+        GoalAction::UnloadSetDestination => {
             let mut u = state.get(goal);
             u.destination = (io.i[0] as i32, io.i[1] as i32);
             find_unload_tiles(&mut u, host);
             state.put(goal, u);
         }
-        EE_UNITS_GOAL_UNLOAD_FIELDS => {
+        GoalAction::UnloadFields => {
             let (t, (x, y)) = fields(state, goal);
             io.i[0] = i64::from(x);
             io.i[1] = i64::from(y);
@@ -508,9 +531,34 @@ fn body_with(state: &mut impl UnloadState, req: BodyReq, io: &mut EeUnitsGoalIo,
     0
 }
 
-/// The goal's body `op` (rust_goal.rs `EE_UNITS_GOAL_*`).
-pub fn body(op: i32, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &mut dyn UnloadHost) -> i64 {
-    body_with(&mut GlobalUnload, BodyReq { op, goal, a, b }, io, host)
+/// The goal's body `op` (rust_goal.rs `GoalAction`).
+pub fn body(op: GoalAction, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo, host: &mut dyn UnloadHost) -> i64 {
+    body_in(None, op, goal, (a, b), io, host)
+}
+
+pub(super) fn body_in(
+    owner: Option<&dyn crate::world::game_hooks::GameWorld>,
+    op: GoalAction,
+    goal: u64,
+    (a, b): (u64, u64),
+    io: &mut EeUnitsGoalIo,
+    host: &mut dyn UnloadHost,
+) -> i64 {
+    body_with(&mut UnloadOrder { owner, snapshot: None }, BodyReq { op, goal, a, b }, io, host)
+}
+
+impl Unload {
+    pub(super) fn run_in(
+        self,
+        owner: Option<&dyn crate::world::game_hooks::GameWorld>,
+        op: GoalAction,
+        goal: u64,
+        (a, b): (u64, u64),
+        io: &mut EeUnitsGoalIo,
+        host: &mut dyn UnloadHost,
+    ) -> i64 {
+        body_with(&mut UnloadOrder { owner, snapshot: Some(self) }, BodyReq { op, goal, a, b }, io, host)
+    }
 }
 
 #[cfg(test)]
@@ -690,6 +738,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn supplied_transport_answers_queries_without_reopening_the_arena() {
+        let mut host = world();
+        let mut io = EeUnitsGoalIo::default();
+        let order = Unload { transport: Held::Object(89), destination: (-9, 18), ..EMPTY };
+        assert_eq!(order.run_in(None, GoalAction::UnloadFields, 0, (0, 0), &mut io, &mut host), 89);
+        assert_eq!(io.i[..2], [-9, 18]);
+    }
+
     fn world() -> World {
         World { range: 3.0, cargo: 2, cargo_after: 0, kind: TRANSPORT_CLASS, free: true, hp: 1, ..Default::default() }
     }
@@ -815,47 +872,37 @@ mod tests {
         assert!(w.log.is_empty());
         let mut io = EeUnitsGoalIo::default();
         w.log.clear();
-        let copy = body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_CLONE, goal, a: 0, b: 1 }, &mut io, &mut w) as u64;
+        let copy = body_with(&mut sim, BodyReq { op: GoalAction::Clone, goal, a: 0, b: 1 }, &mut io, &mut w) as u64;
         assert_eq!(w.log, ["new goal 8 true", "ref 7700"]);
         assert_eq!(fields(&mut sim, copy), (T, (-4, 5)));
         // forgotten: no release at the destructor
         let lone = 0x0a10_0009u64;
         create(&mut sim, lone, T, 1, 1, &mut w);
-        body_with(
-            &mut sim,
-            BodyReq { op: EE_UNITS_GOAL_UNLOAD_FORGET_TRANSPORT, goal: lone, a: 0, b: 0 },
-            &mut io,
-            &mut w,
-        );
+        body_with(&mut sim, BodyReq { op: GoalAction::UnloadForgetTransport, goal: lone, a: 0, b: 0 }, &mut io, &mut w);
         w.log.clear();
         destroy(&mut sim, lone, &mut w);
         assert!(w.log.is_empty());
         // a new unload tile: the tiles searched for it
         w.log.clear();
         io.i[..2].copy_from_slice(&[6, 7]);
-        body_with(
-            &mut sim,
-            BodyReq { op: EE_UNITS_GOAL_UNLOAD_SET_DESTINATION, goal: copy, a: 0, b: 0 },
-            &mut io,
-            &mut w,
-        );
+        body_with(&mut sim, BodyReq { op: GoalAction::UnloadSetDestination, goal: copy, a: 0, b: 0 }, &mut io, &mut w);
         assert_eq!(w.log, ["can unload at (6, 7)", "find tiles [(6, 7), (0, 0), (0, 0), (0, 0)]"]);
         assert_eq!(fields(&mut sim, copy).1, (7, 7));
-        assert_eq!(body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_SUITS, goal, a: 0x5, b: 0 }, &mut io, &mut w), 1);
-        assert_eq!(body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_SUITS, goal, a: 0, b: 0 }, &mut io, &mut w), 0);
+        assert_eq!(body_with(&mut sim, BodyReq { op: GoalAction::Suits, goal, a: 0x5, b: 0 }, &mut io, &mut w), 1);
+        assert_eq!(body_with(&mut sim, BodyReq { op: GoalAction::Suits, goal, a: 0, b: 0 }, &mut io, &mut w), 0);
         assert_eq!(
-            body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_MAX_PATH_ATTEMPTS, goal, a: 0, b: 0 }, &mut io, &mut w),
+            body_with(&mut sim, BodyReq { op: GoalAction::MaxPathAttempts, goal, a: 0, b: 0 }, &mut io, &mut w),
             9
         );
         assert_eq!(
-            body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_START_ACTION, goal, a: 0, b: 0 }, &mut io, &mut w),
+            body_with(&mut sim, BodyReq { op: GoalAction::StartAction, goal, a: 0, b: 0 }, &mut io, &mut w),
             8000
         );
         // the destination: the stopping tile, no group told; the location: the unload tile
         w.log.clear();
-        body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_DESTINATION, goal, a: T, b: 0 }, &mut io, &mut w);
+        body_with(&mut sim, BodyReq { op: GoalAction::Destination, goal, a: T, b: 0 }, &mut io, &mut w);
         assert_eq!(io.f[..3], [0.0, 0.0, 3.0]);
-        body_with(&mut sim, BodyReq { op: EE_UNITS_GOAL_LOCATION, goal, a: 0, b: 0 }, &mut io, &mut w);
+        body_with(&mut sim, BodyReq { op: GoalAction::Location, goal, a: 0, b: 0 }, &mut io, &mut w);
         assert_eq!(io.f[..3], [-4.0, 5.0, 3.0]);
         assert!(w.log.is_empty());
         // the checksum: id + the tiles + the range's bits

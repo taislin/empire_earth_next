@@ -17,12 +17,13 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_2d::Effect2DHost;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts};
 use crate::gfx::effect_state::EeGfxEffectRecord;
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, COMPARE_LESS, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, COMPARE_LESS, ZBUFFER_TEST_ONLY};
 
 /// `kEffect3DCommandConfirmation`
 pub const EE_GFX_EFFECT_KIND_COMMAND_CONFIRMATION: i32 = 0x41;
@@ -209,7 +210,7 @@ fn step<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &m
 ///
 /// # Safety
 /// As `confirm`.
-fn draw<H: Effect2DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) -> i32 {
+fn draw<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     let model = h.model();
     // SAFETY: the function's contract
     let (c, position) = (r.confirm, r.position);
@@ -239,7 +240,6 @@ fn draw<H: Effect2DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
     x.model_transform(model, &t);
     x.model_scale(model, size);
     x.model_opacity(model, value);
-    x.model_prepare(model);
     if c.draw_state == 0 {
         let texture = h.command_texture(1);
         x.model_texture(model, texture);
@@ -262,12 +262,12 @@ fn draw<H: Effect2DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
 ///
 /// # Safety
 /// As `effect_2d::effect2d`.
-pub fn confirm<H: Effect2DHost, R: Raster>(
+pub fn confirm<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     match op {
         EeGfxEffect3DOp::Create | EeGfxEffect3DOp::CreateAt => {

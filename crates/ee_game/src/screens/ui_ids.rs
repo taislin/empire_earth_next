@@ -72,17 +72,6 @@ pub enum EEAvailableRoomsControl {
     kAvailableRoomsServersNameLabel = 16,
 }
 
-/// Control indices (UIForm::GetControl: the control's index in the form, dbuicontrols +0x29c) of form 24 'Campaign
-/// Editor Form'; names from the dbuicontrols control names (form prefix dropped).
-///
-/// cbindgen:enum-class=false
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EECampaignEditorControl {
-    /// dbuicontrols form 24 index 44 id 3106 'CE Background Image Combo Box' (type 32); site form via UIFileComboBox* theList = (UIFileComboBo
-    kCampaignEditorBackgroundImageComboBox = 44,
-}
-
 /// Control indices (UIForm::GetControl: the control's index in the form, dbuicontrols +0x29c) of form 18 'Chat In Game
 /// pop-up dialog'; names from the dbuicontrols control names (form prefix dropped).
 ///

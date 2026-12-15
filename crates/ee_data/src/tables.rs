@@ -2538,6 +2538,20 @@ pub fn ee_data_objects_get(index: usize) -> *mut u8 {
     }
 }
 
+/// Copies the owned dbobjects record whose heap buffer is at `addr` (None if not found).
+pub fn object_bytes_by_addr(addr: usize) -> Option<[u8; EE_DATA_OBJECT_RECORD]> {
+    if addr == 0 {
+        return None;
+    }
+    let guard = OBJECTS.read().unwrap_or_else(|e| e.into_inner());
+    for slot in guard.iter().flatten() {
+        if slot.as_ptr() as usize == addr {
+            return Some(**slot);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod object_tests {
     use super::*;
@@ -2624,7 +2638,12 @@ pub fn ee_data_world_load(index: usize, bytes: &[u8]) {
 
 /// Row `id` (`EEWorldConstant`); zero past the table (where the C++ read past its vector).
 pub fn ee_data_world_entry(id: u32) -> EeDataWorldEntry {
-    WORLD.read().unwrap_or_else(|e| e.into_inner()).get(id as usize).copied().unwrap_or_default()
+    world_entry(id).unwrap_or_default()
+}
+
+/// Distinguish a missing row from an explicitly configured zero.
+pub fn world_entry(id: u32) -> Option<EeDataWorldEntry> {
+    WORLD.read().unwrap_or_else(|e| e.into_inner()).get(id as usize).copied()
 }
 
 #[cfg(test)]
@@ -2635,6 +2654,8 @@ mod world_tests {
     fn rows_load_in_place_and_read_zero_past_the_table() {
         // (the only test of the world table)
         ee_data_world_begin(2);
+        assert_eq!(world_entry(0), Some(EeDataWorldEntry::default()));
+        assert_eq!(world_entry(2), None);
         let e = EeDataWorldEntry { mFloatValue: 1.5, mLongValue: -3, mLongValue2: 7, ..Default::default() };
         let bytes = e.to_bytes();
         ee_data_world_load(1, &bytes);
@@ -2935,6 +2956,49 @@ pub fn ee_data_list_get(list: EeDataList, index: usize) -> *mut c_void {
     }
 }
 
+/// Safe typed read of a unit behavior entry from [`EeDataList::UnitBehaviors`].
+pub fn unit_behavior(index: usize) -> Option<EeDataUnitBehaviorFields> {
+    let t = tables();
+    match t[EeDataList::UnitBehaviors as usize].get(index)?.as_deref()? {
+        Entry::UnitBehavior(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Copy a starting-resource preset while the table is locked. Skipped rows do not occupy a slot.
+pub fn starting_resources(index: usize) -> Option<EeDataStartingResourcesFields> {
+    let t = tables();
+    match t[EeDataList::StartingResources as usize].get(index)?.as_deref()? {
+        Entry::StartingResources(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Safe typed read of a game variant entry from [`EeDataList::GameVariants`].
+pub fn game_variant(index: usize) -> Option<EeDataGameVariantFields> {
+    let t = tables();
+    match t[EeDataList::GameVariants as usize].get(index)?.as_deref()? {
+        Entry::GameVariant(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Safe typed read of an upgrade table entry by its table address (`EeDataList::Upgrades`).
+pub fn upgrade_by_addr(addr: usize) -> Option<EeDataUpgradeFields> {
+    if addr == 0 {
+        return None;
+    }
+    let t = tables();
+    for entry in t[EeDataList::Upgrades as usize].iter().flatten() {
+        if let Entry::Upgrade(f) = entry.as_ref() {
+            if std::ptr::from_ref(f) as usize == addr {
+                return Some(*f);
+            }
+        }
+    }
+    None
+}
+
 /// The list's length.
 pub fn ee_data_list_count(list: EeDataList) -> usize {
     tables()[list as usize].len()
@@ -2977,10 +3041,15 @@ mod list_tests {
         let mut r = DbStartingResources::zeroed();
         for (i, index) in [0, -1, 2].into_iter().enumerate() {
             r.mIndex = index;
+            r.mNameID = 900 + i as i32;
             r.mFood = i as i32 * 10;
             ee_data_list_load(EeDataList::StartingResources, i, &r.to_bytes());
         }
         assert_eq!(ee_data_list_count(EeDataList::StartingResources), 2);
+        let preset = starting_resources(1).unwrap();
+        assert_eq!((preset.mNameID, preset.mAmounts[0]), (902, 20));
+        assert_eq!(starting_resources(2), None);
+        assert_eq!(starting_resources(usize::MAX), None);
         assert!(!ee_data_list_get(EeDataList::StartingResources, 1).is_null());
         match tables()[EeDataList::StartingResources as usize][1].as_deref() {
             Some(Entry::StartingResources(f)) => assert_eq!(f.mAmounts[0], 20),
@@ -3014,14 +3083,6 @@ mod list_tests {
 
 // ---- the songs by epoch (EEMusicObject::sSongs, sShuffled)
 
-/// Each epoch's songs and what is left of its shuffled order (the C++'s song objects, as addresses).
-type SongLists = (Vec<Vec<usize>>, Vec<Vec<usize>>);
-static SONGS: std::sync::Mutex<SongLists> = std::sync::Mutex::new((Vec::new(), Vec::new()));
-
-fn songs() -> std::sync::MutexGuard<'static, SongLists> {
-    SONGS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// `GetRandom`'s pick: the epoch's shuffled order, refilled when empty by drawing each next song from the songs not
 /// yet drawn (`draw(0, left - 1)`, the music's generator), then taken from its end; `None` for an epoch without songs.
 pub fn pick_song(songs: &[usize], shuffled: &mut Vec<usize>, mut draw: impl FnMut(i32, i32) -> i32) -> Option<usize> {
@@ -3033,48 +3094,6 @@ pub fn pick_song(songs: &[usize], shuffled: &mut Vec<usize>, mut draw: impl FnMu
         }
     }
     shuffled.pop()
-}
-
-/// `LoadTable`'s start: `epochs` empty song lists.
-pub fn ee_data_songs_reset(epochs: usize) {
-    let mut s = songs();
-    s.0 = vec![Vec::new(); epochs];
-    s.1 = vec![Vec::new(); epochs];
-}
-
-/// Adds a song to an epoch's list (the C++ takes its reference).
-pub fn ee_data_songs_add(epoch: usize, song: *mut c_void) {
-    if let Some(list) = songs().0.get_mut(epoch) {
-        list.push(song as usize);
-    }
-}
-
-/// `GetRandom`: the epoch's next song (see [`pick_song`]); NULL for an epoch out of range or without songs.
-pub fn ee_data_songs_random(
-    epoch: i32,
-    draw: extern "C" fn(context: *mut c_void, minimum: i32, maximum: i32) -> i32,
-    context: *mut c_void,
-) -> *mut c_void {
-    let mut s = songs();
-    let (all, shuffled) = &mut *s;
-    if epoch < 0 || epoch as usize >= all.len() {
-        return std::ptr::null_mut();
-    }
-    let e = epoch as usize;
-    pick_song(&all[e], &mut shuffled[e], |a, b| draw(context, a, b)).map_or(std::ptr::null_mut(), |p| p as *mut c_void)
-}
-
-/// `ClearAll`: `release` for each song of each epoch (in order), then every list empty (the epochs stay).
-pub fn ee_data_songs_clear(release: extern "C" fn(song: *mut c_void)) {
-    let lists: Vec<Vec<usize>> = {
-        let mut s = songs();
-        let lists = s.0.iter_mut().map(std::mem::take).collect();
-        s.1.iter_mut().for_each(Vec::clear);
-        lists
-    };
-    for song in lists.into_iter().flatten() {
-        release(song as *mut c_void);
-    }
 }
 
 #[cfg(test)]

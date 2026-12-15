@@ -41,22 +41,20 @@ fn replays_the_golden() {
             let (kind, unit, b) = call.take().unwrap();
             let want: i64 = r.parse().unwrap();
             let mut h = Replay { ops: ops.iter(), case: format!("{case} {kind}") };
-            let which = match kind {
-                'R' => EE_SCREENS_MGR_DO_REFRESH,
-                'W' => EE_SCREENS_MGR_DO_WANTS_REFRESH,
-                'G' => EE_SCREENS_MGR_DO_SELECTED_UNIT,
-                'O' => EE_SCREENS_MGR_DO_OPEN,
-                'S' => EE_SCREENS_MGR_DO_SET_UNIT,
-                'C' => EE_SCREENS_MGR_DO_COMMAND_BUTTON,
-                'P' => EE_SCREENS_MGR_DO_SPECIAL_BUTTONS,
-                'U' => EE_SCREENS_MGR_DO_UPDATE,
-                _ => 0,
-            };
-            let got = member(&mut h, which, unit, b);
-            assert!(h.ops.next().is_none(), "{case} {kind}: ops left");
-            if kind == 'W' || kind == 'G' {
-                assert_eq!(got, want, "{case} {kind}");
+            match kind {
+                'R' => refresh(&mut h),
+                'W' => assert_eq!(wants_refresh(&mut h) as i64, want, "{case} {kind}"),
+                'G' => assert_eq!(selected_unit(&mut h), want, "{case} {kind}"),
+                'O' => open(&mut h),
+                'S' => set_unit(&mut h, unit),
+                'C' => show_command_button(&mut h, unit, b as u32, (b >> 32) as u32),
+                'P' => show_special_buttons(&mut h, unit),
+                'U' => update(&mut h, unit),
+                // The K records have an empty operation log and no return value.
+                'K' => assert_eq!(want, 0),
+                _ => panic!("unexpected main group record {kind}"),
             }
+            assert!(h.ops.next().is_none(), "{case} {kind}: ops left");
             *kinds.entry(kind).or_insert(0) += 1;
             ops.clear();
         } else {

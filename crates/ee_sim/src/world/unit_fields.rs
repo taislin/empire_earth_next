@@ -7,7 +7,7 @@
 //!
 //! The unit store (ee_sim::units::store) and the views (view.rs) read these records directly: a store record holds the addresses of its object's
 //! records ([`crate::units::store::EeUnitRecord`]'s `rts_fields`, `unit_fields`, `complex_fields`) and every read of the
-//! store refreshes the mirrored values from them ([`crate::units::store::refresh`]), where the C++ used to report each
+//! store refreshes the mirrored values from them ([`crate::units::store::StoreCtx::get`]), where the C++ used to report each
 //! write through a holder.
 //!
 //! The records' `bool`s are read by the store as bytes (a byte other than 0 or 1, as a hand-edited save can leave
@@ -69,8 +69,6 @@ pub struct EeUnitsUnitFields {
     pub mHitPoints: i32,
     /// what a resource has left (saved)
     pub mResourceAmount: i32,
-    /// 0x10: `MoveTo` moved it; 0x20 and the low 2 bits: `UpdateHidden`
-    pub mHiddenFlags: u8,
     /// +0x2c (the unit store reads it: EEUnitStore.h)
     pub mUnitClass: Option<ClassId>,
     /// +0x30: the complex unit this unit belongs to (`Some(self_id)` for a complex unit, `None` for a plain `EEUnit`)
@@ -291,7 +289,7 @@ pub struct EeUnitsComplexUnitFields {
 /// An owned copy of a model's orbital (`EEOrbital`: model handle, speed, angle).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsOrbital {
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub speed: f32,
     pub angle: f32,
 }
@@ -299,7 +297,7 @@ pub struct EeUnitsOrbital {
 /// An owned copy of a model's wheel (`EEWheel`: model handle, radius, angle).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsWheel {
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub radius: f32,
     pub angle: f32,
 }
@@ -310,6 +308,11 @@ pub fn behavior_ptr(id: Option<BehaviorId>) -> *const ee_data::tables::EeDataUni
         Some(b) => ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::UnitBehaviors, b.index()).cast(),
         None => std::ptr::null(),
     }
+}
+
+/// Resolves an `Option<BehaviorId>` to its [`EeDataUnitBehaviorFields`] entry.
+pub fn behavior_fields(id: Option<BehaviorId>) -> Option<ee_data::tables::EeDataUnitBehaviorFields> {
+    ee_data::tables::unit_behavior(id?.index())
 }
 
 /// Resolves an `Option<BehaviorId>` to its legacy `u64` pointer handle (0 if `None` or out of range).
@@ -380,14 +383,6 @@ pub struct EeUnitsIgnoredTarget {
     pub mTime: u32,
 }
 
-/// A `bool` member's byte, read without making a Rust `bool` of it (any non-zero byte is true, as C++ tests it).
-///
-/// # Safety
-/// `field` must point to a readable byte.
-pub(crate) unsafe fn bool_byte(field: *const bool) -> u8 {
-    u8::from(std::ptr::read_volatile(field.cast::<u8>()) != 0)
-}
-
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<crate::world::unit::Unit>();
@@ -426,13 +421,6 @@ pub struct EeCxxRtsUnit {
 pub struct EeCxxRtsUnitLink {
     _opaque: [u8; 0],
 }
-pub struct EeCxxRtsTile {
-    _opaque: [u8; 0],
-}
-/// A tile's unit list node (`struct EETUnitList`, ee/EEMap.h's `RTSTileUnitNode`; C++ only).
-pub struct EeCxxTileUnitNode {
-    _opaque: [u8; 0],
-}
 pub struct EeCxxUnit {
     _opaque: [u8; 0],
 }
@@ -462,15 +450,6 @@ pub struct EeCxxUnitSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_bool_member_reads_as_a_byte() {
-        let mut bytes = [0u8, 1, 2, 0xff];
-        let p = bytes.as_mut_ptr().cast::<bool>();
-        // SAFETY: four readable bytes
-        let read: Vec<u8> = (0..4).map(|i| unsafe { bool_byte(p.add(i)) }).collect();
-        assert_eq!(read, [0, 1, 1, 1]);
-    }
 
     #[test]
     fn the_pointer_members_default_to_null() {

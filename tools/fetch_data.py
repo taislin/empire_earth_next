@@ -6,7 +6,8 @@ custom git LFS on GitHub Releases.
 data/ is the game's Data folder. data/db (the tables and the rules documents) and data/ai (the computer players'
 scripts) are in git; everything else in it is gitignored and comes from two release parts:
   media        open-media-<sha>        ee_open_media-<sha>.zip    models, the original textures, sounds, music,
-                                                                  scripts (tools/open_data.py pack --part media)
+                                                                  scripts, the CJK fonts (Data/Fonts: Noto Sans
+                                                                  CJK, OFL; tools/open_data.py pack --part media)
   textures-4x  open-textures-4x-<sha>  ee_textures_4x-<sha>.zip   Data/Textures-4x, the AI-upscaled textures
                                                                   (tools/upscale; optional, 1.3 GB)
 A part's Data/... files go into data/; its other files (Users/, WONLobby.cfg, zzWONVersion.cfg, fonts/ with the

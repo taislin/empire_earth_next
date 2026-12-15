@@ -342,6 +342,10 @@ pub struct EeTechChecksumEntry {
 /// `EETechTree::GetChecksum`: the sum of id x state (1 researched, +2 obsolete) x weight, the weight from 15 up by one
 /// per id (the original's epoch count; kept for the values).
 pub fn checksum(entries: &[EeTechChecksumEntry]) -> u32 {
+    checksum_entries(entries.iter().copied())
+}
+
+pub(super) fn checksum_entries(entries: impl IntoIterator<Item = EeTechChecksumEntry>) -> u32 {
     let mut sum = 0u32;
     let mut weight = 15i32;
     for e in entries {

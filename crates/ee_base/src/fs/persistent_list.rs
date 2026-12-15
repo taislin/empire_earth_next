@@ -1,64 +1,67 @@
-//! The registry of persistent types (`FSPersistentList` before; LLE lane round 2): one prototype per chunk tag,
-//! registered at start-up, asked for a fresh default object when a save's chunk is read. The prototypes are C++
-//! objects (`FSPersistent`, with their virtual `CreateDefault` and destructor): the registry keeps their pointers
-//! by tag and C++ makes the virtual calls.
+//! Persistent types registered at startup. A tag names a constructor, so
+//! registration and shutdown never need a spare game object or its address.
 
-#![deny(unsafe_op_in_unsafe_fn)]
+use std::collections::{btree_map::Entry, BTreeMap};
+use std::sync::{Mutex, MutexGuard};
 
-use std::collections::BTreeMap;
-use std::ffi::c_void;
-use std::sync::Mutex;
+type Constructors<T> = BTreeMap<i32, fn() -> T>;
 
-/// Tag -> prototype (opaque C++ pointers; Send because only C++ dereferences them).
-struct Registry(BTreeMap<i32, usize>);
+pub struct PersistentList<T>(Mutex<Constructors<T>>);
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry(BTreeMap::new()));
-
-fn registry() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Registers a prototype under its tag -> whether it was taken (false: the tag was already registered, the caller
-/// deletes the prototype).
-pub fn ee_fs_persistent_register(tag: i32, prototype: *mut c_void) -> bool {
-    let mut r = registry();
-    if r.0.contains_key(&tag) {
-        return false;
+impl<T> PersistentList<T> {
+    pub const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
     }
-    r.0.insert(tag, prototype as usize);
-    true
+
+    fn constructors(&self) -> MutexGuard<'_, Constructors<T>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first registration wins. A duplicate never allocates an object.
+    pub fn register(&self, tag: i32, create: fn() -> T) -> bool {
+        if let Entry::Vacant(slot) = self.constructors().entry(tag) {
+            slot.insert(create);
+            return true;
+        }
+        false
+    }
+
+    pub fn create(&self, tag: i32) -> Option<T> {
+        // A constructor may itself use the file system.
+        let create = *self.constructors().get(&tag)?;
+        Some(create())
+    }
+
+    pub fn clear(&self) {
+        self.constructors().clear();
+    }
 }
 
-/// The prototype registered under a tag, or NULL.
-pub fn ee_fs_persistent_find(tag: i32) -> *mut c_void {
-    registry().0.get(&tag).map_or(std::ptr::null_mut(), |&p| p as *mut c_void)
+impl<T> Default for PersistentList<T> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
-
-/// Takes one prototype out of the registry for the caller to delete (the lowest tag first), NULL when empty: the
-/// shutdown loops until NULL.
-pub fn ee_fs_persistent_take() -> *mut c_void {
-    registry().0.pop_first().map_or(std::ptr::null_mut(), |(_, p)| p as *mut c_void)
-}
-
-/// The registry is one per process: the tests that register take this first.
-#[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn register_find_take() {
-        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (a, b) = (8usize as *mut c_void, 16usize as *mut c_void);
-        assert!(ee_fs_persistent_register(4, a));
-        assert!(!ee_fs_persistent_register(4, b));
-        assert!(ee_fs_persistent_register(1, b));
-        assert_eq!(ee_fs_persistent_find(4), a);
-        assert!(ee_fs_persistent_find(5).is_null());
-        assert_eq!(ee_fs_persistent_take(), b);
-        assert_eq!(ee_fs_persistent_take(), a);
-        assert!(ee_fs_persistent_take().is_null());
+    fn duplicate_tags_keep_the_first_constructor_until_shutdown() {
+        let list = PersistentList::new();
+        assert!(list.register(4, || Box::new(8)));
+        assert!(!list.register(4, || panic!("duplicate constructor replaced the first")));
+        assert!(list.register(1, || Box::new(16)));
+        let mut first = list.create(4).unwrap();
+        *first += 1;
+        assert_eq!(*list.create(4).unwrap(), 8);
+        assert_eq!(*list.create(1).unwrap(), 16);
+        assert_eq!(list.create(5), None);
+        list.clear();
+        assert_eq!(list.create(4), None);
+        assert_eq!(list.create(1), None);
+        assert_eq!(*first, 9);
+        assert!(list.register(4, || Box::new(10)));
     }
 }

@@ -313,10 +313,8 @@ mod tests {
     #[test]
     fn the_capture_replays_launches() {
         use crate::combat::capture::{replay, tag, Record};
-        fn bytes<T>(v: &T) -> Vec<u8> {
-            // SAFETY: plain records of 4-byte fields
-            unsafe { std::slice::from_raw_parts(core::ptr::from_ref(v).cast::<u8>(), std::mem::size_of::<T>()) }
-                .to_vec()
+        fn bytes<T: crate::combat::captured::CaptureBytes>(v: &T) -> Vec<u8> {
+            crate::combat::captured::bytes_of(v)
         }
         let mut lift = [0.0f32; 16];
         lift[0] = 1.0;

@@ -12,42 +12,31 @@ struct Host;
 
 impl SeplHost for Host {
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-        let p = p.map(|x| x as *mut c_void);
-        unsafe {
-            if op >= 900 {
-                crate::screens::editor_tabsx::seel_host(op, p.as_ptr(), i.as_mut_ptr(), f.as_mut_ptr())
-            } else {
-                crate::screens::editor_world::host(op, i, f, |i, f| {
-                    crate::screens::editor_direct::sepl(op, p.as_ptr(), i, f)
-                })
-            }
+        if op >= 900 {
+            use super::editor_tabsx::{seel, seelx};
+            return seel(&mut seelx, op, p, i, f);
         }
+        crate::screens::editor_world::host(op, i, f, |i, f| crate::screens::editor_direct::sepl(op, p, i, f))
     }
 }
 
 use std::sync::Arc;
 
-/// `EEUIFSEElevation`'s constructor: every control made on `form` from the control index `*index` (advanced), the
-/// paint area over the form's edge `scroll` and `brushes`. Freed by `ee_screens_seel_free`.
-pub fn ee_screens_seel_new(
-    form: *mut c_void,
-    scroll: *mut c_void,
-    brushes: *mut c_void,
-    index: &mut u32,
-) -> Arc<ElevationTab> {
-    Arc::new(ElevationTab::new(&mut Host, form as usize, scroll as usize, brushes as usize, index))
-}
-
-/// The destructor: every control deleted (the original's order), the object freed.
-pub fn ee_screens_seel_free(tab: &ElevationTab) {
-    tab.destroy(&mut Host);
+pub fn ee_screens_seel_new(form: *mut c_void, index: &mut u32) -> Arc<ElevationTab> {
+    Arc::new(ElevationTab::mount(form as usize, &super::editor_form_ffi::building_model(form as usize), index))
 }
 
 /// `Update` (`EE_SCREENS_SEEL_UPDATE`) or `MouseMove` at (`x`, `y`).
 pub fn ee_screens_seel_call(tab: &ElevationTab, what: u32, x: f32, y: f32) {
     match what {
-        EE_SCREENS_SEEL_UPDATE => tab.update(&mut Host),
-        EE_SCREENS_SEEL_MOUSE_MOVE => tab.mouse_move(&mut Host, [x, y]),
+        EE_SCREENS_SEEL_UPDATE => {
+            tab.update(&mut Host);
+            tab.canvas.tick();
+        }
+        EE_SCREENS_SEEL_MOUSE_MOVE => {
+            tab.mouse_move(&mut Host, [x, y]);
+            tab.canvas.input([x, y], None);
+        }
         _ => {}
     }
 }

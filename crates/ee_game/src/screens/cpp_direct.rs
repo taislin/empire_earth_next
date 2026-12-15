@@ -35,11 +35,6 @@ pub fn ug_create_editor() {
     crate::screens::ui_manager_calls::create_editor(&mut crate::screens::game_cpp::Ffi, get!(gUIManager) as usize);
 }
 
-/// The mini map's world texture updated (gMiniMap).
-pub fn mm_update_world_texture() {
-    crate::gamecpp::minimap::ee_gamecpp_minimap_update_world_texture(get!(gMiniMap));
-}
-
 /// `ee_gamecpp_startup_set_data_paths()`.
 pub fn set_data_paths() {
     crate::gamecpp::startup::ee_gamecpp_startup_set_data_paths();
@@ -65,12 +60,6 @@ pub fn rc_texture_resolution(value: i32) {
     crate::gamecpp::preferences::ee_gamecpp_prefs_texture_resolution(value);
 }
 
-/// `delete gWonNet`'s object `won` (its Rust object freed).
-pub fn sc_won_net_delete(won: usize) {
-    // SAFETY: the caller's live WON object, released once
-    unsafe { ee_won_lobby::wonnet::ee_won_wonnet_free(won as *mut _) }
-}
-
 /// The grab scroll released (`ee_screens_camera_grab_reset(0)`).
 pub fn mfb_release_grab_scroll() {
     crate::screens::camera_ffi::ee_screens_camera_grab_reset(0);
@@ -82,29 +71,29 @@ fn world() -> *mut core::ffi::c_void {
 }
 
 /// `gWorld.ClearGhostUnits()`.
-pub fn world_clear_ghosts() {
-    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(world());
+pub fn world_clear_ghosts(rec: &super::hud_direct::FormCallHead) {
+    if let Some(owner) = rec.owner {
+        crate::gamecpp::world::clear_ghosts(owner);
+    }
 }
 
 /// `gWorld.mMap->PrepareSave()` (scenario/RTS 5: was EEUserInterface.cpp's shim).
 pub fn ug_prepare_save() {
-    let map = crate::gamecpp::map::world_map() as *mut core::ffi::c_void;
-    crate::gamecpp::map::ee_gamecpp_map_sight_pass(map, 2, core::ptr::null_mut());
+    crate::gamecpp::map::prepare_save();
 }
 
 /// `gWorld.RestartUnits()`.
 pub fn ug_restart_units() {
-    crate::gamecpp::world::ee_gamecpp_world_sight_all(world(), true);
+    super::hud_views::dispatch(|screen| {
+        if let Some(owner) = screen.owner {
+            crate::gamecpp::world::ee_gamecpp_world_sight_all(owner, world(), true);
+        }
+    });
 }
 
 /// The world's computer players given the AI their game options name (a scenario's or the editor's seats).
 pub fn ug_apply_engines() {
     crate::gamecpp::world::apply_engines(world() as usize);
-}
-
-/// `gGameState.Clear()`.
-pub fn ug_state_clear() {
-    crate::gamecpp::state::ee_gamecpp_state_clear(crate::gamecpp::global_objects::gGameState.as_mut_ptr().cast());
 }
 
 /// `gWorld.UnpauseGame()` (game core 24: was EEScreens.cpp's shim).
@@ -116,11 +105,6 @@ pub fn sc_cl_unpause() {
 pub fn ug_max_players() {
     let max = crate::gamecpp::records::world(world() as usize).mMaxPlayers;
     crate::gamecpp::world::ee_gamecpp_world_set_count(world(), false, max as u32);
-}
-
-/// `gWorld.Clear()` (game core 24: was EEUserInterface.cpp's shim).
-pub fn ug_world_clear() {
-    crate::gamecpp::world::clear_g_world();
 }
 
 /// `gGamePreferences.Save()` (game core 24: was EEScreens.cpp's shim; nonzero -> true, as the C++ `bool` return).
@@ -136,25 +120,24 @@ pub fn sc_preferences_save() -> i32 {
 /// `EESetGameViewRectangle(GERectangle(left, top, right, bottom))` (game core 24: was EEScreens.cpp's shim).
 pub fn set_game_view(left: f32, top: f32, right: f32, bottom: f32) {
     let r = ee_base::math::types::GeRectangle { bottom, left, right, top };
-    // SAFETY: a live rectangle for the call
-    unsafe { crate::gamecpp::startup::ee_gamecpp_startup_game_view(&r) };
+    if let Some(manager) = super::ui_objects::manager() {
+        crate::gamecpp::startup::set_game_view(&manager.session.camera, r);
+    }
 }
 
 /// `gMusicManager->Start()` (LLE/UI round 12: was EEScreens.cpp's shim).
 pub fn rc_music_start() {
-    crate::gamecpp::music_io::request_start(get!(gMusicManager));
+    crate::gamecpp::music_io::request_start();
 }
 
 /// `gMusicManager->Stop()`.
 pub fn rc_music_stop() {
-    let manager = get!(gMusicManager);
-    // SAFETY: the live music manager
-    unsafe { crate::gamecpp::music_io::ee_musiccpp_request_stop(manager) };
+    crate::gamecpp::music_io::request_stop();
 }
 
 /// `gMouse->SetSensitivity(value)` (its RTSMouse record's member).
 pub fn rc_mouse_sensitivity(value: f32) {
-    crate::gamecpp::records::g_mouse_rts().mSensitivity = value;
+    ee_render::gfx::input_views::set_mouse_sensitivity(value);
 }
 
 /// `EECreateScreenEvent(event)` (EEScreens.cpp's event maker, shared with the toolkit's).

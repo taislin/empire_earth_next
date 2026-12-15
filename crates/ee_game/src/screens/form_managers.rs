@@ -1,20 +1,13 @@
-//! The forms' managers (`UIFormManager`'s kinds, lle/UIFormManager.h; LLE/UI round 13): the scenario intro's
-//! (`EEUISCIFormManager`, [`EeScreensSciForm`]) and the campaign selection's ([`EeScreensCampaignForm`]) are Rust-made
-//! whole, the game room's is ee_won_lobby wonfront.rs's,
-//! the post-game summary's ee_ui's (its kind word alone). A form deletes its manager by the kind word in the
-//! original's vtable slot ([`ee_screens_form_manager_delete`], ee_ui lle_chains.rs `form_manager_delete`).
+//! Campaign and scenario introduction managers owned by the screens runtime.
 #![cfg_attr(test, allow(dead_code))]
 
-use core::ffi::c_void;
-
-use ee_base::ustring::EeUWideStringObj;
+use std::collections::BTreeMap;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
 use crate::screens::hud_fields::EeScreensSciFormFields;
-
-/// `kUIFormManagerScenarioIntro`.
-const FORM_MANAGER_SCENARIO_INTRO: usize = 2;
-/// `kUIFormManagerCampaign`.
-const FORM_MANAGER_CAMPAIGN: usize = 3;
 
 /// `EESMMediaStrings`' strings in its order (ee/EESMMediaStrings.h).
 const MEDIA_HINTS: usize = 1;
@@ -23,134 +16,116 @@ const MEDIA_SOUND: usize = 4;
 const MEDIA_INSTRUCTIONS: usize = 5;
 const MEDIA_MAP: usize = 6;
 
-/// `EEUISCIFormManager`, the scenario intro form's manager, whole (LLE/UI round 13: Rust-made, the C++ class gone):
-/// its kind word, its flags and open files, and its copy of the scenario's media strings.
-#[repr(C)]
+/// Scenario introduction flags, open files and copied media names.
+#[derive(Default)]
 #[allow(non_snake_case)]
 pub struct EeScreensSciForm {
-    /// `kUIFormManagerScenarioIntro` (the original's vtable slot)
-    pub mKind: usize,
     pub mFields: EeScreensSciFormFields,
-    /// `EESMMediaStrings mMediaStrings`: its seven handles in its order (aftermath, hints, history, movie, sound,
-    /// instructions, map; the C++ reads them as the class)
-    pub mMediaStrings: [EeUWideStringObj; 7],
+    /// Aftermath, hints, history, movie, sound, instructions and map.
+    pub mMediaStrings: [Vec<u8>; 7],
 }
 
-/// `EECampaignFormManager`, the campaign scenario selection form's manager, whole (LLE/UI round 13: Rust-made, the
-/// C++ class gone): its kind word, its campaign (a C++ `EECampaign`, ee/EECampaignFormManager.h, made and deleted by
-/// the game's host; it was the class's member), its four texts and three values.
-#[repr(C)]
-#[allow(non_snake_case)]
-pub struct EeScreensCampaignForm {
-    /// `kUIFormManagerCampaign` (the original's vtable slot)
-    pub mKind: usize,
-    /// the campaign chosen (`EECampaign*`)
-    pub mCampaign: *mut c_void,
-    pub mDescription: EeUWideStringObj,
-    pub mCampaignName: EeUWideStringObj,
-    pub mScenarioName: EeUWideStringObj,
-    pub mFirstScenario: EeUWideStringObj,
-    /// (`gDifficultyLevel` as made; the CSSE's SelectDifficultyLevel)
-    pub mDifficultyLevel: i32,
-    /// (0 as made; UpdateChecksum; GetBuiltInCampaign's value must match)
-    pub mChecksum: u32,
-    /// (cleared when a custom campaign is picked; the learning campaign sets it: the CSSE then lists every scenario)
-    pub mAllScenariosOpen: bool,
+static INTRO_FORMS: Mutex<BTreeMap<usize, EeScreensSciForm>> = Mutex::new(BTreeMap::new());
+
+/// The campaign picker and the post-game summary share this mailbox-owned
+/// selection. The game holds the campaign itself by handle for archive I/O.
+pub(crate) struct CampaignManager {
+    pub(crate) campaign: crate::gamecpp::OwnedPtr,
+    pub(crate) description: Vec<u8>,
+    pub(crate) campaign_name: Vec<u8>,
+    pub(crate) scenario_name: Vec<u8>,
+    pub(crate) first_scenario: Vec<u8>,
+    pub(crate) difficulty: i32,
+    pub(crate) checksum: u32,
+    pub(crate) all_scenarios_open: bool,
 }
 
-/// `new EECampaignFormManager`: an empty campaign, empty texts, the current difficulty, no checksum.
-#[cfg(not(test))]
-pub(crate) fn campaign_new() -> usize {
-    let text = || EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() };
-    let m = EeScreensCampaignForm {
-        mKind: FORM_MANAGER_CAMPAIGN,
-        mCampaign: crate::gamecpp::h(crate::gamecpp::O::CampaignNew, 0, &[]) as usize as *mut c_void,
-        mDescription: text(),
-        mCampaignName: text(),
-        mScenarioName: text(),
-        mFirstScenario: text(),
-        mDifficultyLevel: crate::gamecpp::global_objects::with_pref(|p| p.mComputerPlayerDifficultyLevel),
-        mChecksum: 0,
-        mAllScenariosOpen: false,
-    };
-    Box::into_raw(Box::new(m)) as usize
-}
+impl CampaignManager {
+    #[cfg(not(test))]
+    pub(crate) fn new() -> Self {
+        Self {
+            campaign: crate::gamecpp::OwnedPtr::new(crate::gamecpp::campaign_new(), crate::gamecpp::campaign_delete),
+            description: Vec::new(),
+            campaign_name: Vec::new(),
+            scenario_name: Vec::new(),
+            first_scenario: Vec::new(),
+            difficulty: crate::gamecpp::global_objects::with_pref(|p| p.mComputerPlayerDifficultyLevel),
+            checksum: 0,
+            all_scenarios_open: false,
+        }
+    }
 
-/// `delete m` (`~EECampaignFormManager`: its campaign and texts).
-///
-/// # Safety
-/// `m` is a manager [`campaign_new`] made, not used again.
-#[cfg(not(test))]
-unsafe fn campaign_free(m: usize) {
-    // SAFETY: the contract
-    let mut m = unsafe { Box::from_raw(m as *mut EeScreensCampaignForm) };
-    crate::gamecpp::h(crate::gamecpp::O::CampaignDelete, m.mCampaign as usize, &[]);
-    for s in [&mut m.mDescription, &mut m.mCampaignName, &mut m.mScenarioName, &mut m.mFirstScenario] {
-        // SAFETY: the manager's own strings
-        unsafe { s.free() };
+    /// Match the wide-string assignment boundary of the campaign file format.
+    pub(super) fn text(bytes: &[u8]) -> Vec<u8> {
+        bytes.split(|&b| b == 0).next().unwrap_or_default().to_vec()
     }
 }
 
-/// The manager `m`.
-///
-/// # Safety
-/// `m` is a live manager [`sci_new`] made.
-unsafe fn sci<'a>(m: usize) -> &'a mut EeScreensSciForm {
-    // SAFETY: the contract
-    unsafe { &mut *(m as *mut EeScreensSciForm) }
+#[test]
+fn campaign_text_copies_the_first_string_without_reencoding() {
+    assert_eq!(CampaignManager::text("Île 灯台\0discard".as_bytes()), "Île 灯台".as_bytes());
+    assert_eq!(CampaignManager::text(b"\0discard"), b"");
+    assert_eq!(CampaignManager::text(b"abc"), b"abc");
 }
 
-/// The manager's record (its flags and files).
-pub(crate) fn sci_fields<'a>(m: usize) -> &'a mut EeScreensSciFormFields {
-    // SAFETY: the scenario intro's live manager (the shims' contract)
-    unsafe { &mut sci(m).mFields }
+/// Borrow the live intro manager only for a local record operation. File and host
+/// calls can reenter the manager, so run those between borrows.
+pub(crate) fn with_sci<R>(m: usize, f: impl FnOnce(&mut EeScreensSciForm) -> R) -> R {
+    let mut forms = INTRO_FORMS.lock().unwrap();
+    f(forms.get_mut(&m).expect("missing scenario intro manager"))
 }
 
-/// `new EEUISCIFormManager`: empty strings, no files, every flag cleared (its constructor's `Clear`).
-pub(crate) fn sci_new() -> usize {
-    let m = EeScreensSciForm {
-        mKind: FORM_MANAGER_SCENARIO_INTRO,
-        mFields: EeScreensSciFormFields {
-            mBA0: false,
-            mIsInGame: false,
-            mIsLoadingFromGame: false,
-            mIsCampaign: false,
-            mScrollBriefingToEnd: false,
-            mMap: core::ptr::null_mut(),
-            mFile: core::ptr::null_mut(),
-            mSound: core::ptr::null_mut(),
-        },
-        mMediaStrings: core::array::from_fn(|_| EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() }),
-    };
-    Box::into_raw(Box::new(m)) as usize
+pub(crate) fn with_sci_fields<R>(m: usize, f: impl FnOnce(&mut EeScreensSciFormFields) -> R) -> R {
+    with_sci(m, |form| f(&mut form.mFields))
 }
 
-/// `delete m` (`~EEUISCIFormManager`: `DeleteObjects`, then the strings).
-///
-/// # Safety
-/// `m` is a manager [`sci_new`] made, not used again.
-#[cfg(not(test))]
-unsafe fn sci_free(m: usize) {
-    crate::screens::sci_calls::ffi::ee_screens_sci_delete_objects(m);
-    // SAFETY: the contract
-    let mut m = unsafe { Box::from_raw(m as *mut EeScreensSciForm) };
-    for s in &mut m.mMediaStrings {
-        // SAFETY: the manager's own strings
-        unsafe { s.free() };
+/// Mailbox owner of an intro form. Shims refer to the form by a non-reusing ID.
+pub(crate) struct SciManager(usize);
+
+impl SciManager {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id =
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).expect("intro IDs exhausted");
+        INTRO_FORMS.lock().unwrap().insert(id, EeScreensSciForm::default());
+        Self(id)
     }
+
+    pub(crate) fn handle(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for SciManager {
+    fn drop(&mut self) {
+        // File deletion reenters the form. Keep it registered and unlocked until done.
+        #[cfg(not(test))]
+        crate::screens::sci_calls::ffi::ee_screens_sci_delete_objects(self.0);
+        INTRO_FORMS.lock().unwrap().remove(&self.0);
+    }
+}
+
+#[test]
+fn intro_handles_keep_media_separate_and_expire_with_their_owner() {
+    let first = SciManager::new();
+    let other = SciManager::new();
+    let id = first.handle();
+    with_sci(id, |form| form.mMediaStrings[MEDIA_SOUND] = b"music".to_vec());
+    assert!(media_has(id, MEDIA_SOUND));
+    drop(first);
+    assert!(!INTRO_FORMS.lock().unwrap().contains_key(&id));
+    assert!(!media_has(other.handle(), MEDIA_SOUND));
+    assert_ne!(id, SciManager::new().handle());
 }
 
 /// A media string's text out.
 fn media_out(m: usize, which: usize, out: crate::screens::game_cpp::EeScreensShimOut) {
-    // SAFETY: the live manager (the shims' contract)
-    let s = unsafe { &sci(m).mMediaStrings[which] };
-    crate::screens::str_direct::out_wide(out, s.rec);
+    with_sci(m, |form| out.0.extend_from_slice(&form.mMediaStrings[which]));
 }
 
 /// Whether a media string has text.
 fn media_has(m: usize, which: usize) -> bool {
-    // SAFETY: the live manager (the shims' contract)
-    unsafe { !sci(m).mMediaStrings[which].bytes().is_empty() }
+    with_sci(m, |form| !form.mMediaStrings[which].is_empty())
 }
 
 /// `EEShimOut(out, m->MapFileName())`.
@@ -199,9 +174,9 @@ pub(crate) fn gt_intro_history(out: crate::screens::game_cpp::EeScreensShimOut) 
 /// `EEUISCIFormManager::Get()->SetFile(spec)`: the scenario file it owns replaced (the old one deleted).
 #[cfg(not(test))]
 pub(crate) fn intro_set_file(spec: usize) {
-    let f = sci_fields(intro());
-    crate::screens::fs_direct::spec_delete(f.mFile as usize);
-    f.mFile = spec as *mut c_void;
+    let m = intro();
+    sci_delete_file(m);
+    with_sci_fields(m, |f| f.mFile = spec);
 }
 
 /// `EEScreensMedia::Prefix(EEUISCIFormManager::Get()->mMediaStrings)`: the sound's and the map's names below the
@@ -210,70 +185,70 @@ pub(crate) fn intro_set_file(spec: usize) {
 pub(crate) fn uh_intro_media_prefix() {
     let mut prefix = Vec::new();
     crate::screens::str_direct::scenario_prefix(crate::screens::game_cpp::EeScreensShimOut::of(&mut prefix));
-    // SAFETY: the live manager
-    let m = unsafe { sci(intro()) };
+    with_sci(intro(), |form| prefix_media(&mut form.mMediaStrings, &prefix));
+}
+
+fn prefix_media(strings: &mut [Vec<u8>; 7], prefix: &[u8]) {
     for which in [MEDIA_SOUND, MEDIA_MAP] {
-        let s = &mut m.mMediaStrings[which];
-        let text: Vec<u8> = prefix.iter().chain(s.bytes()).copied().chain([0]).collect();
-        // SAFETY: the manager's own string; a C string
-        unsafe { ee_base::ustring::ee_uwstring_assign_text(s.rec, text.as_ptr().cast::<core::ffi::c_char>()) };
+        let s = &mut strings[which];
+        *s = CampaignManager::text(&[prefix, s.as_slice()].concat());
     }
 }
 
 /// `EEOpenSaveGameFile(UString(name), directory, (FSFileSpec*&)slot)`.
 #[cfg(not(test))]
-fn open_into(name: crate::screens::game_cpp::EeScreensShimText, directory: &[u8], slot: &mut *mut c_void) -> i64 {
+fn open_into(
+    m: usize,
+    name: crate::screens::game_cpp::EeScreensShimText,
+    directory: &[u8],
+    slot: fn(&mut EeScreensSciFormFields) -> &mut usize,
+) -> i64 {
     use crate::screens::game_cpp::{Cpp, EeScreensShimPtrOut, EeScreensShimText, Ffi};
-    let mut spec = *slot as usize;
+    let mut spec = with_sci_fields(m, |f| *slot(f));
     let r = Ffi.open_save_game_file(name, EeScreensShimText::of(directory), EeScreensShimPtrOut(&mut spec));
-    *slot = spec as *mut c_void;
+    with_sci_fields(m, |f| *slot(f) = spec);
     r as i64
 }
 /// `EEOpenSaveGameFile(name, "Scenarios\\", m->mMap)`.
 #[cfg(not(test))]
 pub(crate) fn sci_open_map(m: usize, name: crate::screens::game_cpp::EeScreensShimText) -> i64 {
-    open_into(name, b"Scenarios\\", &mut sci_fields(m).mMap)
+    open_into(m, name, b"Scenarios\\", |f| &mut f.mMap)
 }
 /// `EEOpenSaveGameFile(name, "Scenarios\\", m->mFile)`.
 #[cfg(not(test))]
 pub(crate) fn sci_open_file(m: usize, name: crate::screens::game_cpp::EeScreensShimText) -> i64 {
-    open_into(name, b"Scenarios\\", &mut sci_fields(m).mFile)
+    open_into(m, name, b"Scenarios\\", |f| &mut f.mFile)
 }
 /// `EEOpenSaveGameFile(name, "Sounds\\", m->mSound)`.
 #[cfg(not(test))]
 pub(crate) fn sci_open_sound(m: usize, name: crate::screens::game_cpp::EeScreensShimText) -> i64 {
-    open_into(name, b"Sounds\\", &mut sci_fields(m).mSound)
+    open_into(m, name, b"Sounds\\", |f| &mut f.mSound)
 }
 
 /// `FSDeleteFile(m->mMap)`, `->mFile`, `->mSound`.
 #[cfg(not(test))]
 pub(crate) fn sci_delete_map(m: usize) {
-    crate::screens::fs_direct::spec_delete(sci_fields(m).mMap as usize)
+    let file = with_sci_fields(m, |f| core::mem::take(&mut f.mMap));
+    crate::screens::fs_direct::spec_delete(file);
 }
 #[cfg(not(test))]
 pub(crate) fn sci_delete_file(m: usize) {
-    crate::screens::fs_direct::spec_delete(sci_fields(m).mFile as usize)
+    let file = with_sci_fields(m, |f| core::mem::take(&mut f.mFile));
+    crate::screens::fs_direct::spec_delete(file);
 }
 #[cfg(not(test))]
 pub(crate) fn sci_delete_sound(m: usize) {
-    crate::screens::fs_direct::spec_delete(sci_fields(m).mSound as usize)
+    let file = with_sci_fields(m, |f| core::mem::take(&mut f.mSound));
+    crate::screens::fs_direct::spec_delete(file);
 }
 
-/// The form's manager `m` deleted by its kind (ee_ui lle_chains.rs `form_manager_delete`'s, for every kind but the
-/// post-game summary's).
-///
-/// # Safety
-/// `m` is a live form manager the form owned, not used again.
-#[cfg(not(test))]
-pub unsafe fn ee_screens_form_manager_delete(m: usize) {
-    // SAFETY: the kind word at 0 (every manager's)
-    match unsafe { *(m as *const usize) } {
-        // SAFETY: the contract (the kind names the maker)
-        FORM_MANAGER_SCENARIO_INTRO => unsafe { sci_free(m) },
-        FORM_MANAGER_CAMPAIGN => unsafe { campaign_free(m) },
-        ee_won_lobby::wonfront::GAMES_MANAGER_KIND => unsafe {
-            ee_won_lobby::wonfront::ee_won_front_games_manager_free(m as *mut c_void)
-        },
-        _ => {}
-    }
+#[test]
+fn media_prefix_only_changes_the_sound_and_map_names() {
+    let mut strings = core::array::from_fn(|_| b"original".to_vec());
+    strings[MEDIA_MAP] = "東京".as_bytes().to_vec();
+    strings[MEDIA_SOUND].clear();
+    prefix_media(&mut strings, b"folder/");
+    assert_eq!(strings[MEDIA_SOUND], b"folder/");
+    assert_eq!(strings[MEDIA_MAP], "folder/東京".as_bytes());
+    assert_eq!(strings[MEDIA_INSTRUCTIONS], b"original");
 }

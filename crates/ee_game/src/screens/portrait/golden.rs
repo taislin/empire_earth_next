@@ -29,15 +29,14 @@ struct Replay<'a> {
 }
 
 impl PortraitHost for Replay<'_> {
+    fn level_text(&mut self, text: &str) {
+        let want = self.ops.as_slice().first().expect("extra portrait text");
+        assert_eq!(text, want.text, "{}: the text", self.case);
+        self.op(EE_SCREENS_PT_OP_TEXT, 0, text.len() as i64, &mut []);
+    }
+
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
         let want = self.ops.next().unwrap_or_else(|| panic!("{}: an extra op {op} {a} {b}", self.case));
-        let a = if op == EE_SCREENS_PT_OP_TEXT {
-            let bytes = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
-            assert_eq!(bytes, want.text.as_bytes(), "{}: the text", self.case);
-            0
-        } else {
-            a
-        };
         assert_eq!((op, a, b), (want.op, want.a, want.b), "{}", self.case);
         let bits: Vec<u32> = f.iter().map(|x| x.to_bits()).collect();
         assert_eq!(bits, want.before, "{}: op {op}'s floats", self.case);

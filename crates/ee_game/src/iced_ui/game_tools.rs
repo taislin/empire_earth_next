@@ -12,6 +12,9 @@ use crate::screens::menus::{
     EE_SCREENS_EDITORS_SCENARIO_EDITOR,
 };
 
+/// The help banner's delay (`dbuiforms.csv` game_tools_menu: `mHelpTextTimeDelay` 800).
+pub const HELP_DELAY: theme::HelpDelay = theme::HelpDelay::ms(800);
+
 /// One menu button: probe key, label string ID, help string ID, screen event, and fractional rectangle (`dbuicontrols.csv`).
 struct ButtonDef {
     key: &'static str,
@@ -58,6 +61,13 @@ const BUTTONS: [ButtonDef; 4] = [
     },
 ];
 
+/// The screen event of form 9's control `control` (the buttons are controls 1..=4; the fixture's `click 9 n`,
+/// EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    let n = control.checked_sub(1)?;
+    BUTTONS.get(n as usize).map(|b| b.event)
+}
+
 /// Messages produced by the Game Tools menu widgets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -93,6 +103,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets { background: theme::synthetic_background(115), skin: theme::synthetic_gold_button_skin() }
@@ -110,6 +126,8 @@ pub struct GameTools {
     assets: Assets,
     texts: Texts,
     help: Option<usize>,
+    /// the pointer's rest (the help banner's delay)
+    pointer_rest: std::time::Duration,
 }
 
 #[cfg(test)]
@@ -118,8 +136,24 @@ pub(crate) fn button_rect(index: usize, size: Size) -> iced_core::Rectangle {
 }
 
 impl GameTools {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
+    /// How long the game's pointer has rested (the runtime's, each frame): the help banner waits for
+    /// [`HELP_DELAY`].
+    pub fn set_pointer_rest(&mut self, rested: std::time::Duration) {
+        self.pointer_rest = rested;
+    }
+
+    /// The hovered button whose help waits (the runtime's help delay).
+    pub fn help_key(&self) -> Option<theme::HelpKey> {
+        self.help.map(|n| n as theme::HelpKey)
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> GameTools {
-        GameTools { assets, texts, help: None }
+        GameTools { assets, texts, help: None, pointer_rest: std::time::Duration::ZERO }
     }
 
     /// Refreshes localized texts when form 9 (re)opens.
@@ -145,6 +179,11 @@ impl GameTools {
         }
     }
 
+    /// The runtime's glue: a message's actions (the buttons are menu events, `screens::menus::dispatch`).
+    pub(super) fn actions(&mut self, message: Message) -> Vec<super::actions::ScreenAction> {
+        super::actions::sent(self.update(message).map(super::actions::MenuAction::Event))
+    }
+
     /// Lays out form 9 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
@@ -154,32 +193,37 @@ impl GameTools {
             .content_fit(iced_core::ContentFit::Fill)
             .into()];
 
-        // Title (`eee_game_tools_label`, control 0)
+        // Title (`eee_game_tools_label`, control 0, `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(TITLE_RECT, size);
         let title = container(
             text(self.texts.title.clone())
-                .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .size(36.0 * sy)
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
         .center_y(Length::Fill);
-        layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
+        layers.push(theme::place(title, tr.x, tr.y - 3.0 * sy, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
-        // Four gold buttons in toolkit control order (controls 1..=4)
+        // Four gold buttons in toolkit control order (controls 1..=4, `tahoma_22_bold`)
         let mut skin = self.assets.skin.clone();
-        skin.text_size = 20.0 * sy;
+        skin.text_size = 22.0 * sy;
         for (n, b) in BUTTONS.iter().enumerate() {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = theme::scale_frac_rect(b.rect, size);
-            let button = SkinnedButton::new(skin.clone(), b.key, label)
+            let mut btn_skin = skin.clone();
+            if n == 0 && self.help.is_none() {
+                btn_skin.text_color = btn_skin.focus_color;
+            }
+            let button = SkinnedButton::new(btn_skin, b.key, label)
                 .on_press(Message::Press(b.event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
         // Tooltip banner (`game_tools_menu_tool_tips`, control 5)
-        if let Some(help) = self.help.and_then(|n| self.texts.helps.get(n)).filter(|h| !h.is_empty()) {
+        let help = HELP_DELAY.shown(self.help, self.pointer_rest);
+        if let Some(help) = help.and_then(|n| self.texts.helps.get(n)).filter(|h| !h.is_empty()) {
             layers.push(theme::place(
                 theme::help_banner(help, sx, sy),
                 0.0,

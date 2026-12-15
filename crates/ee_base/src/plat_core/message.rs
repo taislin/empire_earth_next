@@ -319,6 +319,8 @@ pub fn PlatSystemSingleInstance(name: &std::ffi::CStr) -> c_int {
     imp::single_instance(Some(name))
 }
 
+pub use imp::show as show_message;
+
 pub unsafe fn PlatMessageShow(title: *const c_char, text: *const c_char, flags: u32) {
     let title = (!title.is_null()).then(|| std::ffi::CStr::from_ptr(title));
     let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text));
@@ -329,13 +331,12 @@ pub fn PlatMessageSetHandler(handler: PlatMessageHandler) {
     imp::set_handler(handler)
 }
 
-pub unsafe fn PlatDebugOutput(text: *const c_char) {
+pub fn PlatDebugOutput(text: &std::ffi::CStr) {
     if let Some(handler) = PlatDebugGetHandler() {
         handler(text);
         return;
     }
-    let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text));
-    imp::debug_output(text)
+    imp::debug_output(Some(text))
 }
 
 #[cfg(test)]
@@ -398,8 +399,8 @@ mod tests {
 
     static SEEN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
-    unsafe extern "C" fn record_debug(text: *const c_char) {
-        SEEN.lock().unwrap().push(crate::plat_core::c_text::bytes(text).to_vec());
+    fn record_debug(text: &std::ffi::CStr) {
+        SEEN.lock().unwrap().push(text.to_bytes().to_vec());
     }
 
     #[test]
@@ -407,13 +408,11 @@ mod tests {
         let _guard = crate::plat_core::test_globals();
         SEEN.lock().unwrap().clear();
         PlatDebugSetHandler(Some(record_debug));
-        unsafe {
-            PlatDebugOutput(c"one".as_ptr());
-            PlatDebugOutput(c"".as_ptr());
-            PlatDebugSetHandler(None);
-            // no handler: the default path must not crash
-            PlatDebugOutput(c"to the debugger or stderr\n".as_ptr());
-        }
+        PlatDebugOutput(c"one");
+        PlatDebugOutput(c"");
+        PlatDebugSetHandler(None);
+        // no handler: the default path must not crash
+        PlatDebugOutput(c"to the debugger or stderr\n");
         assert_eq!(*SEEN.lock().unwrap(), vec![b"one".to_vec(), b"".to_vec()]);
     }
 
@@ -428,7 +427,6 @@ mod tests {
     mod windows {
         use super::*;
         use crate::plat_core::sim::gPlatSimMode;
-        use windows_sys::Win32::Foundation::GetLastError;
 
         #[test]
         fn simulation_mode_writes_no_message_box() {
@@ -444,7 +442,7 @@ mod tests {
             let name = std::ffi::CString::new(format!("ee_plat_core_test_{}", std::process::id())).unwrap();
             assert_eq!(PlatSystemSingleInstance(&name), 1);
             assert_eq!(PlatSystemSingleInstance(&name), 0);
-            assert_eq!(unsafe { GetLastError() }, 183); // ERROR_ALREADY_EXISTS
+            assert_eq!(crate::plat_sys::thread::last_error(), 183); // ERROR_ALREADY_EXISTS
         }
     }
 

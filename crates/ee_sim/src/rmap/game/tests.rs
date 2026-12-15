@@ -399,21 +399,10 @@ fn applying_heights_clamps_flattens_and_sets_the_tiles() {
 
 #[test]
 fn aoi_options_read_layout_and_the_other_keys() {
-    // the games' script directory: the file is built there and read by aoi_options
-    let dir = std::env::temp_dir().join(format!("ee_aoi_opts_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("AgeOfAI Options.txt");
-    let read = || Game::aoi_options(&format!("{}/", dir.display()).into_bytes());
-    std::fs::write(&file, "layout 2\nrotation 3\nland 0\nclimate 2\nrivers 0\n# a comment\n").unwrap();
-    assert_eq!(read(), [2, 3, 0, 2, 0], "options were not read");
-    // tabs, '=' and comments also work
-    std::fs::write(&file, "layout\t4\nrotation = 1\n; rivers 0\n").unwrap();
-    let opts = read();
-    assert_eq!((opts[0], opts[1]), (4, 1), "tab/equals separators");
-    // an absent file keeps the defaults
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(read(), [0, -1, 1, 1, 1]);
-    std::fs::remove_dir_all(&dir).ok();
+    let options = Game::aoi_options(Some(b"layout 2\nrotation 3\nland 0\nclimate 2\nrivers 0\n# a comment\n"));
+    assert_eq!(options, [2, 3, 0, 2, 0]);
+    assert_eq!(Game::aoi_options(Some(b"layout\t4\nrotation = 1\n; rivers 0\n")), [4, 1, 1, 1, 1]);
+    assert_eq!(Game::aoi_options(None), [0, -1, 1, 1, 1]);
 }
 
 #[test]

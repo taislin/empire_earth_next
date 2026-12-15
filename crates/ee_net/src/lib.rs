@@ -6,7 +6,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(windows), allow(clippy::unnecessary_cast, clippy::useless_conversion))]
 
+/// Asynchronous HTTP/HTTPS transport for the AI language model (`docs/progress/c2-tokio-plan.md` C2.6).
+pub mod llm;
 /// The Network Engine's named constants (message ids, slots, connection results) for its C++ headers.
 pub mod msgid;
 /// The crate ee_net before the restructure.
 pub mod net;
+/// The single async networking runtime (`tokio`, docs/progress/c2-tokio-plan.md C2.1).
+pub mod runtime;

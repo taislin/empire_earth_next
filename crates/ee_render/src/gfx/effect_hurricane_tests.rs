@@ -5,7 +5,7 @@ use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_orbit::{EeGfxAnimation, EeGfxOrbital, EeGfxOrbitals};
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::random_seed;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 
 #[derive(Default)]
@@ -39,14 +39,14 @@ impl Effect3DHost for Host {
         3
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -93,7 +93,7 @@ impl Effect3DHost for Host {
 }
 
 fn host() -> Host {
-    let o = |speed| EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: 0.5 };
+    let o = |speed| EeGfxOrbital { model: EeGfxModel::NULL, speed, angle: 0.5 };
     Host { orbitals: vec![o(1.0), o(-2.0)], ..Default::default() }
 }
 
@@ -116,7 +116,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -150,6 +150,7 @@ fn the_hurricane_grows_spawns_and_plays_its_animation() {
     h.calls.clear();
     // the spawn timer is due at once: one tag point (one draw), the linked effect's result, a new timer (one draw)
     let g = EeGfxGraphicFacts { has_linked1: true, ..facts() };
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &g, &mut h).0, 10);
     assert_ne!(seed, random_seed());
@@ -176,6 +177,7 @@ fn the_hurricane_grows_spawns_and_plays_its_animation() {
     let mut none = Host { spawns: 0, ..host() };
     let mut q = made(&mut none);
     none.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     run(EeGfxEffect3DOp::Step, &mut q, &g, &mut none);
     assert_eq!(none.calls[2], "spawn 0 0 0");
@@ -229,7 +231,6 @@ fn the_hurricane_queues_in_four_and_draws_with_clockwise_culling() {
             "pre 0.877545",
             "pre 0.877545",
             "own texture",
-            "prepare",
             "draw 1",
             "culling 0"
         ]

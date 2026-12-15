@@ -1,4 +1,4 @@
-//! The real [`Platform`]: the platform layer (`PlatWindow.h`, C++ on SDL3), the process environment, and the wgpu log.
+//! Renderer access to the winit window, process environment and wgpu log.
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,10 +7,9 @@ use crate::gx::abi::NativeWindow;
 use crate::gx::gx::Platform;
 use crate::gx::modes::DisplayInfo;
 
-use ee_base::plat_sdl::exports::PlatWindowGetClientSize;
-use ee_base::plat_sdl::exports::PlatWindowGetDisplayLogicalSize;
-use ee_base::plat_sdl::exports::PlatWindowGetDisplaySize;
-use ee_base::plat_sdl::exports::PlatWindowGetNative;
+use ee_base::plat_winit::exports::{
+    PlatWindowGetClientSize, PlatWindowGetDisplayLogicalSize, PlatWindowGetDisplaySize, PlatWindowGetNative,
+};
 
 /// `GXLog`: the game's debug output (the harness and the debugger read it) and, with `EE_GX_LOG`, stderr.
 pub fn gx_log(line: &str) {
@@ -18,8 +17,7 @@ pub fn gx_log(line: &str) {
     text.truncate(1021); // the C++'s 1024-byte buffer
     text.push('\n');
     if let Ok(text) = CString::new(text) {
-        // SAFETY: a valid NUL-terminated string
-        unsafe { ee_base::plat_core::message::PlatDebugOutput(text.as_ptr()) };
+        ee_base::plat_core::message::PlatDebugOutput(&text);
         if std::env::var_os("EE_GX_LOG").is_some() {
             eprint!("{}", text.to_string_lossy());
         }
@@ -29,17 +27,6 @@ pub fn gx_log(line: &str) {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RealPlatform;
 
-// `window` values reach here from the renderer's objects: never null, always a live PlatWindow
-
-fn size_of_call(
-    f: unsafe extern "C" fn(*mut ee_base::plat_sdl::exports::PlatWindow, *mut i32, *mut i32) -> i32,
-) -> Option<(i32, i32)> {
-    let (mut width, mut height) = (0, 0);
-    // SAFETY: the window system is started by the time GX is created; the pointers are to local variables
-    (unsafe { f(std::ptr::null_mut(), &mut width, &mut height) } != 0).then_some((width, height))
-}
-
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
 impl Platform for RealPlatform {
     fn env(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
@@ -50,24 +37,18 @@ impl Platform for RealPlatform {
     }
 
     fn client_size(&self, window: *mut c_void) -> (i32, i32) {
-        let (mut width, mut height) = (0, 0);
-        // SAFETY: `window` is the live window the primary surface shows in
-        unsafe { PlatWindowGetClientSize(window.cast(), &mut width, &mut height) };
-        (width, height)
+        PlatWindowGetClientSize(window.cast())
     }
 
     fn display_info(&self) -> DisplayInfo {
         DisplayInfo {
-            logical: size_of_call(PlatWindowGetDisplayLogicalSize),
-            pixels: size_of_call(PlatWindowGetDisplaySize),
+            logical: PlatWindowGetDisplayLogicalSize(std::ptr::null_mut()),
+            pixels: PlatWindowGetDisplaySize(std::ptr::null_mut()),
         }
     }
 
     fn native_window(&self, window: *mut c_void) -> NativeWindow {
-        let mut native = NativeWindow::default();
-        // SAFETY: `window` is a live PlatWindow; the out pointer is local
-        unsafe { PlatWindowGetNative(window.cast(), (&mut native as *mut NativeWindow).cast()) };
-        native
+        PlatWindowGetNative(window.cast()).unwrap_or_default()
     }
 
     fn now_ms(&self) -> u64 {

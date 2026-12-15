@@ -10117,10 +10117,10 @@
   "UIDbDataBackgrounds": {
    "name": "UIDbDataBackgrounds",
    "size": 308,
-   "source": "crates/ee_ui/src/background_table.rs",
+   "source": null,
    "size_check": [
     308,
-    "static_assert"
+    "retail record"
    ],
    "fields": [
     {
@@ -10130,7 +10130,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextureFile",
@@ -10139,7 +10139,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffset",
@@ -10148,7 +10148,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffset",
@@ -10157,7 +10157,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffset",
@@ -10166,7 +10166,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffset",
@@ -10175,7 +10175,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTileWidthPercent",
@@ -10184,7 +10184,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTileHeightPercent",
@@ -10193,7 +10193,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mOpacity",
@@ -10202,7 +10202,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mID",
@@ -10211,7 +10211,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundID",
@@ -10220,7 +10220,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFormID",
@@ -10229,7 +10229,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextureTop",
@@ -10238,7 +10238,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextureLeft",
@@ -10247,7 +10247,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextureBottom",
@@ -10256,7 +10256,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextureRight",
@@ -10265,7 +10265,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundType",
@@ -10274,7 +10274,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffsetType",
@@ -10283,7 +10283,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffsetType",
@@ -10292,7 +10292,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffsetType",
@@ -10301,7 +10301,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffsetType",
@@ -10310,7 +10310,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNumCols",
@@ -10319,7 +10319,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNumRows",
@@ -10328,7 +10328,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mDrawPriority",
@@ -10337,7 +10337,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRed",
@@ -10346,7 +10346,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mGreen",
@@ -10355,7 +10355,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBlue",
@@ -10364,7 +10364,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mVisible",
@@ -10373,7 +10373,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mHasAlpha",
@@ -10382,7 +10382,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mAttribute1",
@@ -10391,7 +10391,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mAttribute2",
@@ -10400,7 +10400,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mAttribute3",
@@ -10409,7 +10409,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPad",
@@ -10418,7 +10418,7 @@
      "type": "pad",
      "count": 3,
      "cls": "pad",
-     "comment": ""
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}
@@ -10426,10 +10426,10 @@
   "UIDbDataEvents": {
    "name": "UIDbDataEvents",
    "size": 116,
-   "source": "crates/ee_ui/src/event.rs",
+   "source": null,
    "size_check": [
     116,
-    "static_assert"
+    "retail record"
    ],
    "fields": [
     {
@@ -10439,7 +10439,7 @@
      "type": "str",
      "count": 100,
      "cls": "label",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnusedDatabaseID",
@@ -10448,7 +10448,7 @@
      "type": "raw",
      "count": 4,
      "cls": "unused",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mEventID",
@@ -10457,7 +10457,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mOwnerID",
@@ -10466,7 +10466,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mEventType",
@@ -10475,7 +10475,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}
@@ -10483,10 +10483,10 @@
   "UIDbControl": {
    "name": "UIDbControl",
    "size": 860,
-   "source": "crates/ee_ui/src/controls_table.rs",
+   "source": null,
    "size_check": [
     860,
-    "static_assert"
+    "retail record"
    ],
    "fields": [
     {
@@ -10496,7 +10496,7 @@
      "type": "str",
      "count": 100,
      "cls": "label",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalFileName",
@@ -10505,7 +10505,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedFileName",
@@ -10514,7 +10514,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedFileName",
@@ -10523,7 +10523,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mButtonDownSound",
@@ -10532,7 +10532,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mButtonUpSound",
@@ -10541,7 +10541,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundOpacity",
@@ -10550,7 +10550,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextBoxOpacity",
@@ -10559,7 +10559,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mScrollBarBgOpacity",
@@ -10568,7 +10568,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnused1",
@@ -10577,7 +10577,7 @@
      "type": "raw",
      "count": 20,
      "cls": "unused",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffset",
@@ -10586,7 +10586,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffset",
@@ -10595,7 +10595,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffset",
@@ -10604,7 +10604,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffset",
@@ -10613,7 +10613,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnusedDbRecordID",
@@ -10622,7 +10622,7 @@
      "type": "raw",
      "count": 4,
      "cls": "unused",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mID",
@@ -10631,7 +10631,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFormID",
@@ -10640,7 +10640,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mGroup",
@@ -10649,7 +10649,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mControlType",
@@ -10658,7 +10658,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFormIndex",
@@ -10667,7 +10667,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBorderThickness",
@@ -10676,7 +10676,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffsetType",
@@ -10685,7 +10685,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffsetType",
@@ -10694,7 +10694,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffsetType",
@@ -10703,7 +10703,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffsetType",
@@ -10712,7 +10712,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundRed",
@@ -10721,7 +10721,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundGreen",
@@ -10730,7 +10730,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBackgroundBlue",
@@ -10739,7 +10739,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStringTableBegin",
@@ -10748,7 +10748,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStringTableEnd",
@@ -10757,7 +10757,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFontTableIndex",
@@ -10766,7 +10766,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextForegroundRed",
@@ -10775,7 +10775,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextForegroundGreen",
@@ -10784,7 +10784,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextForegroundBlue",
@@ -10793,7 +10793,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTextAlignment",
@@ -10802,7 +10802,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalLeft",
@@ -10811,7 +10811,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalRight",
@@ -10820,7 +10820,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalTop",
@@ -10829,7 +10829,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalBottom",
@@ -10838,7 +10838,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedLeft",
@@ -10847,7 +10847,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedRight",
@@ -10856,7 +10856,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedTop",
@@ -10865,7 +10865,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedBottom",
@@ -10874,7 +10874,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedLeft",
@@ -10883,7 +10883,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedRight",
@@ -10892,7 +10892,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedTop",
@@ -10901,7 +10901,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedBottom",
@@ -10910,7 +10910,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mMaxChars",
@@ -10919,7 +10919,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mSelectedListBoxRed",
@@ -10928,7 +10928,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mSelectedListBoxGreen",
@@ -10937,7 +10937,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mSelectedListBoxBlue",
@@ -10946,7 +10946,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStartCurrentSelection",
@@ -10955,7 +10955,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedLineRed",
@@ -10964,7 +10964,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedLineGreen",
@@ -10973,7 +10973,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedLineBlue",
@@ -10982,7 +10982,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStartRange",
@@ -10991,7 +10991,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mEndRange",
@@ -11000,7 +11000,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mCurrentRange",
@@ -11009,7 +11009,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPageSize",
@@ -11018,7 +11018,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStringTableID",
@@ -11027,7 +11027,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBlinkRate",
@@ -11036,7 +11036,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnused2",
@@ -11045,7 +11045,7 @@
      "type": "raw",
      "count": 12,
      "cls": "unused",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mIsVisible",
@@ -11054,7 +11054,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStartChecked",
@@ -11063,7 +11063,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mListBoxAlwaysDirty",
@@ -11072,7 +11072,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mSortListBox",
@@ -11081,7 +11081,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFocusedHasAlpha",
@@ -11090,7 +11090,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPressedHasAlpha",
@@ -11099,7 +11099,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mNormalHasAlpha",
@@ -11108,7 +11108,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mAlwaysDirty",
@@ -11117,7 +11117,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFitRectToText",
@@ -11126,7 +11126,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mScaleToControl",
@@ -11135,7 +11135,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLoopMovie",
@@ -11144,7 +11144,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "pad_0x35b",
@@ -11153,7 +11153,7 @@
      "type": "pad",
      "count": 1,
      "cls": "pad",
-     "comment": "tail padding"
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}
@@ -11161,10 +11161,10 @@
   "UIDbDataFonts": {
    "name": "UIDbDataFonts",
    "size": 128,
-   "source": "crates/ee_ui/src/font.rs",
+   "source": null,
    "size_check": [
     128,
-    "static_assert"
+    "retail record"
    ],
    "fields": [
     {
@@ -11174,7 +11174,7 @@
      "type": "str",
      "count": 108,
      "cls": "named",
-     "comment": "Empty: no font."
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStringID",
@@ -11183,7 +11183,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "The face name's string-table ID."
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mSize",
@@ -11192,7 +11192,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mQuality",
@@ -11201,7 +11201,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBold",
@@ -11210,7 +11210,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mItalic",
@@ -11219,7 +11219,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnderline",
@@ -11228,7 +11228,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStyle10",
@@ -11237,7 +11237,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mStyle08",
@@ -11246,7 +11246,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mPad",
@@ -11255,7 +11255,7 @@
      "type": "pad",
      "count": 3,
      "cls": "pad",
-     "comment": ""
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}
@@ -11263,10 +11263,10 @@
   "UIDbDataForms": {
    "name": "UIDbDataForms",
    "size": 268,
-   "source": "crates/ee_ui/src/formobj.rs",
+   "source": null,
    "size_check": [
     268,
-    "static_assert"
+    "retail record"
    ],
    "fields": [
     {
@@ -11276,7 +11276,7 @@
      "type": "str",
      "count": 100,
      "cls": "label",
-     "comment": "+0x000"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mMusicFile",
@@ -11285,7 +11285,7 @@
      "type": "str",
      "count": 100,
      "cls": "named",
-     "comment": "+0x064 \"none\" stops the music"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnusedID",
@@ -11294,7 +11294,7 @@
      "type": "raw",
      "count": 4,
      "cls": "unused",
-     "comment": "+0x0c8 (provisional name)"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mFormID",
@@ -11303,7 +11303,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0cc 0 or less: no form"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mControlCount",
@@ -11312,7 +11312,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0d0"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mControlGroupCount",
@@ -11321,7 +11321,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0d4"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffset",
@@ -11330,7 +11330,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0d8"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffset",
@@ -11339,7 +11339,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0dc"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffset",
@@ -11348,7 +11348,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0e0"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffset",
@@ -11357,7 +11357,7 @@
      "type": "f32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0e4"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mDesignedWidth",
@@ -11366,7 +11366,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0e8"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mDesignedHeight",
@@ -11375,7 +11375,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0ec"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mHelpTextTimeDelay",
@@ -11384,7 +11384,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0f0"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUnused",
@@ -11393,7 +11393,7 @@
      "type": "raw",
      "count": 4,
      "cls": "unused",
-     "comment": "+0x0f4 (provisional name)"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mLeftOffsetType",
@@ -11402,7 +11402,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0f8"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mRightOffsetType",
@@ -11411,7 +11411,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x0fc"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTopOffsetType",
@@ -11420,7 +11420,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x100"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mBottomOffsetType",
@@ -11429,7 +11429,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": "+0x104"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mTabbingOn",
@@ -11438,7 +11438,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": "+0x108"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUseToolTips",
@@ -11447,7 +11447,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": "+0x109"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mUseExclusiveCoords",
@@ -11456,7 +11456,7 @@
      "type": "bool",
      "count": 1,
      "cls": "named",
-     "comment": "+0x10a"
+     "comment": "layout decoded from the data"
     },
     {
      "name": "pad_0x10b",
@@ -11465,7 +11465,7 @@
      "type": "pad",
      "count": 1,
      "cls": "pad",
-     "comment": "tail padding"
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}
@@ -11473,7 +11473,7 @@
   "UIDbDataHotKeys": {
    "name": "UIDbDataHotKeys",
    "size": 124,
-   "source": "crates/ee_ui/src/hotkey.rs",
+   "source": "crates/ee_game/src/screens/shortcut_table.rs",
    "size_check": [
     124,
     "static_assert"
@@ -11486,7 +11486,7 @@
      "type": "raw",
      "count": 4,
      "cls": "unused",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mID",
@@ -11495,7 +11495,7 @@
      "type": "s32",
      "count": 1,
      "cls": "named",
-     "comment": "Negative: no hot key in this slot."
+     "comment": "layout decoded from the data"
     },
     {
      "name": "label",
@@ -11504,7 +11504,7 @@
      "type": "str",
      "count": 100,
      "cls": "label",
-     "comment": ""
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mModifiers",
@@ -11513,7 +11513,7 @@
      "type": "u32",
      "count": 3,
      "cls": "named",
-     "comment": "`DIK_*` codes, [`KEY_NONE`]: none."
+     "comment": "layout decoded from the data"
     },
     {
      "name": "mKey",
@@ -11522,7 +11522,7 @@
      "type": "u32",
      "count": 1,
      "cls": "named",
-     "comment": ""
+     "comment": "layout decoded from the data"
     }
    ],
    "defaults": {}

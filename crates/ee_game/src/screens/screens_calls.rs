@@ -1,26 +1,17 @@
 //! The game screens' host calls that were the original's dispatcher chain under `ee_screenscpp_call`
-//! (`UI Events/EEScreens.cpp`: `EEScreensHotKeyCall`, `_ChatCall`, `_MainGameCall`, `_CameraCall`, `_DiplomacyCall`,
-//! `_PostGameCall`, `_SplashCall`, `_CivChoiceCall`, `_DebugSoundCall`, `_CampaignEditorCall`, and the root's
+//! (`UI Events/EEScreens.cpp`: `EEScreensHotKeyCall`, `_ChatCall`, `_MainGameCall`, `_CameraCall`,
+//! `_PostGameCall`, `_SplashCall`, `_CivChoiceCall`, `_DebugSoundCall`, and the root's
 //! multi-statement cases) in Rust over one-statement C++ shims (UI lane round 9; the shims are `ee_screenscpp_sc_*`
 //! in `EEScreens.cpp`). `game_calls_more.rs` asks [`call`] for the ops it does not have.
 
 use crate::screens::camera::{
-    EE_SCREENS_GAME_CAM_CHANGED, EE_SCREENS_GAME_CAM_COS, EE_SCREENS_GAME_CAM_FREEZE,
-    EE_SCREENS_GAME_CAM_MOUSE_PRESENT, EE_SCREENS_GAME_CAM_MOUSE_VALUE, EE_SCREENS_GAME_CAM_RESET_ZOOM,
-    EE_SCREENS_GAME_CAM_REVOLVE, EE_SCREENS_GAME_CAM_ROTATE, EE_SCREENS_GAME_CAM_SCROLL, EE_SCREENS_GAME_CAM_SET_ZOOM,
-};
-use crate::screens::campaign_editor::{
-    EE_SCREENS_CE_IS_EDIT, EE_SCREENS_CE_IS_LABEL, EE_SCREENS_CE_IS_LIST, EE_SCREENS_OP_CE_IS,
+    EE_SCREENS_GAME_CAM_COS, EE_SCREENS_GAME_CAM_FREEZE, EE_SCREENS_GAME_CAM_MOUSE_PRESENT,
+    EE_SCREENS_GAME_CAM_MOUSE_VALUE,
 };
 use crate::screens::chat::{EE_SCREENS_GAME_CL_UNPAUSE, EE_SCREENS_OP_CH_MOUSE_INSIDE};
-use crate::screens::civ_choice::{
-    EE_SCREENS_GAME_PDCS_FILL, EE_SCREENS_GAME_PDCS_PAUSE, EE_SCREENS_OP_PDCS_CLEAR_STATS, EE_SCREENS_OP_PDCS_CONTROLS,
-    EE_SCREENS_OP_PDCS_HIDE_LABEL, EE_SCREENS_OP_PDCS_RESET, EE_SCREENS_OP_PDCS_SELECTION,
-    EE_SCREENS_OP_PDCS_SET_UPGRADES,
-};
+use crate::screens::civ_choice::EE_SCREENS_GAME_PDCS_PAUSE;
 use crate::screens::debug_sound::{EE_SCREENS_GAME_DSU_SOUND, EE_SCREENS_GAME_DSU_VOLUME};
-use crate::screens::diplomacy::{EE_SCREENS_OP_DS_BUTTON_NUMBER, EE_SCREENS_OP_DS_LABEL_NUMBER};
-use crate::screens::game_cpp::{Cpp, EeScreensShimULongOut};
+use crate::screens::game_cpp::Cpp;
 use crate::screens::hot_keys::{
     EE_SCREENS_GAME_HK_RESET_SAVED, EE_SCREENS_GAME_HK_SHIFT, EE_SCREENS_GAME_HK_UPDATE_SELECTION,
     EE_SCREENS_OP_HK_GROUP_BUTTON,
@@ -28,7 +19,7 @@ use crate::screens::hot_keys::{
 use crate::screens::lobby_form::{
     EE_SCREENS_GAME_LE_DISCONNECT, EE_SCREENS_GAME_LE_PLAYER_INFO, EE_SCREENS_GAME_LE_RULE,
     EE_SCREENS_GAME_LE_SAVE_LAST_OPTIONS, EE_SCREENS_GAME_LE_SEND_OPTION, EE_SCREENS_GAME_LE_SET_OPTION,
-    EE_SCREENS_GAME_LE_START_LOADING, EE_SCREENS_GAME_LE_START_PING, EE_SCREENS_OP_LE_BITMAP, EE_SCREENS_OP_LE_PING,
+    EE_SCREENS_GAME_LE_START_LOADING,
 };
 use crate::screens::main_game::{
     EE_SCREENS_GAME_MG_CLEAR_GATE_GHOSTS, EE_SCREENS_GAME_MG_ENTITY_GROUP, EE_SCREENS_GAME_MG_MARK_HIDDEN_MOVED,
@@ -45,11 +36,9 @@ use crate::screens::menus::{
     EE_SCREENS_GAME_START_EDITOR,
 };
 use crate::screens::post_game::{
-    EE_SCREENS_GAME_PGS_ADD_SERIES, EE_SCREENS_GAME_PGS_NEW_MANAGER, EE_SCREENS_GAME_PGS_PROTOCOL,
-    EE_SCREENS_GAME_PGS_SAVE, EE_SCREENS_GAME_PGS_SCI_DELETE, EE_SCREENS_GAME_PGS_SET_PAGE, EE_SCREENS_GAME_PGS_WINDOW,
-    EE_SCREENS_OP_PGS_APPLY_R, EE_SCREENS_OP_PGS_IS_BITMAP, EE_SCREENS_OP_PGS_SET_R,
+    EE_SCREENS_GAME_PGS_PROTOCOL, EE_SCREENS_GAME_PGS_SAVE, EE_SCREENS_GAME_PGS_SCI_DELETE,
+    EE_SCREENS_GAME_PGS_SET_PAGE,
 };
-use crate::screens::post_game_calls;
 use crate::screens::save_load::{
     EE_SCREENS_GAME_OPEN_SAVED_MAIN_FORM, EE_SCREENS_GAME_SAVE_POST, EE_SCREENS_GAME_SAVE_SEND,
 };
@@ -78,7 +67,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         EE_SCREENS_OP_HK_GROUP_BUTTON => {
-            c.sc_hk_group_button(form, a);
+            crate::screens::shells_saved::refresh(c, a, true, crate::iced_ui::hud_model::record_saved_group);
             0
         }
         EE_SCREENS_GAME_HK_SHIFT => c.key_shift_value() as u32,
@@ -145,57 +134,12 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_mouse_entity_load(a);
             (if b != 0 { c.sc_mouse_entity_normalized() } else { c.sc_mouse_entity_value() }) as u32
         }
-        EE_SCREENS_GAME_CAM_REVOLVE => {
-            c.sc_cam_revolve(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_ROTATE => {
-            c.sc_cam_rotate(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_SCROLL => {
-            c.sc_cam_scroll(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_RESET_ZOOM => {
-            c.sc_cam_reset_zoom();
-            0
-        }
-        EE_SCREENS_GAME_CAM_CHANGED => {
-            c.sc_cam_changed();
-            0
-        }
-        EE_SCREENS_GAME_CAM_SET_ZOOM => {
-            c.sc_cam_set_zoom(float(a));
-            0
-        }
         EE_SCREENS_GAME_CAM_COS => c.sc_cam_cos(float(a)).to_bits(),
-        // the diplomacy form's (diplomacy.rs)
-        EE_SCREENS_OP_DS_BUTTON_NUMBER => c.sc_ds_button_number(form, a),
-        EE_SCREENS_OP_DS_LABEL_NUMBER => c.sc_ds_label_number(form, a),
         // the post-game summary's (post_game.rs)
         EE_SCREENS_GAME_PGS_SET_PAGE => {
             c.sc_pgs_set_page(a as i32);
             0
         }
-        EE_SCREENS_OP_PGS_SET_R => {
-            c.sc_pgs_set_r(a, float(b));
-            0
-        }
-        EE_SCREENS_OP_PGS_APPLY_R => {
-            c.sc_pgs_apply_r(form, a);
-            0
-        }
-        EE_SCREENS_GAME_PGS_ADD_SERIES => {
-            post_game_calls::add_series(c, form, a, b);
-            0
-        }
-        EE_SCREENS_GAME_PGS_NEW_MANAGER => {
-            c.sc_pgs_new_manager(form);
-            0
-        }
-        EE_SCREENS_GAME_PGS_WINDOW => post_game_calls::window(c, form, a),
-        EE_SCREENS_OP_PGS_IS_BITMAP => c.sc_pgs_is_bitmap(form, a) as u32,
         EE_SCREENS_GAME_PGS_PROTOCOL => {
             c.sc_pgs_protocol();
             0
@@ -209,40 +153,9 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_preferences_save();
             0
         }
-        // the civilization choice form's (civ_choice.rs): its controls 3 (the list), 4 (the statistics), 5 (the label)
-        EE_SCREENS_GAME_PDCS_FILL => {
-            c.sc_pdcs_fill(form, a);
-            0
-        }
+        // the civilization choice's (civ_choice.rs; its controls are its model's)
         EE_SCREENS_GAME_PDCS_PAUSE => {
             c.world_pause(true);
-            0
-        }
-        EE_SCREENS_OP_PDCS_CLEAR_STATS => {
-            c.sc_pdcs_clear_stats();
-            0
-        }
-        EE_SCREENS_OP_PDCS_SELECTION => {
-            let mut selection: u32 = 0;
-            if c.pdcs_selection(EeScreensShimULongOut::of(&mut selection)) != 0 {
-                0
-            } else {
-                selection.wrapping_add(1)
-            }
-        }
-        EE_SCREENS_OP_PDCS_CONTROLS => {
-            (c.sc_pdcs_control(3) != 0 && c.sc_pdcs_control(4) != 0 && c.sc_pdcs_control(5) != 0) as u32
-        }
-        EE_SCREENS_OP_PDCS_SET_UPGRADES => {
-            c.sc_pdcs_set_upgrades();
-            0
-        }
-        EE_SCREENS_OP_PDCS_HIDE_LABEL => {
-            c.sc_pdcs_hide_label();
-            0
-        }
-        EE_SCREENS_OP_PDCS_RESET => {
-            c.sc_pdcs_reset();
             0
         }
         // the debug sound panel's (debug_sound.rs): the first selected unit's sound of kind a (1..10)
@@ -275,29 +188,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_dsu_volume(float(a));
             0
         }
-        // the campaign editor's (campaign_editor.rs): control a's kind
-        EE_SCREENS_OP_CE_IS => {
-            (match b {
-                EE_SCREENS_CE_IS_EDIT => c.sc_ce_is_edit(form, a),
-                EE_SCREENS_CE_IS_LABEL => c.sc_ce_is_label(form, a),
-                EE_SCREENS_CE_IS_LIST => c.sc_ce_is_list(form, a),
-                _ => c.sc_ce_is_combo(form, a),
-            }) as u32
-        }
         // the root's (menus.rs, lobby_form.rs)
         EE_SCREENS_GAME_SINGLE | EE_SCREENS_GAME_MULTI => {
             c.sc_game_state_multiplayer(op == EE_SCREENS_GAME_MULTI);
             0
         }
-        EE_SCREENS_GAME_DELETE_WON => {
-            // gWonNet cleared before its object is deleted
-            let won = c.won_net();
-            if won != 0 {
-                c.sc_won_net_clear();
-                c.sc_won_net_delete(won);
-            }
-            0
-        }
+        // The EE1 service has no object to clear in AoC.
+        EE_SCREENS_GAME_DELETE_WON => 0,
         EE_SCREENS_GAME_LE_PLAYER_INFO => {
             c.sc_send_player_information(a, b, cc as i32);
             0
@@ -310,13 +207,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_send_start_loading(a as u8, b as i32);
             0
         }
-        _ => return root(c, form, op, a, b),
+        _ => return root(c, op, a, b),
     })
 }
 
 /// The original `ee_screenscpp_call`'s own cases (the toolkit's and the game's calls on the event's form; a posted
 /// event runs with no form: the game's manager), `None` for an op that is not here.
-fn root<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32) -> Option<u32> {
+fn root<C: Cpp + ?Sized>(c: &mut C, op: u32, a: u32, b: u32) -> Option<u32> {
     let float = f32::from_bits;
     Some(match op {
         EE_SCREENS_OP_RESIZE_MENU => {
@@ -382,7 +279,7 @@ fn root<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32) -> Opt
             0
         }
         EE_SCREENS_GAME_DELETE_EDITOR | EE_SCREENS_GAME_CREATE_EDITOR | EE_SCREENS_GAME_START_EDITOR => {
-            let manager = if form != 0 { c.form_manager(form) } else { c.tp_ui_manager() };
+            let manager = c.tp_ui_manager();
             match op {
                 EE_SCREENS_GAME_DELETE_EDITOR => c.rc_delete_editor(manager),
                 EE_SCREENS_GAME_CREATE_EDITOR => c.rc_create_editor(manager),
@@ -416,6 +313,12 @@ fn root<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32) -> Opt
             0
         }
         EE_SCREENS_GAME_OPEN_SAVED_MAIN_FORM => {
+            // Opening Play Scenario queues a server pause. Cancel can reactivate the
+            // HUD before that request takes effect, when Activate still sees a running
+            // game. Queue the matching resume in order, preserving an explicit F3 pause.
+            if !c.mf_user_paused() {
+                c.world_pause(false);
+            }
             c.rc_open_saved_main_form();
             0
         }
@@ -447,28 +350,12 @@ fn root<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32) -> Opt
             c.lobby_set_option(a, b as i32 as i64);
             0
         }
-        EE_SCREENS_OP_LE_BITMAP => {
-            if b != 0 {
-                c.rc_le_bitmap_on(form, a)
-            } else {
-                c.rc_le_bitmap_off(form, a)
-            }
-            0
-        }
-        EE_SCREENS_OP_LE_PING => {
-            c.rc_le_ping(form, a, float(b));
-            0
-        }
         EE_SCREENS_GAME_LE_DISCONNECT => {
             c.rc_le_disconnect();
             0
         }
         EE_SCREENS_GAME_LE_SAVE_LAST_OPTIONS => {
             c.rc_le_save_last_options();
-            0
-        }
-        EE_SCREENS_GAME_LE_START_PING => {
-            c.rc_le_start_ping();
             0
         }
         EE_SCREENS_GAME_LE_RULE => c.rc_le_rule(a, b),
@@ -518,11 +405,9 @@ mod tests {
         f.answer("sc_mouse_entity_present", &[1]).answer("sc_mouse_entity_normalized", &[-1]);
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_MOUSE_PRESENT, 2, 0, 0), Some(1));
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_MOUSE_VALUE, 3, 1, 0), Some(u32::MAX));
-        run(&mut f, EE_SCREENS_GAME_CAM_SCROLL, 1.5f32.to_bits(), (-2.0f32).to_bits(), 0);
         let calls = f.calls();
         assert!(calls.starts_with("sc_mouse_entity_clear()\nsc_mouse_entity_load(2)\nsc_mouse_entity_present()"));
         assert!(calls.contains("sc_mouse_entity_load(3)\nsc_mouse_entity_normalized()"));
-        assert!(calls.ends_with("sc_cam_scroll(1.5, -2.0)"));
         let mut f = Fake::default();
         f.answer("sc_cam_cos", &[0]);
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_COS, 0, 0, 0), Some(0));
@@ -543,42 +428,22 @@ mod tests {
     }
 
     #[test]
-    fn the_civilization_choice_needs_its_three_controls() {
+    fn the_retired_service_is_inert_and_sends_keep_their_signs() {
         let mut f = Fake::default();
-        f.answer("sc_pdcs_control", &[1, 0]);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_CONTROLS, 0, 0, 0), Some(0));
-        assert_eq!(f.calls(), "sc_pdcs_control(3)\nsc_pdcs_control(4)");
-        let mut f = Fake::default();
-        f.out("pdcs_selection", 4);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_SELECTION, 0, 0, 0), Some(5));
-        f.answer("pdcs_selection", &[1]);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_SELECTION, 0, 0, 0), Some(0));
-    }
-
-    #[test]
-    fn the_won_object_is_cleared_before_its_delete_and_the_sends_keep_their_signs() {
-        let mut f = Fake::default();
-        run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0);
-        assert_eq!(f.calls(), "won_net()");
-        let mut f = Fake::default();
-        f.answer("won_net", &[0x55]);
-        run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0);
+        assert_eq!(run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0), Some(0));
+        assert!(f.calls().is_empty());
         run(&mut f, EE_SCREENS_GAME_LE_PLAYER_INFO, 1, 2, u32::MAX);
         run(&mut f, EE_SCREENS_GAME_LE_START_LOADING, 0x101, 7, 0);
         run(&mut f, EE_SCREENS_GAME_MULTI, 0, 0, 0);
         assert_eq!(
             f.calls(),
-            "won_net()\nsc_won_net_clear()\nsc_won_net_delete(85)\nsc_send_player_information(1, 2, -1)\n\
+            "sc_send_player_information(1, 2, -1)\n\
              sc_send_start_loading(1, 7)\nsc_game_state_multiplayer(true)"
         );
     }
 
     #[test]
-    fn the_campaign_editors_kinds_and_the_rest_are_one_call_each() {
-        let mut f = Fake::default();
-        f.answer("sc_ce_is_combo", &[1]);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_CE_IS, 4, 99, 0), Some(1));
-        assert_eq!(run(&mut f, EE_SCREENS_OP_CE_IS, 4, EE_SCREENS_CE_IS_LIST, 0), Some(0));
+    fn the_rest_are_one_call_each() {
         for op in [
             EE_SCREENS_GAME_HK_UPDATE_SELECTION,
             EE_SCREENS_GAME_HK_RESET_SAVED,
@@ -595,56 +460,48 @@ mod tests {
             EE_SCREENS_GAME_MG_SET_CAMERA_MODE,
             EE_SCREENS_GAME_MG_ZOOM_STYLE,
             EE_SCREENS_GAME_CAM_FREEZE,
-            EE_SCREENS_GAME_CAM_REVOLVE,
-            EE_SCREENS_GAME_CAM_ROTATE,
-            EE_SCREENS_GAME_CAM_RESET_ZOOM,
-            EE_SCREENS_GAME_CAM_CHANGED,
-            EE_SCREENS_GAME_CAM_SET_ZOOM,
-            EE_SCREENS_OP_DS_BUTTON_NUMBER,
-            EE_SCREENS_OP_DS_LABEL_NUMBER,
             EE_SCREENS_GAME_PGS_SET_PAGE,
-            EE_SCREENS_OP_PGS_SET_R,
-            EE_SCREENS_OP_PGS_APPLY_R,
-            EE_SCREENS_GAME_PGS_NEW_MANAGER,
-            EE_SCREENS_GAME_PGS_WINDOW,
-            EE_SCREENS_OP_PGS_IS_BITMAP,
             EE_SCREENS_GAME_PGS_PROTOCOL,
             EE_SCREENS_GAME_PGS_SCI_DELETE,
             EE_SCREENS_GAME_PGS_SAVE,
-            EE_SCREENS_GAME_PGS_ADD_SERIES,
-            EE_SCREENS_GAME_PDCS_FILL,
             EE_SCREENS_GAME_PDCS_PAUSE,
-            EE_SCREENS_OP_PDCS_CLEAR_STATS,
-            EE_SCREENS_OP_PDCS_SET_UPGRADES,
-            EE_SCREENS_OP_PDCS_HIDE_LABEL,
-            EE_SCREENS_OP_PDCS_RESET,
             EE_SCREENS_GAME_DSU_VOLUME,
             EE_SCREENS_GAME_SINGLE,
             EE_SCREENS_GAME_LE_SEND_OPTION,
         ] {
             let mut f = Fake::default();
-            assert!(run(&mut f, op, 1, 2, 3).is_some(), "{op}");
+            let a = if op == EE_SCREENS_OP_HK_GROUP_BUTTON { crate::iced_ui::hud::CTL_CONTROL_GROUP_FIRST } else { 1 };
+            assert!(run(&mut f, op, a, 2, 3).is_some(), "{op}");
             assert!(!f.log.is_empty(), "{op}");
         }
         assert_eq!(run(&mut Fake::default(), 0xffff_fff0, 0, 0, 0), None);
     }
 
     #[test]
-    fn the_roots_cases_are_one_call_each_and_the_editors_take_the_forms_manager() {
+    fn cancel_scenario_balances_the_pending_pause_without_overriding_a_user_pause() {
         let mut f = Fake::default();
-        f.answer("form_manager", &[0x30]).answer("tp_ui_manager", &[0x40]);
+        run(&mut f, EE_SCREENS_GAME_OPEN_SAVED_MAIN_FORM, 0, 0, 0);
+        assert_eq!(f.calls(), "mf_user_paused()\nworld_pause(false)\nrc_open_saved_main_form()");
+        let mut f = Fake::default();
+        f.answer("mf_user_paused", &[1]);
+        run(&mut f, EE_SCREENS_GAME_OPEN_SAVED_MAIN_FORM, 0, 0, 0);
+        assert_eq!(f.calls(), "mf_user_paused()\nrc_open_saved_main_form()");
+    }
+
+    #[test]
+    fn editor_actions_use_the_registered_manager_for_both_form_and_posted_events() {
+        let mut f = Fake::default();
+        f.answer("tp_ui_manager", &[0x40, 0x40]);
         call(&mut f, 0x10, EE_SCREENS_GAME_CREATE_EDITOR, 0, 0, 0, 0);
         call(&mut f, 0, EE_SCREENS_GAME_START_EDITOR, 0, 0, 0, 0);
-        assert_eq!(f.calls(), "form_manager(16)\nrc_create_editor(48)\ntp_ui_manager()\nrc_start_editor(64)");
+        assert_eq!(f.calls(), "tp_ui_manager()\nrc_create_editor(64)\ntp_ui_manager()\nrc_start_editor(64)");
         let mut f = Fake::default();
         f.answer("rc_display_rasterizers", &[2, 2]).answer("rc_display_screens", &[3]);
         assert_eq!(run(&mut f, EE_SCREENS_GAME_SCREEN_COUNT, 1, 0, 0), Some(3));
         assert_eq!(run(&mut f, EE_SCREENS_GAME_SCREEN_COUNT, 2, 0, 0), Some(0));
         let mut f = Fake::default();
-        run(&mut f, EE_SCREENS_OP_LE_BITMAP, 4, 1, 0);
-        run(&mut f, EE_SCREENS_OP_LE_BITMAP, 4, 0, 0);
         run(&mut f, EE_SCREENS_GAME_LE_SET_OPTION, 3, u32::MAX, 0);
-        assert_eq!(f.calls(), "rc_le_bitmap_on(16, 4)\nrc_le_bitmap_off(16, 4)\nlobby_set_option(3, -1)");
+        assert_eq!(f.calls(), "lobby_set_option(3, -1)");
         for op in [
             EE_SCREENS_OP_RESIZE_MENU,
             EE_SCREENS_OP_SRAND_TIME,
@@ -667,17 +524,14 @@ mod tests {
             EE_SCREENS_GAME_CAMPAIGN_ALL_OPEN,
             EE_SCREENS_GAME_SAVE_SEND,
             EE_SCREENS_GAME_SAVE_POST,
-            EE_SCREENS_GAME_OPEN_SAVED_MAIN_FORM,
             EE_SCREENS_GAME_SI_BLINK_OFF,
             EE_SCREENS_GAME_SI_OPEN_MAP,
             EE_SCREENS_GAME_SI_OPEN_SOUND,
             EE_SCREENS_GAME_SI_GET_SCENARIO,
             EE_SCREENS_GAME_SI_POST_LOAD,
             EE_SCREENS_GAME_CAMPAIGN_UPDATE_CHECKSUM,
-            EE_SCREENS_OP_LE_PING,
             EE_SCREENS_GAME_LE_DISCONNECT,
             EE_SCREENS_GAME_LE_SAVE_LAST_OPTIONS,
-            EE_SCREENS_GAME_LE_START_PING,
             EE_SCREENS_GAME_LE_RULE,
             EE_SCREENS_GAME_GO_REQUEST_PAUSE,
             EE_SCREENS_GAME_GO_BRIEFING,
@@ -685,7 +539,8 @@ mod tests {
             EE_SCREENS_GAME_DELETE_EDITOR,
         ] {
             let mut f = Fake::default();
-            assert!(run(&mut f, op, 1, 2, 3).is_some(), "{op}");
+            let a = if op == EE_SCREENS_OP_HK_GROUP_BUTTON { crate::iced_ui::hud::CTL_CONTROL_GROUP_FIRST } else { 1 };
+            assert!(run(&mut f, op, a, 2, 3).is_some(), "{op}");
             assert!(!f.log.is_empty(), "{op}");
         }
     }

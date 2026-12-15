@@ -9,31 +9,39 @@ use crate::combat::walks::*;
 
 /// `EEFindNewTarget`'s calls that are not reads of the views (see `TargetHost`): the screen and the tests.
 pub trait TargetCallbacks {
+    fn world_owner(&self) -> Option<&dyn crate::world::game_hooks::GameWorld> {
+        None
+    }
     fn screen(&mut self, unit: EeCombatHandle) -> bool;
-    fn test(&mut self, test: u32, unit: EeCombatHandle) -> bool;
+    fn check_target(&mut self, unit: EeCombatHandle, skip_kind: bool) -> TargetCheck;
+    fn attacked_by(&mut self, unit: EeCombatHandle) -> bool;
+    fn can_target_class(&mut self, unit: EeCombatHandle) -> bool;
+    fn foundation(&mut self, unit: EeCombatHandle) -> bool;
+    fn seen(&mut self, unit: EeCombatHandle) -> bool;
+    fn part_left_out(&mut self, unit: EeCombatHandle) -> bool;
+    fn can_attack_class(&mut self, unit: EeCombatHandle) -> bool;
+    fn ignored(&mut self, unit: EeCombatHandle) -> bool;
 }
 
 /// `EEFindNewTarget`'s world: the map's unit regions (`gWorld.mMap->mUnitRegions`, regions.rs, live for the walk)
 /// and the callbacks (units/uu_search.rs).
-pub struct TargetWorld<'c, C: TargetCallbacks + ?Sized> {
-    pub unit_regions: *const crate::combat::regions::EeCombatUnitRegions,
+pub struct TargetWorld<'r, 'c, C: TargetCallbacks + ?Sized> {
+    pub unit_regions: &'r crate::combat::regions::EeCombatUnitRegions,
     pub calls: &'c mut C,
 }
 
-impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, C> {
+impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, '_, C> {
     fn table(&self) -> &crate::combat::regions::EeCombatUnitRegions {
-        // SAFETY: the regions are live for the walk
-        unsafe { &*self.unit_regions }
+        self.unit_regions
+    }
+    fn with_unit<R>(&self, unit: EeCombatHandle, f: impl FnOnce(&crate::World, crate::world::UnitView<'_>) -> R) -> R {
+        crate::combat::world_views::inspect_or_global(self.calls.world_owner(), |w| {
+            f(w, crate::world::UnitView::from_world_handle(w, unit).expect("a candidate unit"))
+        })
     }
 }
 
-fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(crate::world::UnitView<'_>) -> R) -> R {
-    crate::combat::world_views::with_read(|t| {
-        f(crate::combat::world_views::unit_view(t, unit).expect("a candidate unit"))
-    })
-}
-
-impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
+impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, '_, C> {
     fn regions(&mut self, left: i32, top: i32, right: i32, bottom: i32) -> (i32, i32, i32, i32) {
         self.table().rect(left, top, right, bottom)
     }
@@ -45,23 +53,42 @@ impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
     }
     fn unit_tile(&mut self, unit: EeCombatHandle) -> (i32, i32) {
         // the unit store's record (ee_combat store.rs: every handle here a live complex unit)
-        store::unit_of(unit).map_or((0, 0), |r| (r.tile_x as i32, r.tile_y as i32))
+        crate::combat::world_views::inspect_or_global(self.calls.world_owner(), |w| store::unit_of_in(w, unit))
+            .map_or((0, 0), |r| (r.tile_x, r.tile_y))
     }
     fn screen(&mut self, unit: EeCombatHandle) -> bool {
         self.calls.screen(unit)
     }
     fn multiple(&mut self, unit: EeCombatHandle) -> bool {
         // its class's `mTileSize > 1` (a region's complex unit, read in place)
-        with_unit(unit, |u| u.class().expect("a candidate's class").unit_class().fields.mTileSize > 1)
+        self.with_unit(unit, |w, u| u.class_in(w).expect("a candidate's class").unit_class().fields.mTileSize > 1)
     }
     fn unit_id(&mut self, unit: EeCombatHandle) -> u32 {
-        store::unit_of(unit).map_or(0, |r| r.id)
+        crate::combat::world_views::inspect_or_global(self.calls.world_owner(), |w| store::unit_of_in(w, unit))
+            .map_or(0, |r| r.id)
     }
-    fn test(&mut self, test: u32, unit: EeCombatHandle) -> bool {
-        if test == TARGET_TEST_NATURE {
-            // the owner is nature (read in place)
-            return with_unit(unit, |u| u.player().expect("an owner").id() == 0);
-        }
-        self.calls.test(test, unit)
+    fn check_target(&mut self, t: u64, skip_kind: bool) -> TargetCheck {
+        self.calls.check_target(t, skip_kind)
+    }
+    fn attacked_by(&mut self, t: u64) -> bool {
+        self.calls.attacked_by(t)
+    }
+    fn can_target_class(&mut self, t: u64) -> bool {
+        self.calls.can_target_class(t)
+    }
+    fn foundation(&mut self, t: u64) -> bool {
+        self.calls.foundation(t)
+    }
+    fn seen(&mut self, t: u64) -> bool {
+        self.calls.seen(t)
+    }
+    fn part_left_out(&mut self, t: u64) -> bool {
+        self.calls.part_left_out(t)
+    }
+    fn can_attack_class(&mut self, t: u64) -> bool {
+        self.calls.can_attack_class(t)
+    }
+    fn ignored(&mut self, t: u64) -> bool {
+        self.calls.ignored(t)
     }
 }

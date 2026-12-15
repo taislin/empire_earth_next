@@ -6,17 +6,7 @@
 //! The original kept the entries in a form manager it attached to the chat log form on first use; nothing else read
 //! that manager, so there is none now.
 
-/// A chat log line (`EEChatLogEntry`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ChatLogEntry {
-    pub colour: [f32; 3],
-    /// The sender (empty: a game message).
-    pub name: Vec<u8>,
-    pub text: Vec<u8>,
-    /// The line's kind (2: not logged; the caller filters).
-    pub kind: u32,
-    pub time: u32,
-}
+pub use ee_sim::world::ui_posts::ChatLogEntry;
 
 /// The chat log.
 #[derive(Debug, Default)]

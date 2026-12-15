@@ -29,7 +29,7 @@ fn bits_of(colour: [f32; 3]) -> String {
 }
 
 impl SplashHost for World {
-    fn call(&mut self, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+    fn call(&mut self, op: u32, a: u32, b: u32, _c: u32, _d: u32) -> u32 {
         match op {
             EE_SCREENS_GAME_SS_LOCK => self.out.push(if a != 0 { "  readlock" } else { "  readunlock" }.into()),
             EE_SCREENS_GAME_SS_HUMANS => return self.humans,
@@ -39,8 +39,6 @@ impl SplashHost for World {
             }
             EE_SCREENS_GAME_SS_LOCAL => self.local = a as i64,
             EE_SCREENS_OP_SHOW => self.out.push(format!("  mode {a} {b}")),
-            EE_SCREENS_OP_PGS_BAR_OPACITY => self.out.push(format!("  opacity {a} {b:08x}")),
-            EE_SCREENS_OP_PGS_BAR_COLOUR => self.out.push(format!("  color {a} {b:08x} {c:08x} {d:08x}")),
             EE_SCREENS_OP_SS_BAR_PLAYER_COLOUR => {
                 let colour = self.slots[b as usize].1;
                 self.out.push(format!("  playercolor {colour}"));
@@ -48,29 +46,32 @@ impl SplashHost for World {
                 let rgb = [i * 0.0625, 1.0 - i * 0.0625, (colour & 15) as f32 % 3.0 * 0.5];
                 self.out.push(format!("  color {a} {}", bits_of(rgb)));
             }
-            EE_SCREENS_OP_SS_BAR_VALUE => self.out.push(format!("  value {a} {}", b as i32)),
-            EE_SCREENS_OP_PGS_RECT => {
-                assert_eq!(b, 3);
-                return (10.25f32 * a as f32 + 7.75).to_bits();
-            }
-            EE_SCREENS_OP_SS_BACKGROUND => {
-                self.out.push("  background 84".into());
-                self.out.push(format!(
-                    "  bgrect {:08x} {:08x} {:08x} {a:08x}",
-                    5.0f32.to_bits(),
-                    6.0f32.to_bits(),
-                    300.0f32.to_bits()
-                ));
-                self.out.push("  bgvisible 1".into());
-            }
-            EE_SCREENS_OP_BACKGROUND => {
-                assert_eq!((a, b), (0x84, 0));
-                self.out.push("  background 84".into());
-                self.out.push("  bgvisible 0".into());
-            }
             other => panic!("unexpected op {other:#x}"),
         }
         0
+    }
+    fn init_bar(&mut self, bar: u32, player_slot: Option<u32>) {
+        self.out.push(format!("  opacity {bar} {:08x}", 1.0f32.to_bits()));
+        if let Some(slot) = player_slot {
+            self.call(EE_SCREENS_OP_SS_BAR_PLAYER_COLOUR, bar, slot, 0, 0);
+        } else {
+            self.out.push(format!("  color {bar} {}", bits_of([1.0; 3])));
+        }
+        self.out.push(format!("  value {bar} 0"));
+    }
+    fn layout_rows(&mut self, last_label: Option<u32>) {
+        self.out.push("  background 84".into());
+        if let Some(label) = last_label {
+            let bottom = 10.25f32 * label as f32 + 7.75 + 3.0;
+            self.out.push(format!(
+                "  bgrect {:08x} {:08x} {:08x} {:08x}",
+                5.0f32.to_bits(),
+                6.0f32.to_bits(),
+                300.0f32.to_bits(),
+                bottom.to_bits()
+            ));
+        }
+        self.out.push(format!("  bgvisible {}", u8::from(last_label.is_some())));
     }
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
         let decrypt = |out: &mut Vec<String>, text: &str| {

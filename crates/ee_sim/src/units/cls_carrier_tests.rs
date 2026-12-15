@@ -18,8 +18,8 @@ impl CarrierHost for Mock {
     fn set_orientation(&mut self, _unit: u64, o: GeOrientation) {
         self.say(format!("orientation {}", o.yaw));
     }
-    fn command_type(&mut self, _unit: u64) -> i32 {
-        self.command
+    fn cruise_and_command(&mut self, cls: u64, _unit: u64) -> (f32, i32) {
+        (class(self, cls).mCruiseAltitude, self.command)
     }
     fn set_position(&mut self, unit: u64, p: Ge3DPoint) {
         self.u(unit).location = [p.x, p.y, p.z];
@@ -56,15 +56,18 @@ impl CarrierHost for Mock {
     fn next_waypoint_at(&mut self, unit: u64) -> Option<Ge3DPoint> {
         self.u(unit).waypoints.first().copied()
     }
-    fn random(&mut self) -> f32 {
-        self.say("random".into());
-        self.draw
+    fn holding_base(&mut self, home: u64) -> ([i32; 2], Arc<RandomStream>) {
+        (self.unit_tile(home), self.circle_random.clone())
     }
     fn height_at(&mut self, _class: u64, _unit: u64, p: Ge3DPoint) -> f32 {
         p.z + 1.0
     }
-    fn is_space_map(&mut self) -> bool {
-        self.space
+    fn circling_map(&mut self, unit: u64) -> CircleInput {
+        let turn_rates = self.space.then(|| {
+            let s = self.stats(unit);
+            (s.mMaxVelocity, s.mMaxAngularVelocity)
+        });
+        CircleInput { turn_rates, random: self.circle_random.clone() }
     }
     fn can_get_to(&mut self, _unit: u64, x: i32, y: i32) -> bool {
         self.reach.contains(&[x, y])
@@ -152,9 +155,11 @@ fn away_from_goal_beyond_one() {
 #[test]
 fn circle_side_on_a_space_map_goes_where_it_can_reach() {
     let (mut m, _c, plane, _carrier) = carrier_world();
-    m.draw = 0.7;
+    m.circle_random.set_seed(8000);
     circle_side(&mut m, plane);
     assert_eq!(m.u(plane).cx.mCurrentPhysicsOrder, 1);
+    let seed = m.circle_random.seed();
+    assert_ne!(seed, 8000);
     m.space = true;
     // heading 0 (+y): left is -x, distance ceil(2 / 1) = 2: (10.5 + 2, 10.5) truncated is (12, 10)
     m.reach.push([12, 10]);
@@ -162,6 +167,7 @@ fn circle_side_on_a_space_map_goes_where_it_can_reach() {
     circle_side(&mut m, plane);
     assert_eq!(m.u(plane).cx.mCurrentPhysicsOrder, 0);
     assert!(m.log.is_empty());
+    assert_eq!(m.circle_random.seed(), seed);
 }
 
 #[test]
@@ -173,7 +179,7 @@ fn holding_pattern_over_the_home_airport() {
     m.home.insert(0, carrier);
     m.u(plane).cx.mIsCommandable = true;
     m.log.clear();
-    m.draw = 0.2;
+    m.circle_random.set_seed(1);
     holding_pattern(&mut m, c, plane);
     assert!(!m.u(plane).cx.mIsCommandable);
     assert_eq!(m.u(plane).cx.mCurrentPhysicsOrder, 0);

@@ -1,68 +1,22 @@
-//! The music manager's thread and members (`EEMusicManager`): the events, the thread and the wait are `ee_base`'s
-//! Thread System, the members a record from `mRandom` on ([`EeGamecppMusicMembers`]), and the decisions live in
-//! `ee_audio::sound::music` via a direct [`ee_audio::sound::music::Host`] implementation.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
+//! The music worker owns its playback state. Other threads only signal its
+//! events, enqueue changes in intensity and read the last applied level.
 
-use std::ffi::c_void;
-use std::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+use crate::preload_media::EeGameMusicObject;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ee_audio::sound::conductor::Score;
 use ee_audio::sound::conductorobj;
 use ee_audio::sound::music::{self, Host, Song};
 use ee_base::random::EeURandom;
-use ee_base::ts::{self, EeTsEvent, EeTsThread, EE_TS_OK, EE_TS_WAIT_INFINITE};
+use ee_base::ts::{safe, EeTsEvent, PlatHost, ScopedEvent, EE_TS_OK, EE_TS_WAIT_INFINITE};
 
-/// `EEMusicManager`'s members (ee/EEMusicManager.h, no vtable), in order: the manager's address is the record's.
-#[repr(C)]
-#[allow(non_snake_case)]
-pub struct EeGamecppMusicMembers {
-    pub mRandom: EeURandom,
-    pub mConductor: *mut c_void,
-    pub mThread: *mut EeTsThread,
-    /// mThreadCreated, mThreadDone, mExit, mPause, mSetIntensity, mStart, mStop
-    pub mEvents: [*mut EeTsEvent; 7],
-    pub mMusic: *mut c_void,
-    pub mScoreID: i32,
-    pub mState: i32,
-    pub mIntensityDelay: u32,
-    pub mIntensity: u32,
-    /// volatile (Update re-reads it)
-    pub mTimeToNextSong: u32,
-    pub mRequestedIntensity: u32,
-}
-
-const CREATED: usize = 0;
-const DONE: usize = 1;
-/// the thread's five wake-ups, in WaitAny's order: exit, pause, intensity, start, stop
-const EXIT: usize = 2;
-const STOP: usize = 6;
-const WAKE_UPS: usize = 5;
-
-/// `kFPPrecision53`.
 const PRECISION_53: u32 = 0x10000;
-
-fn members(m: *mut c_void) -> *mut EeGamecppMusicMembers {
-    m as *mut EeGamecppMusicMembers
-}
-
-fn members_mut<'a>(m: *mut c_void) -> &'a mut EeGamecppMusicMembers {
-    // SAFETY: the live music manager's members
-    unsafe { &mut *members(m) }
-}
-
-fn conductor(manager: *mut c_void) -> usize {
-    members_mut(manager).mConductor as usize
-}
-
-fn song_obj<'a>(s: Song) -> &'a crate::preload_media::EeGameMusicObject {
-    // SAFETY: a live music object from `preload_media`
-    unsafe { &*(s.0 as *const crate::preload_media::EeGameMusicObject) }
-}
 
 fn verify(ok: bool, line: u32, expression: &'static [u8]) {
     if !ok {
         let s = std::str::from_utf8(expression).unwrap_or("");
-        ee_base::error::verify("C:\\EEX\\Empire Earth\\Empire Earth\\EEMusicManager.cpp", line as u32, s);
+        ee_base::error::verify("C:\\EEX\\Empire Earth\\Empire Earth\\EEMusicManager.cpp", line, s);
     }
 }
 
@@ -77,80 +31,160 @@ const EVENT_EXPRESSIONS: [&[u8]; 7] = [
     b"TSScheduler::CreateEvent(this->mStop, false) == keseOK",
 ];
 
+struct Signals {
+    created: ScopedEvent,
+    done: ScopedEvent,
+    exit: ScopedEvent,
+    pause: ScopedEvent,
+    intensity: ScopedEvent,
+    start: ScopedEvent,
+    stop: ScopedEvent,
+    current: AtomicU32,
+    requests: Mutex<Vec<u32>>,
+}
+
+impl Signals {
+    fn new() -> Self {
+        let [created, done, exit, pause, intensity, start, stop] = std::array::from_fn(|k| {
+            let event = ScopedEvent::create(false);
+            verify(event.is_ok(), 124 + k as u32, EVENT_EXPRESSIONS[k]);
+            event.expect("music manager event")
+        });
+        Self {
+            created,
+            done,
+            exit,
+            pause,
+            intensity,
+            start,
+            stop,
+            current: AtomicU32::new(0),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// These indices are the wait codes interpreted by music::step.
+    fn wakeups(&self) -> [&EeTsEvent; 5] {
+        [&self.exit, &self.pause, &self.intensity, &self.start, &self.stop]
+    }
+
+    fn request_intensity(&self, level: u32) {
+        self.requests.lock().unwrap().push(level);
+        self.intensity.set(&PlatHost);
+    }
+}
+
 struct MusicHost {
-    manager: *mut c_void,
+    signals: Arc<Signals>,
+    conductor: usize,
+    random: EeURandom,
+    selected: Option<Song>,
+    score_id: i32,
+    state: i32,
+    intensity_delay: u32,
+    requested_intensity: u32,
+    time_to_next_song: u32,
+    // A transition draws the next song before unloading the old one.
+    tracks: Vec<Arc<EeGameMusicObject>>,
 }
 
 impl MusicHost {
-    fn m(&self) -> &EeGamecppMusicMembers {
-        members_mut(self.manager)
+    fn new(signals: Arc<Signals>, conductor: usize, seed: u32) -> Self {
+        Self {
+            signals,
+            conductor,
+            random: EeURandom { seed, multiplier: 0x343fd, modulus: 0x8000_0000, increment: 0x269ec3 },
+            selected: None,
+            score_id: 0,
+            state: 0,
+            intensity_delay: 0,
+            requested_intensity: 0,
+            time_to_next_song: 600_000,
+            tracks: Vec::new(),
+        }
     }
-    fn m_mut(&mut self) -> &mut EeGamecppMusicMembers {
-        members_mut(self.manager)
+
+    fn track(&self, song: Song) -> &EeGameMusicObject {
+        self.tracks.iter().find(|t| t.handle() == song.0).expect("song selected by this music thread")
     }
-    fn cond(&self) -> usize {
-        conductor(self.manager)
+
+    fn step(&mut self, result: i32, elapsed: u32) -> bool {
+        // Auto-reset events can coalesce. Apply every pending change in order
+        // before the wake-up decrements the intensity delay.
+        let requests = std::mem::take(&mut *self.signals.requests.lock().unwrap());
+        for level in requests {
+            music::request_intensity(self, level);
+        }
+        let done = music::step(self, result, elapsed);
+        let selected = self.music();
+        self.tracks.retain(|t| Some(Song(t.handle())) == selected);
+        done
     }
 }
 
 impl Host for MusicHost {
     fn music(&self) -> Option<Song> {
-        let p = self.m().mMusic as usize;
-        (p != 0).then_some(Song(p))
+        self.selected
     }
     fn set_music(&mut self, s: Option<Song>) {
-        self.m_mut().mMusic = s.map_or(std::ptr::null_mut(), |s| s.0 as *mut c_void);
+        self.selected = s;
     }
     fn score_id(&self) -> i32 {
-        self.m().mScoreID
+        self.score_id
     }
     fn set_score_id(&mut self, id: i32) {
-        self.m_mut().mScoreID = id;
+        self.score_id = id;
     }
     fn state(&self) -> i32 {
-        self.m().mState
+        self.state
     }
     fn set_state(&mut self, s: i32) {
-        self.m_mut().mState = s;
+        self.state = s;
     }
     fn intensity_delay(&self) -> u32 {
-        self.m().mIntensityDelay
+        self.intensity_delay
     }
     fn set_intensity_delay(&mut self, d: u32) {
-        self.m_mut().mIntensityDelay = d;
+        self.intensity_delay = d;
     }
     fn intensity(&self) -> u32 {
-        self.m().mIntensity
+        self.signals.current.load(Ordering::Acquire)
     }
     fn set_intensity(&mut self, i: u32) {
-        self.m_mut().mIntensity = i;
+        self.signals.current.store(i, Ordering::Release);
     }
     fn time_to_next_song(&self) -> u32 {
-        // SAFETY: volatile read of live field
-        unsafe { read_volatile(addr_of!(self.m().mTimeToNextSong)) }
+        self.time_to_next_song
     }
     fn set_time_to_next_song(&mut self, t: u32) {
-        // SAFETY: volatile write of live field
-        unsafe { write_volatile(addr_of_mut!(self.m_mut().mTimeToNextSong), t) };
+        self.time_to_next_song = t;
     }
     fn requested_intensity(&self) -> u32 {
-        self.m().mRequestedIntensity
+        self.requested_intensity
     }
     fn set_requested_intensity(&mut self, i: u32) {
-        self.m_mut().mRequestedIntensity = i;
+        self.requested_intensity = i;
     }
     fn random(&mut self) -> f32 {
-        // SAFETY: live random generator
-        unsafe { ee_base::random::ee_urandom_generate(&mut self.m_mut().mRandom) }
+        self.random.generate()
     }
     fn request_stop(&mut self) {
-        // SAFETY: live manager
-        unsafe { ee_musiccpp_request_stop(self.manager) };
+        self.signals.stop.set(&PlatHost);
     }
     fn last_error(&mut self) {
         let _ = ee_base::plat_sys::thread::last_error();
     }
     fn current_epoch(&mut self) -> Option<i32> {
+        if !crate::sim_world::try_read_lock() {
+            return None;
+        }
+        struct Unlock;
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                crate::sim_world::read_unlock();
+            }
+        }
+        let _unlock = Unlock;
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
         let tree = if player != 0 { crate::tech_tree::objects::player_tree(player) } else { 0 };
         if tree == 0 {
@@ -165,49 +199,53 @@ impl Host for MusicHost {
         ee_base::plat_core::time::PlatSleep(ms);
     }
     fn random_song(&mut self, epoch: i32) -> Option<Song> {
-        let p = crate::preload_media::ee_musiccpp_random_song(epoch) as usize;
-        (p != 0).then_some(Song(p))
+        let track = crate::preload_media::random_song(epoch)?;
+        let song = Song(track.handle());
+        if !self.tracks.iter().any(|t| t.handle() == song.0) {
+            self.tracks.push(track);
+        }
+        Some(song)
     }
     fn song_load(&mut self, s: Song) {
-        unsafe { crate::preload_media::ee_preload_music_load_score(s.0 as *mut c_void) };
+        self.track(s).load();
     }
     fn song_score_id(&self, s: Song) -> i32 {
-        song_obj(s).mScoreID
+        self.track(s).score_id()
     }
     fn song_unload(&mut self, s: Song) -> i32 {
-        unsafe { crate::preload_media::ee_preload_music_unload_score(s.0 as *mut c_void) }
+        self.track(s).unload()
     }
     fn song_reverb(&self, s: Song) -> [f32; 4] {
-        let f = &song_obj(s).fields;
+        let f = &self.track(s).fields;
         [f.mReverbGain, f.mReverbHighFreqRTRatio, f.mReverbMix, f.mReverbTime]
     }
     fn volume(&self) -> f32 {
-        conductorobj::ee_sound_conductor_fields(self.cond()).volume
+        conductorobj::ee_sound_conductor_fields(self.conductor).volume
     }
     fn set_volume(&mut self, v: f32) {
-        conductorobj::ee_sound_conductor_set_volume(self.cond(), v);
+        conductorobj::ee_sound_conductor_set_volume(self.conductor, v);
     }
     fn stop(&mut self) {
-        conductorobj::ee_sound_conductor_stop(self.cond());
+        conductorobj::ee_sound_conductor_stop(self.conductor);
     }
     fn score(&mut self, id: i32) -> Option<Score> {
-        let s = conductorobj::ee_sound_conductor_score(self.cond(), id);
+        let s = conductorobj::ee_sound_conductor_score(self.conductor, id);
         (s != 0).then_some(Score(s))
     }
     fn set_repeat_count(&mut self, s: Score, count: u32) {
         ee_audio::sound::objects::ee_sound_score_set_repeat_count(s.0, count);
     }
     fn conductor_set_intensity(&mut self, intensity: u32, immediate: bool) {
-        conductorobj::ee_sound_conductor_set_intensity(self.cond(), intensity, immediate);
+        conductorobj::ee_sound_conductor_set_intensity(self.conductor, intensity, immediate);
     }
     fn set_reverb_style(&mut self, reverb: [f32; 4]) {
-        conductorobj::ee_sound_conductor_set_reverb_style(self.cond(), reverb[0], reverb[1], reverb[2], reverb[3]);
+        conductorobj::ee_sound_conductor_set_reverb_style(self.conductor, reverb[0], reverb[1], reverb[2], reverb[3]);
     }
     fn play(&mut self, id: i32) {
-        conductorobj::ee_sound_conductor_play(self.cond(), id);
+        conductorobj::ee_sound_conductor_play(self.conductor, id);
     }
     fn transition_to(&mut self, id: i32, command: u32, _flags: u32) {
-        conductorobj::ee_sound_conductor_transition_to(self.cond(), id, command);
+        conductorobj::ee_sound_conductor_transition_to(self.conductor, id, command);
     }
     fn global_set_intensity(&mut self, intensity: u32, immediate: bool) {
         let mixer = super::globals::get!(gConductor) as usize;
@@ -216,105 +254,111 @@ impl Host for MusicHost {
     }
 }
 
-/// `SetIntensity`'s rule (the caller sets the event after it).
-#[cfg(not(test))]
-pub(crate) fn request_intensity(manager: *mut c_void, intensity: u32) {
-    music::request_intensity(&mut MusicHost { manager }, intensity);
+struct Manager {
+    signals: Arc<Signals>,
+    thread: usize,
 }
 
-/// The constructor: no song, intensity 0, ten minutes to the next song, the generator seeded with the time, the
-/// seven events, the music thread started at `priority` and waited for, then the conductor's intensity.
-pub unsafe fn ee_gamecpp_music_init(manager: *mut c_void, priority: i32) {
-    let m = members(manager);
-    // SAFETY: the manager's members; the thread starts after they are set and reads them as the C++'s did
-    unsafe {
-        (*m).mMusic = std::ptr::null_mut();
-        (*m).mScoreID = 0;
-        (*m).mIntensityDelay = 0;
-        (*m).mIntensity = 0;
-        (*m).mRequestedIntensity = 0;
-        (*m).mState = 0;
-        write_volatile(addr_of_mut!((*m).mTimeToNextSong), 600000);
-        (*m).mRandom = EeURandom {
-            seed: ee_base::time::ee_time_get(),
-            multiplier: 0x343fd,
-            modulus: 0x8000_0000,
-            increment: 0x269ec3,
-        };
-        for (k, expression) in EVENT_EXPRESSIONS.iter().enumerate() {
-            let r = ts::ee_ts_event_new(addr_of_mut!((*m).mEvents[k]), false);
-            verify(r == EE_TS_OK, 124 + k as u32, expression);
-        }
-        let r = ts::ee_ts_thread_new(addr_of_mut!((*m).mThread), Some(ee_gamecpp_music_main), manager, 0, false);
+impl Manager {
+    fn spawn(conductor: usize, priority: i32) -> Self {
+        let signals = Arc::new(Signals::new());
+        let host = MusicHost::new(Arc::clone(&signals), conductor, ee_base::time::ee_time_get());
+        let thread = safe::thread_spawn(Box::new(move || run(host)), 0, false);
         verify(
-            r == EE_TS_OK,
+            thread != 0,
             133,
             b"TSScheduler::CreateThread(this->mThread, EEMusicManager::MusicManagerMain, (void*)this) == keseOK",
         );
-        let r = ts::ee_ts_thread_set_priority((*m).mThread, priority as i32);
+        let r = safe::thread_set_priority(thread, priority);
         verify(r == EE_TS_OK, 134, b"this->mThread->SetPriority(inThreadPriority) == keseOK");
-        ts::ee_ts_event_wait((*m).mEvents[CREATED], EE_TS_WAIT_INFINITE);
-        ts::ee_ts_thread_set_name((*m).mThread, c"MusicManager".as_ptr());
-        conductorobj::ee_sound_conductor_set_intensity(conductor(manager), (*m).mIntensity as u32, true);
+        signals.created.wait(&PlatHost, EE_TS_WAIT_INFINITE);
+        safe::thread_set_name(thread, "MusicManager");
+        conductorobj::ee_sound_conductor_set_intensity(conductor, 0, true);
+        Self { signals, thread }
     }
 }
 
-/// The destructor: the thread told to exit and waited for, the events and the thread freed.
-pub unsafe fn ee_gamecpp_music_destroy(manager: *mut c_void) {
-    let m = members(manager);
-    // SAFETY: the manager's members
-    unsafe {
-        ts::ee_ts_event_set((*m).mEvents[EXIT]);
-        ts::ee_ts_event_wait((*m).mEvents[DONE], EE_TS_WAIT_INFINITE);
-        for e in (*m).mEvents {
-            ts::ee_ts_event_free(e);
-        }
-        ts::ee_ts_thread_free((*m).mThread);
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.signals.exit.set(&PlatHost);
+        self.signals.done.wait(&PlatHost, EE_TS_WAIT_INFINITE);
+        safe::thread_free(self.thread);
     }
 }
 
-/// `MusicManagerMain`: the music thread. It waits for exit, pause, intensity, start or stop (or the time to the
-/// next song) and hands each wake-up to the Rust step (`ee_audio::sound::music::step`) until it says to exit.
-pub unsafe extern "C" fn ee_gamecpp_music_main(manager: *mut c_void) -> u32 {
-    let m = members(manager);
+fn run(mut host: MusicHost) {
     let mut last = ee_base::time::ee_time_get();
-    // SAFETY: the manager's members (its events live until the destructor has waited for this thread)
-    unsafe {
-        ts::ee_ts_event_set((*m).mEvents[CREATED]);
-        let events: [*const EeTsEvent; WAKE_UPS] = std::array::from_fn(|k| (*m).mEvents[EXIT + k] as *const EeTsEvent);
-        ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
-        loop {
-            if ee_base::util::fp::ee_util_fp_precision() != PRECISION_53 {
-                ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
-            }
-            if ee_base::util::fp::ee_util_fp_rounding() != 0 {
-                ee_base::util::fp::ee_util_fp_set_rounding(0);
-            }
-            let timeout = read_volatile(addr_of!((*m).mTimeToNextSong));
-            let result = ts::ee_ts_event_wait_any(events.as_ptr(), WAKE_UPS as u32, timeout as u32);
-            let now = ee_base::time::ee_time_get();
-            let elapsed = now.wrapping_sub(last);
-            last = now;
-            if music::step(&mut MusicHost { manager }, result, elapsed) {
-                break;
-            }
+    let signals = Arc::clone(&host.signals);
+    signals.created.set(&PlatHost);
+    let events = signals.wakeups();
+    ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
+    loop {
+        if ee_base::util::fp::ee_util_fp_precision() != PRECISION_53 {
+            ee_base::util::fp::ee_util_fp_set_precision(PRECISION_53);
         }
-        ts::ee_ts_event_set((*m).mEvents[DONE]);
+        if ee_base::util::fp::ee_util_fp_rounding() != 0 {
+            ee_base::util::fp::ee_util_fp_set_rounding(0);
+        }
+        let result = EeTsEvent::wait_any(&PlatHost, &events, host.time_to_next_song());
+        let now = ee_base::time::ee_time_get();
+        let elapsed = now.wrapping_sub(last);
+        last = now;
+        if host.step(result, elapsed) {
+            break;
+        }
     }
-    0
+    drop(host);
+    signals.done.set(&PlatHost);
 }
 
-/// `Start()`: `mStart->Set()`.
+static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
+
+pub(crate) fn create() {
+    let mixer = super::globals::get!(gConductor) as usize;
+    let conductor = ee_audio::sound::mixerobj::ee_sound_mixer_conductor(mixer);
+    let manager = Manager::spawn(conductor, 0);
+    let previous = MANAGER.lock().unwrap().replace(manager);
+    drop(previous);
+}
+
+pub(crate) fn shutdown() {
+    // Remove the sender before waiting. Late UI or render calls are harmless.
+    let manager = MANAGER.lock().unwrap().take();
+    drop(manager);
+}
+
+fn signals() -> Option<Arc<Signals>> {
+    MANAGER.lock().unwrap().as_ref().map(|manager| Arc::clone(&manager.signals))
+}
+
+pub(crate) fn current_intensity() -> u32 {
+    signals().map_or(0, |s| s.current.load(Ordering::Acquire))
+}
+
+pub(crate) fn request_intensity(level: u32) {
+    if let Some(s) = signals() {
+        s.request_intensity(level);
+    }
+}
+
 #[cfg(not(test))]
-pub(crate) fn request_start(manager: *mut c_void) {
-    // SAFETY: the live manager's events
-    unsafe { ts::ee_ts_event_set((*members(manager)).mEvents[STOP - 1]) };
+pub(crate) fn request_pause() {
+    if let Some(s) = signals() {
+        s.pause.set(&PlatHost);
+    }
 }
 
-/// `Stop()`: `mStop->Set()`.
-pub unsafe fn ee_musiccpp_request_stop(manager: *mut c_void) {
-    // SAFETY: the manager's events
-    unsafe { ts::ee_ts_event_set((*members(manager)).mEvents[STOP]) };
+#[cfg(not(test))]
+pub(crate) fn request_start() {
+    if let Some(s) = signals() {
+        s.start.set(&PlatHost);
+    }
+}
+
+pub(crate) fn request_stop() {
+    if let Some(s) = signals() {
+        s.stop.set(&PlatHost);
+    }
 }
 
 #[cfg(test)]
@@ -322,14 +366,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_members_are_the_classes_order() {
-        use std::mem::offset_of;
-        let pointer = std::mem::size_of::<*mut c_void>();
-        assert_eq!(offset_of!(EeGamecppMusicMembers, mConductor), 16);
-        assert_eq!(offset_of!(EeGamecppMusicMembers, mThread), 16 + pointer);
-        assert_eq!(offset_of!(EeGamecppMusicMembers, mMusic), 16 + 9 * pointer);
-        assert_eq!(offset_of!(EeGamecppMusicMembers, mScoreID), 16 + 10 * pointer);
-        assert_eq!(EVENT_EXPRESSIONS[EXIT], b"TSScheduler::CreateEvent(this->mExit, false) == keseOK");
-        assert_eq!(EXIT + WAKE_UPS, 7);
+    fn worker_preserves_the_generator_and_initial_delay() {
+        let mut host = MusicHost::new(Arc::new(Signals::new()), 0, 1);
+        assert_eq!(host.music(), None);
+        assert_eq!(host.time_to_next_song(), 600_000);
+        assert_eq!(host.random(), ee_base::random::URandom::new(1).generate());
+    }
+
+    #[test]
+    fn coalesced_intensity_changes_apply_in_order_before_elapsed_time() {
+        let signals = Arc::new(Signals::new());
+        let mut host = MusicHost::new(Arc::clone(&signals), 0, 1);
+        host.set_intensity(3);
+        host.set_intensity_delay(1000);
+        signals.request_intensity(4);
+        signals.request_intensity(2);
+        let event = EeTsEvent::wait_any(&PlatHost, &signals.wakeups(), 1000);
+        assert_eq!(event, 2);
+        assert!(!host.step(event, 250));
+        assert_eq!(host.requested_intensity(), 2);
+        assert_eq!(host.intensity_delay(), 4750);
+        assert_eq!(host.intensity(), 3);
+    }
+
+    #[test]
+    fn music_thread_exits_before_the_last_signal_owner_releases_events() {
+        let worker = Manager::spawn(0, 0);
+        let sender = Arc::clone(&worker.signals);
+        let thread = worker.thread;
+        drop(worker);
+        assert!(ee_base::ts::SCHEDULER.lookup(thread as *const _).is_none());
+        assert_eq!(sender.stop.set(&PlatHost), EE_TS_OK);
+        assert_eq!(EeTsEvent::wait_any(&PlatHost, &sender.wakeups(), 1000), 4);
     }
 }

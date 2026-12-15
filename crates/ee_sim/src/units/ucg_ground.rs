@@ -1,119 +1,65 @@
 //! The ground and sea classes' unit bodies over their C++ statements (the units' lane, round 7; were
 //! EEUnitClassGround.cpp): `AmbientAddToTile`/`AmbientRemoveFromTile`, `ResourceAddToTile`,
 //! `ResourceSimpleUnitCreated`, `LandUnitCreated`, `LandCallParatroopPlane` (its path cls_move.rs's, as `PathToward`
-//! called it), `NavalUnitCreated`, `NavalHasArrived`, `UpdateResourceUnit`. Each C++ statement one `EE_UNITS_UCG_*`
-//! case of `ee_units_uc_host` (EEUnitClassGround.cpp; the class host's statements, `EE_UNITS_UC_*`, reach
-//! EEUnitClass.cpp's through it), in the original's order.
+//! called it), `NavalUnitCreated`, `NavalHasArrived`, `UpdateResourceUnit`.
 
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
 use crate::units::uc_body::*;
 use crate::units::uc_create::*;
-use crate::units::uc_produce::*;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
 use ee_base::math::um::floor;
 
-// ---- the statements (from 1600)
-/// unit `a`'s `mTileX`
-pub const EE_UNITS_UCG_TILE_X_OF: i32 = 1600;
-/// unit `a`'s `mTileY`
-pub const EE_UNITS_UCG_TILE_Y_OF: i32 = 1601;
-/// tile `a`'s `mUnits = AddUnit(unit b, mUnits)`
-pub const EE_UNITS_UCG_TILE_ADD: i32 = 1602;
-/// tile `a`'s `RemoveUnit(unit b)`
-pub const EE_UNITS_UCG_TILE_REMOVE: i32 = 1603;
-/// unit `a`'s `mIsQueuedForDelete`
-pub const EE_UNITS_UCG_QUEUED_FOR_DELETE: i32 = 1604;
-/// `class->BaseSimpleUnitCreated(unit a)`
-pub const EE_UNITS_UCG_BASE_SIMPLE_CREATED: i32 = 1605;
-/// unit `a`'s `SetResourceType(class->mResourceType)`
-pub const EE_UNITS_UCG_SET_RESOURCE_TYPE: i32 = 1606;
-/// unit `a`'s `mResourceType`
-pub const EE_UNITS_UCG_RESOURCE_TYPE: i32 = 1607;
-/// unit `a`'s `SetResourceAmount(class->mResourceAmount)`
-pub const EE_UNITS_UCG_SET_RESOURCE_AMOUNT: i32 = 1608;
-/// `unit->mUnitClass->mUnitType`
-pub const EE_UNITS_UCG_UNIT_TYPE: i32 = 1609;
-/// `unit->SetPower(unit->mUnitClass->mPower)`
-pub const EE_UNITS_UCG_SET_CLASS_POWER: i32 = 1610;
-/// `::gWorld.GetMap()->GetTile(b, c)`
-pub const EE_UNITS_UCG_MAP_TILE: i32 = 1611;
-/// `f[0] = ` class `a`'s `mCruiseAltitude`
-pub const EE_UNITS_UCG_CRUISE_ALTITUDE_OF: i32 = 1612;
-/// class `a`'s `CreateUnitAt(the transformation at b, 0, 0, unit)->mComplexUnit`
-pub const EE_UNITS_UCG_CREATE_PLANE: i32 = 1613;
-/// `EECreateCarrierAircraft(complex unit a, unit->mPlayer->mPlayerID)`
-pub const EE_UNITS_UCG_CARRIER_AIRCRAFT: i32 = 1614;
-/// `EEUGRust::NewUnloadTransport(complex unit a, b, c, false)`
-pub const EE_UNITS_UCG_NEW_UNLOAD_TRANSPORT: i32 = 1615;
-/// complex unit `a`'s `SetFlightTime(b)`
-pub const EE_UNITS_UCG_SET_FLIGHT_TIME_OF: i32 = 1616;
-/// `unit->SetTransformation(the transformation at a, true)`
-pub const EE_UNITS_UCG_SET_TRANSFORMATION: i32 = 1617;
-/// `unit->mCollisionState`
-pub const EE_UNITS_UCG_COLLISION_STATE: i32 = 1618;
-/// `unit->mWaypoints.size()`
-pub const EE_UNITS_UCG_WAYPOINT_COUNT: i32 = 1619;
-/// `unit->GetNextWaypointPoint(f[0..3])`
-pub const EE_UNITS_UCG_NEXT_WAYPOINT: i32 = 1620;
-/// `f[0] = unit->mCollisionRadius`
-pub const EE_UNITS_UCG_COLLISION_RADIUS: i32 = 1621;
-/// `unit->UpdateResourcesRotting()`
-pub const EE_UNITS_UCG_RESOURCES_ROTTING: i32 = 1622;
-
-// ---- the bodies (`ee_units_ucg_call`'s `what`)
-pub const EE_UNITS_UCG_DO_AMBIENT_ADD: i32 = 1;
-pub const EE_UNITS_UCG_DO_AMBIENT_REMOVE: i32 = 2;
-pub const EE_UNITS_UCG_DO_RESOURCE_ADD: i32 = 3;
-pub const EE_UNITS_UCG_DO_RESOURCE_CREATED: i32 = 4;
-pub const EE_UNITS_UCG_DO_LAND_CREATED: i32 = 5;
-pub const EE_UNITS_UCG_DO_CALL_PARATROOP_PLANE: i32 = 6;
-pub const EE_UNITS_UCG_DO_NAVAL_CREATED: i32 = 7;
-pub const EE_UNITS_UCG_DO_NAVAL_ARRIVED: i32 = 8;
-pub const EE_UNITS_UCG_DO_UPDATE_RESOURCE_UNIT: i32 = 9;
-
-const RESOURCE_NONE: i64 = 0;
-const UNIT_TYPE_RADIO_MAN: i64 = 0x2ef;
-const UNIT_TYPE_PARATROOPER_PLANE: i64 = 0x2e1;
-const ACTION_FLY: i64 = 1006;
-const ACTION_RESOURCES_ROTTING: i64 = 6001;
-const ACTION_UNIT_ROTTING: i64 = 6002;
-const GOAL_LOCATION: i64 = 1;
+const UNIT_TYPE_RADIO_MAN: u32 = 0x2ef;
+const UNIT_TYPE_PARATROOPER_PLANE: u32 = 0x2e1;
+const ACTION_FLY: u32 = 1006;
+const ACTION_RESOURCES_ROTTING: u32 = 6001;
+const ACTION_UNIT_ROTTING: u32 = 6002;
+const GOAL_LOCATION: u8 = crate::unit_ids::EEUnitGoalKind::kGoalLocation as u8;
 /// `3.1415927f` (the paratroop plane's yaw)
 const YAW_PI: f32 = std::f32::consts::PI;
 /// a slow request's speed (`NavalHasArrived`)
 const ARRIVED_SPEED: f32 = 0.05;
 
-/// The movement's Rust a body calls (cls_move.rs's FFI function, as `PathToward` called it).
-pub trait UcgRust {
+/// The position and collision data used to test for arrival.
+#[derive(Clone, Copy, Default)]
+pub struct Hull {
+    pub sinking: bool,
+    pub radius: f32,
+}
+
+pub trait UcgRust: PathToward {
+    fn tile_status(&self, unit: u64) -> ([i32; 2], bool);
+    fn tile_membership(&mut self, tile: u64, unit: u64, add: bool);
+    fn initialize_health(&mut self, unit: u64);
+    fn create_plane(&mut self, class: u64, creator: u64, t: &GeTransformation) -> u64;
+    fn carrier_aircraft(&mut self, caller: u64, plane: u64);
+    fn unload_goal(&mut self, plane: u64, tile: [i32; 2]) -> u64;
+    fn hull(&self, unit: u64) -> Hull;
+    fn waypoints(&self, unit: u64) -> (usize, [f32; 3]);
+}
+pub trait PathToward {
     /// `ee_units_mv_path_toward(unit, from, to, snap)`
     fn path_toward(&mut self, unit: u64, from: [f32; 3], to: [f32; 3], snap: bool);
 }
 
-/// The tiles of a footprint (`size` from tile `x`, `y`), its own tile first: `op` on each that exists
-fn each_footprint_tile<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64, op: i32) {
-    let size = s.s(EE_UNITS_UC_TILE_SIZE) as i32;
-    let x = s.a(EE_UNITS_UCG_TILE_X_OF, unit) as i32;
-    let y = s.a(EE_UNITS_UCG_TILE_Y_OF, unit) as i32;
-    footprint(s, unit, op, size, x, y);
-}
-
-fn footprint<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64, op: i32, size: i32, x: i32, y: i32) {
+/// Walk the footprint from its own tile, even for a size-zero class.
+fn footprint<H: UcHost + UcgRust + ?Sized>(h: &mut H, unit: u64, add: bool, size: i32, [x, y]: [i32; 2]) {
     let (end_x, end_y) = (x.wrapping_add(size), y.wrapping_add(size));
-    let tile = s.abc(EE_UNITS_UC_GET_TILE, 0, i64::from(x), i64::from(y)) as u64;
+    let tile = h.tile_at([x, y]);
     if tile != 0 {
-        s.ab(op, tile, unit as i64);
+        h.tile_membership(tile, unit, add);
     }
     for i in x..end_x {
         for j in y..end_y {
             if i == x && j == y {
                 continue;
             }
-            let tile = s.abc(EE_UNITS_UC_GET_TILE, 0, i64::from(i), i64::from(j)) as u64;
+            let tile = h.tile_at([i, j]);
             if tile != 0 {
-                s.ab(op, tile, unit as i64);
+                h.tile_membership(tile, unit, add);
             }
         }
     }
@@ -121,174 +67,199 @@ fn footprint<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64, op: i32, size: i32
 
 /// `AmbientAddToTile(unit)` (`add`) / `AmbientRemoveFromTile(unit)`: the unit on (off) every map tile of its
 /// footprint, its own tile first.
-pub fn ambient_tiles<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, add: bool) {
-    let mut s = S { h, class, unit: 0 };
-    each_footprint_tile(&mut s, unit, if add { EE_UNITS_UCG_TILE_ADD } else { EE_UNITS_UCG_TILE_REMOVE });
+pub fn ambient_tiles<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64, add: bool) {
+    let size = h.class_profile(class).tile_size;
+    let (tile, _) = h.tile_status(unit);
+    footprint(h, unit, add, size, tile);
 }
 
 /// `ResourceAddToTile(unit)`: the resource on every tile of its footprint (its own tile first), unless it is queued
 /// for deletion.
-pub fn resource_add<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let mut s = S { h, class, unit: 0 };
-    let size = s.s(EE_UNITS_UC_TILE_SIZE) as i32;
-    let x = s.a(EE_UNITS_UCG_TILE_X_OF, unit) as i32;
-    let y = s.a(EE_UNITS_UCG_TILE_Y_OF, unit) as i32;
-    if s.a(EE_UNITS_UCG_QUEUED_FOR_DELETE, unit) != 0 {
-        return;
-    }
-    footprint(&mut s, unit, EE_UNITS_UCG_TILE_ADD, size, x, y);
-}
-
-/// The class's resource on a new unit (its amount when it has one)
-fn resource<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64) {
-    s.a(EE_UNITS_UCG_SET_RESOURCE_TYPE, unit);
-    if s.a(EE_UNITS_UCG_RESOURCE_TYPE, unit) != RESOURCE_NONE {
-        s.a(EE_UNITS_UCG_SET_RESOURCE_AMOUNT, unit);
+pub fn resource_add<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64) {
+    let size = h.class_profile(class).tile_size;
+    let (tile, queued) = h.tile_status(unit);
+    if !queued {
+        footprint(h, unit, true, size, tile);
     }
 }
 
 /// `ResourceSimpleUnitCreated(unit)`: a new resource unit with the class's resource type and amount.
-pub fn resource_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let mut s = S { h, class, unit: 0 };
-    s.a(EE_UNITS_UCG_BASE_SIMPLE_CREATED, unit);
-    resource(&mut s, unit);
+pub fn resource_created<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64) {
+    h.initialize_health(unit);
+    h.edit_unit(unit, UnitEdit::ResourceFrom(class));
 }
 
 /// `LandUnitCreated(unit)`: a new land unit with its class's resource; the radio man's power.
-pub fn land_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
+pub fn land_created<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64) {
     base_unit_created(&mut *h, class, unit);
-    let mut s = S { h, class, unit };
-    resource(&mut s, unit);
-    if s.s(EE_UNITS_UCG_UNIT_TYPE) == UNIT_TYPE_RADIO_MAN {
-        s.s(EE_UNITS_UCG_SET_CLASS_POWER);
+    h.edit_unit(unit, UnitEdit::ResourceFrom(class));
+    if h.unit_type_id(unit) == UNIT_TYPE_RADIO_MAN {
+        h.edit_unit(unit, UnitEdit::PowerFromClass);
     }
+}
+
+/// The last contiguous tile in the +y direction from the calling unit.
+pub(crate) fn approach_tile([x, mut y]: [i32; 2], mut exists: impl FnMut(i32, i32) -> bool) -> [i32; 2] {
+    while exists(x, y) {
+        y = y.wrapping_add(1);
+    }
+    [x, y.wrapping_sub(1)]
 }
 
 /// `LandCallParatroopPlane(unit)`: a paratroop plane over the last map tile beyond the unit in +y, flying to the
 /// unit's goal location to unload its cargo.
-pub fn call_paratroop_plane<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let mut s = S { h: &mut *h, class, unit };
-    let plane_class = s.b(EE_UNITS_UC_CLASS_AT, UNIT_TYPE_PARATROOPER_PLANE) as u64;
+pub fn call_paratroop_plane<H: UcHost + UcgRust + ?Sized>(h: &mut H, _class: u64, unit: u64, [x, y]: [i32; 2]) {
+    let (plane_class, plane_profile) = h.class_by_type(UNIT_TYPE_PARATROOPER_PLANE);
     let mut t = GeTransformation::IDENTITY;
-    let x = s.a(EE_UNITS_UCG_TILE_X_OF, unit) as i32;
-    let mut y = s.a(EE_UNITS_UCG_TILE_Y_OF, unit) as i32;
-    while s.abc(EE_UNITS_UCG_MAP_TILE, 0, i64::from(x), i64::from(y)) != 0 {
-        y = y.wrapping_add(1);
-    }
     t.m[0][3] = x as f32;
-    t.m[1][3] = y.wrapping_sub(1) as f32;
-    t.m[2][3] = s.float(EE_UNITS_UCG_CRUISE_ALTITUDE_OF, plane_class, 0);
+    t.m[1][3] = y as f32;
+    t.m[2][3] = plane_profile.cruise;
     t.set_orientation(RotationOrder::Ypr, YAW_PI, 0.0, 0.0);
-    let plane = s.ab(EE_UNITS_UCG_CREATE_PLANE, plane_class, addr(&mut t.m) as i64) as u64;
-    s.a(EE_UNITS_UCG_CARRIER_AIRCRAFT, plane);
-    let mut f = [YAW_PI, 0.0, 0.0, 0.0];
-    s.f(EE_UNITS_UC_SET_ORIENTATION, plane, 0, 0, &mut f);
+    let plane = h.create_plane(plane_class, unit, &t);
+    h.carrier_aircraft(unit, plane);
+    h.edit_unit(
+        plane,
+        UnitEdit::Orientation(ee_base::math::types::GeOrientation { yaw: YAW_PI, pitch: 0.0, roll: 0.0 }),
+    );
     let mut target = [0.0f32; 3];
-    let goal = s.s(EE_UNITS_UC_GOAL_STATE_SELF) as u64;
-    s.point(EE_UNITS_UC_GOAL_LOCATION, goal, 0, 0, &mut target);
-    let unload = s.abc(EE_UNITS_UCG_NEW_UNLOAD_TRANSPORT, plane, target[0] as i32 as i64, target[1] as i32 as i64);
-    s.ab(EE_UNITS_UC_QUEUE_GOAL_ON, plane, unload);
-    s.ab(EE_UNITS_UCG_SET_FLIGHT_TIME_OF, plane, 1_000_000);
+    let goal = h.current_goal(unit);
+    h.read_goal_location(goal, &mut target);
+    let unload = h.unload_goal(plane, [target[0] as i32, target[1] as i32]);
+    h.queue_goal(plane, unload);
+    h.edit_unit(plane, UnitEdit::FlightTime(1_000_000));
     let start = [t.m[0][3], t.m[1][3], t.m[2][3]];
     h.path_toward(plane, start, target, true);
-    let mut s = S { h, class, unit };
-    s.ab(EE_UNITS_UC_START_ACTION, plane, ACTION_FLY);
-    s.a(EE_UNITS_UC_ACTION_CHANGED, plane);
+    h.start_unit_action(plane, ACTION_FLY);
+    h.unit_action_changed(plane);
 }
 
 /// `NavalUnitCreated(unit)`: a new ship at sea level (z 0), with the class's resource type and amount.
-pub fn naval_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
+pub fn naval_created<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut t = GeTransformation::IDENTITY;
-    h.uc(EE_UNITS_UC_LOCATION_MATRIX, class, unit, unit, addr(&mut t.m) as i64, 0, &mut [0.0; 4]);
+    h.read_transform(unit, &mut t.m);
     base_unit_created(&mut *h, class, unit);
-    let mut s = S { h, class, unit };
     t.m[2][3] = 0.0;
-    s.a(EE_UNITS_UCG_SET_TRANSFORMATION, addr(&mut t.m));
-    resource(&mut s, unit);
+    h.apply_transform(unit, &t.m);
+    h.edit_unit(unit, UnitEdit::ResourceFrom(class));
 }
 
 /// `NavalHasArrived(unit, value)`: whether the ship may stop (already sinking, a slow request, or at the path's end
 /// tile with its speed reached).
 // the original's `mCollisionRadius < inValue ? false : true` (a NaN arrives)
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub fn naval_arrived<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, value: f32) -> bool {
-    let mut s = S { h, class, unit };
-    if s.s(EE_UNITS_UCG_COLLISION_STATE) == 8 || value <= ARRIVED_SPEED {
+pub fn naval_arrived<H: UcHost + UcgRust + ?Sized>(h: &mut H, _class: u64, unit: u64, value: f32) -> bool {
+    let hull = h.hull(unit);
+    if hull.sinking || value <= ARRIVED_SPEED {
         return true;
     }
-    let count = s.s(EE_UNITS_UCG_WAYPOINT_COUNT) as u32;
-    let mut position = [0.0f32; 3];
-    s.point(EE_UNITS_UCG_NEXT_WAYPOINT, 0, 0, 0, &mut position);
-    position[2] = 0.0;
-    if s.s(EE_UNITS_UC_PRODUCER_TILE_X) as i32 == floor(position[0]) as i32
-        && s.s(EE_UNITS_UC_PRODUCER_TILE_Y) as i32 == floor(position[1]) as i32
+    let (count, position) = h.waypoints(unit);
+    if h.tile_coords(unit) == [floor(position[0]) as i32, floor(position[1]) as i32]
         && (count > 1
-            || s.float(EE_UNITS_UCG_COLLISION_RADIUS, 0, 0) >= 2.0
-            || (s.b(EE_UNITS_UC_QUEUE_LEN, 0) as u32 > 1 && {
-                let goal = s.s(EE_UNITS_UC_GOAL_STATE_SELF) as u64;
-                goal != 0 && s.a(EE_UNITS_UC_GOAL_KIND, goal) == GOAL_LOCATION
+            || hull.radius >= 2.0
+            || (h.queued_goal_at(unit, 0, 1).is_some() && {
+                let goal = h.current_goal(unit);
+                goal != 0 && h.goal_type(goal) == GOAL_LOCATION
             }))
     {
-        return !(s.float(EE_UNITS_UCG_COLLISION_RADIUS, 0, 0) < value);
+        return !(hull.radius < value);
     }
     false
 }
 
 /// `UpdateResourceUnit(unit)`: a fish's orbitals; its resources rot, or a rotting unit counts its time down.
-pub fn update_resource_unit<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let mut s = S { h, class, unit };
-    s.s(EE_UNITS_UC_UPDATE_ORBITALS);
-    let command = s.s(EE_UNITS_UC_COMMAND_KIND);
+pub fn update_resource_unit<H: UcHost + ?Sized>(h: &mut H, _class: u64, unit: u64) {
+    h.advance_orbitals(unit);
+    let command = h.unit_command(unit);
     if command == ACTION_RESOURCES_ROTTING {
-        s.s(EE_UNITS_UCG_RESOURCES_ROTTING);
+        h.decay_resources(unit);
     } else if command == ACTION_UNIT_ROTTING {
-        s.s(EE_UNITS_UC_UPDATE_ROTTING);
+        h.advance_rot(unit);
     }
-}
-
-/// Runs body `what` of `class` on `unit` (`a` a simple unit, `f` a value); the choice, or 0.
-pub fn run<H: UcHost + UcgRust + ?Sized>(h: &mut H, what: i32, class: u64, unit: u64, a: u64, f: f32) -> i64 {
-    match what {
-        EE_UNITS_UCG_DO_AMBIENT_ADD => ambient_tiles(h, class, a, true),
-        EE_UNITS_UCG_DO_AMBIENT_REMOVE => ambient_tiles(h, class, a, false),
-        EE_UNITS_UCG_DO_RESOURCE_ADD => resource_add(h, class, a),
-        EE_UNITS_UCG_DO_RESOURCE_CREATED => resource_created(h, class, a),
-        EE_UNITS_UCG_DO_LAND_CREATED => land_created(h, class, unit),
-        EE_UNITS_UCG_DO_CALL_PARATROOP_PLANE => call_paratroop_plane(h, class, unit),
-        EE_UNITS_UCG_DO_NAVAL_CREATED => naval_created(h, class, unit),
-        EE_UNITS_UCG_DO_NAVAL_ARRIVED => return i64::from(naval_arrived(h, class, unit, f)),
-        EE_UNITS_UCG_DO_UPDATE_RESOURCE_UNIT => update_resource_unit(h, class, unit),
-        _ => {}
-    }
-    0
 }
 
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
-    use std::os::raw::c_void;
 
-    use crate::units::uc_body::game::uc_host;
+    use crate::units::rec;
+    use crate::units::uc_body::game::Game;
+    use crate::world::UnitView;
 
-    /// The ground classes' host (`ee_units_uc_host`; the class host's statements pass through it).
-    pub(crate) struct GameG;
-
-    impl UcHost for GameG {
-        #[allow(clippy::too_many_arguments)]
-        fn uc(&mut self, op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-            if let Some(v) = crate::units::tech_cases::uc(op, unit, a) {
-                return v;
-            }
-            if let Some(v) =
-                crate::units::uc_view::uc_view(crate::units::uc_view::Kind::Ground, op, class, unit, a, b, c, f)
-            {
-                return v;
-            }
-            uc_host(op, [class, unit, a], [b, c], f)
-        }
+    fn with_owner<R>(f: impl FnOnce(&crate::World) -> R) -> R {
+        (&crate::astar::world_view::RegisteredWorld as &dyn crate::world::game_hooks::GameWorld).inspect(f)
     }
 
-    impl UcgRust for GameG {
+    pub(crate) fn tile_status_in(w: &crate::World, unit: u64) -> ([i32; 2], bool) {
+        UnitView::from_world_handle(w, unit)
+            .map(|u| {
+                let (x, y) = u.tile_xy();
+                ([x as i32, y as i32], u.queued_for_delete())
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn hull_in(w: &crate::World, unit: u64) -> Hull {
+        rec::unit_in(w, unit)
+            .map(|u| Hull { sinking: u.complex.mCollisionState == 8, radius: u.complex.mCollisionRadius })
+            .unwrap_or_default()
+    }
+
+    /// Refcount changes must run after releasing the mutable tile borrow.
+    pub(crate) fn tile_membership(tile: u64, unit: u64, add: bool) {
+        use crate::units::unit_calls::shims;
+        let changed = rec::with_tile_mut(tile, |t| {
+            if add {
+                t.add_unit_raw(unit);
+                true
+            } else {
+                t.remove_unit_raw(unit)
+            }
+        })
+        .unwrap_or(false);
+        if changed && unit != 0 {
+            if add {
+                shims::reference(unit as usize);
+            } else {
+                shims::dereference(unit as usize);
+            }
+        }
+    }
+    impl UcgRust for Game {
+        fn tile_status(&self, unit: u64) -> ([i32; 2], bool) {
+            with_owner(|w| tile_status_in(w, unit))
+        }
+        fn tile_membership(&mut self, tile: u64, unit: u64, add: bool) {
+            tile_membership(tile, unit, add)
+        }
+        fn initialize_health(&mut self, unit: u64) {
+            if let Some(max) = with_owner(|w| UnitView::from_world_handle(w, unit)?.stats().map(|s| s.max_hit_points()))
+            {
+                crate::units::eu_body::game::set_hit_points(unit, max);
+            }
+        }
+        fn create_plane(&mut self, class: u64, creator: u64, t: &GeTransformation) -> u64 {
+            let unit = crate::units::uck_dispatch::game::create_unit_at(class, creator, Some(t.m), 0, 0);
+            with_owner(|w| rec::complex_handle_in(w, unit as u64))
+        }
+        fn carrier_aircraft(&mut self, caller: u64, plane: u64) {
+            if let Some(id) =
+                with_owner(|w| UnitView::from_world_handle(w, caller)?.player_in(w).map(|p| p.id() as i32))
+            {
+                crate::units::uca_air::carrier_aircraft(&mut crate::units::uc_body::game::Game::default(), plane, id);
+            }
+        }
+        fn unload_goal(&mut self, plane: u64, tile: [i32; 2]) -> u64 {
+            crate::units::uc_host_fwd::new_unload(plane, tile)
+        }
+        fn hull(&self, unit: u64) -> Hull {
+            with_owner(|w| hull_in(w, unit))
+        }
+        fn waypoints(&self, unit: u64) -> (usize, [f32; 3]) {
+            crate::units::waypoints::with_list(unit, |l| (l.len(), l.path_start().map(|(p, _)| p).unwrap_or_default()))
+                .unwrap_or_default()
+        }
+    }
+    impl PathToward for Game {
         fn path_toward(&mut self, unit: u64, from: [f32; 3], to: [f32; 3], snap: bool) {
             crate::units::cls_move_host::ee_units_mv_path_toward(
                 unit,
@@ -302,21 +273,8 @@ pub(crate) mod game {
             );
         }
     }
-
-    /// The ground classes' body `what` (`EE_UNITS_UCG_DO_*`) of `class` on `unit`: `a` a simple unit, `f` a value;
-    /// the choice, or 0.
-    ///
-    /// # Safety
-    /// `class` is a live `EEUnitClass`, `unit` a live `EEComplexUnit` (or NULL), `a` a live `EEUnit` (or 0), on the
-    /// simulation thread.
-    pub fn ee_units_ucg_call(what: i32, class: *mut c_void, unit: *mut c_void, a: u64, f: f32) -> i64 {
-        run(&mut GameG, what, class as usize as u64, unit as usize as u64, a, f)
-    }
 }
-
-#[cfg(not(test))]
-pub(crate) use game::GameG;
 
 #[cfg(test)]
 #[path = "ucg_ground_tests.rs"]
-mod tests;
+pub(crate) mod tests;

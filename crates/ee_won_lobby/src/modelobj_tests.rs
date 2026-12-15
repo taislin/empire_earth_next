@@ -10,7 +10,6 @@ struct Shell {
 
 thread_local! {
     static LOG: TestCell<Vec<String>> = const { TestCell::new(Vec::new()) };
-    static EMPTY: TestCell<isize> = const { TestCell::new(0) };
 }
 
 fn log(s: String) {
@@ -21,21 +20,9 @@ fn shell(kind: Option<EeWonModelKind>) -> isize {
     let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, model: None }));
     if let Some(k) = kind {
         // SAFETY: a new shell
-        unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, host, empty() as *mut c_void)) };
+        unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, host)) };
     }
     s as isize
-}
-
-fn empty() -> isize {
-    EMPTY.with(|e| {
-        if *e.borrow() == 0 {
-            let s = shell(None);
-            // SAFETY: a live shell; the empty string lives for the test
-            unsafe { (*(s as *mut Shell)).rc = 1000 };
-            *e.borrow_mut() = s;
-        }
-        *e.borrow()
-    })
 }
 
 fn rc(p: isize) -> i32 {
@@ -81,9 +68,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
         O::NewPlayer => return held(EeWonModelKind::Player),
         O::ClientReadRouting => {
             // the stand-in record is the id
-            let v = [0isize, b, b * 10, b * 100];
-            // SAFETY: a live model
-            unsafe { model(a).call_with_empty(EeWonModelCall::ClientSetRouting, empty(), v.as_ptr() as isize, 0, 0) };
+            model(a).client_set_routing(WonText::empty(), [0isize, b, b * 10, b * 100]);
         }
         O::PlayerIsTeammate => return 1,
         O::GameJoinStatusHook => return 9,
@@ -99,7 +84,7 @@ fn model(s: isize) -> ModelRef {
 }
 fn call(s: isize, c: EeWonModelCall, a: isize, b: isize, cc: isize) -> isize {
     // SAFETY: a live model, the call's arguments
-    unsafe { model(s).call_with_empty(c, a, b, cc, empty()) }
+    unsafe { model(s).call(c, a, b, cc) }
 }
 fn get(s: isize, f: EeWonModelField) -> isize {
     model(s).get(f)
@@ -269,4 +254,125 @@ fn the_game_player_keeps_its_slot_and_has_no_teammate_without_a_slot_game() {
     assert_eq!(get_ee_player_slot(m(a)), Some(5));
     assert!(get_ee_player_slot(m(plain)).is_none());
     assert!(get_ee_player_slot(0).is_none());
+}
+
+#[test]
+fn internet_rows_read_routing_flags_and_exclude_game_groups() {
+    use crate::{lanview, model};
+    use EeWonModelField as Field;
+    let group = held(EeWonModelKind::Group);
+    set(group, Field::GroupId, 73);
+    set(group, Field::GroupNumClients, 2);
+    set(group, Field::GroupMaxClients, 8);
+    model(group).set_text(ModelText::GroupName, WonText::from("Lobby"));
+    assert_eq!(lanview::chat_room(Default::default(), group), None);
+    set(group, Field::GroupFlags, (model::GROUP_CHAT | model::GROUP_PASSWORD) as isize);
+    assert_eq!(
+        lanview::chat_room(Default::default(), group),
+        Some(lanview::InternetRoom {
+            id: lanview::RoomId { group: Some(73), ..Default::default() },
+            name: "Lobby".into(),
+            users: 2,
+            capacity: 8,
+            password: true
+        })
+    );
+    let client = held(EeWonModelKind::Client);
+    set(client, Field::ClientId, 6);
+    model(client).set_text(ModelText::ClientName, WonText::from("Alice"));
+    set(client, Field::ClientFlags, model::CLIENT_MODERATOR as isize);
+    set(client, Field::ClientIsFriend, 1);
+    set(client, Field::ClientIgnored, 1);
+    set(client, Field::ClientGameMemberFlags, model::MEMBER_MUTED.into());
+    assert_eq!(
+        lanview::internet_player(client, 0),
+        lanview::InternetPlayer {
+            id: lanview::ClientId(6),
+            name: "Alice".into(),
+            options: lanview::PlayerOptions::default(),
+            is_me: false,
+            friend: true,
+            moderator: true,
+            ignored: true,
+            muted: false
+        }
+    );
+    set(client, Field::ClientChatMemberFlags, model::MEMBER_MUTED.into());
+    let row = lanview::internet_player(client, client);
+    assert!(row.is_me && row.muted);
+    host(EeWonModelOp::Release, group, 0, 0);
+    host(EeWonModelOp::Release, client, 0, 0);
+}
+
+#[test]
+fn typed_chat_command_holds_only_an_authorized_target_for_one_dispatch() {
+    use crate::{
+        chatobj::{EeWonChatParser, EeWonChatParserNumber as N, EeWonChatParserText as T},
+        lanview::ChatField,
+    };
+    use ee_won_net::chat;
+    let list = held(EeWonModelKind::ClientList);
+    let me = held(EeWonModelKind::Client);
+    let peer = held(EeWonModelKind::Client);
+    for (client, id, name) in [(me, 7, "Alice"), (peer, 8, "Bob")] {
+        set(client, EeWonModelField::ClientId, id);
+        model(client).set_text(ModelText::ClientName, WonText::from(name));
+        call(list, EeWonModelCall::ListAdd, client, 0, 0);
+    }
+    let wide = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
+    let mut p = EeWonChatParser::new();
+    for (cmd, names) in [
+        (chat::HELP, "?, h, help"),
+        (chat::SHOW_TEAM, "team"),
+        (chat::IGNORE, "i, ignore"),
+        (chat::EMOTE, "me, em"),
+        (chat::INVITE, "invite"),
+        (chat::MUTE, "mute"),
+        (chat::SERVER_BAN, "sban"),
+        (chat::AWAY, "afk"),
+        (chat::ALERT, "alert"),
+        (chat::WHISPER, "w"),
+    ] {
+        p.add_commands(&wide(names), cmd);
+    }
+    for line in [
+        "/ignore",
+        "/i Alice",
+        "/ignore Nobody",
+        "/invite Bob",
+        "/mute Bob 2h",
+        "/alert hi",
+        "/sban Bob 1d",
+        "/w Bob hi",
+        "/bogus",
+        "/team",
+        "not a command",
+        "/me",
+    ] {
+        assert!(p.prepare_command(line, ChatField::Room, list, me).is_some(), "{line}");
+        p.finish_command();
+        assert_eq!(rc(list), 1);
+        assert_eq!(rc(peer), 2);
+    }
+    assert!(p.prepare_command("/ignore Bob", ChatField::Room, list, me).is_none());
+    assert_eq!(p.object(1), peer);
+    assert_eq!(rc(peer), 3);
+    p.finish_command();
+    assert_eq!(rc(peer), 2);
+    assert!(p.prepare_command("/afk", ChatField::Room, list, me).is_none());
+    p.finish_command();
+    assert!(p.prepare_command("/me waves 🌍", ChatField::Team, list, me).is_none());
+    assert_eq!(p.number(N::RoomFlags), 0x1a);
+    assert_eq!(p.text(T::Text), wide("waves 🌍"));
+    p.finish_command();
+    call(me, EeWonModelCall::ClientSetCaptain, 1, 0, 0);
+    for (line, duration) in [("/mute Bob 2h", 7200), ("/mute Bob infinite", 0)] {
+        assert!(p.prepare_command(line, ChatField::Room, list, me).is_none());
+        assert_eq!(p.object(1), peer);
+        assert_eq!(p.number(N::Duration), duration);
+        p.finish_command();
+    }
+    release(list);
+    release(peer);
+    release(me);
 }

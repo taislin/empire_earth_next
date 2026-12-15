@@ -161,7 +161,9 @@ Architecture, as the owner decided:
 
 Do **not** add `mio` or another interim readiness layer.
 
-**C2. With tokio:**
+**C2. With tokio (DONE, 2026-12-07):** (the step-by-step plan and landing log:
+`docs/progress/c2-tokio-plan.md` — C2.0 through C2.7 all landed; `PlatSocket*`, POSIX poll thread, custom HTTP
+engine/cache, and `ee_sim` network I/O are all removed.)
 - `tokio::net` replaces the sockets and the readiness model: `ee_base/src/plat_sys/socket_win32.rs` (307 lines)
   and `socket_posix.rs` (728 lines, the `WSAEventSelect` emulation and its poll thread). **`PlatSocket*` is
   removed.**
@@ -193,6 +195,8 @@ About 980 raw `lua_*`/`luaL_*` calls in `ee_sim/src/ai` (`units_bind.rs` 3,502 l
   `sim_bench` results must stay reproducible across platforms.
 
 ### E. The game loop, the window and the UI (one project)
+
+> **Implementation update, 2026-12-12.** The [iced migration](progress/iced-phase3-plan.md#post-deletion-checkpoint-and-e1-handoff) removed the old lobby loop. The [winit implementation and verification](progress/winit-loop-audit.md#desktop-implementation) describe how the game keeps its fixed-tick physics owner and routes redraw requests to the graphics thread.
 
 Do E1 to E3 together: the old WON lobby's nested loop disappears with the old UI, so inverting the loop first would
 mean rewriting code that is about to be deleted.
@@ -430,7 +434,8 @@ text stack (E3) handles complex scripts, so CJK and right-to-left languages beco
 `tools/open_data.py` / `tools/upscale` instead of decoding PNG at load. Faster loading and much less VRAM,
 especially for the 1.3 GB 4x texture pack. PNG stays the source form in the converter.
 
-**H12. Rendering upgrades.** Move wgpu up from the pinned `v24.0.3` (E3 needs this for iced anyway). Then:
+**H12. Rendering upgrades.** wgpu is at 27.0.1 (moved for iced). Do these on the new renderer of
+`docs/progress/renderer-simplification-plan.md` (GE → DX7 → GX replaced by one wgpu renderer), not on GX. Then:
 - MSAA or FXAA;
 - proper HiDPI and ultrawide support;
 - UI scaling (iced has it);
@@ -495,7 +500,7 @@ attached, and a way for players to send them.
    **A** (deletions, YAML/CSV/JSON, small cleanups) and **C1**: independent of each other, can run in parallel
    worktrees.
 2. **B** (saves): after A2.
-3. **C2** (tokio, reqwest, `tokio::net`, PlatSocket removed): when the async work starts.
+3. **C2** (tokio, reqwest, `tokio::net`, PlatSocket removed): **done** (C2.0–C2.7 landed 2026-12-07).
 4. **D** (mlua): independent; whenever there's room.
 5. **E** (winit loop + iced + SDL removed): the large one, after the C++ is gone. Start with E1's audit and the
    iced/wgpu version alignment.

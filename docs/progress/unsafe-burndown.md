@@ -1,5 +1,211 @@
 # Unsafe burndown
 
+See the [ee_game unsafe inventory after iced Phase 3](ee-game-unsafe.md) for the Linux compiler counts and file breakdown.
+
+## Checkpoint 23
+
+At `b233f5260`, the three Linux libraries have 172 distinct unsafe source
+locations, down from 175. Reports include repeated macro expansions.
+Textual counts cover all platforms.
+
+| Crate | Locations at eca2c6970 | Locations now | Files now | Compiler reports | Textual occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ee_base | 80 | 78 | 22 | 78 | 167 |
+| ee_sim | 44 | 44 | 28 | 89 | 55 |
+| ee_game | 51 | 50 | 34 | 50 | 64 |
+
+- [File lookups](ee-base-sim-unsafe-by-file.csv) now return an owned
+  disk or archive file to audio, asset decoding and script readers. A
+  pending sound lookup retains the original search path after replacement.
+- [Shared cursor state](ee-game-unsafe.md) removed one unsafe location in
+  the game and three textual unsafe occurrences in the renderer.
+- Raw pointer signatures across the three libraries fell from 1,148 to
+  1,129. The [simulation inventory](sim-globals.md) records 73 fewer
+  indirect World accesses and zero mutable production globals.
+
+### Checkpoint 23 verification
+
+Linux passed 7,700 tests with eight ignored, strict Clippy, formatting,
+both release builds and the unsafe, globals and foreign callback checks.
+Both binary targets had zero unsafe diagnostics. Windows cross-Clippy
+passed all targets in eight crates in both configurations with the Lua
+override.
+
+Two live failures led to fixes and regression tests. Capturing only the
+numeric path dropped its owner during startup and reacquired the same
+lock. The closure now retains the entire owner. When the pathfinding
+grid was absent, sector lookup tried to borrow the World a second time.
+Graph endpoints now finish clamping before sector lookup. Continent
+queries also run outside the World borrow.
+
+The corrected live build at `391a4f15b` passed the tour, AI match, LAN,
+editor and campaign reopen. The editor matched all 9,358 reference lines.
+The UI tour passed 70 milestones across 26 forms with 90 clicks.
+The only later code change used fixed-size pairs for the same four
+coordinates in the clamping loop.
+
+Seed 2 matched all 106 simulation and three effects references. All four
+simulation streams without references matched checkpoint 22. The effects
+file was byte-identical. The simulation file differed only in where 28
+technology queries appeared. The 34 `TNMT` records and the other 10,714,614
+records each matched byte for byte in their respective sequences.
+
+## Checkpoint 22
+
+Linux compiler diagnostics at `eca2c6970` show 175 distinct unsafe
+locations across the three libraries, down from 187. The textual column
+counts source occurrences across platforms. Macro expansions can produce
+multiple compiler reports for one location.
+
+| Crate | Locations at 34c71a95e | Locations now | Files now | Compiler reports | Textual occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ee_base | 90 | 80 | 22 | 80 | 169 |
+| ee_sim | 46 | 44 | 28 | 89 | 55 |
+| ee_game | 51 | 51 | 34 | 51 | 65 |
+
+- Bounded configuration values removed six unsafe locations in
+  `plat_core/config.rs`. Scoped file ownership removed three in `fs/ffi.rs`
+  and one in `fs/spec.rs`.
+- Computer player placement uses scoped field access. Goal dispatch takes
+  a borrowed output record. These removed one location each in the
+  [simulation inventory](ee-base-sim-unsafe-by-file.csv).
+- The [game inventory](ee-game-unsafe.md) is unchanged. Across all three
+  libraries, functions with raw pointer signatures fell from 1,170 to
+  1,148. The [World inventory](sim-globals.md) tracks indirect lookups.
+
+### Checkpoint 22 verification
+
+Linux passed 7,687 tests with eight ignored, strict Clippy, formatting,
+both release builds and the unsafe, globals and foreign callback checks.
+Windows cross-Clippy passed all targets in eight crates in both configurations
+with the existing Lua override. The live runs used `0904fcba0`. The only
+subsequent code change excluded the path service constructor from unit tests.
+
+The UI tour passed 70 milestones across 26 forms with 90 clicks. The live
+tour, AI match, LAN game, editor and campaign reopen passed. The
+editor matched all 9,358 reference lines. The seed 2 effects recording
+matched checkpoint 21 byte for byte and passed all three reference digests.
+
+All 106 reference simulation digests matched. The four streams without
+references also matched checkpoint 21. The combined recording differed in
+the placement of 14 technology query records (`TNMT`). Comparing the two
+recordings as separate sequences of `TNMT` and all remaining tags gave
+byte-identical results in order for all 34 queries and all 10,714,614
+remaining records. See `ee_tech_capture_walk_tag` for the query kinds
+that other threads can request.
+
+## Checkpoint 21
+
+The Linux compiler inventory for `34c71a95e` counts distinct primary
+source locations. Repeated reports for one location count once. The
+cross-platform source census counts textual occurrences separately.
+
+| Crate | Locations at 4a3d90287 | Locations now | Files now | Compiler reports | Textual occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ee_base | 115 | 90 | 24 | 90 | 179 |
+| ee_sim | 50 | 46 | 30 | 91 | 57 |
+| ee_game | 53 | 51 | 34 | 51 | 65 |
+
+The [base and simulation inventory](ee-base-sim-unsafe-by-file.csv)
+uses batch 14 as its preceding column. Two simulation locations in
+`app/player_capture.rs` and `astar/pm.rs` had already gone by checkpoint 20.
+
+- String records own their narrow and wide buffers. Unit classes own their
+  name records and retain the original bytes alongside the UTF-8 text.
+  String conversion and comparison accept bounded inputs.
+- Memory files own their backing state. A guard lends a chunk payload to a
+  file and returns it before close, including during unwinding.
+- Counted object constructors register a typed destructor once per kind.
+  This removed two mutable pointer tables, function-pointer conversions
+  and three Rust-only C callbacks in the renderer.
+- Unit views read typed boolean fields. Save decoding converts any nonzero
+  flag byte to true before it reaches the view.
+- The [game inventory](ee-game-unsafe.md) covers the shared native calls.
+  The [World inventory](sim-globals.md) tracks indirect access separately.
+
+### Checkpoint 21 verification
+
+Linux ran 7,673 tests with eight ignored at `77158209c`. Strict Clippy,
+formatting, both release builds, the unsafe and globals checks and the
+foreign callback inventory passed. Windows cross-Clippy passed all eight
+crates in both configurations with the existing Lua override.
+
+The live tour, AI match, LAN, editor, campaign reopen and 70 UI milestones
+across 26 forms passed. The editor matched all 9,358 reference lines.
+The seed 2 simulation and effects recordings matched checkpoint 20 byte
+for byte. All 106 simulation and three effects references matched. Four
+additional simulation streams have no reference.
+
+The live runs used `ebe5c6c6b`. Subsequent changes removed an unused
+helper and corrected a test fixture that wrote the byte 2 directly into a
+Rust boolean. The fixture now passes the noncanonical byte through the
+actual save loader. The original view digest and assertions still pass.
+
+## Base and simulation cleanup after Batch 12
+
+From Batch 12 (`cf1d66929`) to Batch 14 (`ff711b156`), the default Linux
+library builds went from 271
+distinct unsafe locations to 167. No file in either crate gained a site.
+The [file inventory](ee-base-sim-unsafe-by-file.csv) includes files that
+reached zero. Counts use the first primary span in each Rust
+`unsafe_code` diagnostic, grouped by source path, line and column.
+
+| Crate | Batch 12 sites | Batch 14 sites | Files remaining | Batch 14 reports |
+|---|---:|---:|---:|---:|
+| `ee_base` | 200 | 115 | 26 | 115 |
+| `ee_sim` | 71 | 52 | 32 | 97 |
+
+The separate cross-platform source census counts textual occurrences,
+including code excluded from Linux builds. From Batch 12 to Batch 13
+to Batch 14, `ee_base` went from 292 to 285 to 205. The corresponding
+`ee_sim` counts were 84, 84 and 65. Global World access sites in
+`ee_sim` fell from 1,687 to 1,683.
+
+- String handling, archive tables and thread management account for much
+  of the reduction in base. Archive objects own their tables and close
+  mappings before their file specs drop. Weather serialization uses typed
+  arrays and preserves the stream order and partial reads.
+- Unit callbacks receive matrices and output coordinates by reference.
+  Town tile queries borrow the live geometry. Scenario events use a
+  snapshot of the unit set, and lag reports use bounded player slices.
+- The influence table still uses raw pointers. Changing its owner requires
+  checking World reentry and the cost of updating it on each unit move.
+  Native clock, file and threading calls and the Lua runtime still have
+  unsafe boundaries. These counts do not measure the soundness of safe
+  functions that accept unvalidated addresses.
+
+To reproduce the Linux diagnostics at either revision, run each command
+from the repository root, then count the primary spans for that crate
+as described above. Use the source census for other targets and World
+access counts.
+
+```sh
+cargo rustc --locked -p ee_base --lib --message-format=json -- -Wunsafe-code > /tmp/ee_base.jsonl
+cargo rustc --locked -p ee_sim --lib --message-format=json -- -Wunsafe-code > /tmp/ee_sim.jsonl
+python3 -I tools/port/unsafe_census.py
+```
+
+### Batch 14 verification
+
+Linux passed 7,566 workspace tests with eight ignored. The 519 base
+and 2,718 simulation tests include the archive ownership and area
+lifetime regressions. The area test was originally in a module excluded
+from test builds. Moving it beside the shared area queries made it run.
+The workspace passed strict Clippy and formatting. Both release builds,
+the safety ratchet and all 63 callback classifications passed. Windows
+cross-Clippy passed in both configurations before the area test move.
+Native Windows execution remains a separate CI check.
+
+Live gameplay, AI, LAN, editor, campaign reopen and iced passed. The
+iced run covered 70 milestones on 26 forms with 90 clicks, including
+the selection that timed out on the first Batch 13 attempt. Compared
+with the successful Batch 13 run, 44 of 70 iced and 14 of 26 editor
+frames were byte identical. The editor replay matched 9,358 lines.
+All 106 simulation and three effect digests with references matched
+for seed 2. Four streams lacked references.
+
+## Earlier interface migration
+
 The leftover C interface of the all-Rust game (main e0ed109bb): `#[no_mangle]` exports no C++ calls any more, extern
 blocks importing our own crates' symbols, `repr(C)` records and objects reached by address. Shared rules: the round's
 brief (phases 1 and 2 this round; the object model is phase 3). One section per lane.
@@ -141,7 +347,6 @@ What is left:
   `Rc` newtype, per the 2026-12-05 object-reference rule).
 - `tools/won_host_coverage.py` reads `include/rust/won_lobby/lobbyctl.h`, which no longer exists: it fails at the
   round's base already (the review lane is repairing it).
-||||||| 6a841526c
 
 ## Phase 3 WP0: Foundation (p3-wp0, 2026-12-05)
 
@@ -203,3 +408,35 @@ What is left:
 - Retired the last WP-C layout offset (`EeWorldLayout::tile_units` and `Tile::units_len`); ported `tools/gx_test` GPU checks into `ee_render/src/gx/gpu.rs` unit tests, moved `GX.h` to `tools/sdl_test/GX.h`, and deleted `tools/gx_test`.
 - Census (`--ratchet 05591071b` PASS): `ee_game` `ptr_casts` 5006 -> 5005, all other metrics unchanged.
 - Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `gates.sh` GATES PASS.
+
+## Sim records lane (sim-records, 2026-12-09)
+
+Base: rust 59bdf152c. Record-pointer subsystems of ee_sim made typed, owned data.
+
+- **Tech tree nodes, epochs and node data**: owned by the world's tech store (`ee_sim::tech::store::TechStore` in
+  `World`, kept across games): `Arena<TechNodeId, TechNode>` (an epoch is a node with `EpochLists`: its nodes by id
+  as `TechNodeId`s, its loaded classes) and `Arena<TechDataId, TechNodeData>` (the record plus its unit classes and
+  cost tables, shared by a tree's copies by id). `EeTechNodeRef {obj, node, data}` is gone (walks take
+  `TechNodeId`), as are `node_drop`, `lists(usize)`, `data_drop`, `mLists`, `mClassTable` and the host's
+  `EPOCH_NODES` raw buffer. Store access is short `with`/`with_mut` windows (never across a host call). Ids cross
+  integer host arguments as `TechNodeId::to_raw` (`tree_objects::handle`/`from_handle`; ee_game
+  `tech_tree::objects::handle_of`/`node_of_handle`); the UI call record's `mNode` is `Option<TechNodeId>`. The host
+  table lost `ee_gamecpp_tech_obj_get`/`_obsolete`/`_unit_class` (ee_sim's own); the others take `TechNodeId`.
+- **Message codec**: `ee_sim::netmsg::ffi` exports/imports over typed members (`Outgoing`/`Member`,
+  `Imported`/`Incoming`, a `Source` for the received bytes) instead of raw `EeNetMsgSlot` pointers; the header's
+  wire order is `ne_records::wire_header`/`set_wire_header`. The builder registry (a static table of transmuted fn
+  pointers) is gone: `lle::nemsg::convert_memory` dispatches on the type's range.
+- Census vs 59bdf152c: ee_sim unsafe_total 118 -> 100 (tech/tree_objects 4 -> 0, tech/nodes 1 -> 0, netmsg/ffi
+  9 -> 0, netmsg/ne_records 4 -> 0); ee_game 2491 -> 2470. The raw pointers left in the codec's callers are
+  ee_game's own message objects (`lle/netrecord.rs` +5, `lle/nemsg.rs` +1: the record's malloc'd block, a received
+  buffer with no length), now visible as `unsafe` there.
+- Left at a boundary: the trees themselves (an address: `gTechTree`'s zeroed static storage, the player's
+  `TechTreeHandle`, `TechCtx`, trees passed through i64 host arguments); the game's and engine's message objects
+  (`P` addresses with C-layout byte records); scenario elements (`scenario/elements.rs`, `host_native.rs`) and the
+  units record pointers (goals, atc, unit_file, player_native, rust_goal, upgrade_media) were not reached.
+
+## Census laundering (sim-launder, 2026-12-09)
+
+Part of the ee_sim 5,798 -> 118 fall above was laundering (safe fns dereferencing addresses they are given).
+The inventory, what was made `unsafe` again or typed, the census rise (ee_sim 100 -> 740 vs rust 94805db54) and the follow-up work:
+docs/progress/census-laundering.md.

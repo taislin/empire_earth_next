@@ -4,12 +4,12 @@
 //!
 //! The C++ classes keep what is not plain data: the player's name, the four option strings, the read/write lock and
 //! the sixteen slots as an array. The bodies reach them through the host by operation (the strings' loads and saves,
-//! the map type's check), and the file through `EESavePrimitive`'s operations (save_io.rs); the rules'
+//! the map type's check), and the file through typed fields (save_io.rs); the rules'
 //! limits arrive as one [`EeAppOptionsLimits`] record the C++ fills from gameoptions.yaml and the tables.
 
 #![allow(non_snake_case)]
 
-use crate::app::save_io::SaveHost;
+use crate::app::save_io::{SaveHost, Text};
 
 /// The records (ee_sim app options_fields.rs: the world's views read them too).
 pub use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
@@ -40,17 +40,7 @@ pub struct EeAppOptionsLimits {
     pub engine_choices: u32,
 }
 
-// ---- the host's operations beyond `EESavePrimitive`'s (`index` the slot or the string)
-/// the slot's name `UWideString::Load` / `Save` (index: the slot)
-pub const EE_APP_OPTIONS_NAME_LOAD: i32 = 200;
-pub const EE_APP_OPTIONS_NAME_SAVE: i32 = 201;
-/// the option string `index` (0 campaign, 1 scenario, 2 map name) `Load` / `Save`
-pub const EE_APP_OPTIONS_STRING_LOAD: i32 = 202;
-pub const EE_APP_OPTIONS_STRING_SAVE: i32 = 203;
-/// 1 when variant `index` is a known game variant (below the count and not NULL)
-pub const EE_APP_OPTIONS_VARIANT_KNOWN: i32 = 204;
-
-/// The option strings by index (`EE_APP_OPTIONS_STRING_*`).
+/// Campaign, scenario and map name in the options record.
 pub const EE_APP_OPTIONS_CAMPAIGN: u32 = 0;
 pub const EE_APP_OPTIONS_SCENARIO: u32 = 1;
 pub const EE_APP_OPTIONS_MAP_NAME: u32 = 2;
@@ -178,7 +168,7 @@ pub fn load_player<H: SaveHost + ?Sized>(
 ) -> i32 {
     let mut r = h.read_ulong(&mut p.mType);
     if r == OK {
-        r = h.op_at(EE_APP_OPTIONS_NAME_LOAD, slot);
+        r = h.load_text(Text::Slot(slot));
     }
     if r == OK {
         r = h.read_float(&mut p.mPing);
@@ -226,7 +216,7 @@ pub fn load_player<H: SaveHost + ?Sized>(
 pub fn save_player<H: SaveHost + ?Sized>(h: &mut H, p: &EeAppOptionsPlayerFields, slot: u32) -> i32 {
     let mut r = h.write_ulong(p.mType);
     if r == OK {
-        r = h.op_at(EE_APP_OPTIONS_NAME_SAVE, slot);
+        r = h.save_text(Text::Slot(slot));
     }
     let steps: [&dyn Fn(&mut H) -> i32; 9] = [
         &|h| h.write_float(p.mPing),
@@ -312,10 +302,10 @@ pub fn load<H: SaveHost + ?Sized>(
         }
     }
     if r == OK {
-        r = h.op_at(EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_CAMPAIGN);
+        r = h.load_text(Text::Option(EE_APP_OPTIONS_CAMPAIGN));
     }
     if r == OK {
-        r = h.op_at(EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_SCENARIO);
+        r = h.load_text(Text::Option(EE_APP_OPTIONS_SCENARIO));
     }
     if r == OK {
         r = h.read_ulong(&mut o.mCampaignChecksum);
@@ -324,11 +314,11 @@ pub fn load<H: SaveHost + ?Sized>(
         r = h.read_bool(&mut o.mIsScenarioGame);
     }
     if r == OK && !(major == 0 && minor < 200) {
-        r = h.op_at(EE_APP_OPTIONS_STRING_LOAD, EE_APP_OPTIONS_MAP_NAME);
+        r = h.load_text(Text::Option(EE_APP_OPTIONS_MAP_NAME));
     }
     #[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
     let variant = o.mVariant as u32;
-    if o.mVariant >= l.variants || h.op_at(EE_APP_OPTIONS_VARIANT_KNOWN, variant) == 0 {
+    if o.mVariant >= l.variants || !h.variant_known(variant) {
         o.mVariant = 0;
     }
     r
@@ -362,11 +352,11 @@ pub fn save<H: SaveHost + ?Sized>(h: &mut H, o: &EeAppOptionsFields, players: &[
         &|h| h.write_bool(o.mRecordGames),
         &|h| h.write_bool(o.mAllowCustomCivs),
         &|h| h.write_bool(o.mIsMultiplayer),
-        &|h| h.op_at(EE_APP_OPTIONS_STRING_SAVE, EE_APP_OPTIONS_CAMPAIGN),
-        &|h| h.op_at(EE_APP_OPTIONS_STRING_SAVE, EE_APP_OPTIONS_SCENARIO),
+        &|h| h.save_text(Text::Option(EE_APP_OPTIONS_CAMPAIGN)),
+        &|h| h.save_text(Text::Option(EE_APP_OPTIONS_SCENARIO)),
         &|h| h.write_ulong(o.mCampaignChecksum),
         &|h| h.write_bool(o.mIsScenarioGame),
-        &|h| h.op_at(EE_APP_OPTIONS_STRING_SAVE, EE_APP_OPTIONS_MAP_NAME),
+        &|h| h.save_text(Text::Option(EE_APP_OPTIONS_MAP_NAME)),
     ];
     for step in steps {
         if r == OK {

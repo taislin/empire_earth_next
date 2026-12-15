@@ -11,7 +11,7 @@
 
 use ee_base::math::types::Ge3DPoint;
 
-/// Whether the mouse is over no control, or over the command units control.
+/// Whether the cursor belongs to the world, including during a facing drag.
 pub const EE_SCREENS_CURSOR_OP_MOUSE_OK: u32 = 1;
 /// The selection's first unit: 0 none, 1 alive (hit points > 0), 2 not alive.
 pub const EE_SCREENS_CURSOR_OP_FIRST: u32 = 2;

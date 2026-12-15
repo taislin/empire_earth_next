@@ -10,8 +10,6 @@
 //! The steps per model so far (the capture's coverage) go to stderr every 4000 ticks:
 //! "EE-PM-COUNT <tick> <land> <airplane> .. <spaceship> deck <the deck walks>".
 
-use std::sync::Mutex;
-
 use crate::app::capture_record::{FNV_BASIS, FNV_PRIME};
 
 /// "PMST"
@@ -91,19 +89,61 @@ impl PmStepNotes {
     }
 }
 
-static NOTES: Mutex<Option<PmStepNotes>> = Mutex::new(None);
-
-/// The process' notes.
-pub fn with_notes<R>(f: impl FnOnce(&mut PmStepNotes) -> R) -> R {
-    let mut n = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    f(n.get_or_insert_with(PmStepNotes::default))
+impl crate::units::step::UnitStep<'_> {
+    /// Fold the post-step state at the current tick. Read the blocker and the
+    /// unit identity before releasing the world to publish the record.
+    pub(super) fn note_physics(self, kind: u32, action: u32) -> Option<PmStepOut> {
+        let w = self.world;
+        let ticks = crate::world::WorldView::from_world(w).and_then(|v| v.physics()).map_or(0, |p| p.mNumTicksDone);
+        let u = w.units().get(self.key?)?;
+        let a = u.complex.mAngularVelocity;
+        let p = u.complex.mInitialContactLocation;
+        let o = u.complex.mOrientation;
+        let blocker = u.complex.mBlockingUnit.and_then(|id| w.units().get(id)).map_or(0xffff_fffe, |b| b.rts.mUnitID);
+        let (rts, fields, c) = (&u.rts, &u.unit, &u.complex);
+        let floats = [
+            c.mVelocity,
+            a.yaw,
+            a.pitch,
+            a.roll,
+            c.mPushVelocityX,
+            c.mPushVelocityY,
+            c.mRoll,
+            c.mF220,
+            c.mCollisionResolutionCount,
+            p.x,
+            p.y,
+            p.z,
+            o.yaw,
+            o.pitch,
+            o.roll,
+            c.mHeight,
+        ];
+        let mut words = Vec::with_capacity(43);
+        words.extend(u.physical_model.location.m.iter().flatten().map(|f| f.to_bits()));
+        words.extend(floats.iter().map(|f| f.to_bits()));
+        words.extend([
+            u32::from(c.mCollisionState),
+            blocker,
+            c.mCurrentPhysicsAction,
+            rts.mTileX as u32,
+            rts.mTileY as u32,
+            u32::from(c.mHasArrived),
+            c.mAnimation,
+            u32::from(c.mIsAnimationPaused),
+            c.mAnimationTime,
+            fields.mHitPoints as u32,
+            c.mPushImmuneUntil,
+        ]);
+        Some(w.unit_diagnostics.physics.note(ticks, kind, self.id, action, &words))
+    }
 }
 
-/// A step's note: the finished tick's record written, the coverage line printed.
-pub fn note(ticks: u32, kind: u32, unit_id: u32, action: u32, state: &[u32]) {
-    let out = with_notes(|n| n.note(ticks, kind, unit_id, action, state));
+/// Write only after the simulation world has been released.
+#[cfg(not(test))]
+pub(super) fn publish(out: PmStepOut, owner: std::sync::Arc<crate::app::capture::Recording>) {
     if let Some(words) = out.record {
-        let mut r = crate::app::capture_record::Record::new(PM_STEP_TAG);
+        let mut r = crate::app::capture_record::Record::for_recording(PM_STEP_TAG, owner);
         for w in words {
             r.u32(w);
         }
@@ -136,6 +176,29 @@ mod tests {
         let digest = fnv_words(&[7, 0, 2, 10, 11, 8, 6, 0]);
         assert_eq!(out.record, Some([1, 2, digest as u32, (digest >> 32) as u32]));
         assert_eq!(out.count_line, None);
+    }
+
+    #[test]
+    fn note_uses_the_current_blocker_and_rejects_a_removed_unit() {
+        use crate::units::step::UnitStep;
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mUnitID = 37;
+        let (id, handle) = world.units_mut().insert(unit, true);
+        let mut blocker = Box::new(crate::world::Unit::new(true));
+        blocker.rts.mUnitID = 17;
+        let (other, _) = world.units_mut().insert(blocker, true);
+        world.units_mut().get_mut(id).unwrap().complex.mBlockingUnit = Some(other);
+        let fold = |world: &mut crate::World| {
+            world.unit_diagnostics.physics = PmStepNotes::default();
+            UnitStep::new(world, handle, true).note_physics(1, 3).unwrap();
+            world.unit_diagnostics.physics.digest
+        };
+        let initial = fold(&mut world);
+        world.units_mut().remove(other);
+        assert_ne!(initial, fold(&mut world));
+        world.units_mut().remove(id);
+        assert!(UnitStep::new(&mut world, handle, true).note_physics(1, 3).is_none());
     }
 
     #[test]

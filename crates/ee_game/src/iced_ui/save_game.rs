@@ -8,17 +8,43 @@ use iced_core::{alignment, Border, Color, Length, Rectangle, Size};
 use iced_widget::{button, column, container, scrollable, text, text_input, Stack};
 
 use super::theme::{self, DESIGN};
-use crate::screens::custom_campaign::{EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_TEXT_FORM_LIST_DATA};
-use crate::screens::menus::EE_SCREENS_TEXT_EDIT;
 use crate::screens::save_load::{
-    SaveLoadHost, EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_OP_FORM_LIST_SELECTED, EE_SCREENS_SL_CANCEL_SAVE,
-    EE_SCREENS_SL_DELETE, EE_SCREENS_SL_DISPLAY_NEW_FILE, EE_SCREENS_SL_SAVE_GAME, EE_SCREENS_SL_SAVE_SCENARIO,
+    EE_SCREENS_SL_CANCEL_SAVE, EE_SCREENS_SL_DELETE, EE_SCREENS_SL_SAVE_GAME, EE_SCREENS_SL_SAVE_SCENARIO,
 };
 
 /// Form and control IDs (`dbuiforms.csv` / `dbuicontrols.csv`).
 pub const FORM_SAVE_GAME: u32 = 3;
 pub const CONTROL_FILE_LIST: u32 = 4;
 pub const CONTROL_SAVE_NAME: u32 = 5;
+/// The Delete, Save and Cancel buttons' controls and their control events (`dbuicontrolevents`).
+const BUTTONS: [(u32, u32); 3] = [(7, 12), (8, 14), (9, 16)];
+/// The file list's selection-changed event (`save_game_change_focused_file`).
+#[cfg_attr(test, allow(dead_code))]
+const LIST_SELECTION_EVENT: u32 = 20;
+
+/// The screen event of button `control` of form 3 as its factory made it (`EECreateGameEvent`): Save saves a scenario
+/// in the editor (the fixture's `click`, EE-SIM's; the form is model-backed).
+pub(crate) fn control_event(control: u32, game: super::nav::GameState) -> Option<u32> {
+    let &(_, id) = BUTTONS.iter().find(|(c, _)| *c == control)?;
+    let event = crate::screens::save_load::save_load_event_for(id, game.screen_active, game.in_editor);
+    (event != 0).then_some(event)
+}
+
+/// The event the form's factory hung on its file list's selection change (the selected file's name into the name
+/// box: `EE_SCREENS_SL_DISPLAY_NEW_FILE`).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn list_selection_event() -> u32 {
+    crate::screens::save_load::save_load_event_for(LIST_SELECTION_EVENT, false, false)
+}
+
+/// Apply a save row click before a possible Save in the same batch. A queued name change
+/// would overwrite any edit made before the UI manager next drained its trigger queue.
+pub(super) fn select_file(model: &mut super::nav::Model, line: u32) {
+    if line < model.list_count(CONTROL_FILE_LIST) {
+        model.list_select(CONTROL_FILE_LIST, line, false);
+        model.set_edit_text(CONTROL_SAVE_NAME, &model.list_line(CONTROL_FILE_LIST, line));
+    }
+}
 
 /// String IDs (`dbuicontrols.csv`).
 const STR_TITLE_SAVE: u32 = 7001;
@@ -57,9 +83,9 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sync the typed file name to the toolkit edit box (`control 5`).
+    /// Set the file name on the save model.
     SetEditText { control: u32, text: String },
-    /// Sync the selected file index to the toolkit list control (`EE_SCREENS_OP_FORM_LIST_SELECT`).
+    /// Select a row on the save model.
     SelectLine { form: u32, control: u32, line: u32 },
     /// Dispatch a `screens::save_load` event (`EE_SCREENS_SL_*`).
     Event(u32),
@@ -81,41 +107,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn read(host: &mut impl SaveLoadHost) -> Snapshot {
-        let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
+    pub(super) fn localized(in_editor: bool, mut string: impl FnMut(u32) -> String) -> Self {
         let title = string(STR_TITLE_SAVE);
-        let save_as_label = string(STR_SAVE_AS);
-        let list_label = string(STR_FILE_LIST_LABEL);
-        let delete_label = string(STR_DELETE);
-        let save_label = string(STR_TITLE_SAVE);
-        let cancel_label = string(STR_CANCEL);
-
-        let file_name = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_EDIT, CONTROL_SAVE_NAME)).into_owned();
-        let count = host.call(EE_SCREENS_OP_FORM_LIST_COUNT, FORM_SAVE_GAME, CONTROL_FILE_LIST, 0) as usize;
-        let mut files = Vec::with_capacity(count);
-        for i in 0..count {
-            let raw = host.text(
-                EE_SCREENS_TEXT_FORM_LIST_DATA,
-                (FORM_SAVE_GAME << 24) | (CONTROL_FILE_LIST << 16) | ((i as u32) & 0xffff),
-            );
-            files.push(String::from_utf8_lossy(&raw).into_owned());
-        }
-        let sel_raw = host.call(EE_SCREENS_OP_FORM_LIST_SELECTED, FORM_SAVE_GAME + 1, CONTROL_FILE_LIST, 0);
-        let selected = (sel_raw != u32::MAX && (sel_raw as usize) < files.len()).then_some(sel_raw as usize);
-        let in_editor = host.call(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0) != 0;
-
-        Snapshot {
+        Self {
+            save_label: title.clone(),
             title,
-            save_as_label,
-            list_label,
-            delete_label,
-            save_label,
-            cancel_label,
-            file_name,
-            files,
-            selected,
+            save_as_label: string(STR_SAVE_AS),
+            list_label: string(STR_FILE_LIST_LABEL),
+            delete_label: string(STR_DELETE),
+            cancel_label: string(STR_CANCEL),
             in_editor,
+            ..Self::default()
         }
+    }
+
+    pub(super) fn read_model(&mut self, model: &super::nav::Model) {
+        self.file_name = String::from_utf8_lossy(&model.edit_text(CONTROL_SAVE_NAME)).into_owned();
+        (self.files, self.selected) = model.file_list(CONTROL_FILE_LIST);
     }
 }
 
@@ -127,6 +135,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets { background: theme::synthetic_background(95), panel: theme::synthetic_panel_skin() }
@@ -158,6 +172,11 @@ pub(crate) fn cancel_button_rect(size: Size) -> Rectangle {
 }
 
 impl SaveGameDialog {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         SaveGameDialog { assets, snapshot }
     }
@@ -205,12 +224,9 @@ impl SaveGameDialog {
                 };
                 let already_selected = self.snapshot.selected == Some(idx);
                 self.snapshot.selected = Some(idx);
-                self.snapshot.file_name = name.clone();
-                let mut actions = vec![
-                    Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: idx as u32 },
-                    Action::SetEditText { control: CONTROL_SAVE_NAME, text: name },
-                    Action::Event(EE_SCREENS_SL_DISPLAY_NEW_FILE),
-                ];
+                self.snapshot.file_name = name;
+                let mut actions =
+                    vec![Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: idx as u32 }];
                 if already_selected {
                     actions.push(Action::Event(self.save_event()));
                 }
@@ -225,6 +241,8 @@ impl SaveGameDialog {
     /// Lays out form 3 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        // Form 3 is designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
+        let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let mut layers: Vec<Element<'_, Message, R>> = vec![iced_widget::image(self.assets.background.clone())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -234,38 +252,40 @@ impl SaveGameDialog {
         // Ornate silver-framed panel (`file_background_for_save_screen`, opacity 0.7)
         let pr = theme::scale_frac_rect(RECT_PANEL, size);
         layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, psx, psy),
             pr.x,
             pr.y,
             Length::Fixed(pr.width),
             Length::Fixed(pr.height),
         ));
 
-        // Title (`save_screen_title`, control 2)
+        // Title (`save_screen_title`, control 2: `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.snapshot.title.clone())
                 .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
         .center_y(Length::Fill);
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
-        // Save As label (`save_as_game_box_label`, control 6)
+        // Save As label (`save_as_game_box_label`, control 6: `tahoma_16_bold`, black, right-aligned)
         let salr = theme::scale_frac_rect(RECT_SAVE_AS_LABEL, size);
         let save_as_label = container(
             text(self.snapshot.save_as_label.clone())
                 .size(16.0 * sy)
                 .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
+                .color(Color::BLACK),
         )
+        .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(alignment::Horizontal::Right)
         .center_y(Length::Fill);
         layers.push(theme::place(save_as_label, salr.x, salr.y, Length::Fixed(salr.width), Length::Fixed(salr.height)));
 
-        // Save As edit box (`save_as_game_edit_box`, control 5)
+        // Save As edit box (`save_as_game_edit_box`, control 5: `bgOp=1.0`, opaque black)
         let er = theme::scale_frac_rect(RECT_SAVE_AS_EDIT, size);
         let edit = text_input("", &self.snapshot.file_name)
             .on_input(Message::NameChanged)
@@ -277,10 +297,10 @@ impl SaveGameDialog {
             .style(|_theme, status| {
                 let border_color = match status {
                     text_input::Status::Focused { .. } => Color::from_rgb8(0, 0, 255),
-                    _ => theme::CONTROL_BORDER_COLOR,
+                    _ => Color::BLACK,
                 };
                 text_input::Style {
-                    background: Color::from_rgba(0.0, 0.0, 0.0, 0.85).into(),
+                    background: Color::BLACK.into(),
                     border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
                     icon: Color::WHITE,
                     placeholder: Color::from_rgb8(160, 160, 160),
@@ -288,22 +308,34 @@ impl SaveGameDialog {
                     selection: Color::from_rgb8(50, 100, 200),
                 }
             });
+        let edit_box = theme::bevel_frame(
+            container(edit)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style { background: Some(Color::BLACK.into()), ..Default::default() })
+                .into(),
+            2.0,
+            true,
+        );
         layers.push(theme::place(
-            ProbeWrap::new("save_name", self.snapshot.file_name.clone(), edit),
+            ProbeWrap::new("save_name", self.snapshot.file_name.clone(), edit_box),
             er.x,
             er.y,
             Length::Fixed(er.width),
             Length::Fixed(er.height),
         ));
 
-        // File list label (`save_file_list_label`, control 3)
+        // File list label (`save_file_list_label`, control 3: `tahoma_16_bold`, black, left-aligned)
         let llr = theme::scale_frac_rect(RECT_LIST_LABEL, size);
         let list_label = container(
             text(self.snapshot.list_label.clone())
                 .size(16.0 * sy)
                 .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
+                .color(Color::BLACK),
         )
+        .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(alignment::Horizontal::Left)
         .center_y(Length::Fill);
         layers.push(theme::place(list_label, llr.x, llr.y, Length::Fixed(llr.width), Length::Fixed(llr.height)));
@@ -353,9 +385,9 @@ impl SaveGameDialog {
             Length::Fixed(lbr.height),
         ));
 
-        // Bottom framed action buttons (controls 7, 8, 9): Delete, Save, Cancel
-        let mut btn_skin = theme::flat_button_skin(0.5, 16.0 * sy);
-        btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
+        // Bottom framed action buttons (controls 7, 8, 9: `bgOp=1.0`, `tahoma_14`): Delete, Save, Cancel
+        let mut btn_skin = theme::flat_button_skin(1.0, 15.0 * sy);
+        btn_skin.font = theme::sans(iced_core::font::Weight::Normal);
         btn_skin.focus_color = BUTTON_FOCUS_YELLOW;
 
         let dr = delete_button_rect(size);

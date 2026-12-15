@@ -4,8 +4,8 @@
 //! Microsoft library prints it (13 hex digits, a zero as `0x0.0000000000000p+0`), the FNV-1a hashes of the C++.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
-use ee_render::ge::tmobj::{ee_ge_tm_is_valid, ee_ge_tm_point, ee_ge_tm_tile, EeGeTerrainMesh};
-use ee_sim::world::WorldView;
+use ee_sim::world::view::{PlayerSlots, PlayerUnitScan};
+use ee_sim::world::{UnitView, WorldRead, WorldView};
 
 /// The digests' 64-bit FNV-1a hash and a count.
 pub struct Hash {
@@ -59,53 +59,54 @@ pub fn msvc_a(value: f64) -> String {
     format!("{sign}0x{lead}.{mantissa:013x}p{e_sign}{}", e.unsigned_abs())
 }
 
-/// The map's lines (`map size=.. tiles=..`, `mesh points=..`) and the units' (`unit ..` per unit, `units N hash`);
-/// false (with `map none`) without a map.
-fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<String>) -> bool {
-    let Some(map) = world.map() else {
-        out.push("  map none".into());
-        return false;
-    };
-    let size = map.size();
-    let mut tiles = Hash::default();
-    let mut points = Hash::default();
-    for y in 0..size {
-        for x in 0..size {
-            let at = (x | y << 16) as i32 as i64;
-            if let Some(t) = map.tile(x, y) {
-                tiles.count += 1;
-                tiles.long(at);
-                tiles.long(t.terrain_type() as i32 as i64);
-                tiles.float(t.height());
-                tiles.long(t.ai_value() as i64);
-            }
-            if mesh.is_null() {
-                continue;
-            }
-            let (ux, uy) = (x as u32, y as u32);
-            // SAFETY (each): the map's live mesh and a cell of it
-            if unsafe { ee_ge_tm_is_valid(mesh, ux, uy, true) } {
-                let tile = unsafe { &*ee_ge_tm_tile(mesh, ux, uy) };
-                points.long(at);
-                points.long(tile.texture_set_id as i64);
-                points.long(tile.water_info as i64);
-            }
-            if unsafe { ee_ge_tm_is_valid(mesh, ux, uy, false) } {
-                let point = unsafe { &*ee_ge_tm_point(mesh, ux, uy) };
-                points.count += 1;
-                points.long(at);
-                points.float(point.z);
-                points.long(point.color_table_index as i64);
+struct EditorDigest<'a> {
+    out: &'a mut Vec<String>,
+    all: Hash,
+}
+
+impl PlayerUnitScan for EditorDigest<'_> {
+    fn begin(&mut self, _arena: &ee_sim::World, world: Option<&WorldView<'_>>) -> bool {
+        let Some(map) = world.and_then(|view| view.map()) else { return false };
+        let out = &mut self.out;
+        let terrain = &map.as_map().terrain;
+        let size = map.size();
+        let mut tiles = Hash::default();
+        let mut points = Hash::default();
+        for y in 0..size {
+            for x in 0..size {
+                let at = (x | y << 16) as i32 as i64;
+                if let Some(t) = map.tile(x, y) {
+                    tiles.count += 1;
+                    tiles.long(at);
+                    tiles.long(t.terrain_type() as i32 as i64);
+                    tiles.float(t.height());
+                    tiles.long(t.ai_value() as i64);
+                }
+                let (ux, uy) = (x as u32, y as u32);
+                if terrain.is_valid_tile(ux, uy) {
+                    let tile = terrain.tile(ux, uy);
+                    points.long(at);
+                    points.long(tile.texture_set_id as i64);
+                    points.long(tile.water_info as i64);
+                }
+                if terrain.is_valid_point(ux, uy) {
+                    let point = terrain.point(ux, uy);
+                    points.count += 1;
+                    points.long(at);
+                    points.float(point.z);
+                    points.long(point.color_table_index as i64);
+                }
             }
         }
+        out.push(format!("  map size={size} tiles={} {}", tiles.count, hex(tiles.value)));
+        out.push(format!("  mesh points={} {}", points.count, hex(points.value)));
+        true
     }
-    out.push(format!("  map size={size} tiles={} {}", tiles.count, hex(tiles.value)));
-    out.push(format!("  mesh points={} {}", points.count, hex(points.value)));
-    let mut all = Hash::default();
-    for i in 0..world.num_players() as usize {
-        let Some(player) = world.player(i) else { continue };
-        for u in player.units() {
-            let c = u.complex_unit();
+
+    fn player<'a>(&mut self, arena: &'a ee_sim::World, i: usize, units: impl Iterator<Item = UnitView<'a>>) {
+        let Self { all, out } = self;
+        for u in units {
+            let c = u.complex_unit_in(arena);
             let m = c.map(|c| c.transform());
             let mut h = Hash::default();
             if let Some(m) = m {
@@ -116,9 +117,9 @@ fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<St
                 }
             }
             let at = |r: usize| m.map(|m| m[r][3] as f64).unwrap_or(0.0);
-            let unit_type = u.class().map(|k| k.unit_type()).unwrap_or(0) as i32;
+            let unit_type = u.class_in(arena).map(|k| k.unit_type()).unwrap_or(0) as i32;
             let (tx, ty) = u.tile_xy();
-            let selected: bool = crate::gamecpp::records::rts(u.handle() as usize).mIsEditorSelected;
+            let selected: bool = u.rts_fields().mIsEditorSelected;
             let line = format!(
                 "  unit {} type={} player={} tile={},{} hp={} sel={} built={} cargo={} at={},{},{} m={}",
                 u.id(),
@@ -140,22 +141,19 @@ fn world_lines(world: &WorldView, mesh: *const EeGeTerrainMesh, out: &mut Vec<St
             out.push(line);
         }
     }
-    out.push(format!("  units {} {}", all.count, hex(all.value)));
-    true
 }
 
-/// The world's digest lines (the editor's `Digest`, under the world's write lock: a step); false without a map.
-/// `mesh` is the map's terrain mesh (`GETerrainMesh::GetRust`, 0 without a map).
-pub fn world_digest(mesh: usize, out: &mut Vec<String>) -> bool {
-    // SAFETY: the caller (a step) holds the world
-    let token = crate::gamecpp::records::world_read();
-    match WorldView::global(&token) {
-        Some(world) => world_lines(&world, mesh as *const EeGeTerrainMesh, out),
-        None => {
-            out.push("  map none".into());
-            false
-        }
+/// Project the map first and then all published player chains under the
+/// editor step's existing write lock.
+pub fn world_digest(token: &WorldRead, out: &mut Vec<String>) -> bool {
+    let mut digest = EditorDigest { out, all: Hash::default() };
+    if !token.scan_player_units(PlayerSlots::Published, 0, &mut digest) {
+        out.push("  map none".into());
+        return false;
     }
+    let all = digest.all;
+    out.push(format!("  units {} {}", all.count, hex(all.value)));
+    true
 }
 
 #[cfg(test)]

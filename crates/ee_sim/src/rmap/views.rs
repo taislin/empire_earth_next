@@ -5,152 +5,200 @@
 // c_long/c_ulong are 32 bits on Windows
 #![allow(clippy::unnecessary_cast)]
 
-use crate::world::game_hooks::with_world;
+use crate::units::rec;
+use crate::units::rec::MapSource;
 
-/// `f` on the map `map` (default when `map` is 0 or absent).
-fn with_map<R: Default>(map: usize, f: impl FnOnce(&crate::world::map::Map) -> R) -> R {
-    with_world(|w| w.map().filter(|m| map == 0 || m.as_handle() == map as u64).map_or_else(R::default, f))
-}
-
-/// The map `map`'s `GetTile((unsigned long)x, (unsigned long)y)` (0: off the map).
-pub fn tile(map: usize, x: i64, y: i64) -> usize {
-    with_map(map, |m| m.tile(x, y).map_or(0, |k| k.as_handle() as usize))
-}
-
-/// The map's `mL195610`, `mL195614` (its rows and columns of tiles) and `mSize`.
-pub fn dimensions(map: usize) -> (i64, i64, i64) {
-    with_map(map, |m| (m.rts.mL195610 as i64, m.rts.mL195614 as i64, m.size()))
-}
-
-/// The tile `tile`'s `mTerrainType`, `GetHeight()`, and its first unit (`mUnits ? mUnits->mUnit : 0`; None: no
-/// unit node).
-pub fn tile_state(tile: usize) -> (i32, f32, Option<usize>) {
-    with_world(|w| {
-        w.map()
-            .and_then(|m| m.array_index_of_handle(tile as u64).and_then(|i| m.tile_by_array_index(i as usize)))
-            .map_or((0, 0.0, None), |k| {
-                let first = k.units().first().map(|&u| u as usize);
-                (k.terrain_type() as i32, k.height(), first)
-            })
-    })
-}
-
-/// `EEUnitClassCount()`.
-pub fn class_count() -> u32 {
-    crate::world::unit_class::class_table_len() as u32
-}
-
-/// `gUnitClassTable[index]` (0: none).
-pub fn class(index: i64) -> usize {
-    if index < 0 {
-        0
-    } else {
-        crate::world::unit_class::class_handle_at(index as usize).unwrap_or(0) as usize
+/// The installed map can be distinct from the most recently created one when
+/// the editor tests a scenario. Resolve the requested handle on every pass.
+pub(super) fn dimensions(m: &crate::world::Map) -> crate::app::map::EeAppMapDims {
+    crate::app::map::EeAppMapDims {
+        size: m.rts.mSize,
+        l195610: m.rts.mL195610,
+        l195614: m.rts.mL195614,
+        ..Default::default()
     }
 }
 
-/// A class's members the random map reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RmapClassReads {
-    pub enabled: bool,
-    /// `mTileSize` (`GetTileSize()` is the member)
-    pub tile_size: i32,
-    pub is_wall: bool,
-    pub ai_kind: i32,
+#[derive(Debug, PartialEq)]
+pub(super) struct TileSample {
+    pub terrain_type: i32,
+    pub height: f32,
+}
+
+pub(super) fn tile(map: usize, x: i64, y: i64) -> Option<TileSample> {
+    MapSource::Installed(map as u64).read(|_, m| {
+        let tile = m.tile(x, y)?;
+        Some(TileSample { terrain_type: tile.terrain_type(), height: tile.height() })
+    })?
+}
+
+/// A specific player's tile centre, or the map centre for player zero.
+/// The centre is rounded differently when looking up its elevation.
+pub(super) fn start_location(map: usize, position: Option<[f32; 2]>, characteristics: Option<u32>) -> [f32; 3] {
+    let point = |size: i32| match position {
+        Some([x, y]) => {
+            let (x, y) = (x + 0.5, y + 0.5);
+            (x, y, super::math::floor_unsigned(x) as i64, super::math::floor_unsigned(y) as i64)
+        }
+        None => {
+            let middle = (size as f32 + 1.0) * 0.5;
+            (middle, middle, (size / 2) as i64, (size / 2) as i64)
+        }
+    };
+    let locate = |m: &crate::world::Map| {
+        let (x, y, i, j) = point(m.size() as i32);
+        [x, y, m.tile(i, j).map_or(0.0, |tile| tile.height())]
+    };
+    // Publish only a completed attempt. In the editor the active map
+    // receiving the flags may differ from the map used for elevation.
+    if let Some(flags) = characteristics {
+        let active = MapSource::Active(0).edit(|m| {
+            m.fields.mMapCharacteristics = flags;
+            (m.as_handle() == map as u64).then(|| locate(m))
+        });
+        if let Some(location) = active.flatten() {
+            return location;
+        }
+    }
+    MapSource::Installed(map as u64).read(|_, m| locate(m)).unwrap_or_else(|| {
+        let (x, y, _, _) = point(0);
+        [x, y, 0.0]
+    })
+}
+
+/// The generator uses the table size, including empty slots. Keep script
+/// names separate so no class or name handle survives a game callback.
+pub(super) fn classes(
+    table: &crate::world::UnitClassTable,
+    names: &mut Vec<(Vec<u8>, i32, u32)>,
+) -> Vec<Option<Class>> {
+    (0..table.len())
+        .map(|i| {
+            let c = table.at(i)?;
+            if c.fields.mIsEnabled {
+                if let Some(name) = super::rmv::script_name(c.name_ustring().text_bytes()) {
+                    names.push((name, i as i32, c.fields.mTileSize.max(1) as u32));
+                }
+            }
+            let kinds = crate::units::kinds::class_kinds_of(c.fields.mCategory as u32);
+            Some(Class {
+                placement: super::game::EeRmapGameClass {
+                    tile_size: c.fields.mTileSize,
+                    is_wall: c.fields.mIsWall as u8,
+                    is_land_citizen: u8::from(kinds & crate::units::kinds::EE_CLASS_KIND_LAND_CITIZEN != 0),
+                },
+                terrain_types: c.fields.mTerrainTypes,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Class {
+    pub placement: super::game::EeRmapGameClass,
     pub terrain_types: [bool; 17],
 }
 
-/// The class `class`'s members.
-pub fn class_of(class: usize) -> RmapClassReads {
-    crate::units::rec::with_class(class as u64, |k| {
-        let f = &k.unit_class().fields;
-        RmapClassReads {
-            enabled: f.mIsEnabled,
-            tile_size: f.mTileSize as i32,
-            is_wall: f.mIsWall,
-            ai_kind: f.mAIKind as i32,
-            terrain_types: f.mTerrainTypes,
-        }
-    })
-    .unwrap_or_default()
-}
-
-/// A unit's members the random map reads.
+/// Created units report only the fields the placement pass consumes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RmapUnitReads {
-    /// `mComplexUnit` (0: none)
+pub(super) struct Placement {
     pub complex: usize,
-    pub player: usize,
-    pub class: usize,
     pub resource_type: i32,
     pub resource_amount: i64,
-    /// the complex unit's `mIsPaidFor`
-    pub paid_for: bool,
 }
 
-/// The unit `unit`'s members.
-pub fn unit(unit: usize) -> RmapUnitReads {
-    with_world(|w| {
-        w.units().get_by_handle(unit as u64).map_or(RmapUnitReads::default(), |u| {
-            let complex = u.unit.mComplexUnit.and_then(|id| w.units().get(id));
-            RmapUnitReads {
-                complex: complex.map_or(0, |c| c.as_handle() as usize),
-                player: u.rts.mPlayer.map_or(0, |p| w.player_handle(p) as usize),
-                class: crate::units::rec::class_handle(u.unit.mUnitClass) as usize,
-                resource_type: u.unit.mResourceType as i32,
-                resource_amount: u.unit.mResourceAmount as i64,
-                paid_for: complex.is_some_and(|c| c.complex.mIsPaidFor),
+impl Placement {
+    pub(super) fn read(units: &crate::world::unit::Units, u: &crate::world::unit::Unit) -> Self {
+        Self {
+            complex: units.handle_of_opt(u.unit.mComplexUnit) as usize,
+            resource_type: u.unit.mResourceType as i32,
+            resource_amount: u.unit.mResourceAmount as i64,
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Occupant {
+    pub complex: usize,
+    pub player: usize,
+    pub ai_kind: i32,
+}
+
+/// An occupied tile is never a free wall site, even if the first unit has
+/// gone stale. Resolve owner and class without releasing the tile's world.
+pub(super) fn wall_site(map: usize, x: i64, y: i64) -> Option<(i32, Option<Occupant>)> {
+    MapSource::Installed(map as u64).read(|world, m| {
+        let tile = m.tile(x, y)?;
+        let occupied = tile.units().first().map(|&handle| {
+            let Some(u) = world.units().get_by_handle(handle as u64) else { return Occupant::default() };
+            Occupant {
+                complex: world.units().handle_of_opt(u.unit.mComplexUnit) as usize,
+                player: rec::player_handle_in(world, u.rts.mPlayer) as usize,
+                ai_kind: u.unit.mUnitClass.and_then(|id| world.class(id)).map_or(0, |c| c.fields.mAIKind as i32),
             }
-        })
-    })
-}
-
-/// `f` on the player `player` (default when `player` is 0).
-fn with_player<R: Default>(player: usize, f: impl FnOnce(&crate::world::Player) -> R) -> R {
-    with_world(|w| w.player_id_of_addr(player).and_then(|id| w.player(id)).map_or_else(R::default, f))
-}
-
-/// The player `player`'s `mPlayerID` and `mEnemies[id]`.
-pub fn player_id(player: usize) -> i64 {
-    with_player(player, |p| p.rts.mPlayerID as i64)
-}
-
-pub fn player_enemy(player: usize, id: i64) -> i64 {
-    with_player(player, |p| p.saved.mEnemies.get(id as usize).copied().unwrap_or(0) as i64)
-}
-
-/// The player `player`'s `mMaxStartingCitizens`.
-pub fn player_max_starting_citizens(player: usize) -> i32 {
-    with_player(player, |p| p.fields.mMaxStartingCitizens)
+        });
+        Some((tile.terrain_type(), occupied))
+    })?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::view::with_test_world_offsets;
-    use crate::world::view_tests::{addr, fake_world_offsets, fixture};
+    use crate::world::view_tests::fixture;
 
     #[test]
     fn the_map_tiles_classes_units_and_players_from_the_views() {
         let f = fixture();
-        let _guard = with_test_world_offsets(fake_world_offsets(0));
         let map = f.map_addr;
-        assert_eq!(dimensions(map), (7, 8, 2));
-        assert_eq!(tile(map, 1, 0), 0);
-        assert_eq!(tile(map, -1, 0), 0);
-        let t0 = tile(map, 0, 0);
-        assert_eq!(t0, f.tile_array[0]);
-        assert_eq!(tile_state(t0), (1, 0.0, Some(f.tree_addr)));
-        assert_eq!(tile_state(tile(map, 1, 1)), (3, 1.0, None));
-        let k = addr(&*f.class);
-        let c = class_of(k);
-        assert_eq!((c.is_wall, c.tile_size, c.enabled), (true, 0, false));
-        let soldier = unit(f.soldier_addr);
-        assert_eq!((soldier.complex, soldier.class, soldier.player), (f.soldier_addr, k, f.player_addr));
-        let tree = unit(f.tree_addr);
-        assert_eq!((tree.complex, tree.resource_type, tree.resource_amount, tree.paid_for), (0, 2, 300, false));
-        let p = f.player_addr;
-        assert_eq!((player_id(p), player_enemy(p, 2), player_enemy(p, 3)), (1, 1, 0));
-        assert_eq!((class_count(), class(0)), (1, k));
+        let dims = MapSource::Installed(map as u64).read(|_, m| dimensions(m)).unwrap();
+        assert_eq!((dims.l195610, dims.l195614, dims.size), (7, 8, 2));
+        assert_eq!(tile(map, 1, 0), None);
+        assert_eq!(tile(map, -1, 0), None);
+        assert_eq!(tile(map, 0, 0), Some(TileSample { terrain_type: 1, height: 0.0 }));
+        assert_eq!(tile(map, 1, 1), Some(TileSample { terrain_type: 3, height: 1.0 }));
+        assert_eq!(start_location(map, None, None), [1.5, 1.5, 1.0]);
+        assert_eq!(start_location(map, Some([0.6, 0.6]), Some(3)), [1.1, 1.1, 1.0]);
+        assert_eq!(start_location(map, Some([1.0, 0.0]), None), [1.5, 0.5, 0.0]);
+        assert_eq!(tile(usize::MAX, 0, 0), None);
+        assert!(MapSource::Installed(u64::MAX).read(|_, m| dimensions(m)).is_none());
+        let mut names = Vec::new();
+        let slots =
+            MapSource::Installed(map as u64).read(|arena, _| classes(arena.unit_classes(), &mut names)).unwrap();
+        let c = slots[0].unwrap();
+        assert_eq!((c.placement.is_wall, c.placement.tile_size), (1, 0));
+        assert_eq!(
+            crate::units::uc_create::ClassProfile::read(rec::ClassRef::at(0).unwrap()).unwrap().handle,
+            f.class_addr as u64
+        );
+        let (_, tree_site) = wall_site(map, 0, 0).unwrap();
+        assert!(tree_site.is_some());
+        assert_eq!(wall_site(map, 1, 1), Some((3, None)));
+        crate::world::game_hooks::with_world(|world| {
+            let units = world.units();
+            let soldier = units.get_by_handle(f.soldier_addr as u64).unwrap();
+            assert_eq!(Placement::read(units, soldier).complex, f.soldier_addr);
+            assert_eq!(rec::player_handle_in(world, soldier.rts.mPlayer) as usize, f.player_addr);
+            let tree = Placement::read(units, units.get_by_handle(f.tree_addr as u64).unwrap());
+            assert_eq!((tree.complex, tree.resource_type, tree.resource_amount), (0, 2, 300));
+        });
+        assert!(names.is_empty()); // disabled class
+        assert!(slots.get(1).is_none());
+        assert!(slots.get(u32::MAX as usize).is_none());
+    }
+
+    #[test]
+    fn script_names_keep_sparse_indices_and_clamp_small_tiles() {
+        let mut w = crate::World::new();
+        let mut unit_class = crate::world::UnitClass::new();
+        unit_class.fields.mIsEnabled = true;
+        unit_class.fields.mTileSize = 0;
+        unit_class.set_name_bytes(b"Animal Herd");
+        w.unit_classes_mut().insert(crate::ids::ClassId::new(4), unit_class);
+        let mut names = Vec::new();
+        let slots = classes(w.unit_classes(), &mut names);
+        assert_eq!(slots.len(), 5);
+        assert!(slots[3].is_none());
+        assert_eq!(slots[4].unwrap().placement.tile_size, 0);
+        assert_eq!(names, [(b"AnimalHerd".to_vec(), 4, 1)]);
     }
 }

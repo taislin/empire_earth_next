@@ -58,8 +58,8 @@ impl Default for EETestCommsMirror {
     }
 }
 
-/// The mirror the probe reads.
-#[no_mangle]
+/// The mirror the probe reads (exported unmangled only under `test_profile`).
+#[cfg_attr(feature = "test_profile", no_mangle)]
 pub static gEETestComms: EETestCommsMirror = EETestCommsMirror::new();
 
 /// The communications' numbers into the mirror: `None` (no communications object) leaves only `mValid` 0.
@@ -81,34 +81,21 @@ pub fn fill(m: &mut EETestComms, fields: Option<[u32; 4]>) {
 /// actions and events replace the communications object under that lock (EEAJoinOrHostAGame's delete and new when a
 /// game is set up), and a read between the delete and the new (the legacy tour's crash here) used a freed object.
 /// When the lock is busy the mirror keeps its last values until the next present.
-#[no_mangle]
+#[cfg_attr(feature = "test_profile", no_mangle)]
 pub extern "C" fn EETestCommsRefresh() {
     #[cfg(not(test))]
     {
-        use crate::gamecpp::globals::get;
-        use ee_base::ts::{ee_ts_section_leave, ee_ts_section_try_enter, EeTsSection};
-        use ee_net::net::ffi_comms::{ee_net_comms_get, EeNetComms, EeNetCommsField as F};
-        let manager = get!(gUIManager);
-        if manager.is_null() {
+        use ee_net::net::ffi_comms::EeNetCommsField as F;
+        if crate::screens::ui_objects::manager().is_none() {
             return;
         }
-        let lock = ee_ui::direct::manager_call(manager.cast(), ee_ui::managerobj::EeUiManagerCall::UiLock, 0, 0, 0)
-            as *const EeTsSection;
-        // SAFETY: the UI manager's live section
-        if lock.is_null() || !unsafe { ee_ts_section_try_enter(lock) } {
-            return;
-        }
-        let communications = get!(gCommunications) as *const u8;
-        let fields = (!communications.is_null()).then(|| {
-            // SAFETY: NESynchronousCommunications's first member (no vtable), mComms (the Rust fields), read under
-            // the lock that guards the object's replacement
-            let comms = unsafe { *(communications as *const EeNetComms) };
-            let get = |f| ee_net_comms_get(comms, f);
+        let Some(_frame) = crate::frame::FrameGuard::try_hold() else { return };
+        let net = crate::gamecpp::net::global();
+        let fields = (net.comms != 0).then(|| {
+            let get = |f| net.get(f);
             [get(F::LastTickReceived), get(F::CtsProcessed), get(F::IsGamePaused), get(F::IsMultiplayerSession)]
         });
         gEETestComms.store(fields);
-        // SAFETY: the section entered above
-        unsafe { ee_ts_section_leave(lock) };
     }
 }
 

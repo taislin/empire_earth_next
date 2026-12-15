@@ -417,7 +417,7 @@ impl Default for GameOptionRules {
         Self {
             map_sizes: vec![MapSizeRule { id: b"tiny".to_vec(), name_id: 29700, tiles: 42, script_size: 0, ..Default::default() }, MapSizeRule { id: b"small".to_vec(), name_id: 29701, tiles: 58, script_size: 1, ..Default::default() }, MapSizeRule { id: b"medium".to_vec(), name_id: 29702, tiles: 75, script_size: 2, ..Default::default() }, MapSizeRule { id: b"large".to_vec(), name_id: 29703, tiles: 105, script_size: 3, ..Default::default() }, MapSizeRule { id: b"huge".to_vec(), name_id: 29704, tiles: 160, script_size: 4, ..Default::default() }, MapSizeRule { id: b"gigantic".to_vec(), name_id: 29705, tiles: 220, script_size: 5, ..Default::default() }],
             map_size_default: 1,
-            speeds: vec![SpeedRule { id: b"slow".to_vec(), name_id: 30656, factor: RuleNumber::world(81, 0), ..Default::default() }, SpeedRule { id: b"normal".to_vec(), name_id: 31254, factor: RuleNumber::world(81, 1), ..Default::default() }, SpeedRule { id: b"fast".to_vec(), name_id: 30657, factor: RuleNumber::world(82, 0), ..Default::default() }, SpeedRule { id: b"very_fast".to_vec(), name_id: 31713, factor: RuleNumber::world(82, 1), ..Default::default() }],
+            speeds: vec![SpeedRule { id: b"slow".to_vec(), name_id: 30656, factor: RuleNumber::world(81, 0), ..Default::default() }, SpeedRule { id: b"normal".to_vec(), name_id: 31254, factor: RuleNumber::world(81, 1), ..Default::default() }, SpeedRule { id: b"fast".to_vec(), name_id: 30657, factor: RuleNumber::world(82, 0), ..Default::default() }, SpeedRule { id: b"very_fast".to_vec(), name_id: 31713, factor: RuleNumber::world(82, 1), ..Default::default() }, SpeedRule { id: b"fastest".to_vec(), name_id: 31713, factor: RuleNumber::constant(4.0_f32), ..Default::default() }],
             speed_default: 1,
             difficulties: vec![DifficultyRule { id: b"easy".to_vec(), name_id: 30269, ai_level: 0, scale_human_target: RuleNumber::world(89, 0), scale_human_attacker: RuleNumber::world(89, 1), ..Default::default() }, DifficultyRule { id: b"medium".to_vec(), name_id: 30248, ai_level: 1, scale_human_target: RuleNumber::constant(1.0_f32), scale_human_attacker: RuleNumber::constant(1.0_f32), ..Default::default() }, DifficultyRule { id: b"hard".to_vec(), name_id: 30270, ai_level: 2, scale_human_target: RuleNumber::world(89, 1), scale_human_attacker: RuleNumber::world(89, 0), ..Default::default() }],
             unit_limit_minimum: RuleNumber::world(26, 2),
@@ -436,7 +436,7 @@ pub struct EEGameOptionRules {
     /// the option is the position
     pub mMapSizes: RuleListC<EEMapSizeRule>,
     pub mMapSizeDefault: i32,
-    /// the four speeds: dbworld's game_speed_slow_normal F / F2, game_speed_fast_fastest F / F2 (EEGameState::Create)
+    /// the five speeds: dbworld's game_speed_slow_normal F / F2, game_speed_fast_fastest F / F2, and the added 4.0x fastest (EEGameState::Create)
     pub mSpeeds: RuleListC<EESpeedRule>,
     pub mSpeedDefault: i32,
     /// the damage tables (EEToHitTable::GetAttackFactor): dbworld's difficulty_damage_scale F / F2, none on medium

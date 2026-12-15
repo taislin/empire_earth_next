@@ -20,7 +20,7 @@
 
 use std::cmp::Ordering;
 
-use ee_won_gui::guistring;
+use ee_won_core::guistring;
 use ee_won_net::chat::CrtChat;
 use ee_won_net::ipobj::EeWonIpAddr;
 #[cfg(test)]

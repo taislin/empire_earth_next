@@ -1,38 +1,20 @@
 //! POSIX: the game's paths on the native file system, through PlatPath (`plat_core::path`). Isolated here so that
 //! the unit tests can substitute a stand-in for it.
 
-use std::ffi::{c_char, CStr, CString};
-
-// PlatPath's native paths are bounded by the game's PLAT_MAX_PATH plus a native root; this is far above both.
-#[cfg(not(test))]
-const NATIVE_CAPACITY: usize = 16 * 1024;
+use std::ffi::{CStr, CString};
 
 #[cfg(not(test))]
-use crate::plat_core::path::{PlatPathFromNative, PlatPathToNative};
+use crate::plat_core::path::{from_native_path, resolve_path};
 
-/// `PlatPosix::ResolvePath`: the native path of a game path -> `None` (with the last error set) when the path is
-/// empty, NULL or too long.
-///
-/// # Safety
-/// `path` must be NULL or a valid NUL-terminated string.
-pub unsafe fn to_native(path: *const c_char) -> Option<CString> {
+/// Resolves a game-path byte slice to a native `CString`.
+pub fn to_native_bytes(path: &[u8]) -> Option<CString> {
     #[cfg(not(test))]
     {
-        let mut buffer = vec![0u8; NATIVE_CAPACITY];
-        let n = PlatPathToNative(path, buffer.as_mut_ptr().cast(), NATIVE_CAPACITY as u32);
-        if n == 0 {
-            return None;
-        }
-        buffer.truncate(n as usize);
-        CString::new(buffer).ok()
+        CString::new(resolve_path(path)?).ok()
     }
     #[cfg(test)]
     {
-        if path.is_null() {
-            crate::plat_sys::last_error::set(crate::plat_sys::last_error::ERROR_PATH_NOT_FOUND);
-            return None;
-        }
-        stand_in::to_native_bytes(CStr::from_ptr(path).to_bytes())
+        stand_in::to_native_bytes(path)
     }
 }
 
@@ -41,14 +23,7 @@ pub unsafe fn to_native(path: *const c_char) -> Option<CString> {
 pub fn to_game_form(native: &CStr) -> Option<Vec<u8>> {
     #[cfg(not(test))]
     {
-        let mut buffer = vec![0u8; NATIVE_CAPACITY];
-        // SAFETY: `native` is NUL-terminated, the buffer holds NATIVE_CAPACITY bytes.
-        let n = unsafe { PlatPathFromNative(native.as_ptr(), buffer.as_mut_ptr().cast(), NATIVE_CAPACITY as u32) };
-        if n == 0 {
-            return None;
-        }
-        buffer.truncate(n as usize);
-        Some(buffer)
+        from_native_path(native.to_bytes())
     }
     #[cfg(test)]
     {

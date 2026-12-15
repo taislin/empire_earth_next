@@ -173,6 +173,7 @@ pub(crate) fn kicked(ban: bool, game_type: i32, is_me: bool) -> EeWonKicked {
 
 /// `HandleGameAction`: the action run on a listed game: 7 options, 1 join, 2 ping, 3 details (3 and 4), 5 hide
 /// the details, 6 edit a direct-connect entry (direct-connect games only); 0 nothing.
+#[cfg(test)]
 pub(crate) fn game_action(action: i32, game_type: i32) -> i32 {
     match action {
         7 | 1 | 2 | 5 => action,
@@ -287,15 +288,6 @@ pub(crate) fn tou_saved(doc_status: i32, modified: i32, saved: i32) -> bool {
 /// (one byte, or none, writes nothing: the original's `length() > 1`)
 pub(crate) fn document_bytes(length: usize) -> usize {
     length.saturating_sub(1)
-}
-
-/// `HandleComponentEvent`: 100045 retries, 100025 ignores the current errors and retries; 0 for anything else.
-pub(crate) fn init_event(kind: i32) -> i32 {
-    match kind {
-        100045 => 1,
-        100025 => 2,
-        _ => 0,
-    }
 }
 
 /// `ParseCrossPromotion`: the advert document's `link` and `image` lines, read as the original's `strtok` read
@@ -453,7 +445,6 @@ mod tests {
         assert_eq!((accept_outcome(false, true), accept_outcome(true, true), accept_outcome(true, false)), (0, 1, 2));
         assert!(tou_saved(0, 5, 4) && !tou_saved(0, 4, 4) && !tou_saved(1, 5, 4));
         assert_eq!((document_bytes(0), document_bytes(1), document_bytes(5)), (0, 0, 4));
-        assert_eq!((init_event(100045), init_event(100025), init_event(1)), (1, 2, 0));
     }
 
     #[test]

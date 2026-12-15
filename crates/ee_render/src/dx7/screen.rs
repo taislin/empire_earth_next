@@ -204,10 +204,15 @@ pub fn surface_desc_for(d: &SurfaceDescription) -> SurfaceDesc {
     }
 }
 
-/// The C++ side of a screen. In the game the `ee_dx7cpp_screen_*` trampolines around a `DX7Screen*`.
-pub trait ScreenHost {
+/// Creating a surface needs only the allocator and attachment operations.
+/// It never changes screen modes or needs mutable access to a live screen.
+pub trait SurfaceHost {
     fn new_surface(&mut self, gx_surface: H, desc: &SurfaceDescription) -> H; // new DX7Surface
     fn push_attached(&mut self, parent: H, child: H); // mAttachedSurfaces.push_back
+}
+
+/// Screen initialization and device probing.
+pub trait ScreenHost: SurfaceHost {
     fn surface_gx(&mut self, surface: H) -> H; // the DX7Surface's GXSurface*
     fn surface_dereference(&mut self, surface: H);
 
@@ -403,7 +408,7 @@ pub fn set_mode<G: Gx>(gx: &mut G, host: &mut impl Host, dd: H, full_screen: boo
 
 /// `DX7Screen::CreateSurface`: `description` keeps the updates the C++ made to its reference argument (the Z formats
 /// and depths of the preference paths, the back-buffer type of flip chains).
-pub fn create_surface<G: Gx, O: Host, S: ScreenHost>(
+pub fn create_surface<G: Gx, O: Host, S: SurfaceHost>(
     gx: &mut G,
     host: &mut O,
     screen: &mut S,
@@ -662,11 +667,13 @@ mod tests {
         }
     }
 
-    impl ScreenHost for Fake {
+    impl SurfaceHost for Fake {
         fn new_surface(&mut self, gx: H, _d: &SurfaceDescription) -> H {
             gx
         }
         fn push_attached(&mut self, _parent: H, _child: H) {}
+    }
+    impl ScreenHost for Fake {
         fn surface_gx(&mut self, s: H) -> H {
             s
         }

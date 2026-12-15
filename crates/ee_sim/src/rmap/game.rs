@@ -819,14 +819,11 @@ impl<'a> Game<'a> {
     /// Stage 7 slice: read "Age of AI" map options from a text file, and use them to shape the generator.
     /// The file is `Data/Random Map Scripts/AgeOfAI Options.txt` with one `key value` per line; absent file = defaults.
     /// Returns [layout, rotation, land, climate, rivers]; defaults [0, -1, 1, 1, 1].
-    pub(crate) fn aoi_options(script_directory: &[u8]) -> [i32; 5] {
+    pub(crate) fn aoi_options(text: Option<&[u8]>) -> [i32; 5] {
         let mut opts = [0i32, -1, 1, 1, 1];
-        let mut path = script_directory.to_vec();
-        if !path.ends_with(b"\\") && !path.ends_with(b"/") {
-            path.push(b'\\');
-        }
-        path.extend_from_slice(b"AgeOfAI Options.txt\0");
-        let Some(text) = crate::rmap::object::read_text(&path) else { return opts };
+        let Some(text) = text else {
+            return opts;
+        };
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();

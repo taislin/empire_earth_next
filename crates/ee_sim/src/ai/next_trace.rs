@@ -1,8 +1,7 @@
 //! The computer players' trace lines beyond the decisions (EECPTrace.cpp before; lane A, round 3; docs/AI_RESEARCH.md
 //! §5): the stats lines every 30 game s, the losses' counters and the unit.death line, the income and the TEST ONLY
 //! spending, the real-time profile, the sim hash line every 10 game s, the computer players' share of the
-//! out-of-synch checksum and its TEST ONLY dump. A child module of `next_game` (its host and its reads); the
-//! continent manager's areas are read through one host op (`EE_AI_NEXT_HOST_AREAS`) Lane C can re-point.
+//! out-of-synch checksum and its TEST ONLY dump. A child module of `next_game`.
 
 use super::*;
 
@@ -24,8 +23,8 @@ const ACTION_MOVE_TO_STORAGE: u32 = 8009;
 const ACTION_MOVE_TO_REPAIR_SITE: u32 = 8017;
 const CAT_PROJECTILE: u64 = 9;
 
-/// The per-player counters (the C++'s statics)
-#[derive(Clone, Copy)]
+/// Measurements accumulated between successive trace lines for a single player.
+#[derive(Clone, Copy, Debug, Default)]
 struct Counters {
     next_stats: u32,
     next_profile: u32,
@@ -42,36 +41,74 @@ struct Counters {
     spend: [[i32; 5]; 8],
 }
 
-const ZERO: Counters = Counters {
-    next_stats: 0,
-    next_profile: 0,
-    profile_sum: 0,
-    profile_max: 0,
-    profile_count: 0,
-    lost: [0; 3],
-    lost_near: [0; 3],
-    lost_by: [0; 3],
-    income: [0; RESOURCE_IRON + 1],
-    spend: [[0; 5]; 8],
-};
+#[derive(Debug)]
+pub(crate) struct Stats {
+    players: Box<[Counters]>,
+    losses: Vec<Losses>,
+    next_hash: u32,
+}
 
-static COUNTERS: Mutex<[Counters; MAX_TRACED]> = Mutex::new([ZERO; MAX_TRACED]);
-static NEXT_HASH: Mutex<u32> = Mutex::new(0);
+impl Default for Stats {
+    fn default() -> Self {
+        Self { players: vec![Counters::default(); MAX_TRACED].into_boxed_slice(), losses: Vec::new(), next_hash: 0 }
+    }
+}
+
+impl Stats {
+    fn reset(&mut self) {
+        self.players.fill(Counters::default());
+        self.losses.clear();
+        self.next_hash = 0;
+    }
+
+    fn hash_due(&mut self, time: u32) -> bool {
+        if self.next_hash > time.wrapping_add(10000) {
+            self.next_hash = 0;
+        }
+        if time < self.next_hash {
+            return false;
+        }
+        self.next_hash = time.wrapping_add(10000);
+        true
+    }
+}
+
+/// Borrow the current game's counters for local arithmetic only. Release the
+/// lock before calling any host, world or trace-output function.
+fn with_stats<R>(session: &Session, f: impl FnOnce(&mut Stats) -> R) -> R {
+    let mut stats = session.traces.stats.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut stats)
+}
 
 /// `EECPNewGame` (EEWorld::StartGame, before its players are made): the computer players' per-game statics cleared as
 /// at the process's start, so a game plays and traces the same after another game in the process (EE-SIM --games) as
 /// alone: the trace's counters and next sim hash time, the loss incidents (`EECPNextArmyNewGame`) and the reflexes'
 /// cool-downs (`EECPReflexesNewGame`)
-pub fn ee_ai_new_game() {
-    *COUNTERS.lock().unwrap_or_else(|e| e.into_inner()) = [ZERO; MAX_TRACED];
-    *NEXT_HASH.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-    new_game_losses();
-    super::reflex::new_game();
+pub fn ee_ai_new_game(session: &Session) {
+    with_stats(session, Stats::reset);
+    session.reflexes.reset();
 }
 
-fn counters<R>(id: u32, f: impl FnOnce(&mut Counters) -> R) -> R {
-    let mut all = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut all[id as usize])
+pub(super) fn with_losses<R>(session: &Session, id: usize, now: i32, f: impl FnOnce(&mut Losses) -> R) -> R {
+    with_stats(session, |stats| {
+        let all = &mut stats.losses;
+        if all.len() < 64 {
+            all.resize_with(64, Losses::default);
+        }
+        let l = &mut all[id];
+        if now < l.time {
+            // a new game in the same process
+            l.hits.clear();
+            l.incidents.clear();
+            l.next_id = 0;
+        }
+        l.time = now;
+        f(l)
+    })
+}
+
+fn counters<R>(session: &Session, id: u32, f: impl FnOnce(&mut Counters) -> R) -> R {
+    with_stats(session, |stats| f(&mut stats.players[id as usize]))
 }
 
 /// `EECPIsBuildingCategory`
@@ -80,16 +117,16 @@ fn building_category(c: u64) -> bool {
 }
 
 /// `EECPTraceIncome`: a resource amount the player got (EEComputerPlayer::AddResource), for the next income line.
-pub fn ee_ai_trace_income(player: u32, resource: i32, amount: i32) {
+pub(crate) fn ee_ai_trace_income(session: &Session, player: u32, resource: i32, amount: i32) {
     if (player as usize) < MAX_TRACED && (0..=RESOURCE_IRON as i32).contains(&resource) && amount > 0 {
-        counters(player, |c| c.income[resource as usize] = c.income[resource as usize].wrapping_add(amount));
+        counters(session, player, |c| c.income[resource as usize] = c.income[resource as usize].wrapping_add(amount));
     }
 }
 
 /// `EECPTraceSpend`'s count (TEST ONLY, EE_AI_EXP spending; the caller tests the trace and the experiment).
-pub fn trace_spend(player: u32, spend_kind: i32, cost: &[i32; 5]) {
+pub(crate) fn trace_spend(session: &Session, player: u32, spend_kind: i32, cost: &[i32; 5]) {
     if (player as usize) < MAX_TRACED && (0..8).contains(&spend_kind) {
-        counters(player, |c| {
+        counters(session, player, |c| {
             for (s, &v) in c.spend[spend_kind as usize].iter_mut().zip(cost) {
                 *s = s.wrapping_add(v);
             }
@@ -125,7 +162,7 @@ fn rts_xy(u: &UnitView<'_>) -> (i32, i32) {
 
 /// `EECPTraceSoldierLost`: one "unit.death" line (under "cp")
 fn soldier_lost(g: &G<'_>, u: &UnitView<'_>, c: &UnitView<'_>) {
-    if !trace_on() {
+    if !trace_on(&g.session) {
         return;
     }
     let me = g.me_ptr;
@@ -185,8 +222,9 @@ fn soldier_lost(g: &G<'_>, u: &UnitView<'_>, c: &UnitView<'_>) {
             }
         }
     }
-    let name = u.class().map_or(Vec::new(), |k| class_name(k.unit_type() as i32));
-    let kname = if kc >= 0 { String::from_utf8_lossy(&class_name(kc)).into_owned() } else { "-".to_string() };
+    let name = u.class().map_or(Vec::new(), |k| class_name(&g.session, k.unit_type() as i32));
+    let kname =
+        if kc >= 0 { String::from_utf8_lossy(&class_name(&g.session, kc)).into_owned() } else { "-".to_string() };
     trace(
         me,
         Some("cp"),
@@ -201,8 +239,9 @@ fn soldier_lost(g: &G<'_>, u: &UnitView<'_>, c: &UnitView<'_>) {
 
 /// `EECPTraceUnitLost`: a unit leaving the player (not swapped), by kind, for the next stats line.
 pub(crate) fn ee_ai_trace_unit_lost(me: CpHandle, unit: u64) {
-    crate::ai::ai_world_read(|t| {
+    me.read_world(|t| {
         let Some(g) = G::new(t, me) else { return };
+        let session = &g.session;
         let id = g.id();
         let Some(u) = g.unit(unit) else { return };
         let (Some(k), Some(c)) = (u.class(), u.complex_unit()) else { return };
@@ -229,7 +268,7 @@ pub(crate) fn ee_ai_trace_unit_lost(me: CpHandle, unit: u64) {
                     2
                 }
             });
-            counters(id, |n| {
+            counters(session, id, |n| {
                 n.lost[0] += 1;
                 n.lost_by[by] += 1;
                 if let Some(k) = near {
@@ -240,9 +279,9 @@ pub(crate) fn ee_ai_trace_unit_lost(me: CpHandle, unit: u64) {
                 soldier_lost(&g, &u, &c); // (a script's seat has its next.death line)
             }
         } else if building_category(category) {
-            counters(id, |n| n.lost[1] += 1);
+            counters(session, id, |n| n.lost[1] += 1);
         } else if category != CAT_PROJECTILE {
-            counters(id, |n| n.lost[2] += 1);
+            counters(session, id, |n| n.lost[2] += 1);
             soldier_lost(&g, &u, &c);
         }
     });
@@ -281,17 +320,17 @@ fn five(v: &[i32]) -> String {
 }
 
 /// `EECPTraceStats`: the stats lines per player every 30 game s (trace on).
-pub(super) fn stats(me: CpHandle, time: u32) {
-    if !trace_on() {
+pub(super) fn stats(session: &Session, me: CpHandle, time: u32) {
+    if !trace_on(session) {
         return;
     }
-    crate::ai::ai_world_read(|t| {
+    me.read_world(|t| {
         let Some(g) = G::new(t, me) else { return };
         let id = g.id();
         if id as usize >= MAX_TRACED {
             return;
         }
-        let due = counters(id, |c| {
+        let due = counters(session, id, |c| {
             if c.next_stats > time.wrapping_add(30000) {
                 c.next_stats = 0; // a new game in the same process
             }
@@ -315,12 +354,14 @@ pub(super) fn stats(me: CpHandle, time: u32) {
         let mut acts = [0 as i32; 7];
         let mut stores: Vec<UnitView<'_>> = Vec::new();
         let mut drop_sites = [0 as i32; 3];
-        for u in g.me.units() {
-            let Some(c) = u.complex_unit() else { continue };
+        let mut cursor = Scan::new(g.t, &g.me);
+        while let Some((c, k)) = cursor.next_matching(|world, u| {
+            let c = u.complex_unit_in(world)?;
             if hp(&u) <= 0 {
-                continue;
+                return None;
             }
-            let Some(k) = u.class() else { continue };
+            Some((c, u.class_in(world)?))
+        }) {
             let category = k.category();
             if category == CAT_LAND_CITIZEN || category == CAT_NAVAL_CITIZEN {
                 citizens += 1;
@@ -402,27 +443,24 @@ pub(super) fn stats(me: CpHandle, time: u32) {
             }
         }
         let mut free = 0usize; // the citizens idle or gathering
-        for u in g.me.units() {
-            let Some(c) = u.complex_unit() else { continue };
-            if u.class().map(|k| k.category()) == Some(CAT_LAND_CITIZEN)
-                && hp(&u) > 0
+        visit_living(g.t, &g.me, |world, u, c| {
+            if u.class_in(world).map(|k| k.category()) == Some(CAT_LAND_CITIZEN)
                 && xy(&c).0 != NO_TILE
-                && c.active_goal().is_none_or(|(gk, _)| gk == GOAL_GATHER)
+                && c.active_goal_in(world).is_none_or(|(gk, _)| gk == GOAL_GATHER)
             {
                 free += 1;
             }
-        }
+        });
         let epoch = g.tree().map_or(-1, |t| t.current_epoch() as i32);
-        let saved = scope("cp");
-        let (lost, lost_near, lost_by) = counters(id, |n| {
+        let saved = scope(session, "cp");
+        let (lost, lost_near, lost_by) = counters(session, id, |n| {
             let v = (n.lost, n.lost_near, n.lost_by);
             n.lost = [0; 3];
             n.lost_near = [0; 3];
             n.lost_by = [0; 3];
             v
         });
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "losses",
             format!(
@@ -431,8 +469,7 @@ pub(super) fn stats(me: CpHandle, time: u32) {
             )
             .as_bytes(),
         );
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "stats",
             format!(
@@ -458,8 +495,7 @@ pub(super) fn stats(me: CpHandle, time: u32) {
             }
         }
         let mining: i32 = g.me.player().fields.mMiningLimit;
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "sites",
             format!(
@@ -474,15 +510,34 @@ pub(super) fn stats(me: CpHandle, time: u32) {
         let mut far = [0 as i32; RESOURCE_IRON + 1];
         let mut no_drop = [0 as i32; RESOURCE_IRON + 1];
         let dropoff = next_host::population(me, next_host::PopQuery::DropOffDistance) as i32;
+        // No orders are issued during this report. Read each store and
+        // resource position once instead of resolving every pair of handles.
+        let stores: Vec<_> = stores
+            .into_iter()
+            .map(|store| {
+                let takes = store.class().map_or(0, |class| class_resource(&class));
+                let [x, y, _] = store.location();
+                (takes, [x, y])
+            })
+            .collect();
         for r in &gathered {
             let rtype = r.resource_type() as usize;
+            let to = match r.complex_unit() {
+                Some(complex) => {
+                    let [x, y, _] = complex.location();
+                    [x, y]
+                }
+                None => {
+                    let (x, y) = r.tile_xy();
+                    [x as i32 as f32, y as i32 as f32]
+                }
+            };
             let mut best = -1.0f32;
-            for s in &stores {
-                let takes = s.class().map_or(0, |k| class_resource(&k));
+            for &(takes, from) in &stores {
                 if takes != RESOURCE_ANY && takes != rtype as i32 {
                     continue;
                 }
-                let d = crate::cp::place_world::ee_cp_distance_squared_to_unit(s.handle(), r.handle());
+                let d = crate::units::unit_geom::distance_squared_y_first(from, to);
                 if best < 0.0 || d < best {
                     best = d;
                 }
@@ -515,8 +570,7 @@ pub(super) fn stats(me: CpHandle, time: u32) {
         for r in 0..=RESOURCE_IRON {
             mean[r] = if trips[r] > 0 { (trip[r] / trips[r] as f64 + 0.5) as i32 } else { -1 };
         }
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "trips",
             format!(
@@ -538,8 +592,7 @@ pub(super) fn stats(me: CpHandle, time: u32) {
                 top_other = a;
             }
         }
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "gatheract",
             format!(
@@ -548,18 +601,17 @@ pub(super) fn stats(me: CpHandle, time: u32) {
             )
             .as_bytes(),
         );
-        let income = counters(id, |n| n.income);
-        trace_line(
-            me,
+        let income = counters(session, id, |n| n.income);
+        g.trace_line(
             None,
             "income",
             format!("got={} gatherers={}", five(&income[2..7]), five(&trips[2..7])).as_bytes(),
         );
-        if experiment(me, c"spending") {
+        if experiment(session, me, c"spending") {
             // TEST ONLY: what was bought since the last line
             const KINDS: [&str; 8] =
                 ["citizens", "soldiers", "buildings", "techs", "epochs", "boats", "improve", "other"];
-            let spend = counters(id, |n| std::mem::take(&mut n.spend));
+            let spend = counters(session, id, |n| std::mem::take(&mut n.spend));
             let mut line = String::new();
             for k in 0..8 {
                 if line.len() >= 900 {
@@ -568,11 +620,10 @@ pub(super) fn stats(me: CpHandle, time: u32) {
                 line.push_str(&format!("{}{}={}", if k > 0 { " " } else { "" }, KINDS[k], five(&spend[k])));
             }
             truncate(&mut line, 1023);
-            trace_line(me, None, "spend", line.as_bytes());
+            g.trace_line(None, "spend", line.as_bytes());
         }
-        counters(id, |n| n.income = [0; RESOURCE_IRON + 1]);
-        trace_line(
-            me,
+        counters(session, id, |n| n.income = [0; RESOURCE_IRON + 1]);
+        g.trace_line(
             None,
             "food",
             format!(
@@ -581,8 +632,7 @@ pub(super) fn stats(me: CpHandle, time: u32) {
         )
             .as_bytes(),
         );
-        trace_line(
-            me,
+        g.trace_line(
             None,
             "builders",
             format!(
@@ -592,16 +642,16 @@ pub(super) fn stats(me: CpHandle, time: u32) {
             )
             .as_bytes(),
         );
-        scope_end(saved);
+        scope(session, saved);
     });
 }
 
 /// `EECPTraceProfile`: the AI's real time per player: every 60 game s the sum and the largest single update.
-pub fn ee_ai_trace_profile(player: u32, time: u32, microseconds: i64) {
-    if !trace_on() || player as usize >= MAX_TRACED {
+pub(crate) fn ee_ai_trace_profile(session: &Session, player: u32, time: u32, microseconds: i64) {
+    if !trace_on(session) || player as usize >= MAX_TRACED {
         return;
     }
-    let line = counters(player, |c| {
+    let line = counters(session, player, |c| {
         c.profile_sum = c.profile_sum.wrapping_add(microseconds);
         c.profile_count = c.profile_count.wrapping_add(1);
         if microseconds > c.profile_max {
@@ -625,127 +675,44 @@ pub fn ee_ai_trace_profile(player: u32, time: u32, microseconds: i64) {
     });
     if let Some(line) = line {
         let c = cstr(line.as_bytes());
-        host(EE_AI_NEXT_HOST_DEBUG_OUT, CpHandle::NULL, c.as_ptr() as i64, 0, 0);
+        debug_out(&c);
     }
 }
 
-/// The computer player of a player (`mComputerPlayer`; 0: none)
-fn computer_of(p: &PlayerView<'_>) -> CpHandle {
-    CpHandle(p.computer_player_handle())
+/// Unit checksums precede physics counters and AI checksum. Only the
+/// formatted line crosses the borrow boundary to the debugger.
+pub(super) fn tick_in(
+    world: &crate::World,
+    time: u32,
+    log: bool,
+    inputs: &i32,
+) -> Option<(schedule::Tick, Option<String>)> {
+    let (tick, trace_hash) = schedule::Tick::start_in(world, time, log)?;
+    if !trace_hash || !trace_on(&world.ai_session) || !with_stats(&world.ai_session, |s| s.hash_due(time)) {
+        return Some((tick, None));
+    }
+    let (count, units) = crate::units::us_check::chain_hash(world);
+    let published = WorldView::from_world(world);
+    let current = published.and_then(|view| view.physics()).map_or(0, |r| r.mCurrentTick as u32);
+    let hash = crate::ai::next_sync::TraceHash {
+        time,
+        units: [current, count, units],
+        seed: world.shared.random.seed(),
+        inputs: *inputs,
+    };
+    Some((tick, Some(hash.line(crate::ai::checksum(world)))))
 }
 
-/// `EECPOutOfSynchChecksum`: the computer players' share of the out-of-synch checksum (every player's resources;
-/// per computer player its pop cap, its town tile and its danger zones), in `unsigned long`.
-pub fn ee_ai_out_of_synch_checksum() -> u32 {
-    crate::ai::ai_world_read(|t| {
-        let Some(world) = WorldView::global(t) else { return 0 };
-        let mut checksum: u32 = 0;
-        for i in 0..world.num_players() {
-            let Some(p) = world.player(i as usize) else { continue };
-            let caps: [i32; 7] = p.player().saved.mResourceCaps;
-            let mut sum: u32 = 0;
-            for &v in &caps[2..7] {
-                sum = sum.wrapping_mul(31).wrapping_add(v as u32);
-            }
-            let cp = computer_of(&p);
-            if !cp.is_null() {
-                sum = sum
-                    .wrapping_mul(31)
-                    .wrapping_add(next_host::population(cp, next_host::PopQuery::Cap) as i32 as u32);
-                if let Some((x, y)) = town(cp) {
-                    sum = sum.wrapping_mul(31).wrapping_add(x.wrapping_mul(1024).wrapping_add(y) as u32);
-                }
-                sum = sum.wrapping_mul(31).wrapping_add(next_host::danger_count(cp) as u32);
-            }
-            checksum = checksum.wrapping_add(sum.wrapping_mul((p.id() as u32).wrapping_add(1)));
-        }
-        checksum
-    })
-}
-
-/// `EECPOutOfSynchDump` (TEST ONLY, EE-SIM's state dumps): the parts of the checksum per player and the computer
-/// players' own state, one line each (ee_game sim_driver dump.rs writes it to the dump).
-///
-/// # Safety
-/// On the simulation thread, with the world live.
-pub fn out_of_synch_dump() -> Vec<u8> {
+/// Per-player checksum inputs for EE-SIM's state dump.
+pub fn out_of_synch_dump(owner: &dyn crate::world::game_hooks::GameWorld) -> Vec<u8> {
     let mut text = next_host::areas_line();
-    crate::ai::ai_world_read(|t| {
-        if let Some(world) = WorldView::global(t) {
-            for i in 0..world.num_players() {
-                let Some(p) = world.player(i as usize) else { continue };
-                let caps: [i32; 7] = p.player().saved.mResourceCaps;
-                let mut line = format!("AI {} res={},{},{},{},{}", p.id(), caps[2], caps[3], caps[4], caps[5], caps[6]);
-                let cp = computer_of(&p);
-                if !cp.is_null() {
-                    line.push_str(&format!(" popcap={}", next_host::population(cp, next_host::PopQuery::Cap)));
-                    if let Some((x, y)) = town(cp) {
-                        line.push_str(&format!(" town={x},{y}"));
-                    }
-                    line.push_str(&format!(" danger={} rc=", next_host::danger_count(cp)));
-                    let rcs: Vec<(u64, bool, usize)> = (0..rc_count(cp))
-                        .map(|k| {
-                            let (unit, active, units) = rc(cp, k);
-                            (unit, active, units.len())
-                        })
-                        .collect();
-                    let (ids, started): (Vec<u32>, bool) = crate::ai::ai_world(|w| {
-                        let units = w.units();
-                        let ids = rcs
-                            .iter()
-                            .map(|&(unit, _, _)| {
-                                crate::ai::unit_id_in(w, unit).and_then(|id| units.get(id)).map_or(0, |u| u.rts.mUnitID)
-                            })
-                            .collect();
-                        let started = w
-                            .player_id_of_addr(cp.0 as usize)
-                            .and_then(|pid| w.computer_player(pid))
-                            .is_some_and(|c| c.fields.mIsStarted);
-                        (ids, started)
-                    });
-                    for (k, (&(_, active, len), id)) in rcs.iter().zip(ids).enumerate() {
-                        line.push_str(&format!("{}{id}:{}:{}", if k > 0 { "," } else { "" }, active as i32, len));
-                    }
-                    line.push_str(&format!(" started={}", started as i64));
-                }
-                line.push('\n');
-                text.extend_from_slice(line.as_bytes());
-            }
+    owner.read(std::panic::Location::caller(), &mut |world| {
+        if let Some(view) = WorldView::from_world(world) {
+            let players = view.published_players().map(|player| player.handle());
+            crate::ai::next_sync::sync_state_in(world, players, Some(&mut text));
         }
     });
     text
-}
-
-/// `EECPTraceHash` (with the trace): every 10 game s, the parts of the out-of-synch checksum, as a compared trace
-/// line ("EE-AI <ms> p0 sim hash ...").
-pub fn ee_ai_trace_hash(time: u32) {
-    if !trace_on() {
-        return;
-    }
-    {
-        let mut next = NEXT_HASH.lock().unwrap_or_else(|e| e.into_inner());
-        if *next > time.wrapping_add(10000) {
-            *next = 0; // a new game in the same process
-        }
-        if time < *next {
-            return;
-        }
-        *next = time.wrapping_add(10000);
-    }
-    // the units' checksum (GetChecksum(3): hit points, tiles, positions, commands), the tick, the shared seed, the
-    // inputs
-    let v = next_host::sim_hash();
-    let line = format!(
-        "EE-AI {time} p0 sim hash pt={} units={}/{:08x} rng={:08x} inputs={} ai={:08x} | f=0 w=0 s=0 g=0 i=0\n",
-        v[0] as u32,
-        v[1] as u32,
-        v[2] as u32,
-        v[3] as u32,
-        v[4] as i32,
-        ee_ai_out_of_synch_checksum()
-    );
-    let c = cstr(line.as_bytes());
-    host(EE_AI_NEXT_HOST_DEBUG_OUT, CpHandle::NULL, c.as_ptr() as i64, 0, 0);
 }
 
 #[cfg(test)]
@@ -754,25 +721,27 @@ mod tests {
 
     #[test]
     fn new_game_clears_the_per_game_statics() {
-        counters(5, |c| {
+        let world = crate::World::new();
+        let session = world.ai_session();
+        counters(session, 5, |c| {
             c.lost[0] = 3;
             c.income[2] = 7;
             c.next_stats = 30000;
             c.profile_sum = 99;
         });
-        *NEXT_HASH.lock().unwrap() = 20000;
-        with_losses(5, 1000, |l| {
+        with_stats(session, |s| s.next_hash = 20000);
+        with_losses(session, 5, 1000, |l| {
             l.next_id = 4;
             l.incidents.push(Incident::default());
             l.hits.insert(1, LossHit::default());
         });
-        ee_ai_new_game();
-        counters(5, |c| {
+        ee_ai_new_game(session);
+        counters(session, 5, |c| {
             assert_eq!((c.lost, c.income[2], c.next_stats, c.profile_sum), ([0; 3], 0, 0, 0));
         });
-        assert_eq!(*NEXT_HASH.lock().unwrap(), 0);
+        assert_eq!(with_stats(session, |s| s.next_hash), 0);
         // a later time than before: the "new game" heuristic does not fire, the reset alone cleared them
-        with_losses(5, 2000, |l| {
+        with_losses(session, 5, 2000, |l| {
             assert_eq!((l.next_id, l.incidents.len(), l.hits.len()), (0, 0, 0));
         });
     }

@@ -1,0 +1,26 @@
+# ee_lobby_api: the lobby service's contract (docs/progress/lobby-protocol-plan.md P0): the request, response and
+# event types, the problem codes, the relay's frame codec, the client's configuration keys, and the OpenAPI document
+# derived from them. Shared by the server and the client; no game crate, no networking.
+[package]
+name = "ee_lobby_api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+# (in place of the crate attribute: the census counts the word, and this crate has none to count)
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.143"
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
+url = { version = "2.5.9", features = ["serde"] }
+utoipa = { workspace = true }
+
+[dev-dependencies]
+# YAML: docs/lobby/openapi.yaml and config.yaml samples (tests), the derived document (examples/openapi.rs)
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize", "serialize"] }

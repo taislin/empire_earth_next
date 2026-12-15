@@ -13,17 +13,55 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::legacy::{dispatch, PostGame};
 use super::*;
+use crate::screens::menus::EE_SCREENS_TEXT_STRING;
+use std::sync::Mutex;
 
 const GOLDEN: &[u8] = include_bytes!("../golden_post_game.txt");
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
 }
-fn from_bytes<T: Copy>(bytes: &[u8]) -> T {
-    assert_eq!(bytes.len(), core::mem::size_of::<T>());
-    // SAFETY: the bytes are a `T` the C++ host wrote (repr(C), plain integers, floats and bools of 0 or 1)
-    unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const T) }
+fn decode_history(bytes: &[u8]) -> EeScreensPgsHistory {
+    crate::screens::golden_record::record!(
+        EeScreensPgsHistory,
+        bytes,
+        records,
+        start_time,
+        end_time,
+        current_record,
+        tile_count,
+        victory_enabled,
+        is_scenario,
+        is_campaign,
+        current_slot,
+        levels,
+    )
+}
+
+fn decode_record(bytes: &[u8]) -> EeScreensPgsRecord {
+    crate::screens::golden_record::record!(
+        EeScreensPgsRecord,
+        bytes,
+        colour,
+        result,
+        team,
+        end_time,
+        resources,
+        score,
+        economy_score,
+        epoch_score,
+        military_score,
+        tech_score,
+        slot,
+        human,
+        values,
+        territory,
+        increases,
+        epoch_points,
+        epoch_second,
+    )
 }
 
 struct Replay {
@@ -42,6 +80,10 @@ impl Replay {
 }
 
 impl PostGameHost for Replay {
+    fn has_campaign_scenario_form(&self) -> bool {
+        // The recorded C++ driver had a real form 33, including both event installations.
+        true
+    }
     fn call(&mut self, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
         let r = self.answers.pop_front().expect("more calls than the log");
         for v in [b'c' as u64, op as u64, a as u64, b as u64, c as u64, d as u64, r as u64] {
@@ -86,6 +128,9 @@ impl PostGameHost for Replay {
         self.mix(index as u64);
         self.records[&index]
     }
+    fn series(&mut self, _: u32, _: u32) -> Vec<EeUnitsStatPoint> {
+        unreachable!("the form replay reads graphs through recorded operations")
+    }
 }
 
 #[test]
@@ -117,10 +162,10 @@ fn golden_post_game() {
         for line in &case[1..] {
             let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
             match kind {
-                "h" => r.history = Some(from_bytes(&unhex(rest))),
+                "h" => r.history = Some(decode_history(&unhex(rest))),
                 "r" => {
                     let (i, bytes) = rest.split_once(' ').unwrap();
-                    r.records.insert(u32::from_str_radix(i, 16).unwrap(), from_bytes(&unhex(bytes)));
+                    r.records.insert(u32::from_str_radix(i, 16).unwrap(), decode_record(&unhex(bytes)));
                 }
                 "t" => {
                     let t: Vec<&str> = rest.split(' ').collect();

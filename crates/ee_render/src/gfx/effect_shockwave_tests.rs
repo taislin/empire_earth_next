@@ -5,7 +5,7 @@ use crate::gfx::effect_2d::{effect2d, effect2d_file};
 use crate::gfx::effect_confirm::{EeGfxConfirmGoal, EeGfxConfirmUnit};
 use crate::gfx::effect_state::EE_GFX_EFFECT_KIND_SHOCKWAVE;
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -32,7 +32,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         0.0
@@ -52,8 +52,8 @@ impl Effect2DHost for Host {
     fn terrain_z(&mut self, _x: f32, _y: f32) -> f32 {
         0.0
     }
-    fn command_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn command_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn spawn_point(&mut self, kind: u32) -> Ge3DPoint {
         self.calls.push(format!("spawn {kind}"));
@@ -63,9 +63,9 @@ impl Effect2DHost for Host {
         self.calls.push("media".into());
         self.media
     }
-    fn object_texture(&mut self, index: u32) -> EeGfxModel {
+    fn object_texture(&mut self, index: u32) -> EeGfxTexture {
         self.calls.push(format!("texture {index}"));
-        std::ptr::null_mut()
+        EeGfxTexture::NONE
     }
 }
 
@@ -85,7 +85,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster { fog: 1, fog_value: 0.5, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = effect2d(op, r, g, h, &mut x);
+    let result = x.drawn(op.draws(), |l| effect2d(op, r, g, h, l));
     (result, x)
 }
 
@@ -146,7 +146,6 @@ fn the_draw_swells_and_fades() {
             format!("scale {scale}"),
             "fogfactor 5 6 7 1".into(),
             "ambient 0.25 0.25 0.25".into(),
-            "prepare".into(),
             "draw 1".into(),
             "fog 1".into()
         ]

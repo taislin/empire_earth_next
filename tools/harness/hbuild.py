@@ -130,8 +130,8 @@ class Build:
         })
         d["EE_SHOWSCENE_RVA"] = self.rva("exe", SHOWSCENE)
         d["EE_SIZE_UWIDESTRING"] = self.layout.size("UWideString") if "UWideString" in self.layout.records else 0x14
-        # a screen event's code: UIEvent's mEventArgs[0] (LLE/UI round 11: the event's class is its kind, the word
-        # before; UReferenceCounter's 16 bytes, then mInitializeCount, mEventKind): the bridge's default, 0x18
+        # EE_OFF_SCREEN_EVENT_CODE defaults to 0x18. ee_game/src/screens/game_event.rs checks
+        # the diagnostic kind and code offsets at compile time.
         return d
 
     def renderer_guards(self):

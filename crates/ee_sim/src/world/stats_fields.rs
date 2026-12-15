@@ -85,9 +85,60 @@ pub struct EeUnitsUnitClassUpgradeLinks {
     pub mSelectionSounds: [SoundObjectHandle; 2],
 }
 
+use crate::units::upgrade_media::MediaSlot;
+
+impl EeUnitsUnitClassUpgradeLinks {
+    pub fn media_slot(&self, slot: MediaSlot) -> u64 {
+        match slot {
+            MediaSlot::Button => self.mButton.raw() as u64,
+            MediaSlot::Model => self.mModel.raw() as u64,
+            MediaSlot::Creation => self.mCreationSound.raw() as u64,
+            MediaSlot::Death => self.mDeathSound.raw() as u64,
+            MediaSlot::AcknowledgeFirst => self.mAcknowledgeSounds[0].raw() as u64,
+            MediaSlot::AcknowledgeSecond => self.mAcknowledgeSounds[1].raw() as u64,
+            MediaSlot::SelectionFirst => self.mSelectionSounds[0].raw() as u64,
+            MediaSlot::SelectionSecond => self.mSelectionSounds[1].raw() as u64,
+        }
+    }
+    pub fn set_media_slot(&mut self, slot: MediaSlot, value: u64) {
+        let raw = value as usize;
+        match slot {
+            MediaSlot::Button => self.mButton = ButtonHandle::from_raw(raw),
+            MediaSlot::Model => self.mModel = GraphicObjectHandle::from_raw(raw),
+            MediaSlot::Creation => self.mCreationSound = SoundObjectHandle::from_raw(raw),
+            MediaSlot::Death => self.mDeathSound = SoundObjectHandle::from_raw(raw),
+            MediaSlot::AcknowledgeFirst => self.mAcknowledgeSounds[0] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::AcknowledgeSecond => self.mAcknowledgeSounds[1] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::SelectionFirst => self.mSelectionSounds[0] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::SelectionSecond => self.mSelectionSounds[1] = SoundObjectHandle::from_raw(raw),
+        }
+    }
+}
+
 #[cfg(test)]
 mod links_tests {
     use super::*;
+
+    #[test]
+    fn setting_one_media_member_preserves_all_others() {
+        let mut links = EeUnitsUnitClassUpgradeLinks::default();
+        let slots = [
+            MediaSlot::Button,
+            MediaSlot::Model,
+            MediaSlot::Creation,
+            MediaSlot::Death,
+            MediaSlot::AcknowledgeFirst,
+            MediaSlot::AcknowledgeSecond,
+            MediaSlot::SelectionFirst,
+            MediaSlot::SelectionSecond,
+        ];
+        for (i, slot) in slots.into_iter().enumerate() {
+            links.set_media_slot(slot, i as u64 + 1);
+        }
+        assert_eq!(slots.map(|slot| links.media_slot(slot)), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(links.mAcknowledgeSounds.map(|s| s.raw()), [5, 6]);
+        assert_eq!(links.mSelectionSounds.map(|s| s.raw()), [7, 8]);
+    }
 
     #[test]
     fn the_eight_media_members_are_one_array() {

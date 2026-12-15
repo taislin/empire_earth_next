@@ -1,118 +1,29 @@
 use super::*;
-use std::collections::BTreeMap;
-
-/// A recording host: each statement asked (op, a, b, c); answers from `answers` keyed by (op, b), a read failing at
-/// the `fail_at`-th file operation.
-#[derive(Default)]
-struct Mock {
-    log: Vec<(i32, u64, i64, i64)>,
-    answers: BTreeMap<(i32, i64), i64>,
-    fail_at: Option<usize>,
-    file_ops: usize,
-}
-
-impl DopHost for Mock {
-    fn dop(&mut self, op: i32, _unit: u64, a: u64, b: i64, c: i64) -> i64 {
-        self.log.push((op, a, b, c));
-        let file = matches!(
-            op,
-            EE_UNITS_DOP_BASE_LOAD
-                | EE_UNITS_DOP_READ_MODEL_ID
-                | EE_UNITS_DOP_READ_FIELD
-                | EE_UNITS_DOP_BASE_SAVE
-                | EE_UNITS_DOP_WRITE_MODEL_ID
-                | EE_UNITS_DOP_WRITE_FIELD
-        );
-        if file {
-            self.file_ops += 1;
-            if self.fail_at == Some(self.file_ops) {
-                return 5;
-            }
-            return 0;
-        }
-        *self.answers.get(&(op, b)).unwrap_or(&0)
-    }
-}
-
-impl Mock {
-    fn fields(&self, op: i32) -> Vec<i64> {
-        self.log.iter().filter(|e| e.0 == op).map(|e| e.2).collect()
-    }
-}
-
-#[test]
-fn a_load_reads_the_fields_in_the_files_order() {
-    let mut h = Mock::default();
-    assert_eq!(load(&mut h, 1, 9, 0, 0xe6), 0);
-    assert_eq!(h.fields(EE_UNITS_DOP_READ_FIELD), [0, 1, 2, 3, 4, 5, EE_UNITS_DOP_FIELD_FOUNDATION]);
-    assert!(h.log.iter().all(|e| e.1 == 9));
-    // before 0xe6: no foundation flag
-    let mut h = Mock::default();
-    assert_eq!(load(&mut h, 1, 9, 0, 0xe5), 0);
-    assert_eq!(h.fields(EE_UNITS_DOP_READ_FIELD), [0, 1, 2, 3, 4, 5]);
-    // the model's id is set even when its read fails, then the error returns
-    let mut h = Mock { fail_at: Some(2), ..Default::default() };
-    assert_eq!(load(&mut h, 1, 9, 0, 0xe6), 5);
-    assert_eq!(h.log.last().unwrap().0, EE_UNITS_DOP_SET_MODEL_FROM_ID);
-    // a failed frame read stops there
-    let mut h = Mock { fail_at: Some(4), ..Default::default() };
-    assert_eq!(load(&mut h, 1, 9, 0, 0xe6), 5);
-    assert_eq!(h.fields(EE_UNITS_DOP_READ_FIELD), [0, 1]);
-}
-
-#[test]
-fn a_save_writes_the_same_fields() {
-    let mut h = Mock::default();
-    assert_eq!(save(&mut h, 1, 9, 0, 0x118), 0);
-    assert_eq!(h.fields(EE_UNITS_DOP_WRITE_FIELD), [0, 1, 2, 3, 4, 5, EE_UNITS_DOP_FIELD_FOUNDATION]);
-    let mut h = Mock { fail_at: Some(1), ..Default::default() };
-    assert_eq!(save(&mut h, 1, 9, 0, 0x118), 5);
-    assert_eq!(h.log.len(), 1);
-}
-
-#[test]
-fn a_complex_units_view_takes_its_model_and_frame() {
-    let mut h = Mock::default();
-    h.answers.insert((EE_UNITS_DOP_SEEN_COMPLEX, 0), 70);
-    h.answers.insert((EE_UNITS_DOP_SEEN_IS_BUILT, 0), 1);
-    initialize(&mut h, 1, 60, 2, 3);
-    let ops: Vec<i32> = h.log.iter().map(|e| e.0).collect();
-    assert_eq!(ops[0], EE_UNITS_DOP_SEEN_COMPLEX);
-    assert_eq!(ops[1], EE_UNITS_DOP_BASE_INITIALIZE);
-    assert!(ops.contains(&EE_UNITS_DOP_MARK_BUILT));
-    assert!(ops.contains(&EE_UNITS_DOP_FRAME_OF));
-    assert!(!ops.contains(&EE_UNITS_DOP_IDENTITY));
-    assert_eq!(*ops.last().unwrap(), EE_UNITS_DOP_LOAD_MEDIA);
-}
-
-#[test]
-fn a_simple_units_view_stands_built_at_its_tile_centre() {
-    let mut h = Mock::default();
-    h.answers.insert((EE_UNITS_DOP_HALF_SIZE, 0), bits(1.0));
-    h.answers.insert((EE_UNITS_DOP_SEEN_TILE, 0), 4);
-    h.answers.insert((EE_UNITS_DOP_SEEN_TILE, 1), 6);
-    h.answers.insert((EE_UNITS_DOP_MESH_Z, bits(5.0)), bits(0.25));
-    initialize(&mut h, 1, 60, 2, 3);
-    let set = h.log.iter().find(|e| e.0 == EE_UNITS_DOP_SET_POSITION).unwrap();
-    assert_eq!((set.1, set.2, set.3), (bits(0.25) as u64, bits(5.0), bits(7.0)));
-    assert_eq!(h.log.iter().filter(|e| e.0 == EE_UNITS_DOP_IDENTITY).count(), 2);
-}
 
 #[test]
 fn the_contacts_are_cleared_then_added_last_first() {
-    let mut h = Mock::default();
-    h.answers.insert((EE_UNITS_DOP_CONTACTS_COUNT, 0), 2);
-    h.answers.insert((EE_UNITS_DOP_CONTACTS_VALID, 0), 1);
-    h.answers.insert((EE_UNITS_DOP_CONTACTS_ID_COUNT, 0), 2);
-    h.answers.insert((EE_UNITS_DOP_CONTACTS_UNIT, 0), 90);
-    restore_loaded_contacts(&mut h);
-    let ops: Vec<i32> = h.log.iter().map(|e| e.0).collect();
-    let clear = ops.iter().position(|&o| o == EE_UNITS_DOP_CONTACTS_CLEAR).unwrap();
-    let add = ops.iter().position(|&o| o == EE_UNITS_DOP_CONTACTS_ADD).unwrap();
-    assert!(clear < add);
-    assert_eq!(ops.iter().filter(|&&o| o == EE_UNITS_DOP_CONTACTS_CLEAR).count(), 1);
-    let units: Vec<i64> = h.log.iter().filter(|e| e.0 == EE_UNITS_DOP_CONTACTS_UNIT).map(|e| e.3).collect();
-    assert_eq!(units, [1, 0]);
+    let log = std::cell::RefCell::new(Vec::new());
+    let checks = std::cell::Cell::new(0);
+    let find = |id| {
+        checks.set(checks.get() + 1);
+        match id {
+            70 => 7,
+            80 if checks.get() <= 3 => 8,
+            _ => 0,
+        }
+    };
+    restore_loaded_contacts(
+        vec![(7, 70, vec![91, 0, 93]), (8, 80, vec![92]), (5, 51, vec![9])],
+        find,
+        |id| u64::from(id) * 10,
+        |unit, id| {
+            if find(id) == unit {
+                log.borrow_mut().push((unit, None));
+            }
+        },
+        |unit, peer| log.borrow_mut().push((unit, Some(peer))),
+    );
+    assert_eq!(log.into_inner(), [(7, None), (8, None), (7, Some(930)), (7, Some(910))]);
 }
 
 /// A file of bytes: reads from the front (0x12 on a short read, the value kept), writes appended.
@@ -120,6 +31,7 @@ fn the_contacts_are_cleared_then_added_last_first() {
 struct Bytes {
     data: Vec<u8>,
     out: Vec<u8>,
+    fail_at: Option<usize>,
 }
 
 impl Bytes {
@@ -159,28 +71,38 @@ impl DopFile for Bytes {
         })
     }
     fn write_i32(&mut self, v: i32) -> i32 {
+        if self.fail_at == Some(self.out.len()) {
+            return 5;
+        }
         self.out.extend_from_slice(&v.to_le_bytes());
         0
     }
     fn write_u32(&mut self, v: u32) -> i32 {
+        if self.fail_at == Some(self.out.len()) {
+            return 5;
+        }
         self.out.extend_from_slice(&v.to_le_bytes());
         0
     }
     fn write_f32(&mut self, v: f32) -> i32 {
+        if self.fail_at == Some(self.out.len()) {
+            return 5;
+        }
         self.out.extend_from_slice(&v.to_le_bytes());
         0
     }
     fn write_u8(&mut self, v: u8) -> i32 {
+        if self.fail_at == Some(self.out.len()) {
+            return 5;
+        }
         self.out.push(v);
         0
     }
 }
 
-const FILE_ORDER: [i64; 7] = [0, 1, 2, 3, 4, 5, EE_UNITS_DOP_FIELD_FOUNDATION];
-
 fn sample() -> EeUnitsComplexDopFields {
     EeUnitsComplexDopFields {
-        mModel: 0x40 as *mut _,
+        mModel: crate::world::unit_class_fields::GraphicObjectHandle::from_raw(0x40),
         mAnimation: 3,
         mScale: 1.5,
         mPackedHitPoints: -0x7fff_ff9c, // the built flag and 100 hit points
@@ -193,41 +115,101 @@ fn sample() -> EeUnitsComplexDopFields {
 }
 
 #[test]
-fn the_fields_written_are_the_fields_read_back() {
-    let r = sample();
+fn reads_and_writes_match_the_wire_format() {
     let mut f = Bytes::default();
-    for field in FILE_ORDER {
-        assert_eq!(write_field(&mut f, &r, field), 0);
+    assert_eq!(write_tail(&mut f, &sample(), 64), 0);
+    let mut expected = Vec::new();
+    for word in [64i32, -0x7fff_ff9c, 7, 3, 1.5f32.to_bits() as i32, -4, 90] {
+        expected.extend_from_slice(&word.to_le_bytes());
     }
-    // a long and an unsigned long are four bytes each, the float four, the flag one
-    assert_eq!(f.out.len(), 6 * 4 + 1);
-    assert_eq!(&f.out[..4], &(-0x7fff_ff9ci32).to_le_bytes());
-    assert_eq!(f.out[24], 1);
-    let mut back = EeUnitsComplexDopFields { mModel: r.mModel, ..Default::default() };
-    f.data = std::mem::take(&mut f.out);
-    for field in FILE_ORDER {
-        assert_eq!(read_field(&mut f, &mut back, field), 0);
+    expected.push(1);
+    assert_eq!(f.out, expected);
+    for (major, minor, flag) in [(0, 0xe6, true), (0, 0xe5, false), (1, 0, true)] {
+        let mut r = EeUnitsComplexDopFields::default();
+        f.data = expected.clone();
+        assert_eq!(read_tail(&mut f, &mut r, major, minor), 0);
+        assert_eq!(r, EeUnitsComplexDopFields { mIsFoundation: flag, ..sample() });
+        assert_eq!(f.data.len(), usize::from(!flag));
     }
-    assert_eq!(back, r);
 }
 
 #[test]
-fn a_short_read_keeps_the_member_and_passes_the_status_on() {
+fn partial_reads_and_writes_stop_at_the_first_failure() {
+    let mut file = Bytes::default();
+    assert_eq!(write_tail(&mut file, &sample(), 64), 0);
+    for n in (0..=28).step_by(4) {
+        let mut f = Bytes { data: file.out[..n].to_vec(), fail_at: Some(n), ..Default::default() };
+        let mut r = EeUnitsComplexDopFields {
+            mModel: GraphicObjectHandle::from_raw(99),
+            mFrame: 142,
+            mIsFoundation: true,
+            ..Default::default()
+        };
+        assert_eq!(read_tail(&mut f, &mut r, 0, 0xe6), 0x12);
+        assert_eq!(r.mModel.raw(), if n == 0 { 0 } else { 64 });
+        assert_eq!(r.mFrame, if n < 12 { 142 } else { 7 });
+        assert!(r.mIsFoundation);
+        assert_eq!(write_tail(&mut f, &sample(), 64), 5);
+        assert_eq!(f.out, file.out[..n]);
+    }
+}
+
+#[test]
+fn a_simple_view_stands_built_at_its_tile_centre() {
     let mut r = sample();
-    let mut f = Bytes::default();
-    assert_eq!(read_field(&mut f, &mut r, EE_UNITS_DOP_FIELD_TILE_X), 0x12);
-    assert_eq!(read_field(&mut f, &mut r, EE_UNITS_DOP_FIELD_FOUNDATION), 0x12);
-    assert_eq!(r, sample());
+    r.mPackedHitPoints = 11;
+    place_simple(&mut r, 2.5);
+    assert_eq!((r.mFrame, r.mAnimation, r.mScale, r.mIsFoundation), (0, 0, 2.5, false));
+    assert_eq!(r.mPackedHitPoints, i32::MIN | 11);
+    assert_eq!(r.mTransformation, ee_base::math::types::GeTransformation::IDENTITY);
+    assert_eq!(
+        tile_center([4, 6], 1., |x, y| {
+            assert_eq!((x, y), (5., 7.));
+            0.25
+        }),
+        [5., 7., 0.25]
+    );
 }
 
 #[test]
-fn a_copy_takes_each_named_member() {
-    let other = sample();
-    let mut r = EeUnitsComplexDopFields::default();
-    copy_field(&mut r, &other, EE_UNITS_DOP_FIELD_FRAME);
-    assert_eq!((r.mFrame, r.mAnimation), (7, 0));
-    for field in [EE_UNITS_DOP_FIELD_MODEL, 2, 0, 3, 4, 5, EE_UNITS_DOP_FIELD_FOUNDATION] {
-        copy_field(&mut r, &other, field);
-    }
-    assert_eq!(r, other);
+fn observation_uses_the_complex_owner_and_the_simple_units_footprint() {
+    let mut w = crate::World::new();
+    let cid = crate::ids::ClassId::new(3);
+    let mut class = crate::world::UnitClass::new();
+    class.fields.mTileSize = 1;
+    class.fields.mScale = 1.25;
+    w.unit_classes_mut().insert(cid, class);
+    let mut owner = Box::new(crate::world::Player::new());
+    let pid = crate::ids::PlayerId::new(1).unwrap();
+    let mut stats = crate::world::UnitClassUpgrade::new(None);
+    stats.links.mModel = GraphicObjectHandle::from_raw(37);
+    owner.objects.upgrades = vec![w.register_upgrade(stats); 0x137];
+    w.set_player(pid, owner);
+    let mut linked = Box::new(crate::world::Unit::new(true));
+    linked.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    linked.rts.mPlayer = Some(pid);
+    linked.complex.mIsFoundation = true;
+    linked.physical_model.frame = 11;
+    let (_, complex) = w.units_mut().insert(linked, false);
+    let mut source = Box::new(crate::world::Unit::new(false));
+    source.unit.mUnitClass = Some(cid);
+    source.unit.mHitPoints = 7;
+    source.rts.mTileX = 3;
+    source.rts.mTileY = 4;
+    let (_, unit) = w.units_mut().insert(source, false);
+    let image = w.register_doppelganger(Default::default());
+    let (assets, Observed::Complex(Some(model))) = (ObserveUnit { unit, complex }).apply(&mut w, image.to_raw()) else {
+        panic!("missing complex image")
+    };
+    assert!(std::sync::Arc::ptr_eq(&assets, &w.shared));
+    assert_eq!(model.raw(), 37);
+    let view = &w.doppelganger(image).unwrap().complex;
+    assert_eq!((view.mModel.raw(), view.mFrame, view.mPackedHitPoints), (37, 11, 7));
+    let (_, Observed::Simple { model, tile, scale, half }) =
+        (ObserveUnit { unit, complex: 0 }).apply(&mut w, image.to_raw())
+    else {
+        panic!("missing simple image")
+    };
+    assert!(model.is_null());
+    assert_eq!((tile, scale, half), ([3, 4], 1.25, 0.5));
 }

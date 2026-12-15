@@ -168,7 +168,8 @@ def stage_tree(tree, d):
     """Stages a data tree into d: Data's read-only files as hard links (fast; copies when linking fails), the folders
     the game writes into, Users and the root files as copies."""
     for item in tree.iterdir():
-        if item.name == "open_data.json":
+        # A staged run must collect only its own game logs.
+        if item.name == "open_data.json" or item.name.lower() == "logs":
             continue
         if item.is_file():
             shutil.copy(item, d / item.name)

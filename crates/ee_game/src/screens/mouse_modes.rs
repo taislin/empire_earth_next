@@ -14,10 +14,11 @@
 
 use core::cell::Cell;
 
-use crate::screens::hud_ctl::{EeScreensPoint, Rec};
+use crate::screens::hud_ctl::EeScreensPoint;
 use crate::screens::main_form::*;
 use ee_base::math::types::Ge2DPoint;
 use ee_base::math::um::floor;
+use std::sync::{Arc, Mutex};
 
 // ---- the mouse modes' host ops (after main_form.rs' 151)
 
@@ -240,7 +241,7 @@ pub struct EeScreensBuildWallFields {
 /// cbindgen:field-names=[mUnitClass, mTileX, mTileY, mTechnology, mWallType, mDirection, mPlayer, mEditor]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensBuildGateFields {
-    pub unit_class: *mut core::ffi::c_void,
+    pub unit_class: usize,
     pub tile_x: i32,
     pub tile_y: i32,
     pub technology: i32,
@@ -248,6 +249,85 @@ pub struct EeScreensBuildGateFields {
     pub direction: i32,
     pub player: i32,
     pub editor: bool,
+}
+
+/// A tool may remain in use while a nested UI callback closes its tab.
+/// Read a snapshot before calling a host. Only local edits take the lock.
+#[derive(Clone, Debug)]
+pub struct Placement<T> {
+    editor_tab: Option<usize>,
+    state: Arc<Mutex<T>>,
+}
+
+impl<T: Copy> Placement<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self { editor_tab: None, state: Arc::new(Mutex::new(value)) }
+    }
+
+    pub(crate) fn snapshot(&self) -> T {
+        *self.state.lock().unwrap()
+    }
+
+    pub(crate) fn get<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        read(&self.snapshot())
+    }
+
+    pub(crate) fn set(&self, edit: impl FnOnce(&mut T)) {
+        edit(&mut self.state.lock().unwrap());
+    }
+
+    pub(crate) fn editor_tab(&self) -> Option<usize> {
+        self.editor_tab
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct EeScreensSeUnitParts {
+    pub wall: Placement<EeScreensBuildWallFields>,
+    pub gate: Placement<EeScreensBuildGateFields>,
+}
+
+/// Owns the registration passed to a Units group during editor construction.
+/// Only the last group reference releases it, including when a new group
+/// replaces a previous one before the explicit remove operation.
+pub(crate) struct UnitPartsOwner(usize);
+
+impl UnitPartsOwner {
+    pub(crate) fn take(id: usize) -> Self {
+        Self(id)
+    }
+
+    pub(crate) fn id(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for UnitPartsOwner {
+    fn drop(&mut self) {
+        let tools = EDITOR_TOOLS.lock().unwrap().remove(&self.0);
+        drop(tools);
+    }
+}
+
+static EDITOR_TOOLS: Mutex<std::collections::BTreeMap<usize, EeScreensSeUnitParts>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+impl EeScreensSeUnitParts {
+    pub(crate) fn register() -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut wall = Placement::new(EeScreensBuildWallFields::new(true));
+        let mut gate = Placement::new(EeScreensBuildGateFields::new(true));
+        wall.editor_tab = Some(id);
+        gate.editor_tab = Some(id);
+        EDITOR_TOOLS.lock().unwrap().insert(id, Self { wall, gate });
+        id
+    }
+
+    pub(crate) fn lookup(id: usize) -> Option<Self> {
+        EDITOR_TOOLS.lock().unwrap().get(&id).cloned()
+    }
 }
 
 /// `kTechNone`: the placements' technology until one is started.
@@ -265,7 +345,7 @@ impl EeScreensBuildGateFields {
     /// `EEUIBuildGate()`: no class, no tile (-99), facing 2, no technology.
     pub const fn new(editor: bool) -> Self {
         Self {
-            unit_class: core::ptr::null_mut(),
+            unit_class: 0,
             tile_x: -99,
             tile_y: -99,
             technology: EE_SCREENS_PLACEMENT_TECH_NONE,
@@ -938,7 +1018,7 @@ fn centre(tile: [i64; 2]) -> EeScreensPoint {
 
 /// `EEUIBuildWall::Update` (0x2564df): a left release in the view fixes the start (then builds each segment and
 /// chains from its end); a right release cancels; a move previews the wall ghosts along the line.
-pub fn wall_update(h: &mut impl FormHost, wall: &Rec<EeScreensBuildWallFields>, x: f32, y: f32) {
+pub fn wall_update(h: &mut impl FormHost, wall: &Placement<EeScreensBuildWallFields>, x: f32, y: f32) {
     let m = Modes { x, y };
     let (_, tile) = m.point_xy(h);
     let b = m.buttons(h);
@@ -1002,7 +1082,7 @@ fn find_gate_wall(h: &mut impl FormHost, tile: [i64; 2], direction: i64) -> (boo
 
 /// `EEUIBuildGate::Update` (0x25627d): a gate ghost on the wall under the mouse (a picked wall's tile, else the
 /// pointed tile), built on a left release (then the mode ends), cancelled on a right release.
-pub fn gate_update(h: &mut impl FormHost, gate: &Rec<EeScreensBuildGateFields>, x: f32, y: f32) {
+pub fn gate_update(h: &mut impl FormHost, gate: &Placement<EeScreensBuildGateFields>, x: f32, y: f32) {
     let m = Modes { x, y };
     let picked = m.pick(h);
     let tile = if picked && m.unit(h, EE_SCREENS_MF_UNIT_IS_WALL) != 0 {

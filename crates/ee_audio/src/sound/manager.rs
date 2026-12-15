@@ -31,7 +31,11 @@ pub struct Node(pub usize);
 /// An `SESample` handle (non-zero).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample(pub usize);
-/// An `FSFileSpec` handle from the sound path (non-zero).
+/// The loader borrows the result only while filling its first sample.
+#[cfg(not(test))]
+pub use ee_base::fs::path_obj::FoundFile as FileSpec;
+
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileSpec(pub usize);
 
@@ -85,7 +89,7 @@ pub trait Host {
     fn sample_length(&self, s: Sample) -> u32;
     fn sample_rate(&self, s: Sample) -> u32;
     /// `new SESample` + `LoadWaveData(file)`.
-    fn sample_load(&mut self, file: FileSpec) -> Sample;
+    fn sample_load(&mut self, file: &mut FileSpec) -> Sample;
     /// `SPIMDuplicateSample`; None when the mixer gave none.
     fn sample_duplicate(&mut self, s: Sample) -> Option<Sample>;
     /// `delete sample` (null: nothing).
@@ -573,7 +577,7 @@ impl SoundManager {
         if category >= self.category_count || max_instances == 0 {
             return NONE;
         }
-        let Some(file) = h.find_file(name) else { return NONE };
+        let Some(mut file) = h.find_file(name) else { return NONE };
         let mut sample_id = 0;
         let mut insts = None;
         while sample_id < self.sound_count {
@@ -587,7 +591,8 @@ impl SoundManager {
         let max = self.available_channels.min(max_instances);
         for i in insts.len() as u32..max {
             let n = h.node_new();
-            let sample = if i != 0 { h.sample_duplicate(sample_of(h, insts[0])) } else { Some(h.sample_load(file)) };
+            let sample =
+                if i != 0 { h.sample_duplicate(sample_of(h, insts[0])) } else { Some(h.sample_load(&mut file)) };
             update(h, n, |d| {
                 d.category = category;
                 d.channel = NONE;

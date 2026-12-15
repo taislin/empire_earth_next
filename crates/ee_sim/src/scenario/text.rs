@@ -12,10 +12,7 @@
 //! The elements stay the C++ objects of the lists ([`Lists`]); their texts, the players, the file and the error
 //! messages (the language's formats) are the host's ([`Text`]). Version 0 files name effects "<id>_<name>".
 
-use std::ffi::{c_void, CStr};
-
-use crate::scenario::lists::EeScenarioListHost;
-use crate::scenario::lists::{self, Element, HostLists, Lists, EE_SCENARIO_LIST_CONDITIONS, EE_SCENARIO_LIST_EFFECTS};
+use crate::scenario::lists::{self, Element, Lists, ScenarioElementKind};
 use ee_base::plat_core::utf8;
 
 /// An element's text by slot: an effect's `mDescription`, `mMessage`, `mNewName`; a condition's `mChatText`.
@@ -37,37 +34,6 @@ pub const EE_SCENARIO_TEXT_ERROR_CONDITION_TYPE: u32 = 5;
 pub const EE_SCENARIO_TEXT_ERROR_CONDITION_NAME: u32 = 6;
 pub const EE_SCENARIO_TEXT_ERROR_PLAYER: u32 = 7;
 
-/// The host's operations (`EESMTextOp`, EEScenarioManager.cpp).
-/// An element's text `slot` as a C string.
-pub const EE_SCENARIO_TEXT_OP_GET: u32 = 0;
-/// An element's text `slot` set to `text`.
-pub const EE_SCENARIO_TEXT_OP_SET: u32 = 1;
-/// `gWorld.mNumPlayers` (in the answer).
-pub const EE_SCENARIO_TEXT_OP_PLAYERS: u32 = 2;
-/// Player `value`'s name, NULL when there is no such player.
-pub const EE_SCENARIO_TEXT_OP_PLAYER_NAME: u32 = 3;
-/// Player `value`'s name set to `text`.
-pub const EE_SCENARIO_TEXT_OP_SET_PLAYER_NAME: u32 = 4;
-/// `text` written to the file (`fprintf("%s")`): NULL on a write error.
-pub const EE_SCENARIO_TEXT_OP_WRITE: u32 = 5;
-/// The file's end flag (`feof`): not NULL when set.
-pub const EE_SCENARIO_TEXT_OP_EOF: u32 = 6;
-/// The next line, 511 bytes at most (`fgets` into 0x200 bytes): NULL at the end.
-pub const EE_SCENARIO_TEXT_OP_READ: u32 = 7;
-/// `mImportErrors.clear()`.
-pub(crate) const EE_SCENARIO_TEXT_OP_CLEAR_ERRORS: u32 = 8;
-/// Error `slot` (`EE_SCENARIO_TEXT_ERROR_*`) formatted with `value` (an id) or `text2`, and `text` (the line).
-pub const EE_SCENARIO_TEXT_OP_ERROR: u32 = 9;
-/// The media strings' section `slot` ([`MEDIA_TAGS`]) as a C string.
-pub const EE_SCENARIO_TEXT_OP_MEDIA: u32 = 10;
-/// The media strings' section `slot` set to `text`.
-pub const EE_SCENARIO_TEXT_OP_SET_MEDIA: u32 = 11;
-/// [`EE_SCENARIO_TEXT_OP_ERROR`]'s statements: `gResource->GetString(value, the host's format)`; `sprintf(the
-/// host's message, the format, value, text)`, `sprintf(.., text, text2)`; `mImportErrors.push_back(the message)`.
-pub const EE_SCENARIO_TEXT_OP_ERROR_FORMAT: u32 = 12;
-pub const EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID: u32 = 13;
-pub const EE_SCENARIO_TEXT_OP_ERROR_PRINT_TEXTS: u32 = 14;
-pub const EE_SCENARIO_TEXT_OP_ERROR_PUSH: u32 = 15;
 /// The errors' format strings by `EE_SCENARIO_TEXT_ERROR_*` (`IDS_IS_INVALID_TOKEN` .. `IDS_INVALID_PLAYER_NUMBER_FOR_
 /// THIS_SCENARIO`, ee/EEStringIDs.h).
 pub(crate) const ERROR_FORMATS: [i32; 8] = [10027, 10028, 10029, 10030, 10054, 10053, 10055, 10056];
@@ -147,8 +113,9 @@ fn atoi(s: &[u8]) -> i32 {
 
 /// The effect's text the file holds (empty for one with none).
 fn effect_text<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, e: Element) -> Vec<u8> {
-    let f = l.effect(e);
-    let (kind, media, object) = (f.mType, f.mMediaAction, f.mObjectAction);
+    let mut info = (0u32, 0u32, 0u32);
+    l.with_effect(e, &mut |f| info = (f.mType, f.mMediaAction, f.mObjectAction));
+    let (kind, media, object) = info;
     if kind == EFFECT_MEDIA {
         match media {
             MEDIA_CHANGE_TEXT => t.text(EE_SCENARIO_TEXT_DESCRIPTION, e),
@@ -175,8 +142,8 @@ pub fn export<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T) -> i32 
         return result;
     }
     let mut i = 0;
-    while i < l.count(EE_SCENARIO_LIST_EFFECTS) && result == 0 {
-        let e = l.at(EE_SCENARIO_LIST_EFFECTS, i);
+    while i < l.count(ScenarioElementKind::Effects) && result == 0 {
+        let e = l.at(ScenarioElementKind::Effects, i);
         i += 1;
         if e.is_null() {
             continue;
@@ -185,23 +152,28 @@ pub fn export<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T) -> i32 
         if text.is_empty() {
             continue;
         }
-        let (id, name) = (l.id(EE_SCENARIO_LIST_EFFECTS, e), l.name(EE_SCENARIO_LIST_EFFECTS, e));
+        let (id, name) = (l.id(ScenarioElementKind::Effects, e), l.name(ScenarioElementKind::Effects, e));
         if !write_entry(t, id, b"Effect", &name, &text) {
             result = 9;
         }
     }
     let mut i = 0;
-    while i < l.count(EE_SCENARIO_LIST_CONDITIONS) && result == 0 {
-        let c = l.at(EE_SCENARIO_LIST_CONDITIONS, i);
+    while i < l.count(ScenarioElementKind::Conditions) && result == 0 {
+        let c = l.at(ScenarioElementKind::Conditions, i);
         i += 1;
-        if c.is_null() || l.condition(c).mType != CONDITION_CHAT {
+        if c.is_null() {
+            continue;
+        }
+        let mut is_chat = false;
+        l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+        if !is_chat {
             continue;
         }
         let text = t.text(EE_SCENARIO_TEXT_CHAT, c);
         if text.is_empty() {
             continue;
         }
-        let (id, name) = (l.id(EE_SCENARIO_LIST_CONDITIONS, c), l.name(EE_SCENARIO_LIST_CONDITIONS, c));
+        let (id, name) = (l.id(ScenarioElementKind::Conditions, c), l.name(ScenarioElementKind::Conditions, c));
         if !write_entry(t, id, b"Condition", &name, &text) {
             result = 9;
         }
@@ -314,9 +286,13 @@ fn take(parsed: (i32, Option<Vec<u8>>), name: &mut Vec<u8>) -> i32 {
 
 /// Whether the effect takes a text (`ExportText`'s kinds).
 fn effect_has_text<L: Lists + ?Sized>(l: &mut L, e: Element) -> bool {
-    let f = l.effect(e);
-    f.mType == EFFECT_MEDIA && matches!(f.mMediaAction, MEDIA_CHANGE_TEXT | MEDIA_SEND_DIALOGUE | MEDIA_SEND_CHAT)
-        || f.mType == EFFECT_OBJECT && f.mObjectAction == OBJECT_CLASS_NAME
+    let mut has = false;
+    l.with_effect(e, &mut |f| {
+        has = f.mType == EFFECT_MEDIA
+            && matches!(f.mMediaAction, MEDIA_CHANGE_TEXT | MEDIA_SEND_DIALOGUE | MEDIA_SEND_CHAT)
+            || f.mType == EFFECT_OBJECT && f.mObjectAction == OBJECT_CLASS_NAME;
+    });
+    has
 }
 
 /// `ValidateText`: an error for every entry that is not a media string's, names no element of a kind that takes a
@@ -331,11 +307,11 @@ pub fn validate<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, lines
         }
         let (error, id, scenario_name) = if let Some(p) = parse_effect(line, kind) {
             let id = take(p, &mut name);
-            let e = lists::find(l, EE_SCENARIO_LIST_EFFECTS, id);
+            let e = lists::find(l, ScenarioElementKind::Effects, id);
             if e.is_null() {
                 (EE_SCENARIO_TEXT_ERROR_EFFECT_ID, id, Vec::new())
             } else if effect_has_text(l, e) {
-                let n = l.name(EE_SCENARIO_LIST_EFFECTS, e);
+                let n = l.name(ScenarioElementKind::Effects, e);
                 if utf8::compare(&name, &n) == 0 {
                     continue;
                 }
@@ -345,17 +321,21 @@ pub fn validate<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, lines
             }
         } else if let Some(p) = parse_condition(line) {
             let id = take(p, &mut name);
-            let c = lists::find(l, EE_SCENARIO_LIST_CONDITIONS, id);
+            let c = lists::find(l, ScenarioElementKind::Conditions, id);
             if c.is_null() {
                 (EE_SCENARIO_TEXT_ERROR_CONDITION_ID, id, Vec::new())
-            } else if l.condition(c).mType == CONDITION_CHAT {
-                let n = l.name(EE_SCENARIO_LIST_CONDITIONS, c);
-                if utf8::compare(&name, &n) == 0 {
-                    continue;
-                }
-                (EE_SCENARIO_TEXT_ERROR_CONDITION_NAME, 0, n)
             } else {
-                (EE_SCENARIO_TEXT_ERROR_CONDITION_TYPE, 0, Vec::new())
+                let mut is_chat = false;
+                l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+                if is_chat {
+                    let n = l.name(ScenarioElementKind::Conditions, c);
+                    if utf8::compare(&name, &n) == 0 {
+                        continue;
+                    }
+                    (EE_SCENARIO_TEXT_ERROR_CONDITION_NAME, 0, n)
+                } else {
+                    (EE_SCENARIO_TEXT_ERROR_CONDITION_TYPE, 0, Vec::new())
+                }
             }
         } else if let Some(p) = parse_player(line) {
             let id = take(p, &mut name);
@@ -401,15 +381,16 @@ pub fn apply<L: Lists + ?Sized, T: Text + ?Sized>(
         }
         if let Some(p) = parse_effect(line, kind) {
             let id = take(p, &mut name);
-            let e = lists::find(l, EE_SCENARIO_LIST_EFFECTS, id);
+            let e = lists::find(l, ScenarioElementKind::Effects, id);
             result = 0;
             if e.is_null() {
                 result = 9;
                 continue;
             }
-            l.set_name(EE_SCENARIO_LIST_EFFECTS, e, &name);
-            let f = l.effect(e);
-            let (kind, media, object) = (f.mType, f.mMediaAction, f.mObjectAction);
+            l.set_name(ScenarioElementKind::Effects, e, &name);
+            let mut info = (0u32, 0u32, 0u32);
+            l.with_effect(e, &mut |f| info = (f.mType, f.mMediaAction, f.mObjectAction));
+            let (kind, media, object) = info;
             if kind == EFFECT_MEDIA {
                 match media {
                     MEDIA_CHANGE_TEXT => t.set_text(EE_SCENARIO_TEXT_DESCRIPTION, e, text),
@@ -427,10 +408,14 @@ pub fn apply<L: Lists + ?Sized, T: Text + ?Sized>(
         }
         if let Some(p) = parse_condition(line) {
             let id = take(p, &mut name);
-            let c = lists::find(l, EE_SCENARIO_LIST_CONDITIONS, id);
+            let c = lists::find(l, ScenarioElementKind::Conditions, id);
             result = 0;
-            if !c.is_null() && l.condition(c).mType == CONDITION_CHAT {
-                l.set_name(EE_SCENARIO_LIST_CONDITIONS, c, &name);
+            let mut is_chat = false;
+            if !c.is_null() {
+                l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+            }
+            if is_chat {
+                l.set_name(ScenarioElementKind::Conditions, c, &name);
                 t.set_text(EE_SCENARIO_TEXT_CHAT, c, text);
             } else {
                 result = 9;
@@ -470,151 +455,9 @@ pub fn import<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, kind: u
     apply(l, t, &entries.lines, &entries.texts, kind)
 }
 
-// ------------------------------------------------------------------------------------------- the C interface
-
-/// Operation callback type for [`EeScenarioTextHost`].
-pub type TextOpFn<'a> = dyn FnMut(u32, u32, i32, *mut c_void, &CStr, &CStr, &mut Vec<u8>) -> i64 + 'a;
-
-/// The host of the text file (`EESMTextOp` in EEScenarioManager.cpp): one operation callback
-/// (`EE_SCENARIO_TEXT_OP_*`: `slot` a text slot or an error kind, `value` a player, an id or the file's version,
-/// `text` and `text2` NUL-terminated strings, `out` for returned string bytes).
-pub struct EeScenarioTextHost<'a> {
-    pub op: &'a mut TextOpFn<'a>,
-}
-
-struct HostText<'a, 'b>(&'a mut EeScenarioTextHost<'b>);
-
-impl HostText<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
-    fn call(
-        &mut self,
-        op: u32,
-        slot: u32,
-        value: i32,
-        element: Element,
-        text: &[u8],
-        text2: &[u8],
-        out: &mut Vec<u8>,
-    ) -> i64 {
-        let (mut a, mut b) = (text.to_vec(), text2.to_vec());
-        a.push(0);
-        b.push(0);
-        let a = CStr::from_bytes_until_nul(&a).unwrap_or(c"");
-        let b = CStr::from_bytes_until_nul(&b).unwrap_or(c"");
-        out.clear();
-        (self.0.op)(op, slot, value, element, a, b, out)
-    }
-}
-
-impl Text for HostText<'_, '_> {
-    fn text(&mut self, slot: u32, element: Element) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_GET, slot, 0, element, b"", b"", &mut out);
-        out
-    }
-    fn set_text(&mut self, slot: u32, element: Element, text: &[u8]) {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_SET, slot, 0, element, text, b"", &mut out);
-    }
-    fn players(&mut self) -> u32 {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_PLAYERS, 0, 0, std::ptr::null_mut(), b"", b"", &mut out) as u32
-    }
-    fn player_name(&mut self, player: u32) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let ok = self.call(EE_SCENARIO_TEXT_OP_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), b"", b"", &mut out);
-        (ok != 0).then_some(out)
-    }
-    fn set_player_name(&mut self, player: u32, name: &[u8]) {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_SET_PLAYER_NAME, 0, player as i32, std::ptr::null_mut(), name, b"", &mut out);
-    }
-    fn write(&mut self, text: &[u8]) -> bool {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_WRITE, 0, 0, std::ptr::null_mut(), text, b"", &mut out) != 0
-    }
-    fn eof(&mut self) -> bool {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_EOF, 0, 0, std::ptr::null_mut(), b"", b"", &mut out) != 0
-    }
-    fn read_line(&mut self) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let ok = self.call(EE_SCENARIO_TEXT_OP_READ, 0, 0, std::ptr::null_mut(), b"", b"", &mut out);
-        (ok != 0).then_some(out)
-    }
-    fn clear_errors(&mut self) {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_CLEAR_ERRORS, 0, 0, std::ptr::null_mut(), b"", b"", &mut out);
-    }
-    fn error(&mut self, kind: u32, id: i32, line: &[u8], name: &[u8]) {
-        // the format, then the id and the line or the line and the name, the message kept
-        let none = std::ptr::null_mut();
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 0, ERROR_FORMATS[kind as usize], none, b"", b"", &mut out);
-        if matches!(
-            kind,
-            EE_SCENARIO_TEXT_ERROR_EFFECT_ID | EE_SCENARIO_TEXT_ERROR_CONDITION_ID | EE_SCENARIO_TEXT_ERROR_PLAYER
-        ) {
-            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID, 0, id, none, line, b"", &mut out);
-        } else {
-            self.call(EE_SCENARIO_TEXT_OP_ERROR_PRINT_TEXTS, 0, 0, none, line, name, &mut out);
-        }
-        self.call(EE_SCENARIO_TEXT_OP_ERROR_PUSH, 0, 0, none, b"", b"", &mut out);
-    }
-    fn media(&mut self, slot: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_MEDIA, slot, 0, std::ptr::null_mut(), b"", b"", &mut out);
-        out
-    }
-    fn set_media(&mut self, slot: u32, text: &[u8]) {
-        let mut out = Vec::new();
-        self.call(EE_SCENARIO_TEXT_OP_SET_MEDIA, slot, 0, std::ptr::null_mut(), text, b"", &mut out);
-    }
-}
-
-/// `ExportText` ([`export`]).
-pub fn ee_scenario_text_export(lists: &EeScenarioListHost, host: &mut EeScenarioTextHost<'_>) -> i32 {
-    export(&mut HostLists(lists), &mut HostText(host))
-}
-
-/// `ImportTriggerText` ([`import`]): `kind` the file's version, `validate` the editor's first pass.
-pub fn ee_scenario_text_import(
-    lists: &EeScenarioListHost,
-    host: &mut EeScenarioTextHost<'_>,
-    kind: u32,
-    validate: bool,
-) -> i32 {
-    import(&mut HostLists(lists), &mut HostText(host), kind, validate)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The host's statements of an import error, recorded (op, value, text, text2).
-    #[test]
-    fn a_host_error_is_formatted_printed_and_kept() {
-        let mut ops = Vec::new();
-        let mut op = |op: u32, _: u32, value: i32, _: *mut c_void, text: &CStr, text2: &CStr, _: &mut Vec<u8>| {
-            ops.push((op, value, text.to_bytes().to_vec(), text2.to_bytes().to_vec()));
-            0
-        };
-        let mut host = EeScenarioTextHost { op: &mut op };
-        let mut t = HostText(&mut host);
-        t.error(EE_SCENARIO_TEXT_ERROR_PLAYER, 9, b"line", b"");
-        t.error(EE_SCENARIO_TEXT_ERROR_EFFECT_NAME, 0, b"line", b"name");
-        assert_eq!(
-            ops,
-            vec![
-                (EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 10056, vec![], vec![]),
-                (EE_SCENARIO_TEXT_OP_ERROR_PRINT_ID, 9, b"line".to_vec(), vec![]),
-                (EE_SCENARIO_TEXT_OP_ERROR_PUSH, 0, vec![], vec![]),
-                (EE_SCENARIO_TEXT_OP_ERROR_FORMAT, 10030, vec![], vec![]),
-                (EE_SCENARIO_TEXT_OP_ERROR_PRINT_TEXTS, 0, b"line".to_vec(), b"name".to_vec()),
-                (EE_SCENARIO_TEXT_OP_ERROR_PUSH, 0, vec![], vec![]),
-            ]
-        );
-    }
     use crate::scenario::fields::{EeScenarioConditionFields, EeScenarioEffectFields, EeScenarioObjectFields};
     use crate::scenario::manager::{EeScenarioManagerFields, EeScenarioTimedQueue};
 
@@ -664,8 +507,8 @@ mod tests {
     }
 
     impl Mock {
-        fn list(&mut self, list: u32) -> &mut Vec<usize> {
-            if list == EE_SCENARIO_LIST_CONDITIONS {
+        fn list(&mut self, list: ScenarioElementKind) -> &mut Vec<usize> {
+            if list == ScenarioElementKind::Conditions {
                 &mut self.conditions
             } else {
                 &mut self.effects
@@ -682,61 +525,64 @@ mod tests {
     }
 
     impl Lists for Mock {
-        fn count(&mut self, list: u32) -> usize {
+        fn count(&mut self, list: ScenarioElementKind) -> usize {
             self.list(list).len()
         }
-        fn at(&mut self, list: u32, index: usize) -> Element {
+        fn at(&mut self, list: ScenarioElementKind, index: usize) -> Element {
             self.list(list).get(index).map_or(std::ptr::null_mut(), |&n| el(n))
         }
-        fn set(&mut self, _: u32, _: usize, _: Element) {
+        fn set(&mut self, _: ScenarioElementKind, _: usize, _: Element) {
             unimplemented!()
         }
-        fn insert(&mut self, _: u32, _: usize, _: Element) {
+        fn insert(&mut self, _: ScenarioElementKind, _: usize, _: Element) {
             unimplemented!()
         }
-        fn erase(&mut self, _: u32, _: usize) {
+        fn erase(&mut self, _: ScenarioElementKind, _: usize) {
             unimplemented!()
         }
-        fn push(&mut self, _: u32, _: Element) {
+        fn push(&mut self, _: ScenarioElementKind, _: Element) {
             unimplemented!()
         }
-        fn create(&mut self, _: u32) -> Element {
+        fn create(&mut self, _: ScenarioElementKind) -> Element {
             unimplemented!()
         }
-        fn copy(&mut self, _: u32, _: usize, _: Element) {
+        fn copy(&mut self, _: ScenarioElementKind, _: usize, _: Element) {
             unimplemented!()
         }
-        fn destroy(&mut self, _: u32, _: Element) {
+        fn destroy(&mut self, _: ScenarioElementKind, _: Element) {
             unimplemented!()
         }
-        fn name(&mut self, _: u32, e: Element) -> Vec<u8> {
+        fn name(&mut self, _: ScenarioElementKind, e: Element) -> Vec<u8> {
             self.els[un(e)].name.clone()
         }
-        fn set_name(&mut self, _: u32, e: Element, name: &[u8]) {
+        fn set_name(&mut self, _: ScenarioElementKind, e: Element, name: &[u8]) {
             self.els[un(e)].name = name.to_vec();
         }
-        fn id(&mut self, _: u32, e: Element) -> u32 {
+        fn id(&mut self, _: ScenarioElementKind, e: Element) -> u32 {
             self.els[un(e)].id
         }
-        fn set_id(&mut self, _: u32, _: Element, _: u32) {
+        fn set_id(&mut self, _: ScenarioElementKind, _: Element, _: u32) {
             unimplemented!()
         }
-        fn condition(&mut self, e: Element) -> &mut EeScenarioConditionFields {
-            &mut self.els[un(e)].condition
+        fn with_condition(&mut self, e: Element, f: &mut dyn FnMut(&mut EeScenarioConditionFields)) {
+            f(&mut self.els[un(e)].condition);
         }
-        fn effect(&mut self, e: Element) -> &mut EeScenarioEffectFields {
-            &mut self.els[un(e)].effect
+        fn with_effect(&mut self, e: Element, f: &mut dyn FnMut(&mut EeScenarioEffectFields)) {
+            f(&mut self.els[un(e)].effect);
         }
-        fn object(&mut self, _: Element) -> &mut EeScenarioObjectFields {
+        fn with_object(&mut self, _: Element, _: &mut dyn FnMut(&mut EeScenarioObjectFields)) {
             unimplemented!()
         }
-        fn effect_objects(&mut self, _: Element) -> &mut [u32] {
+        fn with_effect_objects(&mut self, _: Element, _: &mut dyn FnMut(&mut [u32])) {
             unimplemented!()
         }
-        fn entry_count(&mut self, _: Element, _: bool) -> usize {
+        fn edit_references(&mut self, _: bool, _: &mut dyn FnMut(&mut u32)) {
             unimplemented!()
         }
-        fn entry(&mut self, _: Element, _: bool, _: usize) -> &mut u32 {
+        fn effect_count(&mut self, _: Element) -> usize {
+            unimplemented!()
+        }
+        fn effect_index(&mut self, _: Element, _: usize) -> usize {
             unimplemented!()
         }
         fn resource(&mut self, _: usize) -> Vec<u8> {
@@ -745,17 +591,18 @@ mod tests {
         fn set_anchor(&mut self, _: Element, _: i32, _: i32) {
             unimplemented!()
         }
-        fn load_media(&mut self, _: i32, _: u32) {
+        fn load_media(
+            &mut self,
+            _: Option<crate::world::PlayerView<'_>>,
+            _: crate::scenario::manager::EeScenarioUnitClassMedia,
+        ) {
             unimplemented!()
         }
-        fn out_name(&mut self, _: &[u8]) {
-            unimplemented!()
+        fn with_manager(&mut self, f: &mut dyn FnMut(&mut EeScenarioManagerFields)) {
+            f(&mut self.manager);
         }
-        fn manager(&mut self) -> &mut EeScenarioManagerFields {
-            &mut self.manager
-        }
-        fn timed(&mut self) -> &mut EeScenarioTimedQueue {
-            &mut self.timed
+        fn with_timed(&mut self, f: &mut dyn FnMut(&mut EeScenarioTimedQueue)) {
+            f(&mut self.timed);
         }
     }
 

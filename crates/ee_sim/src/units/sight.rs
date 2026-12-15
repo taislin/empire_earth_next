@@ -27,7 +27,6 @@ pub struct EeUnitsSightUnit {
 
 /// The world the body acts on (players and tiles are their addresses).
 pub trait SightHost {
-    fn unit(&mut self, u: u64) -> EeUnitsSightUnit;
     /// `gSightUpdatesEnabled`
     fn updates_enabled(&mut self) -> bool;
     /// `IsFoundation()`
@@ -88,8 +87,7 @@ fn at<H: SightHost + ?Sized>(
 
 /// `SightOn(x, y)` (`on`) and `SightOff(x, y)`.
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // the C++ test (NaN: no sight)
-pub fn sight<H: SightHost + ?Sized>(h: &mut H, u: u64, x: u32, y: u32, on: bool) {
-    let s = h.unit(u);
+pub fn sight<H: SightHost + ?Sized>(s: EeUnitsSightUnit, h: &mut H, u: u64, x: u32, y: u32, on: bool) {
     let player = s.player;
     if !(s.line_of_sight > 0.0) || player == 0 || s.save_vis_map == 0 || x == -10000i32 as u32 || !h.updates_enabled() {
         return;
@@ -164,9 +162,6 @@ mod tests {
     }
 
     impl SightHost for Mock {
-        fn unit(&mut self, _u: u64) -> EeUnitsSightUnit {
-            self.unit
-        }
         fn updates_enabled(&mut self) -> bool {
             true
         }
@@ -238,11 +233,11 @@ mod tests {
     #[test]
     fn a_built_unit_adds_its_circle_only() {
         let mut m = mobile();
-        sight(&mut m, 1, 3, 4, true);
+        sight(m.unit, &mut m, 1, 3, 4, true);
         assert_eq!(m.log, vec!["circle true 3.5 4.5 6 7"]);
         m.log.clear();
         m.unit.line_of_sight = 0.0;
-        sight(&mut m, 1, 3, 4, true);
+        sight(m.unit, &mut m, 1, 3, 4, true);
         assert!(m.log.is_empty());
     }
 
@@ -252,7 +247,7 @@ mod tests {
         m.unit.is_built = 0;
         m.unit.tile_size = 2;
         m.missing = Some((3, 5));
-        sight(&mut m, 1, 3, 4, true);
+        sight(m.unit, &mut m, 1, 3, 4, true);
         assert_eq!(
             m.log,
             vec![
@@ -267,7 +262,7 @@ mod tests {
         // off: the missing tile is not skipped
         m.log.clear();
         m.current = 9;
-        sight(&mut m, 1, 3, 4, false);
+        sight(m.unit, &mut m, 1, 3, 4, false);
         assert_eq!(
             m.log,
             vec!["shared false 7 305 3 4", "shared false 7 0 3 5", "shared false 7 405 4 4", "shared false 7 406 4 5"]
@@ -281,7 +276,7 @@ mod tests {
         m.unit.wonder_bonus = 3;
         m.sharers = vec![7, 8];
         m.shared = true;
-        sight(&mut m, 1, 2, 2, false);
+        sight(m.unit, &mut m, 1, 2, 2, false);
         assert_eq!(
             m.log,
             vec![
@@ -294,7 +289,7 @@ mod tests {
         );
         m.foundation = true;
         m.log.clear();
-        sight(&mut m, 1, 2, 2, true);
+        sight(m.unit, &mut m, 1, 2, 2, true);
         assert!(m.log.is_empty());
     }
 
@@ -303,7 +298,7 @@ mod tests {
         let mut m = mobile();
         m.unit.node_kind = 4;
         m.players = vec![0, 7, 0, 9];
-        sight(&mut m, 1, 1, 1, true);
+        sight(m.unit, &mut m, 1, 1, 1, true);
         assert_eq!(
             m.log,
             vec!["circle true 1.5 1.5 6 7", "shared true 7 102 1 1", "show true 1 1", "shared true 9 102 1 1"]

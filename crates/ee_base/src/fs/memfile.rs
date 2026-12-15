@@ -27,8 +27,9 @@ impl EeFsMemFile {
     pub fn new(block_size: usize, grow_by_doubling: bool, block_count: usize) -> Self {
         let block_size = block_size.max(1);
         let mut file = EeFsMemFile { buffer: None, end: 0, current: 0, block_size, grow_by_doubling, is_open: false };
-        file.increase(block_size.wrapping_mul(block_count));
-        file.is_open = true;
+        if let Some(capacity) = block_size.checked_mul(block_count) {
+            file.is_open = file.increase(capacity);
+        }
         file
     }
 
@@ -50,13 +51,18 @@ impl EeFsMemFile {
     }
 
     /// `FSMemoryFile::IncreaseFileSize`: grows the capacity by `by`, keeping contents and position.
-    fn increase(&mut self, by: usize) {
-        let capacity = self.capacity() + by;
-        let mut bigger = vec![0u8; capacity].into_boxed_slice();
+    fn increase(&mut self, by: usize) -> bool {
+        let Some(capacity) = self.capacity().checked_add(by) else { return false };
+        let mut bigger = Vec::new();
+        if bigger.try_reserve_exact(capacity).is_err() {
+            return false;
+        }
+        bigger.resize(capacity, 0);
         if let Some(old) = &self.buffer {
             bigger[..old.len()].copy_from_slice(old);
         }
-        self.buffer = Some(bigger);
+        self.buffer = Some(bigger.into_boxed_slice());
+        true
     }
 
     /// `GetData()`: `None` for a null buffer, which `Delete` leaves and a zero-length allocation is not.
@@ -193,7 +199,9 @@ impl EeFsMemFile {
         } else {
             self.current = 0;
             self.end = 0;
-            self.increase(self.block_size);
+            if !self.increase(self.block_size) {
+                return status::FAILED;
+            }
             self.is_open = true;
         }
         status::OK
@@ -204,10 +212,11 @@ impl EeFsMemFile {
         let Some(buffer) = &self.buffer else {
             return (status::NOT_OPEN, None);
         };
-        if self.current + out.len() <= self.end {
+        let Ok(count) = u32::try_from(out.len()) else { return (status::FAILED, Some(0)) };
+        if out.len() <= self.end.saturating_sub(self.current) {
             out.copy_from_slice(&buffer[self.current..self.current + out.len()]);
             self.current += out.len();
-            (status::OK, Some(out.len() as u32))
+            (status::OK, Some(count))
         } else {
             (status::END_OF_FILE, Some(0))
         }
@@ -218,7 +227,10 @@ impl EeFsMemFile {
         if !self.is_open || self.buffer.is_none() {
             return (status::NOT_OPEN, 0);
         }
-        if self.current + data.len() > self.capacity() {
+        let Some(end) = self.current.checked_add(data.len()).filter(|&n| u32::try_from(n).is_ok()) else {
+            return (status::FAILED, 0);
+        };
+        if end > self.capacity() {
             let increase = if self.grow_by_doubling {
                 if self.capacity() < data.len() {
                     data.len() * 2
@@ -230,24 +242,23 @@ impl EeFsMemFile {
             } else {
                 self.block_size
             };
-            self.increase(increase);
+            if !self.increase(increase) {
+                return (status::FAILED, 0);
+            }
         }
         let buffer = self.buffer.as_mut().expect("checked above");
-        buffer[self.current..self.current + data.len()].copy_from_slice(data);
-        self.current += data.len();
+        buffer[self.current..end].copy_from_slice(data);
+        self.current = end;
         self.end = self.end.max(self.current);
         (status::OK, data.len() as u32)
     }
 
     /// `SetPosition(inOffset, inOrigin, ...)`.
     pub fn set_position(&mut self, offset: i64, origin: u32) -> i32 {
-        if offset < 0 {
-            return status::BEYOND_END;
-        }
-        let offset = offset as usize;
+        let Ok(offset) = usize::try_from(offset) else { return status::BEYOND_END };
         match origin {
             ORIGIN_CURRENT => {
-                if self.current + offset <= self.end {
+                if offset <= self.end.saturating_sub(self.current) {
                     self.current += offset;
                     status::OK
                 } else {
@@ -280,17 +291,35 @@ impl EeFsMemFile {
         if self.buffer.is_some() {
             self.delete();
         }
-        let mut data = vec![0u8; length].into_boxed_slice();
-        let (result, _) = file.read_bytes(&mut data);
-        if result != status::OK {
-            self.delete();
-            return result;
+        if u32::try_from(length).is_err() {
+            return status::FAILED;
         }
-        self.buffer = Some(data);
+        // Grow only as data arrives. A large length prefix on a truncated
+        // stream must not reserve the entire claimed payload up front.
+        let mut data = Vec::new();
+        loop {
+            let start = data.len();
+            let n = (length - start).min(64 * 1024);
+            if data.try_reserve(n).is_err() {
+                return status::FAILED;
+            }
+            data.resize(start + n, 0);
+            let (result, got) = file.read_bytes(&mut data[start..]);
+            if result != status::OK {
+                return result;
+            }
+            if got as usize != n {
+                return status::END_OF_FILE;
+            }
+            if data.len() == length {
+                break;
+            }
+        }
+        self.buffer = Some(data.into_boxed_slice());
         self.current = 0;
         self.end = length;
         self.is_open = true;
-        result
+        status::OK
     }
 
     /// `Load(inFile)`: a dword length, then those bytes.
@@ -303,20 +332,24 @@ impl EeFsMemFile {
         self.load(file, length as usize)
     }
 
-    /// `Save(outFile, inLength)`: the first `length` bytes (`min` the data: C++ read past the buffer).
+    /// Save exactly the requested prefix of the written contents.
     pub fn save(&self, file: &mut dyn FsWrite, length: usize) -> i32 {
-        let (result, _) = match &self.buffer {
-            Some(b) => file.write_bytes(&b[..length.min(b.len())]),
-            None => file.write_bytes(&[]),
-        };
-        result
+        let Some(bytes) = self.contents().get(..length) else { return status::BEYOND_END };
+        let Ok(expected) = u32::try_from(length) else { return status::FAILED };
+        let (result, written) = file.write_bytes(bytes);
+        if result == status::OK && written != expected {
+            status::FAILED
+        } else {
+            result
+        }
     }
 
     /// `Save(outFile)`: compacts, then a dword length (its write result ignored, as C++) and the data.
     pub fn save_prefixed(&mut self, file: &mut dyn FsWrite) -> i32 {
         self.compact();
         let length = self.length();
-        file.write_u32(length as u32);
+        let Ok(count) = u32::try_from(length) else { return status::FAILED };
+        file.write_u32(count);
         self.save(file, length)
     }
 }
@@ -370,6 +403,17 @@ pub(crate) mod tests {
         assert_eq!(file.data(), None);
         assert_eq!(file.position(), -1);
         assert_eq!(file.read(&mut [0; 1]).0, status::NOT_OPEN);
+    }
+
+    #[test]
+    fn impossible_capacity_does_not_wrap_or_discard_old_data() {
+        let mut file = EeFsMemFile::new(usize::MAX, false, 2);
+        assert!(!file.is_open());
+        assert_eq!(file.open(), status::FAILED);
+        let mut file = EeFsMemFile::over(Box::new([1, 2]), usize::MAX, false);
+        assert_eq!(file.write(&[3; 4]), (status::FAILED, 0));
+        assert_eq!(file.contents(), &[1, 2]);
+        assert_eq!(file.position(), 0);
     }
 
     #[test]
@@ -430,6 +474,39 @@ pub(crate) mod tests {
         assert_eq!(file.load(&mut source, 4), status::END_OF_FILE);
         assert!(file.data().is_none());
         assert!(!file.is_open());
+    }
+
+    #[test]
+    fn incomplete_reads_do_not_publish_partially_initialized_contents() {
+        let mut file = EeFsMemFile::new(8, true, 1);
+        let mut source = ScriptFile::with(vec![1, 2]);
+        source.short_reads = true;
+        assert_eq!(file.load(&mut source, u32::MAX as usize), status::END_OF_FILE);
+        assert_eq!(source.pos, 2);
+        assert!(file.data().is_none());
+        assert!(!file.is_open());
+        let contents = vec![42; 65_537];
+        let mut source = ScriptFile::with(contents.clone());
+        assert_eq!(file.load(&mut source, contents.len()), status::OK);
+        assert_eq!(file.contents(), contents);
+    }
+
+    #[test]
+    fn save_checks_the_written_boundary_and_the_output_count() {
+        struct Short;
+        impl FsWrite for Short {
+            fn write_u32(&mut self, _: u32) -> i32 {
+                unreachable!()
+            }
+            fn write_bytes(&mut self, bytes: &[u8]) -> (i32, u32) {
+                assert_eq!(bytes, b"abc");
+                (status::OK, 2)
+            }
+        }
+        let mut file = EeFsMemFile::new(16, true, 1);
+        assert_eq!(file.write(b"abc"), (status::OK, 3));
+        assert_eq!(file.save(&mut Short, 4), status::BEYOND_END);
+        assert_eq!(file.save(&mut Short, 3), status::FAILED);
     }
 
     #[test]

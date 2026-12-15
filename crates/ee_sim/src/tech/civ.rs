@@ -15,10 +15,12 @@
 
 #![allow(non_snake_case)]
 
-use ee_data::generated::rules_gen::{CivAttribute, CivPowerRule, K_CIV_STAT_POWER};
+use ee_data::generated::rules_gen::{
+    CivApply, CivAttribute, CivBuilderRules, CivPowerRule, K_CIV_STAT_LINE_OF_SIGHT, K_CIV_STAT_POWER,
+};
 use ee_data::rules::Rules;
 use std::os::raw::c_char;
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::RwLockReadGuard;
 
 /// An upgrade id: (category << 16) | level (ee/EECivUpgrade.h).
 pub type EeTechCivUpgrade = u32;
@@ -160,7 +162,7 @@ const _: () = assert!(std::mem::size_of::<EeTechCivEntry>() == 120);
 const _: () = assert!(std::mem::size_of::<EeTechCivPower>() == 152);
 
 /// The manager's and the powers' tables.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CivTables {
     pub categories: Vec<EeTechCivCategory>,
     /// each category's levels (by level - 1)
@@ -174,24 +176,10 @@ pub struct CivTables {
     pub powers: Vec<EeTechCivPower>,
 }
 
-static TABLES: RwLock<CivTables> = RwLock::new(CivTables {
-    categories: Vec::new(),
-    levels: Vec::new(),
-    ids: Vec::new(),
-    civilizations: Vec::new(),
-    eras: Vec::new(),
-    powers_category: 0,
-    powers: Vec::new(),
-});
-
-/// The tables, read.
-pub fn tables() -> RwLockReadGuard<'static, CivTables> {
-    TABLES.read().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The tables, written (the loads).
-pub fn tables_mut() -> RwLockWriteGuard<'static, CivTables> {
-    TABLES.write().unwrap_or_else(|e| e.into_inner())
+/// Share a consistent set of categories, costs, premades and powers across a
+/// builder operation without holding a simulation borrow over UI or file calls.
+pub fn catalog() -> std::sync::Arc<CivTables> {
+    super::store::with(|store, _| store.civ.clone())
 }
 
 // ------------------------------------------------------------------------------------------------ the rules
@@ -377,7 +365,7 @@ impl CivTables {
     /// `EECivilizationManager::Load` over the table's bytes (a count, then 600-byte records): the categories with
     /// an index, their texts' ids and levels, then the special powers' category (`powers_cost`: civbuilder.yaml's
     /// powers_cost as the C++ resolves it, dbworld's value by default). The load's result.
-    pub fn load(&mut self, bytes: &[u8], rules: &Rules, powers_cost: i32) -> i32 {
+    fn load(&mut self, bytes: &[u8], b: &CivBuilderRules, powers_cost: i32) -> i32 {
         let mut r = Reader::new(bytes);
         let mut last_database_id = 0i32;
         let mut last_index = 0i32;
@@ -386,7 +374,6 @@ impl CivTables {
             Err(e) => return e,
         };
         let mut result = CIV_OK;
-        let b = &rules.civ_builder;
         for i in 0..count {
             let mut entry = EeTechCivCategory::default();
             result = r.record(&mut entry);
@@ -554,7 +541,7 @@ impl CivTables {
 
     /// `MakePowerUpgrade`
     pub fn power_upgrade(&self, index: u32) -> EeTechCivUpgrade {
-        (index & LEVEL_MASK).wrapping_add(self.powers_category << LEVEL_BITS)
+        make_upgrade(self.powers_category, index)
     }
 
     /// `GetCivilizationsOfType`
@@ -578,6 +565,12 @@ impl CivTables {
         let attribute = rules.civ_builder.attributes.iter().find(|a| a.id[..] == key[dot + 1..])?;
         let category = self.ids.iter().position(|id| id[..] == key[..dot])?;
         Some(((category as u32) << LEVEL_BITS) | (attribute.level as u32 & LEVEL_MASK))
+    }
+
+    /// Match an encoded display name using the file checksum's character count.
+    pub fn match_file(&self, file: &[u8], name: &[u8], characters: u32, upgrades: &[u32]) -> (bool, i32) {
+        let chars = if name.is_empty() { Vec::new() } else { character_bytes(name, characters) };
+        self.matches_premade(file, &chars, upgrades)
     }
 
     /// `MatchesPremadeCivilization`: the premade civilization of a file (its name id, 0 when the file is none), and
@@ -681,34 +674,35 @@ pub fn has_power(rules: &Rules, purchased: &[EeTechCivUpgrade], id: i32) -> bool
 
 // ------------------------------------------------------------------------------------------------ the public API
 
-/// `EECivilizationManager::Load` over the table's bytes ([`CivTables::load`]).
-pub fn ee_tech_civ_load(bytes: &[u8], powers_cost: i32) -> i32 {
-    tables_mut().load(bytes, &rules(), powers_cost)
+/// The three independently loaded civilization databases.
+pub enum CivDatabase {
+    Categories { powers_cost: i32, builder: Box<CivBuilderRules> },
+    Premade,
+    Powers,
 }
 
-/// `LoadPremadeCivilizations` over the table's bytes.
-pub fn ee_tech_civ_load_premade(bytes: &[u8]) -> i32 {
-    tables_mut().load_premade(bytes)
-}
+impl CivDatabase {
+    /// Copy only the builder rules so that the rules lock is released
+    /// before looking up the powers already loaded in the destination.
+    pub fn categories(powers_cost: i32) -> Self {
+        Self::Categories { powers_cost, builder: Box::new(rules().civ_builder.clone()) }
+    }
 
-/// `EECivPowersManager::Load` over the table's bytes.
-pub fn ee_tech_civ_load_powers(bytes: &[u8]) -> i32 {
-    tables_mut().load_powers(bytes)
+    /// The file read and the cost query finish before we mutate the destination tables.
+    pub fn install(self, store: &mut super::store::TechStore, bytes: &[u8]) -> i32 {
+        let tables = store.civ_mut();
+        match self {
+            Self::Categories { powers_cost, builder } => tables.load(bytes, &builder, powers_cost),
+            Self::Premade => tables.load_premade(bytes),
+            Self::Powers => tables.load_powers(bytes),
+        }
+    }
 }
 
 /// `mCategoryCount`
+#[cfg(test)]
 pub fn ee_tech_civ_category_count() -> u32 {
-    tables().category_count()
-}
-
-/// `GetCategory`: the record in place, null past the categories (written only by the loads).
-pub fn ee_tech_civ_category(category: u32) -> *mut EeTechCivCategory {
-    tables().category(category).map_or(std::ptr::null_mut(), |c| core::ptr::from_ref(c).cast_mut())
-}
-
-/// `GetExtraCost`
-pub fn ee_tech_civ_extra_cost(upgrade: EeTechCivUpgrade) -> i32 {
-    tables().extra_cost(upgrade)
+    catalog().category_count()
 }
 
 /// `CountInCategory`: the upgrades of `list` in `upgrade`'s category.
@@ -716,19 +710,100 @@ pub fn ee_tech_civ_count_in_category(upgrade: EeTechCivUpgrade, list: &[EeTechCi
     list.iter().filter(|&&u| u >> LEVEL_BITS == upgrade >> LEVEL_BITS).count() as i32
 }
 
+/// The fields shared by upgrade simulation and pricing. Keep these values
+/// together when a host call must run after releasing the tables.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct UpgradeInfo {
+    pub name_id: i32,
+    pub step: i32,
+    pub level: EeTechCivLevel,
+}
+
+impl CivTables {
+    pub(crate) fn upgrade_info(&self, category: u32, index: u32) -> Option<UpgradeInfo> {
+        let row = self.category(category)?;
+        Some(UpgradeInfo { name_id: row.mNameID, step: row.mCost, level: self.category_level(category, index)? })
+    }
+
+    pub fn premade_civilizations(&self) -> &[EeTechCivEntry] {
+        &self.civilizations
+    }
+}
+
+pub(crate) fn upgrade_info(category: u32, index: u32) -> Option<UpgradeInfo> {
+    catalog().upgrade_info(category, index)
+}
+
+/// Snapshot the category and its ordered set before any class callbacks.
+/// A known category with no set still applies successfully to zero classes.
+pub struct UpgradeTargets {
+    pub value: f32,
+    pub unit_types: Vec<u32>,
+    pub(super) effect: LevelEffect,
+}
+
+/// A power takes precedence over all other attributes, even if its database
+/// row is unavailable. Resolve the row once for the whole class set.
+pub(super) enum LevelEffect {
+    Power(Option<EeTechCivPower>),
+    Stats { changes: Vec<CivApply>, sight: bool },
+}
+
+impl LevelEffect {
+    pub(super) fn resolve(tables: &CivTables, changes: Vec<CivApply>) -> Self {
+        if let Some(change) = changes.iter().find(|c| c.stat == K_CIV_STAT_POWER) {
+            return Self::Power(tables.power(change.power.wrapping_add(POWER_FIRST)).copied());
+        }
+        let sight = changes.iter().any(|c| c.stat == K_CIV_STAT_LINE_OF_SIGHT);
+        Self::Stats { changes, sight }
+    }
+}
+
+/// One application and its optional capture share the same category and unit set.
+/// Failed lookups are also recorded, with an empty target list.
+pub struct UpgradePlan {
+    pub(super) index: u32,
+    pub(super) targets: Option<UpgradeTargets>,
+    pub capture: Option<super::capture_rec::CivilizationFiles>,
+}
+
+impl UpgradePlan {
+    pub fn in_world(world: &crate::World, upgrade: EeTechCivUpgrade) -> Self {
+        let changes =
+            find_attribute(&rules(), (upgrade & LEVEL_MASK) as i32).map(|a| a.applies.clone()).unwrap_or_default();
+        let tables = &world.tech().civ;
+        let targets = tables.category(upgrade >> LEVEL_BITS).and_then(|category| {
+            let level = tables.lookup_level(upgrade)?;
+            let unit_types = crate::app::unit_sets::unit_types_in(world, category.mUnitSet as u32 as usize);
+            Some(UpgradeTargets { value: level.mValue, unit_types, effect: LevelEffect::resolve(tables, changes) })
+        });
+        Self {
+            index: upgrade & LEVEL_MASK,
+            targets,
+            capture: world.shared.recording.active().then(|| super::capture_rec::CivilizationFiles::from_world(world)),
+        }
+    }
+
+    pub fn prepare(upgrade: EeTechCivUpgrade) -> Self {
+        // Rules and database tables are immutable during play. Release both
+        // guards before calling the class, sight and research services.
+        super::store::with(|_, world| Self::in_world(world, upgrade))
+    }
+
+    pub fn unit_types(&self) -> &[u32] {
+        self.targets.as_ref().map_or(&[], |targets| &targets.unit_types)
+    }
+}
+
 /// `GetCategoryLevel`: false for an unknown category.
+#[cfg(test)]
 pub fn ee_tech_civ_category_level(category: u32, index: u32, value: &mut f32, bonus: &mut f32) -> bool {
-    let Some(level) = tables().category_level(category, index) else {
+    let Some(UpgradeInfo { level, .. }) = upgrade_info(category, index) else {
         return false;
     };
     *value = level.mValue;
     *bonus = level.mBonus;
     true
-}
-
-/// `MakePowerUpgrade`
-pub fn ee_tech_civ_power_upgrade(index: u32) -> EeTechCivUpgrade {
-    tables().power_upgrade(index)
 }
 
 /// `LevelNameID`
@@ -758,47 +833,16 @@ pub fn character_bytes(text: &[u8], characters: u32) -> Vec<c_char> {
     out
 }
 
-/// `MatchesPremadeCivilization` ([`CivTables::matches_premade`]): `file` the file's name, `name` the
-/// civilization's name (`characters` its `GetLength()`).
-pub fn ee_tech_civ_matches_premade(
-    file: &[u8],
-    name: &[u8],
-    characters: u32,
-    upgrades: &[EeTechCivUpgrade],
-    name_id: &mut i32,
-) -> bool {
-    let characters = if name.is_empty() { Vec::new() } else { character_bytes(name, characters) };
-    let (matches, id) = tables().matches_premade(file, &characters, upgrades);
-    *name_id = id;
-    matches
-}
-
-/// The number of premade civilizations (`GetNumCivilizations`).
-pub fn ee_tech_civ_civilization_count() -> u32 {
-    tables().civilizations.len() as u32
-}
-
-/// A premade civilization in place (sorted by index); null past them.
-pub fn ee_tech_civ_civilization(index: u32) -> *const EeTechCivEntry {
-    tables().civilizations.get(index as usize).map_or(std::ptr::null(), core::ptr::from_ref)
+/// A snapshot in index order, so callers can resolve strings and files after
+/// releasing the World borrow, even when the catalog is reloaded.
+pub fn premade_civilizations() -> Vec<EeTechCivEntry> {
+    catalog().civilizations.clone()
 }
 
 /// The number of eras (`mEraNameIDs`).
+#[cfg(test)]
 pub fn ee_tech_civ_era_count() -> u32 {
-    tables().eras.len() as u32
-}
-
-/// The number of power records (`mPowers.size()`).
-pub fn ee_tech_civ_power_count() -> u32 {
-    tables().powers.len() as u32
-}
-
-/// `GetPowerRecord`: the record of a power id in place (the original indexed without a check; null past the
-/// records).
-pub fn ee_tech_civ_power_record(id: i32) -> *mut EeTechCivPower {
-    let t = tables();
-    let index = (id as u32).wrapping_sub(POWER_FIRST as u32) as usize;
-    t.powers.get(index).map_or(std::ptr::null_mut(), |p| core::ptr::from_ref(p).cast_mut())
+    catalog().eras.len() as u32
 }
 
 /// `HasPower` over the player's purchased upgrades.

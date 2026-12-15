@@ -2,12 +2,13 @@
 //! game's leaves round 1). A search notes every question its machine asks the goal (the event kinds below, after the
 //! goal's answer) and, while the capture runs, writes one record per `Run`: the inputs, the outputs, the events' count
 //! and FNV-1a 64 digest, the digest of the storage's lists, and with `EE_SIM_CAPTURE_ASTAR_EVENTS=1` the raw events.
-//! The C++ view's queries are noted through `ee_astar_capture_note`, in between. Nothing is noted unless a run is
-//! being captured on the thread (the innermost run gets the notes).
+//! Machine and view queries share a search-local note sink. Each run writes
+//! to the session that provided the search or fill, even during nested runs.
 
+use crate::app::capture::Recording;
 use crate::app::capture_record::{self as sim_capture, fnv, FNV_BASIS};
 use crate::astar::ffi::EeAStarNodeView;
-use std::cell::RefCell;
+use std::sync::Arc;
 
 // the event kinds (`EEAIAStarEventKind`)
 pub(crate) const EV_ACCEPT: u8 = b'A';
@@ -28,22 +29,17 @@ pub(crate) const TAG_TILE_RUN: u32 = 0x4e52_5341;
 pub(crate) const TAG_GRAPH_RUN: u32 = 0x5247_5341;
 
 /// A captured run's events: the count, the digest and (`EE_SIM_CAPTURE_ASTAR_EVENTS`) the raw events.
+#[derive(Debug)]
 struct Events {
     hash: u64,
     count: u32,
-    raw: Vec<u8>,
+    raw: Option<Vec<u8>>,
 }
 
-thread_local! {
-    /// The thread's captured runs, the innermost last.
-    static RUNS: RefCell<Vec<Events>> = const { RefCell::new(Vec::new()) };
-}
-
-fn keep_events() -> bool {
-    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *KEEP.get_or_init(|| {
-        std::env::var_os("EE_SIM_CAPTURE_ASTAR_EVENTS").is_some_and(|v| v.as_encoded_bytes().first() == Some(&b'1'))
-    })
+impl Events {
+    fn new(keep_raw: bool) -> Self {
+        Self { hash: FNV_BASIS, count: 0, raw: keep_raw.then(Vec::new) }
+    }
 }
 
 /// One event's 25 bytes: the kind, then the six values as little-endian 32-bit words.
@@ -56,62 +52,70 @@ fn event_bytes(kind: u8, values: [i32; 6]) -> [u8; 25] {
     b
 }
 
-fn record_event(kind: u8, values: [i32; 6]) {
-    RUNS.with(|r| {
-        if let Some(run) = r.borrow_mut().last_mut() {
-            let b = event_bytes(kind, values);
-            run.hash = fnv(run.hash, &b);
-            run.count = run.count.wrapping_add(1);
-            if keep_events() {
-                run.raw.extend_from_slice(&b);
-            }
-        }
-    });
-}
-
-/// The C++ view's notes (`EEAIAStarView::Note`): a no-op unless a run is captured on this thread.
-pub fn ee_astar_capture_note(kind: u8, a: i32, b: i32, c: i32, d: i32, e: i32, answer: i32) {
-    record_event(kind, [a, b, c, d, e, answer]);
+/// The machine and its view use this same sink for the duration of a run.
+/// Nested machines have their own sink and never borrow the active world.
+#[derive(Default, Debug)]
+pub(crate) struct Notes {
+    owner: Option<Arc<Recording>>,
+    runs: std::cell::RefCell<Vec<Events>>,
+    #[cfg(test)]
+    entries: std::cell::RefCell<Vec<TestNote>>,
 }
 
 #[cfg(test)]
-thread_local! {
-    /// The unit tests' capture: the notes made (kind, the five arguments, the answer).
-    pub(crate) static TEST_NOTES: std::cell::RefCell<Vec<(u8, [i32; 5], i32)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
+pub(crate) type TestNote = (u8, [i32; 5], i32);
 
-/// `EEAIAStarNote(kind, a .. e, answer)`; returns the answer.
-pub(crate) fn note(kind: u8, a: i32, b: i32, c: i32, d: i32, e: i32, answer: i32) -> i32 {
-    record_event(kind, [a, b, c, d, e, answer]);
+impl Notes {
+    pub(crate) fn new(owner: Arc<Recording>) -> Self {
+        Self { owner: Some(owner), ..Self::default() }
+    }
+
+    fn record(&self, kind: u8, values: [i32; 6]) {
+        if let Some(run) = self.runs.borrow_mut().last_mut() {
+            let b = event_bytes(kind, values);
+            run.hash = fnv(run.hash, &b);
+            run.count = run.count.wrapping_add(1);
+            if let Some(raw) = &mut run.raw {
+                raw.extend_from_slice(&b);
+            }
+        }
+    }
+
+    pub(crate) fn answer(&self, kind: u8, args: [i32; 5], answer: i32) -> i32 {
+        let [a, b, c, d, e] = args;
+        self.record(kind, [a, b, c, d, e, answer]);
+        #[cfg(test)]
+        self.entries.borrow_mut().push((kind, args, answer));
+        answer
+    }
+
+    pub(crate) fn flag(&self, kind: u8, args: [i32; 5], answer: bool) -> bool {
+        self.answer(kind, args, i32::from(answer)) != 0
+    }
+
     #[cfg(test)]
-    TEST_NOTES.with(|n| n.borrow_mut().push((kind, [a, b, c, d, e], answer)));
-    answer
-}
-
-/// A bool's note: the answer as 0 / 1.
-pub(crate) fn note_bool(kind: u8, a: i32, b: i32, c: i32, d: i32, e: i32, answer: bool) -> bool {
-    note(kind, a, b, c, d, e, i32::from(answer)) != 0
+    pub(crate) fn take(&self) -> Vec<TestNote> {
+        self.entries.take()
+    }
 }
 
 /// One run's record (`EEAIAStarCaptureRun`): off while the capture is off.
 pub(crate) struct CaptureRun {
-    on: bool,
+    owner: Option<Arc<Recording>>,
     data: Vec<u8>,
     storage_hash: u64,
 }
 
 impl CaptureRun {
-    /// Opens the run (it becomes the thread's captured run) when the capture is on.
-    pub(crate) fn begin() -> CaptureRun {
-        let on = sim_capture::active();
-        if on {
-            RUNS.with(|r| r.borrow_mut().push(Events { hash: FNV_BASIS, count: 0, raw: Vec::new() }));
+    pub(crate) fn begin(notes: &Notes) -> CaptureRun {
+        let owner = notes.owner.as_ref().filter(|o| o.active()).cloned();
+        if let Some(recording) = &owner {
+            notes.runs.borrow_mut().push(Events::new(recording.astar_events()));
         }
-        CaptureRun { on, data: Vec::new(), storage_hash: FNV_BASIS }
+        CaptureRun { owner, data: Vec::new(), storage_hash: FNV_BASIS }
     }
     pub(crate) fn on(&self) -> bool {
-        self.on
+        self.owner.is_some()
     }
     pub(crate) fn bool(&mut self, v: bool) {
         self.data.push(u8::from(v));
@@ -133,7 +137,7 @@ impl CaptureRun {
     }
     /// `EEAIAStarCaptureRun::Nodes`: the count and each node's fields into the run's storage digest
     pub(crate) fn nodes(&mut self, nodes: &[EeAStarNodeView]) {
-        if !self.on {
+        if !self.on() {
             return;
         }
         let mut b = Vec::with_capacity(4 + nodes.len() * 25);
@@ -145,20 +149,18 @@ impl CaptureRun {
     }
     /// Writes the record (the bytes, the events' count and digest, the storage digest, the raw events) and closes
     /// the run.
-    pub(crate) fn commit(mut self, tag: u32) {
-        if !self.on {
-            return;
-        }
-        let events = RUNS.with(|r| r.borrow_mut().pop());
-        let events = events.unwrap_or(Events { hash: FNV_BASIS, count: 0, raw: Vec::new() });
-        let mut rec = sim_capture::Record::new(tag);
+    pub(crate) fn commit(self, tag: u32, notes: &Notes) {
+        let Some(owner) = self.owner else { return };
+        let events = notes.runs.borrow_mut().pop().expect("capture started on these notes");
+        let mut rec = sim_capture::Record::for_recording(tag, owner);
         rec.bytes(&self.data);
         rec.u32(events.count);
         rec.u64(events.hash);
         rec.u64(self.storage_hash);
-        rec.bytes(&events.raw);
+        if let Some(raw) = &events.raw {
+            rec.bytes(raw);
+        }
         rec.commit();
-        self.on = false;
     }
 }
 
@@ -177,34 +179,58 @@ mod capture_tests {
 
     #[test]
     fn notes_go_to_the_innermost_run_only() {
-        RUNS.with(|r| {
-            let mut r = r.borrow_mut();
-            r.clear();
-            r.push(Events { hash: FNV_BASIS, count: 0, raw: Vec::new() });
-            r.push(Events { hash: FNV_BASIS, count: 0, raw: Vec::new() });
-        });
-        ee_astar_capture_note(b'A', 1, 2, 3, 0, 0, 1);
-        let (outer, inner) = RUNS.with(|r| {
-            let mut r = r.borrow_mut();
-            let inner = r.pop().unwrap();
-            let outer = r.pop().unwrap();
-            (outer, inner)
-        });
+        let notes = Notes::default();
+        notes.runs.borrow_mut().push(Events::new(false));
+        notes.runs.borrow_mut().push(Events::new(true));
+        notes.record(b'A', [1, 2, 3, 0, 0, 1]);
+        let inner = notes.runs.borrow_mut().pop().unwrap();
+        let outer = notes.runs.borrow_mut().pop().unwrap();
         assert_eq!((outer.count, outer.hash), (0, FNV_BASIS));
+        assert!(outer.raw.is_none());
+        assert_eq!(inner.raw.unwrap(), event_bytes(b'A', [1, 2, 3, 0, 0, 1]));
         assert_eq!(inner.count, 1);
         assert_eq!(inner.hash, fnv(FNV_BASIS, &event_bytes(b'A', [1, 2, 3, 0, 0, 1])));
         // no run: nothing is kept
-        ee_astar_capture_note(b'A', 1, 2, 3, 0, 0, 1);
-        assert!(RUNS.with(|r| r.borrow().is_empty()));
+        notes.record(b'A', [1, 2, 3, 0, 0, 1]);
+        assert!(notes.runs.borrow_mut().is_empty());
+    }
+
+    #[test]
+    fn interleaved_searches_write_only_their_own_events_to_their_session() {
+        use crate::app::capture::{record_bytes, tests::recorded};
+        let mut inner_bytes = Vec::new();
+        let outer_bytes = recorded(|outer| {
+            let tile = Notes::new(outer.clone());
+            let run = CaptureRun::begin(&tile);
+            inner_bytes = crate::app::capture::tests::recorded_as("graph", |owner| {
+                owner.set_astar_events(true);
+                let graph = Notes::new(owner.clone());
+                let nested = CaptureRun::begin(&graph);
+                graph.answer(EV_GRAPH_COST, [3; 5], 1);
+                nested.commit(TAG_GRAPH_RUN, &graph);
+            });
+            tile.answer(EV_COST, [5; 5], 2);
+            run.commit(TAG_TILE_RUN, &tile);
+        });
+        let expected = |tag, keep_raw: bool, event: [u8; 25]| {
+            let mut bytes = 1u32.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&fnv(FNV_BASIS, &event).to_le_bytes());
+            bytes.extend_from_slice(&FNV_BASIS.to_le_bytes());
+            if keep_raw {
+                bytes.extend_from_slice(&event);
+            }
+            record_bytes(tag, &bytes)
+        };
+        assert_eq!(outer_bytes, expected(TAG_TILE_RUN, false, event_bytes(EV_COST, [5, 5, 5, 5, 5, 2])));
+        assert_eq!(inner_bytes, expected(TAG_GRAPH_RUN, true, event_bytes(EV_GRAPH_COST, [3, 3, 3, 3, 3, 1])));
     }
 
     #[test]
     fn a_run_is_off_without_the_capture() {
-        if std::env::var_os("EE_SIM_CAPTURE").is_none() {
-            let mut run = CaptureRun::begin();
-            assert!(!run.on());
-            run.nodes(&[]);
-            run.commit(TAG_TILE_RUN);
-        }
+        let notes = Notes::default();
+        let mut run = CaptureRun::begin(&notes);
+        assert!(!run.on());
+        run.nodes(&[]);
+        run.commit(TAG_TILE_RUN, &notes);
     }
 }

@@ -18,11 +18,13 @@ use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use ee_won_gui::handles::{StateCell, SyncCell};
+use ee_won_core::handles::{StateCell, SyncCell};
 
+use crate::account_data::{with_fields, Command, HeldRequest};
 use crate::flow;
 use crate::resource::EeWonLobbyRes;
 use ee_won_net::buffer::EeWonReadBuffer;
+use ee_won_net::rc::WonObj;
 use ee_won_net::strcase::wide_compare_no_case;
 
 /// The host's ops. `obj` is the C++ shell (`PingLogic*`, `PingGameOp*`, `AccountLogic*`, `InitLogic*`); `a`..`d`
@@ -46,7 +48,7 @@ pub enum EeWonLogicOp {
     Exit,
     /// `GetLobbyAuthContext()`.
     AuthContext,
-    /// `GetLobbyRoot()`.
+    /// Whether the lobby session is available (the root handle in host replays).
     Root,
     /// `LobbyBroadcastEvent(new LoginInitStatusEvent(LOBBY_STRING(a), desc, d & 1, d >> 8), true)`; the
     /// description is `*(GUIString*)b`, or `LOBBY_STRING(c)` when `b` is NULL and `c >= 0`, else empty.
@@ -58,11 +60,13 @@ pub enum EeWonLogicOp {
     /// `((UDPManager*)a)->SetDefaultCompletion(new LogicCompletion<PingLogic>(&PingLogic::HandleUDPRecv, obj))`.
     SetDefaultRecv,
     /// `static_cast<PingGameEvent*>(a)->mGame.get()`.
+    #[cfg(test)]
     EventGame,
     /// `static_cast<PingGameEvent*>(a)->mFlag`.
+    #[cfg(test)]
     EventFlag,
     /// `static_cast<UDPManagerRecvOp*>(a)->GetMsg()`: its data (NULL for none), its length in `*(size_t*)b`.
-    RecvMsg,
+    RecvMsg = 24,
     /// `GetMyLobbyGame()`.
     MyGame,
     /// `((LobbyGame*)a)->GetIsHost()`.
@@ -153,11 +157,13 @@ pub enum EeWonLogicOp {
     /// event `a`'s user added, the terms' times set on it, the prefs saved, event 100052, the login fields set.
     AccountCreated,
     /// `LobbyGetRootWindow()`.
+    #[cfg(test)]
     RootWindow,
     /// `((Window*)a)->GetKeyMod()`.
+    #[cfg(test)]
     KeyMod,
     /// `((LoginEvent*)a)->mUserName`'s `wchar_t`s (its length in `*(size_t*)b`).
-    LoginName,
+    LoginName = 75,
     /// `event->mUserName = event->mUserName.substr(1)`.
     LoginStripAt,
     /// the event's user (`LobbyFindUser`) is unknown or its terms of use are older: 0 or 1.
@@ -196,7 +202,7 @@ pub enum EeWonLogicOp {
     LoadTOUTimes,
     /// `LobbyBindUDPPort()`.
     BindUdp,
-    /// the login screen's three controls enabled (`b`) or not on root `a`.
+    /// Store login readiness (`b`) on the current session.
     EnableLogin,
     /// `LobbyGetLobbyMusic()`.
     LobbyMusic,
@@ -210,7 +216,7 @@ pub enum EeWonLogicOp {
     RoomDirEmpty,
     /// `LobbyResetRoomDirServers()`.
     ResetRoomDir,
-    /// the image of `RustServerOp* a` decoded and broadcast with `mCrossPromotion`.
+    /// Publish the downloaded image of `RustServerOp* a` with its promotion link.
     PromotionImage,
     /// `mCrossPromotion` = `b` bytes at `a`.
     SetPromotionLink,
@@ -305,35 +311,26 @@ pub enum EeWonLogicOp {
     KillHttp,
     /// `LobbyShowInternetScreen()`.
     ShowInternet,
-    /// `mNetworkAdapterDialog->Reset(); LobbyDoDialog(it)`: the result.
+    /// `mNetworkAdapterDialog->Reset(); LobbyDoDialog(it)`: the result (a test's host answers it; the game asks the
+    /// dialog: logicshell's `ask_adapter`).
     AdapterDialog,
     /// `LobbySetNetworkAdapter(mNetworkAdapterDialog->GetSelectedAddress())`.
     SetAdapter,
 
     // ---- the hosts' one-statement cases the moved cases' statements became (R6 WON round 32: netlogicops.rs
     // composes them in the game). AccountLogic's:
-    /// `LobbyDoYesNoDialog(gLobbyResources[a].mString, gLobbyResources[b].mString, true)`.
-    YesNoRes = 200,
+    // (200, the out-of-date question, 202..205, the credits' and terms' dialogs, and 209, the status wait, are gone:
+    // the game asks and begins them, P3-6; the later ops keep their numbers)
     /// `LobbyMessageBox(gLobbyResources[a].mString, gLobbyResources[b].mString)`.
-    MessageBoxRes,
-    /// `mCreditsDialog->LCall((EeWonLobbyDlgCall)a)`.
-    CreditsLCall,
-    /// `LobbyDoDialog(mCreditsDialog)`: the result.
-    CreditsDo,
-    /// `mTOUDialog->LCall((EeWonLobbyDlgCall)a)`.
-    TouLCall,
-    /// `LobbyDoDialog(mTOUDialog)`: the result.
-    TouDo,
+    MessageBoxRes = 201,
     /// `LobbyShowCreateAccount()`.
-    ShowCreateAccount,
+    ShowCreateAccount = 206,
     /// `LobbyShowLostPassword()`.
     ShowLostPassword,
     /// `LobbyShowLostUsername()`.
     ShowLostUsername,
-    /// `LobbyRunOpWithStatus(op a, gLobbyResources[b], gLobbyResources[c], d & 0xff, d >> 8)`.
-    RunWithStatusRes,
     /// `((RustServerOp*)a)->SetNum(b, c)`.
-    OpSetNum,
+    OpSetNum = 210,
     /// `new GetCertOp(a)`, held (a reference the Rust gives back).
     GetCertNew,
     /// `RustServerOp::NewGetAccount(a, b)`, held.
@@ -393,12 +390,8 @@ pub enum EeWonLogicOp {
     RememberHostAddress,
     /// `LobbyGetDirServers()->RemoveAllAddresses()`.
     DirServersRemoveAll,
-    /// the picture at the HTTP get op `a`'s local path decoded, held (NULL: none).
-    PromotionDecode = 253,
-    /// `LobbyBroadcastEvent(SetCrossPromotionEvent(a, mCrossPromotion), true)`.
-    PromotionBroadcast,
     /// `RustServerOp::NewHttpGet(std::string(a, b))`, held.
-    HttpGetNew,
+    HttpGetNew = 255,
     /// the HTTP get op `a`'s cache: the global cache in the WON directory.
     HttpGetSetCache,
     /// the HTTP get op `a`'s completion: `CrossPromotionImageCompletion`.
@@ -459,12 +452,9 @@ pub enum EeWonLogicOp {
     AcceptOpHasSocket,
     /// `mAcceptOp->GetSocket()->Close()`.
     AcceptOpCloseSocket,
-    /// `mNetworkAdapterDialog->LCall(Reset)`.
-    AdapterReset,
-    /// `LobbyDoDialog(mNetworkAdapterDialog)`: the result.
-    AdapterDo,
+    // 289, 290: the adapter dialog's reset and run, gone (P3-6 step 2: the dialog is asked, logicshell's `ask_adapter`)
     /// `((ServerContext*)a)->AddAddress(IPAddr(std::string((const char*)b, c)))` (a config server's name).
-    ServerAddAddress,
+    ServerAddAddress = 291,
     /// `RustServerOp::NewRequest((EeWonReqOp*)b, (ServerContext*)a)`, held.
     RequestNew,
 }
@@ -477,10 +467,8 @@ pub enum EeWonLogicCall {
     // ---- PingLogic
     /// `InitComponent`.
     PingInit = 1,
-    /// `HandleComponentEvent(a)` of type `b`.
-    PingEvent,
     /// `HandleUDPRecv(a)`.
-    PingRecv,
+    PingRecv = 3,
     /// `PingGameDone(a)`.
     PingDone,
     /// `GetNumPingsToDo()`.
@@ -494,12 +482,10 @@ pub enum EeWonLogicCall {
     /// the number of queued games (a member).
     PingPending,
     // ---- AccountLogic
-    /// `HandleControlEvent`: 1 show create account, 2 lost password, 3 lost user name.
+    /// Open the selected account panel after checking the lobby version.
     AcctControl = 20,
-    /// `HandleComponentEvent(a)` of type `b`.
-    AcctEvent,
     /// `ShowCredits()`.
-    AcctCredits,
+    AcctCredits = 22,
     /// `ShowTOU()`: 0 or 1.
     AcctShowTOU,
     /// `CheckLoginStatus()`: 0 or 1.
@@ -508,8 +494,6 @@ pub enum EeWonLogicCall {
     AcctNeedTOU,
     /// `mLastUserName`'s length (a member).
     AcctLastNameLength,
-    /// `HandleControlEvent(a)` (R6 WON round 32): the control's number mapped here, then `AcctControl`.
-    AcctControlId = 30,
     // ---- InitLogic
     /// `Init()`.
     InitInit = 40,
@@ -519,12 +503,10 @@ pub enum EeWonLogicCall {
     InitKillHook,
     /// `KillFirewallTest()`.
     InitKillFirewall,
-    /// `HandleControlEvent`: 1 back, 2 show the Internet screen, 3 choose the network adapter.
+    /// Back, show the Internet screen or choose the network adapter.
     InitControl,
-    /// `HandleComponentEvent` of type `a`.
-    InitEvent,
     /// the completions (`a` the op).
-    InitDns,
+    InitDns = 46,
     InitDocument,
     InitPromotionImage,
     InitDirectory,
@@ -533,8 +515,9 @@ pub enum EeWonLogicCall {
     InitFirewall,
     /// `mErrors` (a 0) or `mIgnoredErrors` (1) (members).
     InitField,
-    /// `HandleControlEvent(a)` (R6 WON round 32): the control's number mapped here, then `InitControl`.
-    InitControlId = 60,
+    /// TEST ONLY: marks online initialization complete (clears errors, enables login, broadcasts InitComplete).
+    #[cfg(feature = "test_profile")]
+    InitSimulateComplete = 61,
 }
 
 /// Which logic an object is.
@@ -560,13 +543,6 @@ type Res = EeWonLobbyRes;
 const WS_SUCCESS: i64 = 0;
 const WS_NONE: i64 = 100004;
 const WS_DB_OUT_OF_DATE: isize = -2814;
-const LOBBY_EVENT_CREATE_ACCOUNT: isize = 100010;
-const LOBBY_EVENT_LOST_PASSWORD: isize = 100018;
-const LOBBY_EVENT_LOST_USER_NAME: isize = 100019;
-const LOBBY_EVENT_LOGIN: isize = 100035;
-const LOBBY_EVENT_PING_GAME: isize = 100037;
-const LOBBY_EVENT_QUERY_ACCOUNT: isize = 100040;
-const LOBBY_EVENT_UPDATE_ACCOUNT: isize = 100060;
 const PING_NONE: u16 = 0xffff;
 const PING_NOT_PINGED: u16 = 0xfffe;
 const PING_QUEUED: u16 = 0xfffd;
@@ -581,6 +557,66 @@ const OWNER_SYS: isize = 0;
 const OWNER_GAME: isize = 1;
 const DIR_LISTS: isize = ee_won_net::reqdir::EE_WON_REQOP_DIR_LISTS as isize;
 const DIR_STATUS: isize = ee_won_net::reqdir::EE_WON_REQOP_DIR_STATUS as isize;
+const ACCOUNT_NEWSLETTER: isize = ee_won_net::reqdir::EE_WON_REQOP_ACCOUNT_NEWSLETTER as isize;
+
+/// The game, not a driver's world: the network core is bound (the game binds it with the lobby's WONAPICore, before
+/// any logic exists). There the account flows' dialogs and status waits are asked or begun, not run.
+fn in_game() -> bool {
+    ee_won_net::cppnet::bound()
+}
+
+/// An account op a continuation holds (an op the `...New` ops answered held: the original's `SmartPtr` local), given
+/// back when dropped.
+struct HeldOp(WonObj);
+
+impl HeldOp {
+    /// The reference an op maker (`GetCertNew`, `CreateAccountNew`, ...) answered held, taken over.
+    fn adopt(object: isize) -> Self {
+        HeldOp(WonObj::from_addr(object as usize))
+    }
+
+    fn raw(&self) -> isize {
+        self.0.addr() as isize
+    }
+}
+
+impl Drop for HeldOp {
+    fn drop(&mut self) {
+        ee_won_net::cppnet::ref_release(self.0.ptr());
+    }
+}
+
+/// A login's facts kept past its terms of use: the event, an administrator's `@`, the keys held at the click.
+#[derive(Clone, Copy)]
+struct Login {
+    event: isize,
+    admin: bool,
+    key_mod: i32,
+}
+
+/// The account op `held` run behind the status box of the resource rows `title` and `details` in `mode`
+/// (0: the box stays up with the op's result; 1: it ends on success), begun; `then` gets the lobby's AccountLogic
+/// and the op once the box has ended (nothing without the lobby). The op is given back after `then`.
+fn begin_account_wait(
+    held: HeldOp,
+    title: Res,
+    details: Res,
+    mode: i32,
+    then: impl FnOnce(&EeWonLogic, &HeldOp) + Send + 'static,
+) {
+    crate::lobbyops::begin_with_status_mode(
+        held.0,
+        title,
+        details,
+        mode,
+        Box::new(move || {
+            if let Some(acct) = crate::lobbyprv::account() {
+                then(&acct, &held);
+            }
+            drop(held);
+        }),
+    );
+}
 
 fn host_call(host: EeWonLogicHostFn, obj: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isize {
     match host {
@@ -691,10 +727,10 @@ impl EeWonLogic {
         let out = |o: Op, a: isize, b: isize, c: isize, d: isize| {
             crate::lobbytext::logic_op(o, a, b)
                 .or_else(|| crate::netlogicops::game_model_op(o, a, b))
-                .or_else(|| crate::logicshell::logic_op(obj, o, a, b, c, d))
+                .or_else(|| crate::logicshell::logic_op(obj, o, a, b, c))
                 .unwrap_or_else(|| host_call(self.host, obj, o, a, b, c, d))
         };
-        if let Some(r) = crate::logicshell::logic_op(obj, op, a, b, c, d) {
+        if let Some(r) = crate::logicshell::logic_op(obj, op, a, b, c) {
             return r;
         }
         if let Some(r) = crate::netlogicops::game_logic_op(op, a, b, c, d, &out) {
@@ -721,14 +757,6 @@ impl EeWonLogic {
         let manager = self.op0(Op::UdpManager);
         if manager != 0 {
             self.op1(Op::SetDefaultRecv, manager);
-        }
-    }
-
-    fn ping_event(&self, event: isize, kind: isize) {
-        if kind == LOBBY_EVENT_PING_GAME {
-            let game = self.op1(Op::EventGame, event);
-            let flag = self.op1(Op::EventFlag, event) != 0;
-            self.ping_game(game, flag, false);
         }
     }
 
@@ -903,10 +931,30 @@ impl EeWonLogic {
     }
 
     // ---- AccountLogic
+    //
+    // In the game (the network core bound) the flows' out-of-date question, terms of use and status waits are asked
+    // or begun, not run (P3-6): each flow goes on in a continuation once its dialog has ended, over the lobby's
+    // AccountLogic found again (`lobbyprv::account`; none: the lobby has gone, and the flow with it). A driver's world
+    // answers the old ops (`OutOfDateDialog`, `ShowTOU`, `CreateAccount`, `GetCert`, ...) at once, so the goldens'
+    // runs are unchanged.
 
     fn check_login_status(&self) -> bool {
         if self.op0(Op::VersionStatus) as i32 as isize == WS_DB_OUT_OF_DATE {
-            if self.op0(Op::OutOfDateDialog) == DIALOG_OK {
+            if in_game() {
+                // the flow stops here as it did; an OK exits the lobby once the question has ended
+                let rows = Res::LobbyContainer_VersionOutOfDataTitle_String as isize
+                    | (Res::LobbyContainer_VersionOutOfDataDetails_String as isize) << 16;
+                crate::lobbyops::begin_yes_no(
+                    rows,
+                    Box::new(|yes| {
+                        if yes {
+                            if let Some(acct) = crate::lobbyprv::account() {
+                                acct.op1(Op::Exit, 3);
+                            }
+                        }
+                    }),
+                );
+            } else if self.op0(Op::OutOfDateDialog) == DIALOG_OK {
                 self.op1(Op::Exit, 3);
             }
             return false;
@@ -914,8 +962,25 @@ impl EeWonLogic {
         true
     }
 
-    fn show_tou(&self) -> bool {
-        self.op0(Op::ShowTOU) as i32 == 1
+    /// The view scrolls the lines loaded from CreditsDialog.cfg.
+    fn show_credits(&self) {
+        if in_game() {
+            return crate::lanview::ask_input(crate::lanview::LobbyDialogKind::Credits, |_| {});
+        }
+        self.op0(Op::ShowCredits);
+    }
+
+    /// Resume the account logic only after the user has accepted or declined the terms.
+    fn ask_tou(&self, then: impl FnOnce(&EeWonLogic, bool) + Send + 'static) {
+        if in_game() {
+            let paths = [crate::gameprv::tou_path(0), crate::gameprv::tou_path(1)];
+            return crate::lanview::ask_terms(paths, move |accepted| {
+                if let Some(acct) = crate::lobbyprv::account() {
+                    then(&acct, accepted);
+                }
+            });
+        }
+        then(self, self.op0(Op::ShowTOU) as i32 == 1)
     }
 
     fn acct_control(&self, which: isize) {
@@ -933,24 +998,46 @@ impl EeWonLogic {
         }
     }
 
-    fn acct_event(&self, event: isize, kind: isize) {
+    pub(crate) fn submit_account(&self, command: Command, values: crate::account_data::Fields) {
+        let held = HeldRequest::new(values);
+        self.account_command(held.raw(), command);
+    }
+
+    pub(crate) fn query_account(&self) {
+        self.account_command(0, Command::Query);
+    }
+
+    fn account_command(&self, event: isize, kind: Command) {
         match kind {
-            LOBBY_EVENT_CREATE_ACCOUNT => self.create_account(event),
-            LOBBY_EVENT_LOST_PASSWORD | LOBBY_EVENT_LOST_USER_NAME => {
+            Command::Create => self.create_account(event),
+            Command::LostPassword | Command::LostUsername => {
                 let account = self.op0(Op::AccountServers);
                 if account == 0 || !self.check_login_status() {
                     return;
                 }
-                let op =
-                    if kind == LOBBY_EVENT_LOST_PASSWORD { Op::RequestPasswordEmail } else { Op::RequestInfoEmail };
-                self.op2(op, event, account);
+                let password = kind == Command::LostPassword;
+                if in_game() {
+                    return self.begin_email(password, event, account);
+                }
+                self.op2(if password { Op::RequestPasswordEmail } else { Op::RequestInfoEmail }, event, account);
             }
-            LOBBY_EVENT_LOGIN => self.login(event),
-            LOBBY_EVENT_QUERY_ACCOUNT => {
+            Command::Login => self.login(event),
+            Command::Query => {
                 let account = self.op0(Op::AccountServers);
                 let auth = self.op0(Op::AuthContext);
                 if account == 0 || auth == 0 {
                     return;
+                }
+                if in_game() {
+                    let op = HeldOp::adopt(self.op(Op::GetAccountNew, account, auth, 0, 0));
+                    self.op(Op::OpSetNum, op.raw(), ACCOUNT_NEWSLETTER, 1, 0);
+                    let (title, details) =
+                        (Res::LobbyContainer_QueryAccountTitle_String, Res::LobbyContainer_QueryAccountDetails_String);
+                    return begin_account_wait(op, title, details, 1, |acct, op| {
+                        if acct.op1(Op::OpStatus, op.raw()) as i32 as i64 == WS_SUCCESS {
+                            acct.op1(Op::BroadcastAccount, op.raw());
+                        }
+                    });
                 }
                 let op = self.op2(Op::QueryAccount, account, auth);
                 if self.op1(Op::OpStatus, op) as i32 as i64 == WS_SUCCESS {
@@ -958,31 +1045,82 @@ impl EeWonLogic {
                 }
                 self.op1(Op::Release, op);
             }
-            LOBBY_EVENT_UPDATE_ACCOUNT => {
+            Command::Update => {
                 let account = self.op0(Op::AccountServers);
                 let auth = self.op0(Op::AuthContext);
                 if account == 0 || auth == 0 {
                     return;
                 }
+                if in_game() {
+                    let Some(newsletter) = with_fields(event, |v| v.newsletter) else {
+                        return;
+                    };
+                    let op = HeldOp::adopt(self.op(Op::UpdateAccountNew, account, auth, event, 0));
+                    self.op(Op::OpSetNum, op.raw(), ACCOUNT_NEWSLETTER, 1 | if newsletter { 0x10000 } else { 0 }, 0);
+                    let (title, details) = (
+                        Res::LobbyContainer_UpdateAccountTitle_String,
+                        Res::LobbyContainer_UpdateAccountDetails_String,
+                    );
+                    return begin_account_wait(op, title, details, 0, |_, _| {});
+                }
                 self.op(Op::UpdateAccount, account, auth, event, 0);
             }
-            _ => {}
         }
+    }
+
+    /// The lost password's (`password`) or lost user name's e-mail request of the event `event` on the account
+    /// servers `account`, its status wait begun (the game's).
+    fn begin_email(&self, password: bool, event: isize, account: isize) {
+        let Some(bytes) = with_fields(event, |v| if password { v.username.clone() } else { v.email.clone() }) else {
+            return;
+        };
+        let (op, title, details) = if password {
+            // the name's UTF-16 bytes, as WideAppendUtf16LE made them
+            let name = crate::netlogicops::utf16le_of_wide_bytes(&bytes);
+            let op =
+                HeldOp::adopt(self.op(Op::PasswordEmailNew, name.as_ptr() as isize, name.len() as isize, account, 0));
+            (op, Res::LobbyContainer_RetrievePasswordTitle_String, Res::LobbyContainer_RetrievePasswordDetails_String)
+        } else {
+            let op =
+                HeldOp::adopt(self.op(Op::InfoEmailNew, bytes.as_ptr() as isize, bytes.len() as isize, account, 0));
+            (op, Res::LobbyContainer_RetrieveUsernameTitle_String, Res::LobbyContainer_RetrieveUsernameDetails_String)
+        };
+        begin_account_wait(op, title, details, 0, |_, _| {});
     }
 
     fn create_account(&self, event: isize) {
         if !self.check_login_status() {
             return;
         }
-        if self.need_tou.get() {
-            if !self.show_tou() {
-                return;
-            }
-            self.need_tou.set(false);
+        if !self.need_tou.get() {
+            return self.create_account_accepted(event);
         }
+        let held = HeldRequest::retain(event);
+        self.ask_tou(move |acct, accepted| {
+            if accepted {
+                acct.need_tou.set(false);
+                acct.create_account_accepted(event);
+            }
+            drop(held);
+        });
+    }
+
+    /// CreateAccount after the terms of use: the account made on the account servers, behind its status box.
+    fn create_account_accepted(&self, event: isize) {
         let servers = self.op0(Op::AccountServers);
         if servers == 0 {
             return;
+        }
+        if in_game() {
+            let op = HeldOp::adopt(self.op(Op::CreateAccountNew, servers, event, 0, 0));
+            let Some(held) = HeldRequest::retain(event) else { return };
+            let (title, details) =
+                (Res::LobbyContainer_CreateAccountTitle_String, Res::LobbyContainer_CreateAccountDetails_String);
+            return begin_account_wait(op, title, details, 0, move |acct, op| {
+                if acct.op1(Op::OpStatus, op.raw()) as i32 as i64 == WS_SUCCESS {
+                    acct.op1(Op::AccountCreated, held.raw());
+                }
+            });
         }
         let op = self.op2(Op::CreateAccount, servers, event);
         if self.op1(Op::OpStatus, op) as i32 as i64 == WS_SUCCESS {
@@ -1000,13 +1138,22 @@ impl EeWonLogic {
 
     fn login(&self, event: isize) {
         let auth = self.op0(Op::AuthContext);
-        let window = self.op0(Op::RootWindow);
-        if auth == 0 || window == 0 {
+        let key_mod = crate::lobbyqueue::key_mod();
+        #[cfg(test)]
+        let key_mod = if !ee_won_core::game::is_game() {
+            let window = self.op0(Op::RootWindow);
+            if auth == 0 || window == 0 {
+                return;
+            }
+            self.op1(Op::KeyMod, window) as i32
+        } else {
+            key_mod
+        };
+        if auth == 0 {
             return;
         }
-        let key_mod = self.op1(Op::KeyMod, window) as i32;
         if key_mod & 7 == 7 {
-            self.op0(Op::ShowCredits);
+            self.show_credits();
             return;
         }
         let mut name = self.login_name(event);
@@ -1019,28 +1166,59 @@ impl EeWonLogic {
             self.op1(Op::LoginStripAt, event);
             name = self.login_name(event);
         }
+        let login = Login { event, admin, key_mod };
         let differs = wide_compare_no_case(&name, &self.last_user_name.borrow()) != 0;
+        if differs && self.op1(Op::UserNeedsTOU, event) != 0 {
+            let held = HeldRequest::retain(event);
+            return self.ask_tou(move |acct, accepted| {
+                // the game's lobby AuthContext found again after the dialog (a driver's world answers at once)
+                let auth = if in_game() { acct.op0(Op::AuthContext) } else { auth };
+                if accepted && auth != 0 {
+                    *acct.last_user_name.borrow_mut() = name;
+                    acct.login_accepted(login, auth);
+                }
+                drop(held);
+            });
+        }
         if differs {
-            if self.op1(Op::UserNeedsTOU, event) != 0 && !self.show_tou() {
-                return;
-            }
             *self.last_user_name.borrow_mut() = name;
         }
+        self.login_accepted(login, auth);
+    }
+
+    /// Login after the terms of use: the credentials set on the AuthContext `auth`, the CD key checked, the
+    /// certificate got behind the login status box, then the user saved and the Internet screen entered.
+    fn login_accepted(&self, login: Login, auth: isize) {
+        let Login { event, admin, key_mod } = login;
         self.op2(Op::SetCredentials, auth, event);
         if self.op0(Op::DoCDKeyCheck) != 0 && self.op0(Op::CDKeyValid) == 0 {
             self.op0(Op::InvalidCDKeyBox);
             return;
         }
         self.op2(Op::SetAdmin, auth, admin as isize);
-        let op = self.op1(Op::GetCert, auth);
-        if self.op1(Op::OpStatus, op) as i32 as i64 != WS_SUCCESS {
-            self.op1(Op::Release, op);
-            return;
+        let enter = move |acct: &EeWonLogic, op: isize, auth: isize| {
+            if acct.op1(Op::OpStatus, op) as i32 as i64 != WS_SUCCESS {
+                return;
+            }
+            acct.op1(Op::AutoRefresh, auth);
+            acct.op1(Op::LoginSaveUser, event);
+            acct.op1(Op::BroadcastLobby, 100052);
+            acct.op1(Op::EnterInternet, (key_mod & 4 == 0) as isize);
+        };
+        if in_game() {
+            let op = HeldOp::adopt(self.op(Op::GetCertNew, auth, 0, 0, 0));
+            let Some(held) = HeldRequest::retain(event) else { return };
+            let (title, details) = (Res::LobbyContainer_LoginTitle_String, Res::LobbyContainer_LoginDetails_String);
+            return begin_account_wait(op, title, details, 1, move |acct, op| {
+                let auth = acct.op0(Op::AuthContext);
+                if auth != 0 {
+                    enter(acct, op.raw(), auth);
+                }
+                drop(held);
+            });
         }
-        self.op1(Op::AutoRefresh, auth);
-        self.op1(Op::LoginSaveUser, event);
-        self.op1(Op::BroadcastLobby, 100052);
-        self.op1(Op::EnterInternet, (key_mod & 4 == 0) as isize);
+        let op = self.op1(Op::GetCert, auth);
+        enter(self, op, auth);
         self.op1(Op::Release, op);
     }
 
@@ -1284,7 +1462,15 @@ impl EeWonLogic {
             return;
         }
         self.init_status(Res::LobbyContainer_InitStart_String, None, false, 1);
-        self.op0(Op::RunDnsTest);
+        // TEST ONLY: the test profile never looks the master servers up (the WON servers are gone, and whether a
+        // lookup fails, or how late, depends on the machine's network): the lookup fails at once, so every run's
+        // lobby opens on Init Failed (the frozen references' state). The fixture's `woninternet 1` completes the
+        // initialization instead. Only in the game: a driver's world (the goldens, the tests) runs the lookup's op.
+        if cfg!(feature = "test_profile") && in_game() {
+            self.set_error(2, Desc::Res(Res::LobbyContainer_DNSLookupFailed_String));
+        } else {
+            self.op0(Op::RunDnsTest);
+        }
     }
 
     fn start_directory_query(&self) {
@@ -1333,6 +1519,9 @@ impl EeWonLogic {
             2 => {
                 self.op0(Op::ShowInternet);
             }
+            // the adapter dialog: asked in the game (its OK sets the adapter: `lanview::ask_adapter`); a test's
+            // host runs it
+            3 if ee_won_net::cppnet::bound() => crate::lanview::ask_adapter(),
             3 if self.op0(Op::AdapterDialog) == DIALOG_OK => {
                 self.op0(Op::SetAdapter);
             }
@@ -1340,20 +1529,33 @@ impl EeWonLogic {
         }
     }
 
-    fn init_event(&self, kind: isize) {
-        match flow::init_event(kind as i32) {
-            2 => self.ignored.set(self.ignored.get() | self.errors.get()),
-            1 => {}
-            _ => return,
+    pub(crate) fn init_warning(&self) -> Option<crate::lanview::InitWarning> {
+        use crate::lanview::InitWarning;
+        let current = flow::init_errors(self.errors.get(), self.ignored.get());
+        if !current.allow_ignore {
+            return None;
         }
+        match current.errors {
+            1 => Some(InitWarning::NoConnection),
+            4 => Some(InitWarning::MissingAccountServer),
+            5 => Some(InitWarning::Both),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ignore_warning(&self, warning: crate::lanview::InitWarning) -> bool {
+        if self.init_warning() != Some(warning) {
+            return false;
+        }
+        self.ignored.set(self.ignored.get() | self.errors.get());
         self.start(true);
+        true
     }
 
     pub fn call(&self, call: EeWonLogicCall, a: isize, b: isize, c: isize) -> isize {
         type C = EeWonLogicCall;
         match call {
             C::PingInit => self.ping_init(),
-            C::PingEvent => self.ping_event(a, b),
             C::PingRecv => self.ping_recv(a),
             C::PingDone => self.ping_done(a),
             C::PingNumToDo => return self.ping_num_to_do(),
@@ -1362,20 +1564,18 @@ impl EeWonLogic {
             C::PingNextId => return self.next_id.get() as isize,
             C::PingPending => return self.pending.borrow().len() as isize,
             C::AcctControl => self.acct_control(a),
-            C::AcctEvent => self.acct_event(a, b),
-            C::AcctCredits => {
-                self.op0(Op::ShowCredits);
+            C::AcctCredits => self.show_credits(),
+            C::AcctShowTOU => {
+                // in the game asked, its answer going nowhere (the Internet screen's Terms of Use button)
+                if in_game() {
+                    self.ask_tou(|_, _| {});
+                    return 0;
+                }
+                return (self.op0(Op::ShowTOU) as i32 == 1) as isize;
             }
-            C::AcctShowTOU => return self.show_tou() as isize,
             C::AcctCheckLogin => return self.check_login_status() as isize,
             C::AcctNeedTOU => return self.need_tou.get() as isize,
             C::AcctLastNameLength => return self.last_user_name.borrow().len() as isize,
-            C::AcctControlId => {
-                let which = crate::netlogicops::account_control_of(a);
-                if which != 0 {
-                    self.acct_control(which);
-                }
-            }
             C::InitInit => self.init(),
             C::InitStart => self.start(a != 0),
             C::InitKillHook => {
@@ -1384,13 +1584,6 @@ impl EeWonLogic {
             }
             C::InitKillFirewall => self.kill_firewall_test(),
             C::InitControl => self.init_control(a),
-            C::InitControlId => {
-                let which = crate::netlogicops::init_control_of(a);
-                if which != 0 {
-                    self.init_control(which);
-                }
-            }
-            C::InitEvent => self.init_event(a),
             C::InitDns => self.dns_done(a),
             C::InitDocument => self.document_done(a),
             C::InitPromotionImage => {
@@ -1403,6 +1596,16 @@ impl EeWonLogic {
             C::InitAccept => self.accept_done(a),
             C::InitFirewall => self.firewall_done(a),
             C::InitField => return if a == 0 { self.errors.get() } else { self.ignored.get() } as isize,
+            #[cfg(feature = "test_profile")]
+            C::InitSimulateComplete => {
+                self.errors.set(0);
+                let root = self.op0(Op::Root);
+                if root != 0 {
+                    self.init_status(Res::LobbyContainer_InitStart_String, None, false, 1);
+                    self.op2(Op::EnableLogin, root, 1);
+                    self.init_status(Res::LobbyContainer_InitComplete_String, None, false, 2);
+                }
+            }
         }
         0
     }

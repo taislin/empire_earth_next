@@ -311,3 +311,127 @@ fn set_zoom_moves_the_offset_and_set_mode_keeps_the_zoom() {
     set_zoom(&mut c, &mut w, -0.5);
     assert_eq!(c.mEndOffset.y, 0.1);
 }
+
+#[test]
+fn dereference_callbacks_release_each_reference_once_even_when_changing_target() {
+    type DerefHook = Box<dyn FnOnce(&mut CallbackWorld)>;
+    struct CallbackWorld {
+        inner: World,
+        on_deref: Option<DerefHook>,
+    }
+    impl CameraHost for CallbackWorld {
+        fn unit(&mut self, slot: u32) -> u32 {
+            self.inner.unit(slot)
+        }
+        fn set_unit(&mut self, slot: u32, id: u32) {
+            self.inner.set_unit(slot, id);
+        }
+        fn reference(&mut self, id: u32) {
+            self.inner.reference(id);
+        }
+        fn dereference(&mut self, id: u32) {
+            self.inner.dereference(id);
+            if let Some(cb) = self.on_deref.take() {
+                cb(self);
+            }
+        }
+        fn unit_state(&mut self, id: u32) -> u32 {
+            self.inner.unit_state(id)
+        }
+        fn container(&mut self, id: u32) -> u32 {
+            self.inner.container(id)
+        }
+        fn unit_point(&mut self, id: u32) -> Ge3DPoint {
+            self.inner.unit_point(id)
+        }
+        fn unit_location(&mut self, id: u32) -> Option<GeTransformation> {
+            self.inner.unit_location(id)
+        }
+        fn follow_rate(&mut self, id: u32) -> Option<f32> {
+            self.inner.follow_rate(id)
+        }
+        fn hidden(&mut self, id: u32) -> bool {
+            self.inner.hidden(id)
+        }
+        fn key_count(&mut self) -> usize {
+            self.inner.key_count()
+        }
+        fn key(&mut self, index: usize) -> EeAppCameraKey {
+            self.inner.key(index)
+        }
+        fn clear_keys(&mut self) {
+            self.inner.clear_keys();
+        }
+        fn flags(&mut self) -> u32 {
+            self.inner.flags()
+        }
+        fn world_transformation(&mut self) -> GeTransformation {
+            self.inner.world_transformation()
+        }
+        fn world_camera_yaw(&mut self) -> f32 {
+            self.inner.world_camera_yaw()
+        }
+        fn valid_tile(&mut self, x: f32, y: f32) -> bool {
+            self.inner.valid_tile(x, y)
+        }
+        fn valid_point(&mut self, x: f32, y: f32) -> bool {
+            self.inner.valid_point(x, y)
+        }
+        fn mesh_z(&mut self, x: f32, y: f32) -> f32 {
+            self.inner.mesh_z(x, y)
+        }
+        fn edge_planes(&mut self) -> EeGfxEdgePlanes {
+            self.inner.edge_planes()
+        }
+        fn screen_line(&mut self, x: f32, y: f32) -> Ge3DLine {
+            self.inner.screen_line(x, y)
+        }
+        fn location_on_line(&mut self, line: &Ge3DLine) -> Option<Ge3DPoint> {
+            self.inner.location_on_line(line)
+        }
+        fn viewport(&mut self) -> (f32, f32, f32) {
+            self.inner.viewport()
+        }
+        fn viewport_camera(&mut self) -> Ge3DPoint {
+            self.inner.viewport_camera()
+        }
+        fn front_clipping(&mut self) -> f32 {
+            self.inner.front_clipping()
+        }
+        fn set_clipping(&mut self, front: f32, rear: f32) {
+            self.inner.set_clipping(front, rear);
+        }
+    }
+
+    let mut c = EeAppCameraFields::default();
+    let mut w = CallbackWorld { inner: World::new(), on_deref: None };
+    w.inner.add(1, Ge3DPoint::new(1.0, 1.0, 1.0));
+    w.inner.add(2, Ge3DPoint::new(3.0, 3.0, 1.0));
+    w.inner.add(3, Ge3DPoint::new(5.0, 5.0, 1.0));
+
+    // Reentrant clear + follow during clear_unit_a keeps the replacement target and drops 1 once.
+    follow(&mut c, &mut w, 1, true, 1.0, 0.0, 0.0);
+    assert_eq!((w.inner.slots, w.inner.refs[&1]), ([1, 1], 2));
+    w.on_deref = Some(Box::new(|host| {
+        clear_unit_a(host);
+        let mut nested = EeAppCameraFields::default();
+        follow(&mut nested, host, 2, true, 1.0, 0.0, 0.0);
+    }));
+    clear_unit_a(&mut w);
+    assert_eq!(w.inner.slots, [2, 2]);
+    assert_eq!((w.inner.refs[&1], w.inner.refs[&2]), (0, 2));
+
+    // Reentrant target switch during follow/move_to releases the intermediate target once too.
+    w.on_deref = Some(Box::new(|host| {
+        let mut nested = EeAppCameraFields::default();
+        follow(&mut nested, host, 1, true, 1.0, 0.0, 0.0);
+    }));
+    follow(&mut c, &mut w, 3, true, 1.0, 0.0, 0.0);
+    assert_eq!(w.inner.slots, [3, 3]);
+    assert_eq!((w.inner.refs[&1], w.inner.refs[&2], w.inner.refs[&3]), (0, 0, 2));
+
+    clear_unit_a(&mut w);
+    clear_unit_b(&mut c, &mut w);
+    assert_eq!(w.inner.slots, [EE_APP_CAMERA_NO_UNIT; 2]);
+    assert_eq!((w.inner.refs[&1], w.inner.refs[&2], w.inner.refs[&3]), (0, 0, 0));
+}

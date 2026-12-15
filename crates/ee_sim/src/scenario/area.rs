@@ -2,10 +2,9 @@
 //! continent or the towns whose hull holds the anchor, over the host's reads of the continents, towns and the unit.
 
 use crate::scenario::ftol;
+use crate::scenario::host::ScenarioRead;
 use crate::scenario::host::*;
-use crate::scenario::placement::{
-    EE_SCENARIO_READ_MAP_TILE_EXISTS, EE_SCENARIO_TILES_CONTINENT, EE_SCENARIO_TILES_TOWN,
-};
+use crate::scenario::placement::TileQuery;
 
 /// The anchor's "no area" coordinate.
 const EE_SCENARIO_K_NO_AREA: i32 = -10000;
@@ -25,11 +24,6 @@ pub struct EeScenarioAreaRecord {
     pub center_y: i32,
 }
 
-/// Two `i32`s of a packed read (x in the low half).
-pub fn unpack(value: i64) -> (i32, i32) {
-    (value as i32, (value >> 32) as i32)
-}
-
 impl EeScenarioAreaRecord {
     /// `IsUnset`: an anchor coordinate is the no-area value.
     pub fn is_unset(&self) -> bool {
@@ -45,12 +39,12 @@ impl EeScenarioAreaRecord {
 /// The towns whose hull holds the anchor, from the last player down to player 1 and each player's last town down.
 fn anchor_towns<H: Host>(host: &mut H, a: &EeScenarioAreaRecord) -> Vec<(i32, i32)> {
     let mut towns = Vec::new();
-    let players = host.read(EE_SCENARIO_READ_NUM_PLAYERS, 0, 0) as i32;
+    let players = host.read(ScenarioRead::NumPlayers) as i32;
     let mut i = players - 1;
     while i > 0 {
-        let mut j = host.read(EE_SCENARIO_READ_TOWN_COUNT, i, 0) as i32 - 1;
+        let mut j = host.read(ScenarioRead::TownCount(i)) as i32 - 1;
         while j >= 0 {
-            if host.read4(EE_SCENARIO_READ_TOWN_CONTAINS, i, j, a.anchor_x, a.anchor_y) != 0 {
+            if host.read(ScenarioRead::TownContains(i, j, a.anchor_x, a.anchor_y)) != 0 {
                 towns.push((i, j));
             }
             j -= 1;
@@ -69,8 +63,8 @@ pub fn contains_tile<H: Host>(host: &mut H, a: &EeScenarioAreaRecord, x: i32, y:
         }
         1 => {
             if x >= 0 && y >= 0 {
-                let anchor = host.read(EE_SCENARIO_READ_CONTINENT, a.anchor_x, a.anchor_y);
-                host.read(EE_SCENARIO_READ_CONTINENT, x, y) == anchor
+                let anchor = host.read(ScenarioRead::Continent(a.anchor_x, a.anchor_y));
+                host.read(ScenarioRead::Continent(x, y)) == anchor
             } else {
                 false
             }
@@ -82,7 +76,7 @@ pub fn contains_tile<H: Host>(host: &mut H, a: &EeScenarioAreaRecord, x: i32, y:
                 if result {
                     break;
                 }
-                result = host.read4(EE_SCENARIO_READ_TOWN_CONTAINS, p, t, x, y) != 0;
+                result = host.read(ScenarioRead::TownContains(p, t, x, y)) != 0;
             }
             result
         }
@@ -92,12 +86,11 @@ pub fn contains_tile<H: Host>(host: &mut H, a: &EeScenarioAreaRecord, x: i32, y:
 
 /// `EESMArea::ContainsUnit` of the host's unit (the C++ answers false for no unit itself).
 pub fn contains_unit<H: Host>(host: &mut H, a: &EeScenarioAreaRecord) -> bool {
-    let (x, y) = unpack(host.read(EE_SCENARIO_READ_UNIT_TILE, 0, 0));
+    let (x, y) = host.context_tile();
     if a.is_unset() {
         x == EE_SCENARIO_K_NO_AREA
     } else if a.is_off_map() {
-        host.read(EE_SCENARIO_READ_UNIT_HAS_COMPLEX, 0, 0) == 0
-            || unpack(host.read(EE_SCENARIO_READ_UNIT_PREVIOUS_TILE, 0, 0)) == (x, y)
+        host.read(ScenarioRead::UnitHasComplex) == 0 || host.previous_tile() == (x, y)
     } else {
         contains_tile(host, a, x, y)
     }
@@ -115,17 +108,17 @@ pub fn center_tile<H: Host>(host: &mut H, a: &mut EeScenarioAreaRecord) -> (i32,
         a.center_x = ftol(cx);
         a.center_y = ftol(cy);
     } else if a.select_mode == 1 {
-        let continent = host.read(EE_SCENARIO_READ_CONTINENT, a.anchor_x, a.anchor_y) as i32;
-        (a.center_x, a.center_y) = unpack(host.read(EE_SCENARIO_READ_CONTINENT_CENTER, continent, 0));
+        let continent = host.read(ScenarioRead::Continent(a.anchor_x, a.anchor_y)) as i32;
+        (a.center_x, a.center_y) = host.continent_center(continent);
     } else {
         let mut found = false;
-        let players = host.read(EE_SCENARIO_READ_NUM_PLAYERS, 0, 0) as i32;
+        let players = host.read(ScenarioRead::NumPlayers) as i32;
         let mut i = players - 1;
         while i > 0 && !found {
-            let mut j = host.read(EE_SCENARIO_READ_TOWN_COUNT, i, 0) as i32 - 1;
+            let mut j = host.read(ScenarioRead::TownCount(i)) as i32 - 1;
             while j >= 0 && !found {
-                if host.read4(EE_SCENARIO_READ_TOWN_CONTAINS, i, j, a.anchor_x, a.anchor_y) != 0 {
-                    (a.center_x, a.center_y) = unpack(host.read(EE_SCENARIO_READ_TOWN_CENTER, i, j));
+                if host.read(ScenarioRead::TownContains(i, j, a.anchor_x, a.anchor_y)) != 0 {
+                    (a.center_x, a.center_y) = host.town_center(i, j);
                     found = true;
                 }
                 j -= 1;
@@ -139,9 +132,6 @@ pub fn center_tile<H: Host>(host: &mut H, a: &mut EeScenarioAreaRecord) -> (i32,
     (a.center_x, a.center_y)
 }
 
-/// The host's `mTiles->push_back(U2DPoint<long>(b, c))`: an area's rebuilt tiles (`EESMArea::GetTiles`).
-pub const EE_SCENARIO_WRITE_TILE: u32 = 17;
-
 /// `EESMArea::GetTiles`' rebuild of the area's tile cache: the rectangle's map tiles (column by column), the anchor's
 /// continent, or the tiles of the towns holding the anchor (the first found last), else the anchor alone.
 pub fn tiles<H: Host>(host: &mut H, a: &EeScenarioAreaRecord) -> Vec<(i32, i32)> {
@@ -152,7 +142,7 @@ pub fn tiles<H: Host>(host: &mut H, a: &EeScenarioAreaRecord) -> Vec<(i32, i32)>
             while (x as f32) <= a.right {
                 let mut y = ftol(a.top);
                 while (y as f32) <= a.bottom {
-                    if host.read(EE_SCENARIO_READ_MAP_TILE_EXISTS, x, y) != 0 {
+                    if host.read(ScenarioRead::MapTileExists(x, y)) != 0 {
                         tiles.push((x, y));
                     }
                     y = y.wrapping_add(1);
@@ -161,12 +151,12 @@ pub fn tiles<H: Host>(host: &mut H, a: &EeScenarioAreaRecord) -> Vec<(i32, i32)>
             }
         }
         1 => {
-            let continent = host.read(EE_SCENARIO_READ_CONTINENT, a.anchor_x, a.anchor_y) as i32;
-            tiles = host.tiles(EE_SCENARIO_TILES_CONTINENT, continent, 0, 0);
+            let continent = host.read(ScenarioRead::Continent(a.anchor_x, a.anchor_y)) as i32;
+            tiles = host.tiles(TileQuery::Continent(continent));
         }
         2 => {
             for &(p, t) in anchor_towns(host, a).iter().rev() {
-                tiles.extend(host.tiles(EE_SCENARIO_TILES_TOWN, p, t, 0));
+                tiles.extend(host.tiles(TileQuery::Town(p, t)));
             }
             if tiles.is_empty() {
                 tiles.push((a.anchor_x, a.anchor_y));
@@ -189,41 +179,43 @@ mod tests {
         towns: BTreeMap<i32, Vec<(i32, i32, i32, i32)>>,
         unit: Option<(i32, i32)>,
         previous: Option<(i32, i32)>,
-        log: Vec<(u32, i32, i32, i32, i32)>,
-    }
-
-    fn pack(x: i32, y: i32) -> i64 {
-        (x as u32 as i64) | ((y as i64) << 32)
+        log: Vec<ScenarioRead>,
     }
 
     impl Host for World {
-        fn read4(&mut self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
-            self.log.push((op, a, b, c, d));
+        fn context_tile(&mut self) -> (i32, i32) {
+            self.unit.unwrap()
+        }
+        fn previous_tile(&mut self) -> (i32, i32) {
+            self.previous.unwrap()
+        }
+        fn continent_center(&mut self, a: i32) -> (i32, i32) {
+            (a * 10 + 5, 7)
+        }
+        fn town_center(&mut self, a: i32, b: i32) -> (i32, i32) {
+            let (l, t, r, bo) = self.towns[&a][b as usize];
+            ((l + r) / 2, (t + bo) / 2)
+        }
+        fn read(&mut self, op: ScenarioRead) -> i64 {
+            self.log.push(op);
             match op {
-                EE_SCENARIO_READ_NUM_PLAYERS => self.players as i64,
-                EE_SCENARIO_READ_CONTINENT => (a / 10) as i64,
-                EE_SCENARIO_READ_CONTINENT_CENTER => pack(a * 10 + 5, 7),
-                EE_SCENARIO_READ_TOWN_COUNT => self.towns.get(&a).map_or(0, |t| t.len()) as i64,
-                EE_SCENARIO_READ_TOWN_CONTAINS => {
+                ScenarioRead::NumPlayers => self.players as i64,
+                ScenarioRead::Continent(a, _b) => (a / 10) as i64,
+                ScenarioRead::TownCount(a) => self.towns.get(&a).map_or(0, |t| t.len()) as i64,
+                ScenarioRead::TownContains(a, b, c, d) => {
                     let (l, t, r, bo) = self.towns[&a][b as usize];
                     (c >= l && c <= r && d >= t && d <= bo) as i64
                 }
-                EE_SCENARIO_READ_TOWN_CENTER => {
-                    let (l, t, r, bo) = self.towns[&a][b as usize];
-                    pack((l + r) / 2, (t + bo) / 2)
-                }
-                EE_SCENARIO_READ_UNIT_TILE => self.unit.map(|(x, y)| pack(x, y)).unwrap(),
-                EE_SCENARIO_READ_UNIT_HAS_COMPLEX => self.previous.is_some() as i64,
-                EE_SCENARIO_READ_UNIT_PREVIOUS_TILE => self.previous.map(|(x, y)| pack(x, y)).unwrap(),
-                EE_SCENARIO_READ_MAP_TILE_EXISTS => (a >= 0 && b >= 0) as i64,
-                _ => panic!("unexpected read {op}"),
+                ScenarioRead::UnitHasComplex => self.previous.is_some() as i64,
+                ScenarioRead::MapTileExists(a, b) => (a >= 0 && b >= 0) as i64,
+                _ => panic!("unexpected read {op:?}"),
             }
         }
-        fn tiles(&mut self, op: u32, a: i32, b: i32, _c: i32) -> Vec<(i32, i32)> {
+        fn tiles(&mut self, op: TileQuery) -> Vec<(i32, i32)> {
             match op {
-                EE_SCENARIO_TILES_CONTINENT => vec![(a, 0), (a, 1)],
-                EE_SCENARIO_TILES_TOWN => vec![(a, b)],
-                _ => panic!("unexpected tiles {op}"),
+                TileQuery::Continent(a) => vec![(a, 0), (a, 1)],
+                TileQuery::Town(a, b) => vec![(a, b)],
+                _ => panic!("unexpected tiles {op:?}"),
             }
         }
     }
@@ -280,7 +272,7 @@ mod tests {
         assert!(contains_tile(&mut w, &a, 29, 0));
         assert!(!contains_tile(&mut w, &a, 30, 0));
         assert!(!contains_tile(&mut w, &a, -1, 0));
-        assert_eq!(w.log[0], (EE_SCENARIO_READ_CONTINENT, 23, 4, 0, 0));
+        assert_eq!(w.log[0], ScenarioRead::Continent(23, 4));
         assert_eq!(center_tile(&mut w, &mut a), (25, 7));
     }
 

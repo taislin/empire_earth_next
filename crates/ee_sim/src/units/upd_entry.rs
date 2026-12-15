@@ -1,196 +1,116 @@
-//! `EEUnitClassUpdate` and `EEUnitClassActionChanged` (EEUnitUpdate.cpp): the update and ActionChanged sequences
-//! (update.rs, actions.rs) over the C++ host table, the table and its context made here: the context is the C++
-//! `EEUpdateContext` (the class, the unit, the heal and airport scratch), the table's read and act the C++
-//! `ee_units_upd_read` and `ee_units_upd_act`. ActionChanged's USST notes (kind 13) bracket the sequence.
-
-use crate::units::update::EeUnitsUpdateHost;
-use crate::world::unit_fields::{EeCxxComplexUnit, EeCxxUnit, EeCxxUnitClass};
-use crate::World;
-
-/// EEUnitUpdate.cpp's `EEUpdateContext` (units round 12: this record, rust/cbindgen.toml's rename): the class, the
-/// unit, an ActionChanged's healee found (`EE_UNITS_ACT_FIND_HEALEE`) and the nearest airport found
-/// (`EE_UNITS_ACT_FIND_NEAREST_AIRPORT`).
-/// Update callback context (pure Rust).
-#[allow(non_snake_case)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EeUnitsUpdateContext {
-    pub mClass: *mut EeCxxUnitClass,
-    pub mUnit: *mut EeCxxComplexUnit,
-    pub mHealee: *mut EeCxxUnit,
-    pub mAirport: *mut EeCxxComplexUnit,
+//! Entry points for class updates and action changes. Callers snapshot the unit
+//! identity before entering either sequence. Only the update may defer a conversion.
+/// The unit identity copied before dispatch. Updates and notes can re-enter the World.
+#[derive(Clone, Copy)]
+pub struct UpdateTarget {
+    pub unit: u64,
+    pub id: u32,
+    /// The physical model frame before the first update operation.
+    pub frame: u32,
 }
 
-impl EeUnitsUpdateContext {
-    /// A sequence's fresh context: nothing found yet.
-    pub fn new(class: u64, unit: u64) -> Self {
-        Self {
-            mClass: class as usize as *mut EeCxxUnitClass,
-            mUnit: unit as usize as *mut EeCxxComplexUnit,
-            mHealee: std::ptr::null_mut(),
-            mAirport: std::ptr::null_mut(),
-        }
+impl UpdateTarget {
+    pub(crate) fn from_unit(unit: &crate::world::Unit) -> Self {
+        Self { unit: unit.as_handle(), id: unit.rts.mUnitID, frame: unit.physical_model.frame }
     }
 }
 
-/// The sequences and the unit's id, as a trait (the game's; the tests' mock).
-pub trait UpdEntry {
-    fn unit_id(&mut self, world: &World, unit: u64) -> u32;
-    fn update(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost);
-    fn action_changed(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost);
-    fn note_action_begin(&mut self, id: u32);
-    fn note_action_end(&mut self);
-}
-
-/// The host table over `context` (the C++ read and act).
-pub fn host_of(
-    context: &mut EeUnitsUpdateContext,
-    read: fn(*mut core::ffi::c_void, i32) -> i64,
-    act: fn(*mut core::ffi::c_void, i32, i64, i64) -> i64,
-) -> EeUnitsUpdateHost {
-    EeUnitsUpdateHost {
-        ctx: context as *mut EeUnitsUpdateContext as *mut core::ffi::c_void,
-        read,
-        act,
-        class: context.mClass as usize as u64,
-    }
-}
-
-/// `EEUnitClassUpdate(kind, class, unit)`
-pub fn class_update<E: UpdEntry + ?Sized>(
-    world: &mut World,
-    e: &mut E,
-    kind: i32,
-    class: u64,
-    unit: u64,
-    host: impl FnOnce(&mut EeUnitsUpdateContext) -> EeUnitsUpdateHost,
-) {
-    let mut context = EeUnitsUpdateContext::new(class, unit);
-    let h = host(&mut context);
-    let id = e.unit_id(world, unit);
-    e.update(world, kind, id, unit, &h);
-}
-
-/// `EEUnitClassActionChanged(kind, class, unit)`: its USST notes around the sequence.
-pub fn class_action_changed<E: UpdEntry + ?Sized>(
-    world: &mut World,
-    e: &mut E,
-    kind: i32,
-    class: u64,
-    unit: u64,
-    host: impl FnOnce(&mut EeUnitsUpdateContext) -> EeUnitsUpdateHost,
-) {
-    let id = e.unit_id(world, unit);
-    e.note_action_begin(id);
-    let mut context = EeUnitsUpdateContext::new(class, unit);
-    let h = host(&mut context);
-    e.action_changed(world, kind, id, unit, &h);
-    e.note_action_end();
-}
-
-/// cbindgen:ignore
 #[cfg(not(test))]
-mod game {
-    use super::*;
-
-    fn read(ctx: *mut core::ffi::c_void, code: i32) -> i64 {
-        // SAFETY: the context of the sequence's call (the one-call reads: uai_fwd_view.rs)
-        let ctx = unsafe { &*ctx.cast::<EeUnitsUpdateContext>() };
-        crate::units::uai_fwd_view::upd_read_fwd(ctx, code).unwrap_or(0)
-    }
-    fn act(ctx: *mut core::ffi::c_void, code: i32, a: i64, b: i64) -> i64 {
-        // SAFETY: as above (the one-call operations first: upd_calls.rs)
-        let ctx = unsafe { &mut *ctx.cast::<EeUnitsUpdateContext>() };
-        crate::units::upd_calls::upd_call(ctx, code, a, b)
-            .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
-            .unwrap_or(0)
-    }
-
-    pub fn host(context: &mut EeUnitsUpdateContext) -> EeUnitsUpdateHost {
-        host_of(context, read, act)
+impl UpdateTarget {
+    /// Record reads validate the original unit identity after each callback.
+    pub(super) fn update(
+        self,
+        owner: &dyn crate::world::game_hooks::GameWorld,
+        class: u64,
+        sequence: crate::units::update::UpdateSequence,
+        calamities: &crate::tech::calamity_record::Calamities,
+        capture: Option<&crate::app::capture::Recording>,
+    ) -> bool {
+        use crate::units::{unit_queries::UnitQueries, update_steps::LiveUpdate};
+        let queries = UnitQueries { unit: self.unit, class };
+        let mut run = LiveUpdate { owner, queries, calamities, capture, conversion_due: false };
+        sequence.run(self.frame, &mut run, &mut || owner.inspect(|world| world.update_record(self.id, self.unit)));
+        run.conversion_due
     }
 
-    pub struct Game;
-
-    impl UpdEntry for Game {
-        fn unit_id(&mut self, _world: &World, unit: u64) -> u32 {
-            crate::units::unit_geom::with_unit(unit, |u| u.id()).expect("a live unit")
-        }
-        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            crate::units::update::ee_units_update(kind, id, unit, host);
-        }
-        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            crate::units::actions::ee_units_action_changed(kind, id, unit, host);
-        }
-        fn note_action_begin(&mut self, id: u32) {
-            crate::units::notes::ee_units_note_action_begin(id);
-        }
-        fn note_action_end(&mut self) {
-            crate::units::notes::ee_units_note_action_end();
-        }
+    pub(crate) fn action_changed(
+        owner: &dyn crate::world::game_hooks::GameWorld,
+        unit: u64,
+        class: u64,
+        sequence: crate::units::actions::ActionSequence,
+    ) {
+        let host = crate::units::unit_queries::ActionQueries { unit, class, owner: Some(owner) };
+        let snapshot = |t: crate::units::unit_queries::Target<'_>| {
+            (
+                Self::from_unit(t.unit().expect("a live unit")),
+                t.world.shared.random.clone(),
+                t.world.shared.recording.active().then(|| t.world.shared.recording.clone()),
+            )
+        };
+        let (target, random, capture) = host.inspect_target(snapshot);
+        action_scope(
+            target,
+            |id| {
+                if let Some(owner) = &capture {
+                    owner.unit_notes().action_begin(id);
+                }
+            },
+            |target| {
+                sequence.run(host, owner, &random, capture.as_deref(), &mut || {
+                    owner.inspect(|world| world.update_record(target.id, target.unit))
+                });
+            },
+            || {
+                if let Some(owner) = &capture {
+                    owner.unit_notes().action_end();
+                }
+            },
+        );
     }
 }
 
-/// `EEUnitClassUpdate(kind, class, unit)` (handles: the `EEUnitClass*`, the `EEComplexUnit*`).
-#[cfg(not(test))]
-pub fn ee_units_class_update(world: &mut World, kind: i32, class: u64, unit: u64) {
-    class_update(world, &mut game::Game, kind, class, unit, game::host);
-}
-
-/// `EEUnitClassActionChanged(kind, class, unit)`.
-#[cfg(not(test))]
-pub fn ee_units_class_action_changed(world: &mut World, kind: i32, class: u64, unit: u64) {
-    class_action_changed(world, &mut game::Game, kind, class, unit, game::host);
+/// Keep both notes around the entire action, including any early return.
+fn action_scope<R>(
+    target: UpdateTarget,
+    begin: impl FnOnce(u32),
+    action: impl FnOnce(UpdateTarget) -> R,
+    end: impl FnOnce(),
+) -> R {
+    begin(target.id);
+    let outcome = action(target);
+    end();
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[derive(Default)]
-    struct Mock {
-        log: Vec<String>,
-    }
-
-    impl UpdEntry for Mock {
-        fn unit_id(&mut self, _world: &World, unit: u64) -> u32 {
-            unit as u32 + 1
-        }
-        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            // SAFETY: the context the entry made for this call
-            let c = unsafe { *(host.ctx as *const EeUnitsUpdateContext) };
-            self.log.push(format!("update {kind} {id} {unit} {} {:?}", host.class, c));
-        }
-        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            self.log.push(format!("action {kind} {id} {unit} {}", host.class));
-        }
-        fn note_action_begin(&mut self, id: u32) {
-            self.log.push(format!("begin {id}"));
-        }
-        fn note_action_end(&mut self) {
-            self.log.push("end".into());
-        }
-    }
-
-    fn read(_: *mut core::ffi::c_void, _: i32) -> i64 {
-        0
-    }
-    fn act(_: *mut core::ffi::c_void, _: i32, _: i64, _: i64) -> i64 {
-        0
-    }
-
     #[test]
-    fn the_update_runs_over_a_fresh_context_of_the_class_and_unit() {
-        let mut w = World::new();
-        let mut m = Mock::default();
-        class_update(&mut w, &mut m, 3, 0x10, 0x20, |c| host_of(c, read, act));
-        assert_eq!(m.log, [format!("update 3 33 32 16 {:?}", EeUnitsUpdateContext::new(0x10, 0x20))]);
+    fn target_retains_the_original_unit_id_and_pre_animation_frame() {
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mUnitID = 33;
+        unit.physical_model.frame = u32::MAX;
+        let target = UpdateTarget::from_unit(&unit);
+        unit.rts.mUnitID = 88;
+        unit.physical_model.frame = 7;
+        assert_eq!(target.id, 33);
+        assert_eq!(target.unit, unit.as_handle());
+        assert_eq!(target.frame, u32::MAX);
     }
-
     #[test]
     fn action_changed_is_bracketed_by_its_notes() {
-        let mut w = World::new();
-        let mut m = Mock::default();
-        class_action_changed(&mut w, &mut m, 4, 0x10, 0x20, |c| host_of(c, read, act));
-        assert_eq!(m.log, ["begin 33", "action 4 33 32 16", "end"]);
+        let events = std::cell::RefCell::new(Vec::new());
+        let target = UpdateTarget { unit: 32, id: 33, frame: 17 };
+        let handled = action_scope(
+            target,
+            |id| events.borrow_mut().push(format!("begin {id}")),
+            |UpdateTarget { id, unit, .. }| {
+                events.borrow_mut().push(format!("action {id} {unit}"));
+                false
+            },
+            || events.borrow_mut().push("end".to_owned()),
+        );
+        assert!(!handled);
+        assert_eq!(events.into_inner(), ["begin 33", "action 33 32", "end"]);
     }
 }

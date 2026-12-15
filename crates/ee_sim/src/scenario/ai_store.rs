@@ -1,21 +1,12 @@
-//! Set AI Variable's stores on a computer player (`EE_SCENARIO_WORLD_AI_STORE`, effect.rs) answered here: the
-//! fields written through the record the C++ class derives from (`class EEComputerPlayer : public EEPlayer, public
-//! EeCpFields`), by the field numbers of aivar.rs (the original's 34 inline setters, COMDATs 0x1c1ca9..0x1c24c8;
-//! `EESMStoreAI` with its tables and ee/EESMAIFields.h's lists, moved here in the scenario editor lane's round 4).
-//! The difficulty setters are ee_sim's computer player's (cp player.rs); the next attack time is one C++ statement
-//! (`EE_SCENARIO_WK_AI_*`, `SMEClassWorld` in Scenario Manager/EESMEffect.cpp).
+//! Apply Set AI Variable writes to the computer player. The variable
+//! table in aivar.rs selects the field. Difficulty and attack timing
+//! use the computer player's dedicated setters.
 
 // the record keeps the C++ member names; c_long/c_ulong are 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
 use crate::cp::fields::EeCpFields;
 use crate::scenario::aivar::*;
-use crate::scenario::effect::EE_SCENARIO_WORLD_AI_STORE;
-
-/// Player a0 (`SMEPlayer`, as the original's unchecked `EEComputerPlayer*`) as its `EeCpFields*`; its
-/// `SetNextAttackTime(gPhysics->mGameTime)`.
-pub const EE_SCENARIO_WK_AI_FIELDS: u32 = 764;
-pub const EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW: u32 = 765;
 
 /// `EE_SM_AI_LONGS`' field `k` (aivar.rs `long`).
 fn long_field(f: &mut EeCpFields, k: u32) -> Option<&mut i32> {
@@ -244,27 +235,6 @@ pub fn store(fields: &mut EeCpFields, write: &EeScenarioAiWrite, next_attack_now
     }
 }
 
-/// The world operation `op` composed (`EE_SCENARIO_WORLD_AI_STORE`: player a0, the write at a1), or `None` for the
-/// others.
-pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) -> Option<i64> {
-    if op != EE_SCENARIO_WORLD_AI_STORE {
-        return None;
-    }
-    // SAFETY: a1 is the caller's live write (effect.rs)
-    let write = unsafe { *core::ptr::with_exposed_provenance::<EeScenarioAiWrite>(a[1] as usize) };
-    let fields = core::ptr::with_exposed_provenance_mut::<EeCpFields>(cpp(
-        EE_SCENARIO_WK_AI_FIELDS,
-        [a[0], 0, 0, 0, 0, 0],
-    ) as usize);
-    if write.kind == EE_SCENARIO_AI_KIND_CALL && write.field == EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW {
-        cpp(EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, [a[0], 0, 0, 0, 0, 0]);
-        return Some(0);
-    }
-    // SAFETY: the live computer player's record; no C++ call runs while the reference lives
-    store(unsafe { &mut *fields }, &write, &mut || {});
-    Some(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,33 +288,5 @@ mod tests {
             assert_eq!(*building_field(&mut f, k, true).unwrap(), 1000 + k as i32);
             assert_eq!(*building_field(&mut f, k, false).unwrap(), 2000 + k as i32);
         }
-    }
-
-    #[test]
-    fn the_world_op_reads_the_record_then_stores() {
-        let mut f = EeCpFields::default();
-        let fp = core::ptr::from_mut(&mut f) as usize as i64;
-        let w = write(EE_SCENARIO_AI_KIND_LONG, long::MAX_FLAME_THROWERS, 12, 0.0);
-        let now = write(EE_SCENARIO_AI_KIND_CALL, EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW, 0, 0.0);
-        let mut ops = Vec::new();
-        {
-            let mut cpp = |op: u32, a: [i64; 6]| -> i64 {
-                ops.push((op, a[0]));
-                if op == EE_SCENARIO_WK_AI_FIELDS {
-                    fp
-                } else {
-                    0
-                }
-            };
-            let at = |w: &EeScenarioAiWrite| core::ptr::from_ref(w) as usize as i64;
-            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&w), 0, 0, 0, 0]), Some(0));
-            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE + 1, [0; 6]), None);
-            compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&now), 0, 0, 0, 0]);
-        }
-        assert_eq!(
-            ops,
-            vec![(EE_SCENARIO_WK_AI_FIELDS, 4), (EE_SCENARIO_WK_AI_FIELDS, 4), (EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, 4)]
-        );
-        assert_eq!(f.mMaxFlameThrowers, 12);
     }
 }

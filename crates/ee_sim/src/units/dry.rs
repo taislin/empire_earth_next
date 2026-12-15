@@ -1,5 +1,5 @@
-//! TEST ONLY: the dry host (the units' lane, round 2; it was C++, `EEUnitHost.cpp`'s `sDry` branches). Between
-//! `begin` and `end` every group command body (`ee_units_explore` ... `ee_units_cast_calamity`)
+//! TEST ONLY: the dry host (the units' lane, round 2; it was C++, `EEUnitHost.cpp`'s `sDry` branches). Each
+//! sweep case owns a fresh dry host. Every group command body used by `ffi::unit_order`
 //! runs over `DryHost` instead of the game's host: every call logs what it would do and answers without changing the
 //! world (no group, goal, draw, order or effect: groups are plain unit lists, a goal a record of its arguments, a draw a
 //! counter), so a body's decisions over the live world can be recorded at any point of a game without changing it. The
@@ -9,14 +9,51 @@
 //! as it is (logged). The group command sweep (group_sweep.rs) writes the log as its USGC record, the gate
 //! of the bodies (tools/sim_capture.py), so every word below is the C++ dry host's, in its order.
 
-use std::cell::RefCell;
 use std::ffi::c_void;
 
+use crate::units::host::EE_UNIT_ID_NONE;
 use crate::units::host::{EeGoalSpec, GoalHandle, Host, HostRef};
-use crate::units::host::{
-    EE_GOAL_CTOR_ATTACK_UNIT, EE_GOAL_CTOR_BUILD_REPAIR, EE_GOAL_CTOR_CAST_CALAMITY, EE_GOAL_CTOR_HEAL_UNIT,
-    EE_GOAL_CTOR_LOCATION, EE_GOAL_CTOR_UNLOAD_TRANSPORT, EE_UNIT_ID_NONE,
-};
+
+/// USGC output fields. Constructor numbers are recorded for comparisons only.
+pub(super) struct GoalTrace {
+    pub tag: u32,
+    pub kind: u8,
+    pub units: [u32; 2],
+    pub point: [f32; 3],
+    pub first: bool,
+    second: bool,
+    pub route: HostRef,
+}
+pub(super) fn goal_trace(spec: EeGoalSpec) -> GoalTrace {
+    use EeGoalSpec::*;
+    let base = |tag, kind, first| GoalTrace {
+        tag,
+        kind,
+        first,
+        second: false,
+        units: [EE_UNIT_ID_NONE; 2],
+        point: [0.; 3],
+        route: HostRef(std::ptr::null_mut()),
+    };
+    match spec {
+        Explore { b1c } => base(1, 10, b1c),
+        AttackGround { point, b1c } => GoalTrace { point, ..base(2, 3, b1c) },
+        AttackUnit { attacker, target, b1c, convert } => {
+            GoalTrace { units: [attacker, target], second: convert, ..base(3, 2, b1c) }
+        }
+        Gather { resource, dropoff, b1c } => GoalTrace { units: [resource, dropoff], ..base(4, 6, b1c) },
+        Heal { target, b1c } => GoalTrace { units: [target, EE_UNIT_ID_NONE], ..base(5, 15, b1c) },
+        Patrol { b1c } => base(6, 9, b1c),
+        PatrolRoute { route, target, b1c } => GoalTrace { route, units: [target, EE_UNIT_ID_NONE], ..base(7, 9, b1c) },
+        Location { point, forced, rotating, .. } => GoalTrace { point, second: rotating, ..base(8, 1, forced) },
+        Unload { first, tile: [x, y], b1c } => {
+            GoalTrace { units: [first, EE_UNIT_ID_NONE], point: [x, y, 0.], ..base(9, 8, b1c) }
+        }
+        Move { point: [x, y], b1c } => GoalTrace { point: [x, y, 0.], ..base(if b1c { 11 } else { 10 }, 1, false) },
+        Cast { caster, target, b1c, .. } => GoalTrace { units: [caster, target], ..base(12, 11, b1c) },
+        Build { target, b1c } => GoalTrace { units: [target, EE_UNIT_ID_NONE], ..base(13, 4, b1c) },
+    }
+}
 
 // the log's events (the words after each code are its values)
 const NEW_GROUP: u32 = 1; // tag
@@ -127,10 +164,6 @@ const GOAL_LOAD_GARRISON: u8 = 12;
 /// The dry building (`EEMakeBuilding` makes none) and the two dry farms (ids no unit has).
 const DRY_BUILDING: u32 = 0x7e00_0002;
 const DRY_FARMS: [u32; 2] = [0x7e00_0004, 0x7e00_0003];
-/// `kUnitTypeAirport`, `kUnitCategoryLandCitizen`, `kUnitCategoryNavalCitizen`
-const UNIT_TYPE_AIRPORT: i64 = 0x42;
-const CATEGORY_LAND_CITIZEN: i64 = 6;
-const CATEGORY_NAVAL_CITIZEN: i64 = 0x16;
 
 #[derive(Clone, Copy)]
 struct DryGoal {
@@ -142,39 +175,15 @@ struct DryGoal {
     real: *mut c_void,
 }
 
-#[derive(Default)]
-struct DryState {
+/// One sweep case owns the dry groups, goals, draws and log. Only reads reach the game.
+pub(super) struct DryHost<G> {
+    game: G,
     /// the dry groups' units (ids; EE_UNIT_ID_NONE for a unit no id resolves), by tag (0: the sweep's selection)
     groups: Vec<Vec<u32>>,
     goals: Vec<DryGoal>,
     log: Vec<u32>,
     mismatches: u32,
     draws: u32,
-}
-
-thread_local! {
-    /// The dry state of this thread (the sweep's); None: the game's host.
-    static DRY: RefCell<Option<DryState>> = const { RefCell::new(None) };
-}
-
-/// Whether the bodies of this thread run over the dry host.
-pub fn active() -> bool {
-    DRY.with(|d| d.borrow().is_some())
-}
-
-fn with<R>(f: impl FnOnce(&mut DryState) -> R) -> R {
-    DRY.with(|d| f(d.borrow_mut().as_mut().expect("the dry host is on")))
-}
-
-fn log(words: &[u32]) {
-    with(|s| s.log.extend_from_slice(words));
-}
-
-fn log_ids(ids: &[u32]) {
-    with(|s| {
-        s.log.push(ids.len() as u32);
-        s.log.extend_from_slice(ids);
-    });
 }
 
 fn bits(v: f32) -> u32 {
@@ -190,20 +199,6 @@ fn tag(group: HostRef) -> usize {
     group.0 as usize - 1
 }
 
-fn group_units(group: HostRef) -> Vec<u32> {
-    with(|s| s.groups[tag(group)].clone())
-}
-
-fn set_group_units(group: HostRef, units: Vec<u32>) {
-    with(|s| s.groups[tag(group)] = units);
-}
-
-fn log_group(code: u32, group: HostRef) {
-    let units = group_units(group);
-    log(&[code, tag(group) as u32]);
-    log_ids(&units);
-}
-
 /// `EEGroup::RemoveUnit` over a dry group: its first place.
 fn remove_first(units: &mut Vec<u32>, unit: u32) {
     if let Some(i) = units.iter().position(|&u| u == unit) {
@@ -211,115 +206,117 @@ fn remove_first(units: &mut Vec<u32>, unit: u32) {
     }
 }
 
-fn new_goal(goal: DryGoal) -> *mut c_void {
-    with(|s| {
-        s.goals.push(goal);
-        s.goals.len() as *mut c_void
-    })
+/// Read a selection from the live generation, including the stationary
+/// airport exception. No callbacks can change membership during this pass.
+fn retain_mobile(world: &crate::World, units: &mut Vec<u32>) {
+    units.retain(|&id| {
+        let Some(u) = crate::units::ffi::resolve_unit_in(world, id) else { return false };
+        if !u.complex.mIsCommandable || u.unit.mHitPoints <= 0 {
+            return false;
+        }
+        let stats = u.unit.mStats.and_then(|stats| world.upgrade(stats.raw_u64()));
+        stats.is_some_and(|stats| stats.fields.mMaxVelocity != 0.0)
+            || u.unit
+                .mUnitClass
+                .and_then(|class| world.class(class))
+                .is_some_and(|class| class.fields.mUnitType == crate::unit_ids::EEUnitTypeID::kUnitTypeAirport as u32)
+    });
 }
 
-fn goal_of(goal: *mut c_void) -> DryGoal {
-    with(|s| s.goals[goal as usize - 1])
-}
-
-fn handle(goal: DryGoal) -> GoalHandle {
-    GoalHandle::from_ptr(new_goal(goal)).expect("a dry goal's handle")
-}
-
-/// The unit an id names (`EEUnitHandleResolve`), its id kept (EE_UNIT_ID_NONE when none resolves).
-fn resolved(unit: u32) -> u32 {
-    if unit != EE_UNIT_ID_NONE && !crate::units::ffi::ee_units_resolve(unit).is_null() {
-        unit
-    } else {
-        EE_UNIT_ID_NONE
-    }
+/// Reads needed only for dry command capture. The game host supplies
+/// the very same owner for the dry log and the orders it delegates.
+pub(super) trait SweepReads: Host {
+    fn resolved(&self, unit: u32) -> u32;
+    fn pid(&self, player: HostRef) -> u32;
+    fn keep_mobile(&self, units: &mut Vec<u32>);
+    fn caster_type(&self, id: u32) -> Option<u32>;
+    fn goal_state_kind(&self, id: u32) -> u8;
+    fn tile(&self, id: u32) -> (i64, i64);
+    fn route_words(&self, route: *mut std::ffi::c_void) -> [u32; 2];
 }
 
 #[cfg(not(test))]
-mod reads {
-    //! The objects' reads the dry host makes itself (the C++ dry branches' member reads), over the world views.
-    use crate::world::UnitView;
-
-    pub(super) fn unit<R>(id: u32, f: impl FnOnce(&UnitView) -> R) -> Option<R> {
-        let object = crate::units::ffi::ee_units_resolve(id) as u64;
-        crate::units::goal_obj::with_world_read(|t| {
-            let u = crate::units::rec::unit_view(t, object)?;
-            Some(f(&u))
+impl SweepReads for crate::units::host::GameHost<(), &dyn crate::world::game_hooks::GameWorld> {
+    fn resolved(&self, unit: u32) -> u32 {
+        self.owner.inspect(|w| {
+            if w.unit_ids.resolve(unit, crate::units::ffi::UnitLookup::Live) != 0 {
+                unit
+            } else {
+                EE_UNIT_ID_NONE
+            }
         })
     }
-
     /// `PlayerID(player)`: `mPlayerID`
-    pub(super) fn player_id(player: *mut std::ffi::c_void) -> u32 {
-        crate::units::host_fwd::player_id_of(player as u64)
+    fn pid(&self, player: HostRef) -> u32 {
+        self.owner.inspect(|w| w.player_by_handle(player.0 as u64).map_or(0, |p| p.raw_id()))
     }
 
-    /// `mIsCommandable && mHitPoints > 0`
-    pub(super) fn live_commandable(id: u32) -> bool {
-        unit(id, |u| u.commandable() && u.hit_points() > 0).unwrap_or(false)
+    fn keep_mobile(&self, units: &mut Vec<u32>) {
+        self.owner.inspect(|world| retain_mobile(world, units));
     }
 
-    /// The unit's class's category, type, `mCanAttackGround`, `mHasSpecialAttack` (-1, -1, false, false: none).
-    pub(super) fn class(id: u32) -> (i64, i64, bool, bool) {
-        unit(id, |u| {
-            u.class().map_or((-1, -1, false, false), |c| {
-                let f = &c.unit_class().fields;
-                (c.category() as i64, c.unit_type() as i64, f.mCanAttackGround, f.mHasSpecialAttack)
-            })
+    /// Copy the caster's type before querying power, cost or technology.
+    fn caster_type(&self, id: u32) -> Option<u32> {
+        crate::units::uh_body::game::UhGame(self.owner).inspect_order(id, |order| {
+            let u = order.unit()?;
+            let class = order.world.class(u.unit.mUnitClass?)?;
+            (u.complex.mIsCommandable && u.unit.mHitPoints > 0 && class.fields.mHasSpecialAttack)
+                .then_some(class.fields.mUnitType)
         })
-        .unwrap_or((-1, -1, false, false))
     }
 
-    /// `mStats->GetMaxVelocity()`
-    pub(super) fn max_velocity(id: u32) -> f32 {
-        unit(id, |u| u.stats().map_or(0.0, |s| s.upgrade().fields.mMaxVelocity)).unwrap_or(0.0)
+    fn goal_state_kind(&self, id: u32) -> u8 {
+        crate::units::uh_body::game::UhGame(self.owner).inspect_order(id, |order| {
+            let Some(unit) = order.unit() else { return 0 };
+            crate::world::UnitView::from_world_handle(order.world, unit.as_handle())
+                .and_then(|view| view.goal_in(order.world))
+                .map_or(0, |(kind, _)| kind)
+        })
     }
 
-    /// `mGoalState`'s `mKind` (0: none)
-    pub(super) fn goal_state_kind(id: u32) -> u8 {
-        unit(id, |u| u.goal().map_or(0, |(kind, _)| kind)).unwrap_or(0)
-    }
-
-    /// `GetTileX()`, `GetTileY()`
-    pub(super) fn tile(id: u32) -> (i64, i64) {
-        unit(id, |u| u.tile_xy()).unwrap_or((0, 0))
+    fn tile(&self, id: u32) -> (i64, i64) {
+        crate::units::uh_body::game::UhGame(self.owner).inspect_order(id, |order| {
+            order.unit().map_or((0, 0), |u| (i64::from(u.rts.mTileX), i64::from(u.rts.mTileY)))
+        })
     }
 
     /// A route's two words: its points' count + 1 (0: none) and its first point's id (heap addresses differ between
     /// runs).
-    pub(super) fn route_words(route: *mut std::ffi::c_void) -> [u32; 2] {
+    fn route_words(&self, route: *mut std::ffi::c_void) -> [u32; 2] {
         if route.is_null() {
             return [0, crate::units::host::EE_UNIT_ID_NONE];
         }
-        let points = crate::units::patrol_group::host_points(route as u64);
-        let first = points.first().copied().filter(|&p| p != 0).map_or(crate::units::host::EE_UNIT_ID_NONE, |p| {
-            crate::units::rec::with_unit(p, |u| u.rts.mUnitID).unwrap_or(crate::units::host::EE_UNIT_ID_NONE)
-        });
-        [points.len() as u32 + 1, first]
+        self.owner.inspect(|world| {
+            let points = world.patrol_groups().get_raw(route as u64).map_or(&[][..], |route| route.points());
+            let first = points
+                .first()
+                .and_then(|&handle| world.units().get_by_handle(handle))
+                .map_or(crate::units::host::EE_UNIT_ID_NONE, |unit| unit.rts.mUnitID);
+            [points.len() as u32 + 1, first]
+        })
     }
 }
 
 #[cfg(test)]
-mod reads {
-    //! The unit tests' objects: none (the dry host's logic is tested over the store's records alone).
-    pub(super) fn player_id(player: *mut std::ffi::c_void) -> u32 {
-        player as usize as u32
+impl SweepReads for crate::units::host::tests::MockHost {
+    // The mock host has no live unit registry.
+    fn resolved(&self, _unit: u32) -> u32 {
+        EE_UNIT_ID_NONE
     }
-    pub(super) fn live_commandable(_id: u32) -> bool {
-        true
+    fn pid(&self, player: HostRef) -> u32 {
+        player.0 as usize as u32
     }
-    pub(super) fn class(_id: u32) -> (i64, i64, bool, bool) {
-        (1, 1, true, true)
+    fn keep_mobile(&self, _units: &mut Vec<u32>) {}
+    fn caster_type(&self, _id: u32) -> Option<u32> {
+        Some(1)
     }
-    pub(super) fn max_velocity(_id: u32) -> f32 {
-        1.0
-    }
-    pub(super) fn goal_state_kind(_id: u32) -> u8 {
+    fn goal_state_kind(&self, _id: u32) -> u8 {
         0
     }
-    pub(super) fn tile(id: u32) -> (i64, i64) {
+    fn tile(&self, id: u32) -> (i64, i64) {
         (i64::from(id), i64::from(id) + 1)
     }
-    pub(super) fn route_words(route: *mut std::ffi::c_void) -> [u32; 2] {
+    fn route_words(&self, route: *mut std::ffi::c_void) -> [u32; 2] {
         if route.is_null() {
             [0, crate::units::host::EE_UNIT_ID_NONE]
         } else {
@@ -328,400 +325,405 @@ mod reads {
     }
 }
 
-fn pid(player: HostRef) -> u32 {
-    reads::player_id(player.0)
-}
-
-fn log_route(route: HostRef) {
-    log(&reads::route_words(route.0));
-}
-
-/// Begins a dry run: the selection (group 0) holds `units` (ids); its reference is what the bodies take.
-pub fn begin(units: &[u32]) -> HostRef {
-    DRY.with(|d| *d.borrow_mut() = Some(DryState { groups: vec![units.to_vec()], ..DryState::default() }));
-    group_ref(0)
-}
-
-/// Ends the dry run: its log and the keeps' disagreements (the store's test against the object's).
-pub fn end() -> (Vec<u32>, u32) {
-    DRY.with(|d| d.borrow_mut().take()).map_or((Vec::new(), 0), |s| (s.log, s.mismatches))
-}
-
-/// A keep over the group: `keeps` is the store's test, `object` the object's (a disagreement counts).
-fn keep(group: HostRef, code: u32, keeps: impl Fn(u32) -> bool, object: impl Fn(u32) -> bool) {
-    let mut units = group_units(group);
-    let mut i = 0;
-    while i < units.len() {
-        let u = units[i];
-        let k = keeps(u);
-        if k != object(u) {
-            with(|s| s.mismatches += 1);
-        }
-        if k {
-            i += 1;
-        } else {
-            remove_first(&mut units, u);
-        }
+impl<G: SweepReads> DryHost<G> {
+    pub(super) fn new(game: G, units: &[u32]) -> Self {
+        Self { game, groups: vec![units.to_vec()], goals: Vec::new(), log: Vec::new(), mismatches: 0, draws: 0 }
     }
-    set_group_units(group, units);
-    log_group(code, group);
+
+    /// Group zero always holds the sweep's selection.
+    pub(super) fn selection(&self) -> HostRef {
+        group_ref(0)
+    }
+
+    pub(super) fn finish(self) -> (Vec<u32>, u32) {
+        (self.log, self.mismatches)
+    }
+
+    fn log(&mut self, words: &[u32]) {
+        self.log.extend_from_slice(words);
+    }
+
+    fn log_ids(log: &mut Vec<u32>, ids: &[u32]) {
+        log.push(ids.len() as u32);
+        log.extend_from_slice(ids);
+    }
+
+    fn log_route(&mut self, route: HostRef) {
+        self.log(&self.game.route_words(route.0));
+    }
+
+    fn log_group(&mut self, code: u32, group: HostRef) {
+        self.log(&[code, tag(group) as u32]);
+        Self::log_ids(&mut self.log, &self.groups[tag(group)]);
+    }
+
+    fn new_goal(&mut self, goal: DryGoal) -> *mut c_void {
+        self.goals.push(goal);
+        self.goals.len() as *mut c_void
+    }
+
+    fn goal_of(&self, goal: *mut c_void) -> DryGoal {
+        self.goals[goal as usize - 1]
+    }
+
+    fn handle(&mut self, goal: DryGoal) -> GoalHandle {
+        GoalHandle::from_ptr(self.new_goal(goal)).expect("a dry goal's handle")
+    }
+
+    fn keep(&mut self, group: HostRef, code: u32, filter: crate::units::group::MemberFilter) {
+        self.mismatches += self.game.check_members(&mut self.groups[tag(group)], filter);
+        self.log_group(code, group);
+    }
 }
 
-/// The dry host over the game's (its reads); a zero-sized handle of this thread's dry state.
-pub struct DryHost<G: Host> {
-    pub game: G,
-}
-
-impl<G: Host> Host for DryHost<G> {
+impl<G: SweepReads> Host for DryHost<G> {
+    type Draw = ();
     fn unit(&mut self, id: u32) -> Option<crate::units::store::EeUnitRecord> {
         self.game.unit(id)
     }
     fn group_ids(&mut self, group: HostRef, out: &mut Vec<u32>) {
-        *out = group_units(group);
+        out.clone_from(&self.groups[tag(group)]);
     }
     fn goal_new(&mut self, spec: &EeGoalSpec) -> Option<GoalHandle> {
-        let kind = spec.kind();
-        let made = kind.is_some()
-            && match spec.ctor {
-                EE_GOAL_CTOR_ATTACK_UNIT => resolved(spec.unit_b) != EE_UNIT_ID_NONE,
-                EE_GOAL_CTOR_HEAL_UNIT
-                | EE_GOAL_CTOR_CAST_CALAMITY
-                | EE_GOAL_CTOR_UNLOAD_TRANSPORT
-                | EE_GOAL_CTOR_BUILD_REPAIR => resolved(spec.unit_a) != EE_UNIT_ID_NONE,
-                _ => true,
-            };
-        log(&[
+        use EeGoalSpec::*;
+        let made = match *spec {
+            AttackUnit { target, .. }
+            | Heal { target, .. }
+            | Build { target, .. }
+            | Cast { caster: target, .. }
+            | Unload { first: target, .. } => self.game.resolved(target) != EE_UNIT_ID_NONE,
+            _ => true,
+        };
+        let trace = goal_trace(*spec);
+        let [x, y, z] = trace.point.map(bits);
+        self.log(&[
             LOG_GOAL_NEW,
-            spec.ctor,
-            spec.unit_a,
-            spec.unit_b,
-            bits(spec.point[0]),
-            bits(spec.point[1]),
-            bits(spec.point[2]),
-            u32::from(spec.flag_a),
-            u32::from(spec.flag_b),
+            trace.tag,
+            trace.units[0],
+            trace.units[1],
+            x,
+            y,
+            z,
+            u32::from(trace.first),
+            u32::from(trace.second),
         ]);
-        if spec.ctor == EE_GOAL_CTOR_LOCATION {
-            log(&[bits(spec.value), u32::from(spec.flag_c)]);
+        match *spec {
+            Location { facing, group_movement, .. } => self.log(&[bits(facing), u32::from(group_movement)]),
+            Cast { tile: [x, y], technology, .. } => self.log(&[x as u32, y as u32, technology as u32]),
+            _ => {}
         }
-        if spec.ctor == EE_GOAL_CTOR_CAST_CALAMITY {
-            log(&[spec.ints[0] as u32, spec.ints[1] as u32, spec.ints[2] as u32]);
-        }
-        log_route(HostRef(spec.object));
-        log(&[u32::from(made)]);
-        made.then(|| handle(DryGoal { ctor: spec.ctor, kind: kind.unwrap_or(0), unit: 0, real: std::ptr::null_mut() }))
+        self.log_route(trace.route);
+        self.log(&[u32::from(made)]);
+        made.then(|| self.handle(DryGoal { ctor: trace.tag, kind: trace.kind, unit: 0, real: std::ptr::null_mut() }))
     }
     fn goal_kind(&mut self, goal: &GoalHandle) -> u8 {
-        goal_of(goal.as_ptr()).kind
+        self.goal_of(goal.as_ptr()).kind
     }
     fn goal_release(&mut self, goal: GoalHandle) {
-        log(&[LOG_GOAL_RELEASE, goal_of(goal.as_ptr()).ctor]);
+        self.log(&[LOG_GOAL_RELEASE, self.goal_of(goal.as_ptr()).ctor]);
     }
     fn active_group_new(&mut self, _player: HostRef) -> HostRef {
-        let t = with(|s| {
-            s.groups.push(Vec::new());
-            s.groups.len() - 1
-        });
-        log(&[NEW_GROUP, t as u32]);
+        self.groups.push(Vec::new());
+        let t = self.groups.len() - 1;
+        self.log(&[NEW_GROUP, t as u32]);
         group_ref(t)
     }
     fn group_fill(&mut self, group: HostRef, selection: HostRef, sort: i32, slot: i32) {
         // EEActiveGroup::Fill: the units the store's test takes, in the selection's order (the dry host sorts neither
         // the selection nor the group: the sort is logged)
-        let from = group_units(selection);
-        let taken = crate::units::ffi::fill_members(&from, i64::from(slot));
-        set_group_units(group, taken.iter().map(|&k| from[k as usize]).collect());
-        log(&[FILL, tag(group) as u32, tag(selection) as u32, sort as u32, slot as u32]);
-        log_ids(&group_units(group));
+        let from = &self.groups[tag(selection)];
+        let taken = crate::units::ffi::fill_members(from, i64::from(slot));
+        self.groups[tag(group)] = taken.iter().map(|&k| from[k as usize]).collect();
+        self.log(&[FILL, tag(group) as u32, tag(selection) as u32, sort as u32, slot as u32]);
+        Self::log_ids(&mut self.log, &self.groups[tag(group)]);
     }
     fn group_release(&mut self, group: HostRef) {
-        log(&[RELEASE, tag(group) as u32]);
+        self.log(&[RELEASE, tag(group) as u32]);
     }
     fn pending_push(&mut self, player: HostRef, group: HostRef) {
-        log(&[PENDING, pid(player), tag(group) as u32]);
+        self.log(&[PENDING, self.game.pid(player), tag(group) as u32]);
     }
     fn group_keep_mobile(&mut self, group: HostRef) {
-        // EEActiveGroup::KeepMobileUnits' loop and test over the objects
-        let mut units = group_units(group);
-        let mut i = 0;
-        while i < units.len() {
-            let u = units[i];
-            if reads::live_commandable(u) && (reads::max_velocity(u) != 0.0 || reads::class(u).1 == UNIT_TYPE_AIRPORT) {
-                i += 1;
-            } else {
-                remove_first(&mut units, u);
-            }
-        }
-        set_group_units(group, units);
-        log_group(KEEP_MOBILE, group);
+        self.game.keep_mobile(&mut self.groups[tag(group)]);
+        self.log_group(KEEP_MOBILE, group);
     }
     fn group_clear_goal(&mut self, group: HostRef) {
-        log(&[CLEAR_GOAL, tag(group) as u32]);
+        self.log(&[CLEAR_GOAL, tag(group) as u32]);
     }
     fn group_set_goal(&mut self, group: HostRef, goal: GoalHandle, queued: bool) {
-        log(&[SET_GOAL, tag(group) as u32, goal_of(goal.as_ptr()).ctor, u32::from(queued)]);
+        self.log(&[SET_GOAL, tag(group) as u32, self.goal_of(goal.as_ptr()).ctor, u32::from(queued)]);
     }
     fn group_set_action(&mut self, group: HostRef, action: i32) {
-        log(&[SET_ACTION, tag(group) as u32, action as u32]);
+        self.log(&[SET_ACTION, tag(group) as u32, action as u32]);
     }
     fn group_plan(&mut self, group: HostRef) {
-        log(&[PLAN, tag(group) as u32]);
+        self.log(&[PLAN, tag(group) as u32]);
     }
-    fn random(&mut self, low: i32, high: i32) -> i32 {
+    fn random(&mut self, _: Self::Draw, low: i32, high: i32) -> i32 {
         // no draw: the answers walk the range
         let answer = if high >= low {
-            let draw = with(|s| {
-                let d = s.draws;
-                s.draws = s.draws.wrapping_add(1);
-                d
-            });
+            let draw = self.draws;
+            self.draws = self.draws.wrapping_add(1);
             low.wrapping_add((draw % (high.wrapping_sub(low).wrapping_add(1) as u32)) as i32)
         } else {
             low
         };
-        log(&[RANDOM, low as u32, high as u32, answer as u32]);
+        self.log(&[RANDOM, low as u32, high as u32, answer as u32]);
         answer
     }
     fn play_acknowledgement(&mut self, player: HostRef, group: HostRef, index: i32) {
-        let units = group_units(group);
+        let units = &self.groups[tag(group)];
         let unit = usize::try_from(index).ok().and_then(|i| units.get(i).copied()).unwrap_or(EE_UNIT_ID_NONE);
-        log(&[ACKNOWLEDGE, pid(player), tag(group) as u32, index as u32, unit]);
+        self.log(&[ACKNOWLEDGE, self.game.pid(player), tag(group) as u32, index as u32, unit]);
     }
     fn map_height(&mut self, x: f32, y: f32) -> f32 {
         let h = self.game.map_height(x, y);
-        log(&[MAP_HEIGHT, bits(x), bits(y), bits(h)]);
+        self.log(&[MAP_HEIGHT, bits(x), bits(y), bits(h)]);
         h
     }
     fn group_keep_ground_attackers(&mut self, group: HostRef) {
-        keep(group, KEEP_GROUND, crate::units::ffi::ee_units_keeps_ground_attacker, |u| reads::class(u).2);
+        self.keep(group, KEEP_GROUND, crate::units::group::MemberFilter::GroundAttackers);
     }
     fn send_group_command(&mut self, group: HostRef, target: u32, player: HostRef, command: i32, queue: i32) {
-        log(&[SEND_COMMAND, tag(group) as u32, target, pid(player), command as u32, queue as u32]);
+        self.log(&[SEND_COMMAND, tag(group) as u32, target, self.game.pid(player), command as u32, queue as u32]);
     }
     fn acknowledge_unit(&mut self, player: HostRef, unit: u32) {
-        log(&[ACKNOWLEDGE_UNIT, pid(player), unit]);
+        self.log(&[ACKNOWLEDGE_UNIT, self.game.pid(player), unit]);
     }
     fn town_patrol_point(&mut self, unit: u32) -> Option<u32> {
         let point = self.game.town_patrol_point(unit);
-        log(&[TOWN_POINT, unit, u32::from(point.is_some()), point.unwrap_or(EE_UNIT_ID_NONE)]);
+        self.log(&[TOWN_POINT, unit, u32::from(point.is_some()), point.unwrap_or(EE_UNIT_ID_NONE)]);
         point
     }
     fn patrol_add_unit_tile(&mut self, unit: u32, target: u32, player: HostRef) {
-        let (x, y) = reads::tile(target);
-        log(&[ADD_UNIT_TILE, unit, target, pid(player), bits(x as f32), bits(y as f32)]);
+        let (x, y) = self.game.tile(target);
+        self.log(&[ADD_UNIT_TILE, unit, target, self.game.pid(player), bits(x as f32), bits(y as f32)]);
     }
     fn unit_patrol_group(&mut self, unit: u32) -> HostRef {
         let route = self.game.unit_patrol_group(unit);
-        log(&[ROUTE, unit]);
-        log_route(route);
+        self.log(&[ROUTE, unit]);
+        self.log_route(route);
         route
     }
-    fn object_unit_type(&mut self, unit: u32) -> i64 {
-        self.game.object_unit_type(unit)
+    fn command_unit_type(&mut self, unit: u32) -> i64 {
+        self.game.command_unit_type(unit)
+    }
+    fn check_members(&self, ids: &mut Vec<u32>, filter: crate::units::group::MemberFilter) -> u32 {
+        self.game.check_members(ids, filter)
     }
     fn group_set_queued(&mut self, group: HostRef, queued: bool) {
-        log(&[QUEUED, tag(group) as u32, u32::from(queued)]);
+        self.log(&[QUEUED, tag(group) as u32, u32::from(queued)]);
     }
     fn group_spread_around_resource(&mut self, group: HostRef, target: u32) {
-        log(&[SPREAD_RESOURCE, tag(group) as u32, target]);
+        self.log(&[SPREAD_RESOURCE, tag(group) as u32, target]);
     }
     fn group_spread_around_tile(&mut self, group: HostRef, x: i64, y: i64) {
-        log(&[SPREAD_TILE, tag(group) as u32, x as u32, y as u32]);
+        self.log(&[SPREAD_TILE, tag(group) as u32, x as u32, y as u32]);
     }
     fn unit_add_build_target(&mut self, unit: u32, target: u32) {
-        log(&[ADD_BUILD_TARGET, unit, target]);
+        self.log(&[ADD_BUILD_TARGET, unit, target]);
     }
     fn unit_order_repair(&mut self, unit: u32, target: u32) {
-        log(&[ORDER_REPAIR, unit, target]);
+        self.log(&[ORDER_REPAIR, unit, target]);
     }
     fn group_add_member(&mut self, group: HostRef, unit: u32) {
-        log(&[ADD_MEMBER, tag(group) as u32, unit]);
+        self.log(&[ADD_MEMBER, tag(group) as u32, unit]);
     }
     fn group_keep_non_citizens(&mut self, group: HostRef) {
-        keep(group, KEEP_NON_CITIZENS, crate::units::ffi::ee_units_keeps_non_citizen, |u| {
-            let c = reads::class(u).0;
-            reads::live_commandable(u) && c != CATEGORY_LAND_CITIZEN && c != CATEGORY_NAVAL_CITIZEN
-        });
+        self.keep(group, KEEP_NON_CITIZENS, crate::units::group::MemberFilter::NonCitizens);
     }
     fn patrol_new_lone(&mut self, player: HostRef, x: f32, y: f32) {
-        log(&[LONE_PATROL, pid(player), bits(x), bits(y)]);
+        self.log(&[LONE_PATROL, self.game.pid(player), bits(x), bits(y)]);
     }
     fn patrol_insert_point_at(&mut self, unit: u32, x: f32, y: f32, player: HostRef) {
-        log(&[INSERT_POINT, unit, pid(player), bits(x), bits(y)]);
+        self.log(&[INSERT_POINT, unit, self.game.pid(player), bits(x), bits(y)]);
     }
     fn unit_goal_patrol_route(&mut self, unit: u32) -> HostRef {
         let route = self.game.unit_goal_patrol_route(unit);
-        log(&[LOG_GOAL_ROUTE, unit]);
-        log_route(route);
+        self.log(&[LOG_GOAL_ROUTE, unit]);
+        self.log_route(route);
         route
     }
     fn patrol_add_point(&mut self, route: HostRef, x: f32, y: f32, player: HostRef) {
-        log(&[ADD_POINT]);
-        log_route(route);
-        log(&[pid(player), bits(x), bits(y)]);
+        self.log(&[ADD_POINT]);
+        self.log_route(route);
+        self.log(&[self.game.pid(player), bits(x), bits(y)]);
     }
     fn goal_patrol_add_point(&mut self, goal: &GoalHandle, x: f32, y: f32, player: HostRef) {
-        log(&[LOG_GOAL_ADD_POINT, goal_of(goal.as_ptr()).ctor, pid(player), bits(x), bits(y)]);
+        self.log(&[LOG_GOAL_ADD_POINT, self.goal_of(goal.as_ptr()).ctor, self.game.pid(player), bits(x), bits(y)]);
     }
     fn group_spread_around_unit(&mut self, group: HostRef, target: u32, x: i64, y: i64) {
-        log(&[SPREAD_UNIT, tag(group) as u32, target, x as u32, y as u32]);
+        self.log(&[SPREAD_UNIT, tag(group) as u32, target, x as u32, y as u32]);
     }
     fn unit_complex_id(&mut self, unit: u32) -> u32 {
         let id = self.game.unit_complex_id(unit);
-        log(&[COMPLEX_OF, unit, id]);
+        self.log(&[COMPLEX_OF, unit, id]);
         id
     }
     fn path_to_point(&mut self, first: u32, x: f32, y: f32) -> (f32, f32, f32) {
         let (nx, ny, z) = self.game.path_to_point(first, x, y);
-        log(&[PATH_POINT, first, bits(x), bits(y), bits(nx), bits(ny), bits(z)]);
+        self.log(&[PATH_POINT, first, bits(x), bits(y), bits(nx), bits(ny), bits(z)]);
         (nx, ny, z)
     }
     fn group_reset_paths(&mut self, group: HostRef) {
-        log(&[RESET_PATHS, tag(group) as u32]);
+        self.log(&[RESET_PATHS, tag(group) as u32]);
     }
     fn group_keep_citizens(&mut self, group: HostRef) {
-        keep(group, KEEP_CITIZENS, crate::units::ffi::ee_units_keeps_citizen, |u| {
-            let c = reads::class(u).0;
-            reads::live_commandable(u) && (c == CATEGORY_LAND_CITIZEN || c == CATEGORY_NAVAL_CITIZEN)
-        });
+        self.keep(group, KEEP_CITIZENS, crate::units::group::MemberFilter::Citizens);
     }
-    fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> (HostRef, usize) {
-        log(&[WALL_PLAN, pid(player), technology as u32, bits(start.0), bits(start.1), bits(end.0), bits(end.1)]);
+    fn wall_plan(&mut self, player: HostRef, technology: i32, start: (f32, f32), end: (f32, f32)) -> Vec<u64> {
+        self.log(&[
+            WALL_PLAN,
+            self.game.pid(player),
+            technology as u32,
+            bits(start.0),
+            bits(start.1),
+            bits(end.0),
+            bits(end.1),
+        ]);
         // the dry plan's pieces (never read: the dry build only logs)
-        (HostRef(std::ptr::dangling_mut::<c_void>()), 2)
+        vec![0; 2]
     }
-    fn wall_build(&mut self, group: HostRef, _pieces: HostRef) {
-        log(&[WALL_BUILD, tag(group) as u32]);
-    }
-    fn wall_release(&mut self, _pieces: HostRef) {
-        log(&[WALL_RELEASE]);
+    fn wall_build(&mut self, group: HostRef, _pieces: &[u64]) {
+        self.log(&[WALL_BUILD, tag(group) as u32]);
+        // The dry plan always yields two pieces. Preserve the historical end-of-plan trace.
+        self.log(&[WALL_RELEASE]);
     }
     fn group_spread_for_unload(&mut self, group: HostRef, x: i64, y: i64) {
-        log(&[SPREAD_UNLOAD, tag(group) as u32, x as u32, y as u32]);
+        self.log(&[SPREAD_UNLOAD, tag(group) as u32, x as u32, y as u32]);
     }
     fn unit_can_unload(&mut self, unit: u32) -> bool {
         let r = self.game.unit_can_unload(unit);
-        log(&[CAN_UNLOAD, unit, u32::from(r)]);
+        self.log(&[CAN_UNLOAD, unit, u32::from(r)]);
         r
     }
-    fn goal_set_transport(&mut self, goal: &GoalHandle, unit: u32) {
-        log(&[SET_TRANSPORT, goal_of(goal.as_ptr()).ctor, unit]);
+    fn choose_transport(&mut self, ids: &[u32], goal: Option<&GoalHandle>) -> Option<u32> {
+        let unit = ids.iter().copied().find(|&id| self.unit_can_unload(id))?;
+        if let Some(goal) = goal {
+            self.log(&[SET_TRANSPORT, self.goal_of(goal.as_ptr()).ctor, unit]);
+        }
+        Some(unit)
     }
     fn goal_can_unload(&mut self, goal: &GoalHandle) -> bool {
-        log(&[CAN_UNLOAD_THERE, goal_of(goal.as_ptr()).ctor]);
+        self.log(&[CAN_UNLOAD_THERE, self.goal_of(goal.as_ptr()).ctor]);
         true
     }
     fn unload_warning(&mut self, player: HostRef, x: i64, y: i64) {
-        log(&[UNLOAD_WARNING, pid(player), x as u32, y as u32]);
+        self.log(&[UNLOAD_WARNING, self.game.pid(player), x as u32, y as u32]);
     }
-    fn technology_unit_class(&mut self, player: HostRef, technology: i32) -> Option<i64> {
+    fn technology_unit_class(&mut self, player: HostRef, technology: i32) -> Option<i32> {
         let class = self.game.technology_unit_class(player, technology);
-        log(&[TECH_CLASS, pid(player), technology as u32, u32::from(class.is_some()), class.unwrap_or(-1) as u32]);
+        self.log(&[
+            TECH_CLASS,
+            self.game.pid(player),
+            technology as u32,
+            u32::from(class.is_some()),
+            class.unwrap_or(-1) as u32,
+        ]);
         class
     }
-    fn player_num_capitols(&mut self, player: HostRef) -> i64 {
+    fn player_num_capitols(&mut self, player: HostRef) -> i32 {
         let n = self.game.player_num_capitols(player);
-        log(&[CAPITOLS, pid(player), n as u32]);
+        self.log(&[CAPITOLS, self.game.pid(player), n as u32]);
         n
     }
     fn can_produce(&mut self, player: HostRef, technology: i32) -> bool {
         // yes without asking (so the sweep reaches the rest of the body; CanProduce's cost reads are the tech
         // capture's TCST records, which the sweep must not add)
-        log(&[CAN_PRODUCE, pid(player), technology as u32]);
+        self.log(&[CAN_PRODUCE, self.game.pid(player), technology as u32]);
         true
     }
-    fn can_place_on_tile(&mut self, player: HostRef, unit_type: i64, x: i64, y: i64) -> bool {
+    fn can_place_on_tile(&mut self, player: HostRef, unit_type: i32, x: i64, y: i64) -> bool {
         let r = self.game.can_place_on_tile(player, unit_type, x, y);
-        log(&[CAN_PLACE, pid(player), unit_type as u32, x as u32, y as u32, u32::from(r)]);
+        self.log(&[CAN_PLACE, self.game.pid(player), unit_type as u32, x as u32, y as u32, u32::from(r)]);
         true
-    }
-    fn make_building(&mut self, player: HostRef, unit_type: i64, x: i64, y: i64) -> u32 {
-        log(&[MAKE_BUILDING, pid(player), unit_type as u32, x as u32, y as u32]);
-        DRY_BUILDING
     }
     fn free_farms(&mut self, unit: u32, out: &mut Vec<u32>) {
         // a unit the dry host does not know (the dry building's complex unit): its two dry farms
-        if resolved(unit) != EE_UNIT_ID_NONE {
+        if self.game.resolved(unit) != EE_UNIT_ID_NONE {
             self.game.free_farms(unit, out);
         } else {
             *out = DRY_FARMS.to_vec();
         }
-        log(&[FREE_FARMS, unit]);
-        log_ids(out);
+        self.log(&[FREE_FARMS, unit]);
+        Self::log_ids(&mut self.log, out);
     }
     fn sort_farms(&mut self, farms: &mut [u32], x: i64, y: i64, greater: bool) {
         let before = farms.to_vec();
         self.game.sort_farms(farms, x, y, greater);
-        log(&[SORT_FARMS, x as u32, y as u32, u32::from(greater)]);
-        log_ids(&before);
-        log(farms);
+        self.log(&[SORT_FARMS, x as u32, y as u32, u32::from(greater)]);
+        Self::log_ids(&mut self.log, &before);
+        self.log(farms);
     }
     fn unit_add_farm_target(&mut self, unit: u32, target: u32) {
-        log(&[ADD_FARM, unit, target]);
+        self.log(&[ADD_FARM, unit, target]);
     }
     fn unit_order_build(&mut self, unit: u32, target: u32) {
-        log(&[ORDER_BUILD, unit, target]);
+        self.log(&[ORDER_BUILD, unit, target]);
     }
     fn unit_start_action(&mut self, unit: u32, action: i32) {
-        log(&[START_ACTION, unit, action as u32]);
+        self.log(&[START_ACTION, unit, action as u32]);
     }
     fn unit_load_farm(&mut self, unit: u32) -> u32 {
         let farm = self.game.unit_load_farm(unit);
-        log(&[LOAD_FARM, unit, farm]);
+        self.log(&[LOAD_FARM, unit, farm]);
         farm
     }
     fn farm_drop_sites(&mut self, farm: u32, out: &mut Vec<u32>) -> bool {
         let found = self.game.farm_drop_sites(farm, out);
-        log(&[DROP_SITES, farm, u32::from(found)]);
-        log_ids(out);
+        self.log(&[DROP_SITES, farm, u32::from(found)]);
+        Self::log_ids(&mut self.log, out);
         found
     }
     fn can_take(&mut self, target: u32, unit: u32) -> bool {
         let r = self.game.can_take(target, unit);
-        log(&[CAN_TAKE, target, unit, u32::from(r)]);
+        self.log(&[CAN_TAKE, target, unit, u32::from(r)]);
         r
     }
     fn unit_drop_gathered(&mut self, unit: u32) {
-        log(&[DROP_GATHERED, unit]);
+        self.log(&[DROP_GATHERED, unit]);
     }
     fn work_farm(&mut self, farm: u32, unit: u32) {
-        log(&[WORK_FARM, farm, unit]);
+        self.log(&[WORK_FARM, farm, unit]);
     }
     fn unit_set_goal(&mut self, unit: u32, goal: GoalHandle) {
-        log(&[UNIT_SET_GOAL, unit, goal_of(goal.as_ptr()).ctor]);
+        self.log(&[UNIT_SET_GOAL, unit, self.goal_of(goal.as_ptr()).ctor]);
     }
     fn group_finish(&mut self, group: HostRef) {
-        log(&[FINISH, tag(group) as u32]);
+        self.log(&[FINISH, tag(group) as u32]);
     }
     fn calamity_of(&mut self, player: HostRef, technology: i32) -> Option<(HostRef, i32, bool)> {
         let c = self.game.calamity_of(player, technology);
         let (class_enum, all) = c.map_or((0, false), |(_, e, a)| (e, a));
-        log(&[CALAMITY_OF, pid(player), technology as u32, u32::from(c.is_some()), class_enum as u32, u32::from(all)]);
+        self.log(&[
+            CALAMITY_OF,
+            self.game.pid(player),
+            technology as u32,
+            u32::from(c.is_some()),
+            class_enum as u32,
+            u32::from(all),
+        ]);
         c
     }
-    fn calamity_can_cast_at(&mut self, _class: HostRef, unit: u32, x: i32, y: i32, target: u32) -> i64 {
+    fn calamity_can_cast_at(&mut self, _class: HostRef, unit: u32, x: i32, y: i32, target: u32) -> i32 {
         // 0 ("can") without asking: CanCastAt is the tech capture's CCAS record, which the sweep must not add
-        log(&[CAN_CAST, unit, x as u32, y as u32, target]);
+        self.log(&[CAN_CAST, unit, x as u32, y as u32, target]);
         0
     }
     fn technology_contains(&mut self, player: HostRef, technology: i32, unit_type: i64) -> bool {
         let r = self.game.technology_contains(player, technology, unit_type);
-        log(&[CONTAINS, pid(player), technology as u32, unit_type as u32, u32::from(r)]);
+        self.log(&[CONTAINS, self.game.pid(player), technology as u32, unit_type as u32, u32::from(r)]);
         r
     }
-    fn unit_power(&mut self, unit: u32) -> i64 {
-        let p = self.game.unit_power(unit);
-        log(&[POWER, unit, p as u32]);
-        p
-    }
-    fn calamity_cost(&mut self, class: HostRef) -> i64 {
-        let c = self.game.calamity_cost(class);
-        log(&[COST, c as u32]);
-        c
+    fn casting_power(&mut self, unit: u32, class: HostRef) -> (i32, i32) {
+        let (p, c) = self.game.casting_power(unit, class);
+        self.log(&[POWER, unit, p as u32]);
+        self.log(&[COST, c as u32]);
+        (p, c)
     }
     fn unit_player(&mut self, unit: u32) -> HostRef {
         let p = self.game.unit_player(unit);
-        log(&[UNIT_PLAYER, unit, pid(p)]);
+        self.log(&[UNIT_PLAYER, unit, self.game.pid(p)]);
         p
     }
     fn group_split_calamity_casters(
@@ -734,70 +736,62 @@ impl<G: Host> Host for DryHost<G> {
     ) {
         // the keep test on the objects (the units that cannot cast leave; the attack group they would form is not
         // made: logged)
-        let mut units = group_units(group);
+        let units = &mut self.groups[tag(group)];
         let mut i = 0;
         while i < units.len() {
             let u = units[i];
-            let (_, unit_type, _, special) = reads::class(u);
-            if reads::live_commandable(u)
-                && special
-                && self.game.unit_power(u) >= self.game.calamity_cost(class)
-                && self.game.technology_contains(player, technology, unit_type)
-            {
+            if self.game.caster_type(u).is_some_and(|kind| {
+                let (power, cost) = self.game.casting_power(u, class);
+                power >= cost && self.game.technology_contains(player, technology, i64::from(kind))
+            }) {
                 i += 1;
             } else {
-                remove_first(&mut units, u);
+                remove_first(units, u);
             }
         }
-        set_group_units(group, units);
-        let units = group_units(group);
-        log(&[SPLIT, tag(group) as u32, technology as u32, target]);
-        log_ids(&units);
+        self.log(&[SPLIT, tag(group) as u32, technology as u32, target]);
+        Self::log_ids(&mut self.log, &self.groups[tag(group)]);
     }
     fn goal_clone(&mut self, goal: &GoalHandle) -> Option<GoalHandle> {
-        let g = goal_of(goal.as_ptr());
-        let h = handle(g);
-        log(&[CLONE, g.ctor]);
+        let g = self.goal_of(goal.as_ptr());
+        let h = self.handle(g);
+        self.log(&[CLONE, g.ctor]);
         Some(h)
     }
     fn group_remove_unit(&mut self, group: HostRef, unit: u32) {
-        log(&[REMOVE_UNIT, tag(group) as u32, unit]);
-        let mut units = group_units(group);
-        remove_first(&mut units, resolved(unit));
-        set_group_units(group, units);
+        self.log(&[REMOVE_UNIT, tag(group) as u32, unit]);
+        let units = &mut self.groups[tag(group)];
+        remove_first(units, self.game.resolved(unit));
     }
     fn unit_clear_goals(&mut self, unit: u32) {
-        log(&[CLEAR_GOALS, unit]);
+        self.log(&[CLEAR_GOALS, unit]);
     }
-    fn object_hit_points(&mut self, unit: u32) -> i64 {
+    fn object_hit_points(&mut self, unit: u32) -> i32 {
         self.game.object_hit_points(unit)
     }
-    fn player_record(&mut self, player: u64) -> Option<crate::units::players::PlayerRecord> {
-        self.game.player_record(player)
+    fn hostile_to(&mut self, owner: u64, player: u64) -> bool {
+        self.game.hostile_to(owner, player)
     }
     fn player_selection(&mut self, player: HostRef) -> HostRef {
-        log(&[PLAYER_SELECTION, pid(player)]);
+        self.log(&[PLAYER_SELECTION, self.game.pid(player)]);
         group_ref(0) // the sweep's selection
     }
     fn unit_seen_by(&mut self, unit: u32, player: HostRef) -> bool {
         self.game.unit_seen_by(unit, player)
     }
-    fn unit_ghost_seen(&mut self, unit: u32) -> bool {
-        self.game.unit_ghost_seen(unit)
-    }
     fn unit_attackable(&mut self, unit: u32, damage_index: i64) -> bool {
         self.game.unit_attackable(unit, damage_index)
     }
-    fn unit_class_targetable(&mut self, unit: u32) -> bool {
-        self.game.unit_class_targetable(unit)
+    fn rally_targetable(&mut self, unit: u32, seen: bool) -> bool {
+        self.game.rally_targetable(unit, seen)
     }
     fn unit_can_attack_class(&mut self, unit: u32, target: u32) -> bool {
         self.game.unit_can_attack_class(unit, target)
     }
-    fn unit_max_hit_points(&mut self, unit: u32) -> i64 {
+    fn unit_max_hit_points(&mut self, unit: u32) -> i32 {
         self.game.unit_max_hit_points(unit)
     }
-    fn unit_garrison_capacity(&mut self, unit: u32) -> i64 {
+    fn unit_garrison_capacity(&mut self, unit: u32) -> i32 {
         self.game.unit_garrison_capacity(unit)
     }
     fn unit_has_tile_node(&mut self, unit: u32) -> bool {
@@ -806,58 +800,62 @@ impl<G: Host> Host for DryHost<G> {
     fn unit_shares_rally_point(&mut self, unit: u32, unit_type: i64) -> bool {
         self.game.unit_shares_rally_point(unit, unit_type)
     }
-    fn unit_num_goal_queues(&mut self, unit: u32) -> i64 {
+    fn unit_num_goal_queues(&mut self, unit: u32) -> usize {
         self.game.unit_num_goal_queues(unit)
     }
     fn unit_clear_goal_queue(&mut self, unit: u32, queue: i64) {
-        log(&[CLEAR_QUEUE, unit, queue as u32]);
+        self.log(&[CLEAR_QUEUE, unit, queue as u32]);
     }
     fn unit_clear_all_goal_queues(&mut self, unit: u32) {
-        log(&[CLEAR_ALL_QUEUES, unit]);
+        self.log(&[CLEAR_ALL_QUEUES, unit]);
     }
     fn unit_queue_goal(&mut self, unit: u32, goal: GoalHandle, queue: i64) {
-        log(&[QUEUE_GOAL, unit, goal_of(goal.as_ptr()).ctor, queue as u32]);
+        self.log(&[QUEUE_GOAL, unit, self.goal_of(goal.as_ptr()).ctor, queue as u32]);
     }
     fn unit_queue_timer(&mut self, unit: u32, queue: i64, ms: i64) {
-        log(&[QUEUE_TIMER, unit, queue as u32, ms as u32]);
+        self.log(&[QUEUE_TIMER, unit, queue as u32, ms as u32]);
     }
     fn unit_goal_clone(&mut self, unit: u32) -> Option<GoalHandle> {
-        let kind = reads::goal_state_kind(unit);
-        let h = handle(DryGoal { ctor: CTOR_GOAL_STATE, kind, unit: 0, real: std::ptr::null_mut() });
-        log(&[LOG_GOAL_STATE_CLONE, unit, u32::from(kind)]);
+        let kind = self.game.goal_state_kind(unit);
+        let h = self.handle(DryGoal { ctor: CTOR_GOAL_STATE, kind, unit: 0, real: std::ptr::null_mut() });
+        self.log(&[LOG_GOAL_STATE_CLONE, unit, u32::from(kind)]);
         Some(h)
     }
     fn garrison_rally_load(&mut self, garrison: u32) -> Option<GoalHandle> {
         // valid (the load goal is not made: a goal is a world change)
-        let h =
-            handle(DryGoal { ctor: CTOR_GARRISON_LOAD, kind: GOAL_LOAD_GARRISON, unit: 0, real: std::ptr::null_mut() });
-        log(&[GARRISON_LOAD, garrison]);
+        let h = self.handle(DryGoal {
+            ctor: CTOR_GARRISON_LOAD,
+            kind: GOAL_LOAD_GARRISON,
+            unit: 0,
+            real: std::ptr::null_mut(),
+        });
+        self.log(&[GARRISON_LOAD, garrison]);
         Some(h)
     }
     fn object_record(&mut self, unit: u32) -> Option<crate::units::store::EeUnitRecord> {
         self.game.object_record(unit)
     }
-    fn unit_air_traffic_type(&mut self, unit: u32) -> i64 {
+    fn unit_air_traffic_type(&mut self, unit: u32) -> i32 {
         self.game.unit_air_traffic_type(unit)
     }
     fn unit_queue_clear(&mut self, unit: u32, queue: i64) {
-        log(&[QUEUE_CLEAR, unit, queue as u32]);
+        self.log(&[QUEUE_CLEAR, unit, queue as u32]);
     }
     fn unit_clear_air_traffic(&mut self, unit: u32) {
         let t = self.game.unit_air_traffic_type(unit);
-        log(&[CLEAR_AIR_TRAFFIC, unit, t as u32]);
+        self.log(&[CLEAR_AIR_TRAFFIC, unit, t as u32]);
     }
     fn unit_refresh_goals(&mut self, unit: u32) {
-        log(&[REFRESH_GOALS, unit]);
+        self.log(&[REFRESH_GOALS, unit]);
     }
     fn unit_clear_build_targets(&mut self, unit: u32) {
-        log(&[CLEAR_BUILD_TARGETS, unit]);
+        self.log(&[CLEAR_BUILD_TARGETS, unit]);
     }
     fn unit_action_changed(&mut self, unit: u32) {
-        log(&[LOG_ACTION_CHANGED, unit]);
+        self.log(&[LOG_ACTION_CHANGED, unit]);
     }
     fn unit_halt(&mut self, unit: u32) {
-        log(&[HALT, unit]);
+        self.log(&[HALT, unit]);
     }
     fn unit_load_traits(&mut self, unit: u32) -> u8 {
         self.game.unit_load_traits(unit)
@@ -865,93 +863,93 @@ impl<G: Host> Host for DryHost<G> {
     fn unit_load_goal(&mut self, unit: u32, kind: u8) -> HostRef {
         // the real goal, wrapped
         let real = self.game.unit_load_goal(unit, kind);
-        log(&[LOAD_GOAL, unit, u32::from(kind), u32::from(!real.0.is_null())]);
+        self.log(&[LOAD_GOAL, unit, u32::from(kind), u32::from(!real.0.is_null())]);
         if real.0.is_null() {
             return HostRef(std::ptr::null_mut());
         }
-        HostRef(new_goal(DryGoal { ctor: CTOR_OLD_LOAD, kind, unit, real: real.0 }))
+        HostRef(self.new_goal(DryGoal { ctor: CTOR_OLD_LOAD, kind, unit, real: real.0 }))
     }
     fn load_goal_add_units(&mut self, goal: HostRef, units: &[u32]) {
-        log(&[ADD_LOAD_UNITS, goal_of(goal.0).ctor]);
-        log_ids(units);
+        self.log(&[ADD_LOAD_UNITS, self.goal_of(goal.0).ctor]);
+        Self::log_ids(&mut self.log, units);
     }
     fn load_goal_new(&mut self, kind: u8, carrier: u32, units: &[u32], flag: bool) -> HostRef {
-        log(&[NEW_LOAD, u32::from(kind), carrier, u32::from(flag)]);
-        log_ids(units);
-        HostRef(new_goal(DryGoal { ctor: CTOR_NEW_LOAD, kind, unit: carrier, real: std::ptr::null_mut() }))
+        self.log(&[NEW_LOAD, u32::from(kind), carrier, u32::from(flag)]);
+        Self::log_ids(&mut self.log, units);
+        HostRef(self.new_goal(DryGoal { ctor: CTOR_NEW_LOAD, kind, unit: carrier, real: std::ptr::null_mut() }))
     }
-    fn load_goal_fields(&mut self, goal: HostRef) -> (bool, i64, i64) {
+    fn load_goal_fields(&mut self, goal: HostRef) -> (bool, i32, i32) {
         // a load goal the dry host made is valid for an even carrier id and its tile is the carrier's
-        let g = goal_of(goal.0);
+        let g = self.goal_of(goal.0);
         let (valid, x, y) = if g.real.is_null() {
-            let (x, y) = reads::tile(g.unit);
-            (g.unit & 1 == 0, x, y)
+            let (x, y) = self.game.tile(g.unit);
+            (g.unit & 1 == 0, x as i32, y as i32)
         } else {
             self.game.load_goal_fields(HostRef(g.real))
         };
-        log(&[LOAD_FIELDS, g.ctor, u32::from(valid), x as u32, y as u32]);
+        self.log(&[LOAD_FIELDS, g.ctor, u32::from(valid), x as u32, y as u32]);
         (valid, x, y)
     }
     fn load_goal_clone(&mut self, goal: HostRef) -> Option<GoalHandle> {
-        let g = goal_of(goal.0);
-        let h = handle(g);
-        log(&[CLONE, g.ctor]);
+        let g = self.goal_of(goal.0);
+        let h = self.handle(g);
+        self.log(&[CLONE, g.ctor]);
         Some(h)
     }
     fn unit_take_load_goal(&mut self, unit: u32, goal: HostRef) {
-        log(&[UNIT_SET_GOAL, unit, goal_of(goal.0).ctor]);
+        self.log(&[UNIT_SET_GOAL, unit, self.goal_of(goal.0).ctor]);
     }
     fn player_event(&mut self, player: HostRef, x: i64, y: i64, code: i32) {
-        log(&[EVENT, pid(player), x as u32, y as u32, code as u32]);
+        self.log(&[EVENT, self.game.pid(player), x as u32, y as u32, code as u32]);
     }
     fn group_add_unit(&mut self, group: HostRef, unit: u32) {
-        log(&[ADD_UNIT, tag(group) as u32, unit]);
-        let mut units = group_units(group);
-        units.push(resolved(unit));
-        set_group_units(group, units);
+        self.log(&[ADD_UNIT, tag(group) as u32, unit]);
+        let units = &mut self.groups[tag(group)];
+        units.push(self.game.resolved(unit));
     }
     fn transport_filter(&mut self, transport: u32, units: &mut Vec<u32>, rejected: &mut Vec<u32>) {
         let first = rejected.len();
         self.game.transport_filter(transport, units, rejected);
-        log(&[FILTER, transport]);
-        log_ids(units);
-        log_ids(&rejected[first..]);
+        self.log(&[FILTER, transport]);
+        Self::log_ids(&mut self.log, units);
+        Self::log_ids(&mut self.log, &rejected[first..]);
     }
     fn research_node(&mut self, player: HostRef, technology: i32) -> Option<crate::units::research::ResearchNode> {
         self.game.research_node(player, technology)
     }
-    fn scenario_game(&mut self) -> bool {
-        self.game.scenario_game()
+    fn scenario_game(&mut self, player: HostRef) -> bool {
+        self.game.scenario_game(player)
     }
     fn unit_shares_research(&mut self, unit: u32, unit_type: i64) -> bool {
         self.game.unit_shares_research(unit, unit_type)
     }
-    fn unit_research_state(&mut self, unit: u32) -> (i64, i64, bool) {
+    fn unit_research_state(&mut self, unit: u32) -> (usize, i32, bool) {
         self.game.unit_research_state(unit)
     }
     fn unit_queue_research(&mut self, unit: u32, technology: i32, front: bool) {
-        log(&[QUEUE_RESEARCH, unit, technology as u32, u32::from(front)]);
+        self.log(&[QUEUE_RESEARCH, unit, technology as u32, u32::from(front)]);
     }
     fn player_hack_class(&mut self, player: HostRef) -> i32 {
         self.game.player_hack_class(player)
     }
-    fn unit_class_count(&mut self) -> i64 {
-        self.game.unit_class_count()
-    }
-    fn unit_class_info(&mut self, unit_type: i32) -> Option<(i64, bool)> {
+    fn unit_class_info(&mut self, unit_type: i32) -> Option<(u32, bool)> {
         self.game.unit_class_info(unit_type)
     }
-    fn player_class_scale(&mut self, player_id: i64, unit_type: i32) -> f32 {
-        self.game.player_class_scale(player_id, unit_type)
-    }
-    fn map_has_tile(&mut self, x: i64, y: i64) -> bool {
-        self.game.map_has_tile(x, y)
+    fn building_origin(&mut self, player_id: i64, unit_type: i32, center: [f32; 2]) -> Option<[i64; 2]> {
+        self.game.building_origin(player_id, unit_type, center)
     }
     fn hack_create_unit(&mut self, unit_type: i32, x: f32, y: f32, player_id: i64) {
-        log(&[HACK_UNIT, unit_type as u32, bits(x), bits(y), player_id as u32]);
+        self.log(&[HACK_UNIT, unit_type as u32, bits(x), bits(y), player_id as u32]);
+    }
+}
+
+impl<G: SweepReads> crate::units::host::ConstructionHost for DryHost<G> {
+    fn make_building(&mut self, player: HostRef, unit_type: i32, x: i64, y: i64) -> u32 {
+        self.log(&[MAKE_BUILDING, self.game.pid(player), unit_type as u32, x as u32, y as u32]);
+        DRY_BUILDING
     }
     fn hack_create_building(&mut self, unit_type: i32, x: i64, y: i64, player_id: i64) {
-        log(&[HACK_BUILDING, unit_type as u32, x as u32, y as u32, player_id as u32]);
+        self.log(&[HACK_BUILDING, unit_type as u32, x as u32, y as u32, player_id as u32]);
     }
 }
 
