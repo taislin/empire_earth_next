@@ -97,7 +97,8 @@ pub trait TrHost {
     /// `EEIsLineBlocked(x1, y1, x2, y2, ...)`; `EEGetTileLine(x1, y1, x2, y2, &out, 1, 0)`; `EEGetTilesInRadius(x,
     /// y, 2, true, out)`; `U2DPoint(from).GetLineTiles(to, 1.0f, out)`
     fn line_blocked(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> bool;
-    fn tile_line(&mut self, from: Tile, to: Tile) -> Vec<Tile>;
+    fn unload_origin(&mut self, unit: u64) -> (Tile, crate::units::uu_line::CombatCapture);
+    fn tile_line(&mut self, capture: &crate::units::uu_line::CombatCapture, from: Tile, to: Tile) -> Vec<Tile>;
     fn tiles_in_radius(&mut self, at: Tile) -> Vec<Tile>;
     fn line_tiles(&mut self, from: Tile, to: Tile) -> Vec<Tile>;
     /// `EEGetPathLengthTo(unit, tile, 0x10, walls)` (it may move the tile: written back)
@@ -928,7 +929,7 @@ fn region_unload_tiles<H: TrHost + ?Sized>(
     out: &mut [Tile; 3],
 ) {
     let range = cls.f().mUnloadRange * cls.f().mUnloadRange;
-    let from = Un(h.unit(transport)).tile();
+    let (from, capture) = h.unload_origin(transport);
     shore_tile(h, transport, from, destination, destination, true, &mut out[0]);
     if let Some(t) = landing_tile(h, cls, transport, out[0], destination) {
         out[1] = t;
@@ -941,7 +942,7 @@ fn region_unload_tiles<H: TrHost + ?Sized>(
         let cargo = h.cargo(transport, 0);
         out[2] = if can_unload_near(h, cls, 0, cargo, unload, first, destination) { destination } else { first };
     } else {
-        let tiles = h.tile_line(first, destination);
+        let tiles = h.tile_line(&capture, first, destination);
         let player = Un(h.unit(transport)).player();
         let mut index = 0;
         while index < tiles.len() {

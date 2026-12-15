@@ -1,0 +1,15 @@
+# ee_won_core: the WON lobby's primitives, below its GUI (docs/progress/crate-restructure.md, docs/progress/iced-phase3-plan.md P3-6)
+[package]
+name = "ee_won_core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+ee_won_net = { path = "../ee_won_net" }
+
+[dev-dependencies]
+ee_won_net = { path = "../ee_won_net", features = ["c_locale"] }

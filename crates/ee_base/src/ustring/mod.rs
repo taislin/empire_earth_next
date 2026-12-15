@@ -32,7 +32,6 @@ mod wide;
 pub use fileio::*;
 pub use handle::*;
 pub use record::*;
-use std::ffi::c_char;
 pub use wide::*;
 
 /// `strncmp(a, b, n) == 0` over strings whose bytes past their slices read as the terminator.
@@ -152,33 +151,6 @@ pub fn nested_tokenize(text: &[u8], separators: &[u8], open: u8, close: u8) -> V
         }
     }
     tokens
-}
-
-// ------------------------------------------------------------------------------------------- the C interface
-
-/// `UString::Find` (`backwards`: `FindBackwards`) on `s` for `needle_length` bytes of `needle` (a `UString`'s
-/// text and length, or a C string and its `strlen`).
-///
-/// # Safety
-/// `s` is a live record, `needle` holds `needle_length` readable bytes.
-pub unsafe fn ee_ustring_find(
-    s: *const EeUString,
-    needle: *const c_char,
-    needle_length: u32,
-    start: u32,
-    backwards: bool,
-) -> u32 {
-    let text = (*s).text_bytes();
-    let needle = if needle_length == 0 || needle.is_null() {
-        &[]
-    } else {
-        std::slice::from_raw_parts(needle.cast(), needle_length as usize)
-    };
-    if backwards {
-        find_backwards(text, needle, start)
-    } else {
-        find(text, needle, start)
-    }
 }
 
 #[cfg(test)]

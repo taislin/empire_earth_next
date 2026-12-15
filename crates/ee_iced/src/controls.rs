@@ -1,5 +1,5 @@
 //! Reusable skinned UI controls for Empire Earth screens: framed panels ([`SkinnedPanel`]), checkboxes/radio
-//! buttons/tabs ([`SkinnedToggle`]), framed buttons ([`FlatButton`]), horizontal sliders ([`SkinnedSlider`]), and
+//! buttons/tabs ([`SkinnedToggle`]), framed buttons ([`FlatButton`]), sliders ([`SkinnedSlider`]), and
 //! combo boxes ([`SkinnedCombo`]).
 //!
 //! All widgets are generic over [`crate::UiRenderer`] so they render on both `iced_wgpu` (the game) and
@@ -489,7 +489,7 @@ fn snap_rect(r: Rectangle) -> Rectangle {
     Rectangle { x: x0, y: y0, width: (x1 - x0).max(0.0), height: (y1 - y0).max(0.0) }
 }
 
-/// Draws a toolkit-style 3D bevelled border (`UIControl::DrawBorder`, `ee_ui/src/draw.rs`).
+/// Draws a toolkit-style 3D bevelled border (`UIControl::DrawBorder`).
 /// `raised`: top/left light and bottom/right dark; `!raised` (sunken): top/left dark and bottom/right light.
 pub fn draw_bevel_border<R: crate::UiRenderer>(renderer: &mut R, bounds: Rectangle, thickness: f32, raised: bool) {
     let bounds = snap_rect(bounds);
@@ -795,10 +795,10 @@ impl<'a, M: Clone + 'a, R: crate::UiRenderer + 'a> From<FlatButton<'a, M>> for E
 }
 
 // =====================================================================================================================
-// SkinnedSlider (Horizontal track + orb thumb)
+// SkinnedSlider (Track + orb thumb)
 // =====================================================================================================================
 
-/// Look of a horizontal skinned slider (`UISlider`).
+/// Look of a skinned slider (`UISlider`).
 #[derive(Clone, Debug)]
 pub struct SliderSkin {
     pub thumb: image::Handle,
@@ -812,8 +812,9 @@ struct SliderState {
     hovered: bool,
 }
 
-/// A horizontal slider with a dark framed track and orb thumb.
+/// A slider with a dark framed track and orb thumb.
 pub struct SkinnedSlider<'a, M> {
+    vertical: bool,
     skin: SliderSkin,
     key: &'static str,
     min: i32,
@@ -832,6 +833,7 @@ impl<'a, M> SkinnedSlider<'a, M> {
         on_change: impl Fn(i32) -> M + 'a,
     ) -> Self {
         SkinnedSlider {
+            vertical: false,
             skin,
             key,
             min: *range.start(),
@@ -847,10 +849,18 @@ impl<'a, M> SkinnedSlider<'a, M> {
         self
     }
 
-    fn value_at(&self, bounds: Rectangle, x: f32) -> i32 {
+    /// Run the track from top (minimum) to bottom (maximum).
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
+    }
+
+    fn value_at(&self, bounds: Rectangle, point: Point) -> i32 {
+        let (start, length, position) =
+            if self.vertical { (bounds.y, bounds.height, point.y) } else { (bounds.x, bounds.width, point.x) };
         let thumb = bounds.height.min(bounds.width);
-        let travel = (bounds.width - thumb).max(1.0);
-        let t = ((x - (bounds.x + thumb * 0.5)) / travel).clamp(0.0, 1.0);
+        let travel = (length - thumb).max(1.0);
+        let t = ((position - (start + thumb * 0.5)) / travel).clamp(0.0, 1.0);
         let span = (self.max - self.min) as f32;
         (self.min as f32 + t * span).round() as i32
     }
@@ -902,7 +912,7 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedSlider<'
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
                 state.dragging = true;
                 if let Some(pos) = cursor.position() {
-                    let v = self.value_at(b, pos.x);
+                    let v = self.value_at(b, pos);
                     if v != self.value {
                         shell.publish((self.on_change)(v));
                     }
@@ -910,7 +920,7 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedSlider<'
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let v = self.value_at(b, position.x);
+                let v = self.value_at(b, *position);
                 if v != self.value {
                     shell.publish((self.on_change)(v));
                 }
@@ -959,14 +969,13 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedSlider<'
         draw_bevel_border(renderer, b, 2.0, false);
         let span = (self.max - self.min).max(1) as f32;
         let t = ((self.value - self.min) as f32 / span).clamp(0.0, 1.0);
-        let thumb_dim = b.height.max(4.0).min(b.width).round();
-        let travel = (b.width - thumb_dim).max(0.0);
-        let thumb_rect = Rectangle {
-            x: (b.x + t * travel).round(),
-            y: (b.y + (b.height - thumb_dim) * 0.5).round(),
-            width: thumb_dim,
-            height: thumb_dim,
-        };
+        let (length, thickness) = if self.vertical { (b.height, b.width) } else { (b.width, b.height) };
+        let thumb_dim = thickness.max(4.0).min(length).round();
+        let along = t * (length - thumb_dim).max(0.0);
+        let across = (thickness - thumb_dim) * 0.5;
+        let (dx, dy) = if self.vertical { (across, along) } else { (along, across) };
+        let thumb_rect =
+            Rectangle { x: (b.x + dx).round(), y: (b.y + dy).round(), width: thumb_dim, height: thumb_dim };
         let picture = image::Image::new(self.skin.thumb.clone()).filter_method(image::FilterMethod::Linear).snap(false);
         renderer.draw_image(picture, thumb_rect, *viewport);
     }

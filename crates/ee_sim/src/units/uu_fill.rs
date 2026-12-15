@@ -1,62 +1,14 @@
-//! The unit utilities' formula fills over their C++ statements (the units' lane, round 8; were
-//! EEFOFindNewTargetNearOldTarget.cpp): `EEGetBallisticPitch` (CBBP), `EECanHeal` (CBCH), `EEApproachAttachPoint`
-//! (CBAP: the weapon tag point's model chain). The records' reads are one
-//! `EE_UNITS_LF_*` statement each of `ee_units_lf_host` (uu_line.rs's host), asked in the original's order; the
-//! formulas are ee_combat's (`ballistic`, `can_heal`, `launch`).
-
-// `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
-#![allow(clippy::unnecessary_cast)]
-
+//! Capture the combat formula inputs from the same world snapshot for each calculation.
 use crate::app::capture_record::Record;
 use crate::combat::decide::{can_heal, EeCombatCanHealIn};
 use crate::combat::launch::{launch, EeCombatLaunchIn, EeCombatLaunchOut, EE_COMBAT_LAUNCH_KIND_ATTACH};
 use crate::combat::{ballistic, EeCombatBallisticIn, EeCombatBallisticOut};
+use crate::units::rec::{player_handle_in, unit_in};
 use crate::units::uu_line::*;
-
-/// the shot's launch speed: `f[0] =` stats `a`'s `mLaunchSpeed`
-pub const EE_UNITS_LF_LAUNCH_SPEED: i32 = 29;
-/// `f[0] =` stats `a`'s `mUnitClass->mProjectileClass->GetAcceleration()`
-pub const EE_UNITS_LF_PROJECTILE_ACCELERATION: i32 = 30;
-/// complex unit `a`'s `mUnitClass->mShootsHigh`
-pub const EE_UNITS_LF_SHOOTS_HIGH: i32 = 31;
-/// stats `a`'s `mCanFireOverWalls`
-pub const EE_UNITS_LF_STATS_OVER_WALLS: i32 = 32;
-/// complex unit `a`'s `mIsFiringHigh`
-pub const EE_UNITS_LF_FIRING_HIGH: i32 = 33;
-/// complex unit `a`'s `mAnimation`
-pub const EE_UNITS_LF_ANIMATION: i32 = 34;
-/// unit `a`'s `mStats->mWonderUnitSet`
-pub const EE_UNITS_LF_WONDER_SET: i32 = 35;
-/// complex unit `a`'s `IsRepairable()`
-pub const EE_UNITS_LF_REPAIRABLE: i32 = 36;
-/// `f[0] =` unit `a`'s `mUnitClass->GetHealThreshold()`
-pub const EE_UNITS_LF_HEAL_THRESHOLD: i32 = 37;
-/// unit `a`'s `mPlayer`
-pub const EE_UNITS_LF_PLAYER: i32 = 38;
-/// unit `a`'s `mPlayer->mEnemies[unit b's mPlayer->GetPlayerID()] == 0` (the game's host answers it from the records)
-pub const EE_UNITS_LF_ALLIED: i32 = 39;
-/// `gUnitSetManager.GetSize()`
-pub const EE_UNITS_LF_SET_COUNT: i32 = 40;
-/// `gUnitSetManager.Contains(complex unit a's mUnitClass->mUnitType, c)`
-pub const EE_UNITS_LF_SET_CONTAINS: i32 = 41;
-/// unit `a`'s `GetModel()->mSound1Frames[0]`
-pub const EE_UNITS_LF_SOUND_FRAME0: i32 = 42;
-/// tag point list `a`'s `GetNumTagPoints()`
-pub const EE_UNITS_LF_TAG_POINT_COUNT: i32 = 43;
 
 pub(crate) const TAG_CBBP: u32 = u32::from_le_bytes(*b"CBBP");
 pub(crate) const TAG_CBCH: u32 = u32::from_le_bytes(*b"CBCH");
 pub(crate) const TAG_CBAP: u32 = u32::from_le_bytes(*b"CBAP");
-
-fn op<H: LfHost + ?Sized>(h: &mut H, code: i32, a: u64) -> i64 {
-    h.lf(code, a, 0, 0, 0, &mut [0.0; 4])
-}
-
-fn opf<H: LfHost + ?Sized>(h: &mut H, code: i32, a: u64) -> f32 {
-    let mut f = [0.0; 4];
-    h.lf(code, a, 0, 0, 0, &mut f);
-    f[0]
-}
 
 fn write_ballistic_in(r: &mut Record, v: &EeCombatBallisticIn) {
     for f in [v.from_x, v.from_y, v.from_z, v.to_x, v.to_y, v.to_z, v.speed, v.acceleration] {
@@ -125,25 +77,29 @@ pub fn ballistic_pitch<H: LfHost + ?Sized>(
     from: [f32; 3],
     to: [f32; 3],
 ) -> (bool, f32) {
-    let i = EeCombatBallisticIn {
-        from_x: from[0],
-        from_y: from[1],
-        from_z: from[2],
-        to_x: to[0],
-        to_y: to[1],
-        to_z: to[2],
-        speed: opf(h, EE_UNITS_LF_LAUNCH_SPEED, stats),
-        acceleration: opf(h, EE_UNITS_LF_PROJECTILE_ACCELERATION, stats),
-        high: i32::from(
-            op(h, EE_UNITS_LF_SHOOTS_HIGH, unit) != 0
-                || (op(h, EE_UNITS_LF_STATS_OVER_WALLS, stats) != 0
-                    && op(h, EE_UNITS_LF_FIRING_HIGH, unit) != 0
-                    && op(h, EE_UNITS_LF_ANIMATION, unit) as u32 == 8),
-        ),
-    };
+    let (i, recording) = h.records(|w| {
+        let u = unit_in(w, unit);
+        let class = u.and_then(|u| w.class(u.unit.mUnitClass?));
+        let upgrade = w.upgrade(stats);
+        let projectile = upgrade.and_then(|s| w.class(s.class_id()?)).and_then(|c| w.class(c.links.mProjectileClass?));
+        let high = class.is_some_and(|c| c.fields.mShootsHigh)
+            || (upgrade.is_some_and(|s| s.fields.mCanFireOverWalls)
+                && u.is_some_and(|u| u.complex.mIsFiringHigh && u.complex.mAnimation == 8));
+        let input = EeCombatBallisticIn {
+            from_x: from[0],
+            from_y: from[1],
+            from_z: from[2],
+            to_x: to[0],
+            to_y: to[1],
+            to_z: to[2],
+            speed: upgrade.map_or(0., |s| s.fields.mLaunchSpeed),
+            acceleration: projectile.map_or(0., |c| c.fields.mAcceleration),
+            high: i32::from(high),
+        };
+        (input, h.active_capture(w))
+    });
     let out: EeCombatBallisticOut = ballistic(&i);
-    if h.capture() {
-        let mut r = Record::new(TAG_CBBP);
+    if let Some(mut r) = recording.record(TAG_CBBP) {
         write_ballistic_in(&mut r, &i);
         write_ballistic_out(&mut r, &out);
         h.commit(&r);
@@ -154,25 +110,34 @@ pub fn ballistic_pitch<H: LfHost + ?Sized>(
 /// `EECanHeal(unit, target)`: wounded enough, not an enemy, in the healer's set (looked up only for a set in the
 /// manager's range); CBCH records it.
 pub fn can_heal_target<H: LfHost + ?Sized>(h: &mut H, unit: u64, target: u64) -> bool {
-    let set = op(h, EE_UNITS_LF_WONDER_SET, unit) as u32;
-    let i = EeCombatCanHealIn {
-        has_set: i32::from(set > 0),
-        repairable: i32::from(op(h, EE_UNITS_LF_REPAIRABLE, target) != 0),
-        hit_points: op(h, EE_UNITS_LF_HIT_POINTS, target) as i32 as i32,
-        maximum: op(h, EE_UNITS_LF_MAX_HIT_POINTS, target) as i32 as i32,
-        threshold: opf(h, EE_UNITS_LF_HEAL_THRESHOLD, unit),
-        same_unit: i32::from(target == unit),
-        same_player: i32::from(op(h, EE_UNITS_LF_PLAYER, unit) == op(h, EE_UNITS_LF_PLAYER, target)),
-        allied: i32::from(h.lf(EE_UNITS_LF_ALLIED, target, unit, 0, 0, &mut [0.0; 4]) != 0),
-        in_set: i32::from(
-            set != 0
-                && (set as u64) < op(h, EE_UNITS_LF_SET_COUNT, 0) as u64
-                && h.lf(EE_UNITS_LF_SET_CONTAINS, target, 0, set as i64, 0, &mut [0.0; 4]) != 0,
-        ),
-    };
+    let (i, recording) = h.records(|w| {
+        let healer = unit_in(w, unit);
+        let other = unit_in(w, target);
+        let set = stats(w, healer).map_or(0, |s| s.fields.mWonderUnitSet as usize);
+        let hit_points = other.map_or(0, |u| u.unit.mHitPoints);
+        let maximum = stats(w, other).map_or(0, |s| s.fields.mMaxHitPoints);
+        let in_set = set != 0 && set < crate::app::unit_sets::count_in(w) && {
+            let ty = other.and_then(|u| w.class(u.unit.mUnitClass?)).map_or(0, |c| c.fields.mUnitType);
+            crate::app::unit_sets::contains_in(w, set, ty)
+        };
+        let input = EeCombatCanHealIn {
+            has_set: i32::from(set != 0),
+            repairable: i32::from(hit_points > 0 && hit_points < maximum && other.is_some_and(|u| u.complex.mIsBuilt)),
+            hit_points,
+            maximum,
+            threshold: healer.and_then(|u| w.class(u.unit.mUnitClass?)).map_or(0., |c| c.fields.mHealThreshold),
+            same_unit: i32::from(target == unit),
+            same_player: i32::from(
+                player_handle_in(w, healer.and_then(|u| u.rts.mPlayer))
+                    == player_handle_in(w, other.and_then(|u| u.rts.mPlayer)),
+            ),
+            allied: i32::from(super::cu_records::Query::Stance(unit).get(w, target) == 0),
+            in_set: i32::from(in_set),
+        };
+        (input, h.active_capture(w))
+    });
     let result = can_heal(&i);
-    if h.capture() {
-        let mut r = Record::new(TAG_CBCH);
+    if let Some(mut r) = recording.record(TAG_CBCH) {
         write_can_heal_in(&mut r, &i);
         r.i32(result);
         h.commit(&r);
@@ -184,30 +149,37 @@ pub fn can_heal_target<H: LfHost + ?Sized>(h: &mut H, unit: u64, target: u64) ->
 /// chain, the unit's frame), scaled by its size; false (and the point half a tile up) when the part has none.
 /// CBAP records it.
 pub fn approach_attach_point<H: LfHost + ?Sized>(h: &mut H, unit: u64) -> (bool, [f32; 3]) {
-    let model = op(h, EE_UNITS_LF_MODEL, unit) as u64;
-    let list = h.lf(EE_UNITS_LF_TAG_LIST, model, unit, 0, 0, &mut [0.0; 4]) as u64;
-    let mut i = EeCombatLaunchIn { kind: EE_COMBAT_LAUNCH_KIND_ATTACH, ..Default::default() };
-    let mut chain: Vec<[f32; 16]> = Vec::new();
-    i.point_count = if list != 0 { op(h, EE_UNITS_LF_TAG_POINT_COUNT, list) as u32 as i32 } else { 0 };
-    i.weapon_index = op(h, EE_UNITS_LF_WEAPON_INDEX, unit) as u32 as i32;
-    i.location = h.location_matrix(unit);
-    i.scale = opf(h, EE_UNITS_LF_STATS_SCALE, unit);
+    let model = h.model(unit);
+    let (slot, mut i, recording) = h.records(|w| {
+        let u = unit_in(w, unit);
+        (
+            u.map_or(0, |u| u.complex.mAnimation as usize),
+            EeCombatLaunchIn {
+                kind: EE_COMBAT_LAUNCH_KIND_ATTACH,
+                weapon_index: u.map_or(0, |u| u.complex.mWeaponTagPoint as i32),
+                scale: stats(w, u).map_or(0., |s| s.fields.mScale),
+                location: location(u),
+                ..Default::default()
+            },
+            h.active_capture(w),
+        )
+    });
+    let part = h.part(&model, slot);
+    if part.tag_count.is_some() {
+        i.point_count = part.points.len() as i32;
+    }
+    let mut chain = Vec::new();
     if i.point_count != 0 {
-        let index = op(h, EE_UNITS_LF_WEAPON_INDEX, unit);
-        let point = h.lf(EE_UNITS_LF_LIST_TAG_POINT, list, 0, index, 0, &mut [0.0; 4]) as u64;
-        let frame = op(h, EE_UNITS_LF_SOUND_FRAME0, unit) as u32;
-        i.point = h.point_local(point, frame);
-        let mut link = op(h, EE_UNITS_LF_POINT_MODEL, point) as u64;
-        while link != 0 {
-            let step = h.internal_transform(link, frame);
-            chain.push(step);
-            i.chain += 1;
-            link = op(h, EE_UNITS_LF_PARENT, link) as u64;
+        let frame = h.sound_frame(unit);
+        if let Some(&tag) = part.points.get(i.weapon_index as usize) {
+            let data = h.tag_chain(&model, tag, frame);
+            i.point = data.point;
+            chain = data.transforms;
+            i.chain = chain.len() as i32;
         }
     }
     let out: EeCombatLaunchOut = launch(&i, &chain);
-    if h.capture() {
-        let mut r = Record::new(TAG_CBAP);
+    if let Some(mut r) = recording.record(TAG_CBAP) {
         write_launch_in(&mut r, &i);
         for step in &chain {
             step.iter().for_each(|&v| r.f32(v));

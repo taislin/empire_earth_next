@@ -4,13 +4,10 @@
 //! `png_to_texture`). The path's own order applies among the files found. A file that does not decode stops the game
 //! with its name and the problem (`ESVerify`).
 
-use std::ffi::c_void;
-
 use crate::ge::model_store::{CemModel, SharedFrames};
 use crate::gx::compressed::{self, CompressedImage, GpuPayload, MaterialImage, RawImage};
 use crate::openformats::gltf_to_model;
-use ee_base::fs::path_obj::{delete_found_file_handle, path_find_file_handle};
-use ee_base::fs::CppFile;
+use ee_base::fs::path_obj::{path_find_file_handle, FoundFile};
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
 use ee_base::png::{png_to_texture, PngFrame, PngTexture};
 use ee_sim::geom::collision::{CollisionFrame, CollisionMaterial, CollisionModel, CollisionModelId};
@@ -44,33 +41,31 @@ pub trait OpenFormatHost {
 pub struct FsPathHost(pub usize);
 
 impl OpenFormatHost for FsPathHost {
-    type File = usize;
+    type File = FoundFile;
 
-    fn find_file(&self, name: &[u8]) -> Option<usize> {
-        let name = std::str::from_utf8(name).ok()?;
-        let found = path_find_file_handle(self.0, name);
-        (found != 0).then_some(found)
+    fn find_file(&self, name: &[u8]) -> Option<FoundFile> {
+        path_find_file_handle(self.0, std::str::from_utf8(name).ok()?)
     }
 
-    fn open(&self, file: &mut usize, access: u32) -> i32 {
-        CppFile(*file as *mut c_void).open(access)
+    fn open(&self, file: &mut FoundFile, access: u32) -> i32 {
+        file.file_mut().open(access)
     }
 
-    fn length(&self, file: &usize, out: &mut u32) -> i32 {
-        CppFile(*file as *mut c_void).length(out)
+    fn length(&self, file: &FoundFile, out: &mut u32) -> i32 {
+        file.file().length(out)
     }
 
-    fn read(&self, file: &mut usize, out: &mut [u8]) -> Option<u32> {
-        let (status, got) = CppFile(*file as *mut c_void).read_text(out);
-        (status == K_ERROR_OK).then_some(got)
+    fn read(&self, file: &mut FoundFile, out: &mut [u8]) -> Option<u32> {
+        let (status, got) = file.file_mut().read_bytes(out);
+        (status == K_ERROR_OK).then_some(got.unwrap_or(0))
     }
 
-    fn close(&self, file: &mut usize) -> i32 {
-        CppFile(*file as *mut c_void).close()
+    fn close(&self, file: &mut FoundFile) -> i32 {
+        file.file_mut().close()
     }
 
-    fn delete(&self, file: usize) {
-        delete_found_file_handle(file);
+    fn delete(&self, file: FoundFile) {
+        drop(file);
     }
 
     fn verify(&self, message: &[u8]) {
@@ -265,8 +260,8 @@ pub fn find_model_in_path(path: usize, name: &[u8], shared: &[(u32, i32)]) -> (i
     (status, model)
 }
 
-/// Converts a decoded [`CemModel`] node into sim-owned [`CollisionModel`] data matching `EeGeModel::allocate` +
-/// `EeGeModel::store_loaded` bit-for-bit (vertex/triangle ordering, shared frames, materials, transforms, radii, boxes).
+/// Converts a decoded [`CemModel`] node into sim-owned [`CollisionModel`] data matching the original's
+/// `GEModel::AllocateInternalData` + `StoreLoaded` (the model cache's store) bit-for-bit (vertex/triangle ordering, shared frames, materials, transforms, radii, boxes).
 pub fn cem_to_collision_model(
     model: &CemModel,
     shared: &[(u32, i32)],

@@ -6,7 +6,7 @@
   python3 -I tools/xbuild.py bundle-macos [--exe PATH] [--out DIR]
   python3 -I tools/xbuild.py targets
 
-Builds `ee-aoc` and `ee-sim` via cargo (SDL3 is built by `ee_base/build.rs` from `sdl3-src`),
+Builds `ee-aoc` and `ee-sim` via Cargo,
 stages them to `build/game/` and `build/xbuild/<target>/game/`, and on macOS creates
 `Empire Earth AoC.app` (Info.plist, AppIcon.icns, binary).
 """

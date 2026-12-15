@@ -3,12 +3,11 @@
 //! (`EEUIBUpgradeCall*`), a the unit (an `EEUnit*`) where the op takes one. `upgrade_ffi.rs` asks here after
 //! `upgrade_calls.rs`.
 
-use crate::screens::game_cpp::Cpp;
 #[allow(clippy::wildcard_imports)]
 use crate::screens::upgrade::*;
 
 /// The op `op` (its arguments a, b), `None` for one that is not here.
-pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, call: usize, op: u32, a: i64, b: i64) -> Option<i64> {
+pub(crate) fn op(c: &mut crate::screens::game_cpp::Fake, call: usize, op: u32, a: i64, b: i64) -> Option<i64> {
     Some(match op {
         EE_SCREENS_UP_OP_ALLOWED => c.upx_allowed(call, a, b),
         EE_SCREENS_UP_OP_CAN_BUY => c.upx_can_buy(call, a, b),
@@ -34,10 +33,6 @@ pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, call: usize, op: u32, a: i64, b: i6
         }
         EE_SCREENS_UP_OP_OUT_SET => {
             c.upx_out_set(call, a, b);
-            0
-        }
-        EE_SCREENS_UP_OP_OUT_BYTES => {
-            c.upx_out_bytes(call, a, b);
             0
         }
         EE_SCREENS_UP_OP_BASE_HELP => {
@@ -74,11 +69,6 @@ pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, call: usize, op: u32, a: i64, b: i6
             c.upx_release_mouse(call, a, b);
             0
         }
-        EE_SCREENS_UP_OP_COST_DIFFERS => c.upx_cost_differs(call, a, b),
-        EE_SCREENS_UP_OP_COST_SET => {
-            c.upx_cost_set(call, a, b);
-            0
-        }
         EE_SCREENS_UP_OP_DIRTY => {
             c.upx_dirty(call, a, b);
             0
@@ -87,16 +77,6 @@ pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, call: usize, op: u32, a: i64, b: i6
             c.upx_border_thickness(call, a, b);
             0
         }
-        EE_SCREENS_UP_OP_BAR_SET_PRESSED => {
-            c.upx_bar_set_pressed(call, a, b);
-            0
-        }
-        // the status bar's base presses: a 0 the left press, 1 the left release, else the button's right press
-        EE_SCREENS_UP_OP_BAR_BASE => match a {
-            0 => c.upx_bar_base_l_down(call),
-            1 => c.upx_bar_base_l_up(call),
-            _ => c.upx_bar_base_r_down(call),
-        },
         _ => return None,
     })
 }

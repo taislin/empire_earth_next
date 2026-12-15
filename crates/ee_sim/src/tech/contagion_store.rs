@@ -4,11 +4,8 @@
 //! and swapping, a unit's infection and cure bookkeeping, the update and spread (over [`contagion::update`]), the
 //! checksums, the out-of-sync dump, `Load`, `Save` and `RestorePointers`.
 //!
-//! What stays C++ is the world: a unit's reference count, its calamity flags, the functors' `Infect`, `Cure`,
-//! `Apply` and `Update`, the near-unit search, the immunity effect, the physics random draw, the distance between
-//! two units, a unit by id, the calamity's own checksum, index, functor and dump, the file, and the capture's events.
-//! [`ContagionWorld`] is that host; `EEContagionManager.cpp`'s `ee_contagion_world` answers it in the game. The units'
-//! plain reads (alive, complex, id, player, enemies) are the world views'.
+//! The game implements [`ContagionWorld`] directly for its functors, files, and capture.
+//! Plain unit and player reads use the simulation arena.
 //!
 //! The manager owns its helpers, boxed. Dropping it frees them without the world's release (no cure, no unit
 //! dereferenced), as the original's destructor left them; `DestroyContagionHelper` and `Load`'s clear release them.
@@ -46,12 +43,54 @@ pub struct ContagionUnit {
     pub player: u64,
 }
 
+/// Read the arena once. The snapshot contains no references, so later
+/// operations may move or destroy either unit.
+fn unit_in(world: &crate::World, unit: u64) -> ContagionUnit {
+    let Some(u) = world.units().get_by_handle(unit) else { return ContagionUnit::default() };
+    ContagionUnit {
+        alive: u.unit.mHitPoints > 0,
+        complex: world.units().handle_of_opt(u.unit.mComplexUnit),
+        id: u.rts.mUnitID,
+        player: crate::units::rec::player_handle_in(world, u.rts.mPlayer),
+    }
+}
+
+fn held_distance_in(world: &crate::World, unit: u64, other: u64) -> f32 {
+    use ee_base::math::types::GeTransformation;
+    let units = world.units();
+    let held = units.get_by_handle(unit).and_then(|u| units.get(u.unit.mComplexUnit?));
+    let at = |unit: Option<&crate::world::unit::Unit>| {
+        unit.map_or(GeTransformation { m: [[0.; 4]; 4] }, |u| u.physical_model.location)
+    };
+    at(held).distance_squared_to(&at(units.get_by_handle(other)))
+}
+
 /// The world a helper works on (module docs). Units, functors, calamities and files are the C++ objects' addresses.
 pub trait ContagionWorld {
     /// The unit's plain members.
-    fn unit(&mut self, unit: u64) -> ContagionUnit;
+    fn unit(&mut self, unit: u64) -> ContagionUnit {
+        if unit == 0 {
+            return ContagionUnit::default();
+        }
+        crate::scenario::world_views::read_world(|w| unit_in(w, unit))
+    }
     /// `mPlayer->mEnemies[inOther's player id] != 0` of the near unit's player against the held unit's.
-    fn enemies(&mut self, player: u64, other_player: u64) -> bool;
+    fn enemies(&mut self, player: u64, other_player: u64) -> bool {
+        if player == 0 || other_player == 0 {
+            return false;
+        }
+        crate::scenario::world_views::read_world(|w| {
+            let (Some(pid), Some(oid)) =
+                (w.player_id_of_addr(player as usize), w.player_id_of_addr(other_player as usize))
+            else {
+                return false;
+            };
+            let (Some(p), Some(o)) = (w.player(pid), w.player(oid)) else {
+                return false;
+            };
+            p.saved.mEnemies.get(o.rts.mPlayerID as usize).copied().unwrap_or(0) != 0
+        })
+    }
     /// `Reference()` (`inOn`) or `Dereference()`.
     fn reference(&mut self, unit: u64, on: bool);
     /// The calamity class's flags set on (`inOn`) or cleared from the unit's complex unit, if it has one.
@@ -71,16 +110,15 @@ pub trait ContagionWorld {
     fn can_infect(&mut self, functor: u64, unit: u64) -> bool;
     /// The unit's immunity effect (area effect 3) shown, if it has one: whether it is immune.
     fn immune(&mut self, unit: u64) -> bool;
-    /// `gPhysics->mRandom.Generate()`.
-    fn random(&mut self) -> f32;
-    /// The squared distance between the two units' transformations.
-    fn distance_squared(&mut self, unit: u64, other: u64) -> f32;
+    /// Follow the held unit's complex link and sample both transforms together.
+    /// Missing units use the zero transform, including a missing complex link.
+    fn held_distance_squared(&mut self, unit: u64, other: u64) -> f32 {
+        crate::scenario::world_views::read_world(|world| held_distance_in(world, unit, other))
+    }
     /// `gWorld.GetUnit(inID)` (0 for none).
     fn unit_by_id(&mut self, id: u32) -> u64;
     /// The calamity's `GetOutOfSynchChecksum`.
     fn calamity_checksum(&mut self, calamity: u64) -> i32;
-    /// The calamity's index among the active calamities (None if it is not active).
-    fn calamity_index(&mut self, calamity: u64) -> Option<u32>;
     /// The calamity's class's contagion functor.
     fn calamity_functor(&mut self, calamity: u64) -> u64;
     /// The calamity's `DumpOutOfSynch` to the file.
@@ -224,13 +262,19 @@ impl EeContagionHelper {
     }
 
     /// `Update`: the functor's numbers, the timers and the spread ([`contagion::update`]) over this helper.
-    pub fn update<W: ContagionWorld>(&mut self, w: &mut W, params: &EeContagionParams, elapsed: f32) {
+    pub fn update<W: ContagionWorld>(
+        &mut self,
+        w: &mut W,
+        params: &EeContagionParams,
+        elapsed: f32,
+        random: &ee_base::random::RandomStream,
+    ) {
         let mut state = EeContagionState {
             since_spread: self.fields.mTimeSinceLastSpread,
             since_update: self.fields.mTimeSinceLastUpdate,
         };
         contagion::update(
-            &mut UpdateHost { helper: self, world: w, near: Vec::new(), new: Vec::new() },
+            &mut UpdateHost { helper: self, world: w, random, near: Vec::new(), new: Vec::new() },
             &mut state,
             params,
             elapsed,
@@ -256,6 +300,7 @@ impl EeContagionHelper {
 
 /// The helper's update host: `contagion::update`'s ops on the helper, its near and new units.
 struct UpdateHost<'a, W: ContagionWorld> {
+    random: &'a ee_base::random::RandomStream,
     helper: &'a mut EeContagionHelper,
     world: &'a mut W,
     near: Vec<u64>,
@@ -317,10 +362,9 @@ impl<W: ContagionWorld> ContagionHost for UpdateHost<'_, W> {
                     reply.flags |= EE_CONTAGION_NEAR_NOT_ENEMY;
                 }
             }
-            EeContagionOp::Random => reply.x = w.random(),
+            EeContagionOp::Random => reply.x = self.random.generate(),
             EeContagionOp::DistanceSquared => {
-                let held = w.unit(h.units[at(c.index2)]).complex;
-                reply.x = w.distance_squared(held, self.near[at(c.index)]);
+                reply.x = w.held_distance_squared(h.units[at(c.index2)], self.near[at(c.index)]);
             }
             EeContagionOp::AddNew => self.new.push(self.near[at(c.index)]),
             EeContagionOp::NewView => {
@@ -379,6 +423,7 @@ impl<W: ContagionWorld> HelperIo for HelperStream<'_, W> {
 
 /// The manager's file and lists for `manager_load` and `manager_save`.
 struct ManagerStream<'a, W: ContagionWorld> {
+    active: &'a [usize],
     manager: &'a mut EeContagionManager,
     world: &'a mut W,
     file: u64,
@@ -407,7 +452,8 @@ impl<W: ContagionWorld> ManagerIo for ManagerStream<'_, W> {
         self.manager.helpers.len() as u32
     }
     fn helper_calamity(&mut self, index: u32) -> Option<u32> {
-        self.world.calamity_index(self.manager.helpers[index as usize].calamity)
+        let handle = usize::try_from(self.manager.helpers[index as usize].calamity).ok()?;
+        self.active.iter().position(|&c| c == handle).and_then(|i| u32::try_from(i).ok())
     }
     fn save_helper(&mut self, index: u32) -> i32 {
         self.manager.helpers[index as usize].save(self.world, self.file)
@@ -496,16 +542,19 @@ impl EeContagionManager {
     /// `Load`: the helpers deleted and read with their calamity indexes, the last id (0.273 on); the first error.
     pub fn load<W: ContagionWorld>(&mut self, w: &mut W, file: u64, major: u32, minor: u32, counter: bool) -> i32 {
         let mut next_id = self.next_id;
-        let result =
-            manager_load(&mut ManagerStream { manager: self, world: w, file, major, minor }, &mut next_id, counter);
+        let result = manager_load(
+            &mut ManagerStream { active: &[], manager: self, world: w, file, major, minor },
+            &mut next_id,
+            counter,
+        );
         self.next_id = next_id;
         result
     }
 
     /// `Save`: each helper with its calamity's index (9 if one is not active), the last id (0.273 on).
-    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64, counter: bool) -> i32 {
+    pub fn save<W: ContagionWorld>(&mut self, w: &mut W, file: u64, counter: bool, active: &[usize]) -> i32 {
         let next_id = self.next_id;
-        manager_save(&mut ManagerStream { manager: self, world: w, file, major: 0, minor: 0 }, next_id, counter)
+        manager_save(&mut ManagerStream { active, manager: self, world: w, file, major: 0, minor: 0 }, next_id, counter)
     }
 
     /// `RestorePointers`: each loaded helper on its calamity (by index), its functor and units; the helpers
@@ -527,49 +576,6 @@ impl EeContagionManager {
         for id in dead {
             self.destroy(w, id);
         }
-    }
-}
-
-// ---- the C ABI (`EEContagionManager.cpp`; the world is its `ee_contagion_world`) -----------------------------------
-
-/// `ee_contagion_world`'s operations (`EEContagionManager.cpp`): `a`, `b`, `c` the objects or values, `x` a float,
-/// `io` the op's in or out value.
-pub const EE_CONTAGION_WORLD_REFERENCE: u32 = 1;
-pub const EE_CONTAGION_WORLD_MARK: u32 = 2;
-pub const EE_CONTAGION_WORLD_INFECT: u32 = 3;
-pub const EE_CONTAGION_WORLD_CURE: u32 = 4;
-pub const EE_CONTAGION_WORLD_APPLY: u32 = 5;
-pub const EE_CONTAGION_WORLD_FUNCTOR_UPDATE: u32 = 6;
-pub const EE_CONTAGION_WORLD_NEAR: u32 = 7;
-pub const EE_CONTAGION_WORLD_CAN_INFECT: u32 = 8;
-pub const EE_CONTAGION_WORLD_IMMUNE: u32 = 9;
-pub const EE_CONTAGION_WORLD_RANDOM: u32 = 10;
-pub const EE_CONTAGION_WORLD_DISTANCE: u32 = 11;
-pub const EE_CONTAGION_WORLD_UNIT: u32 = 12;
-pub const EE_CONTAGION_WORLD_CALAMITY_CHECKSUM: u32 = 13;
-pub const EE_CONTAGION_WORLD_CALAMITY_INDEX: u32 = 14;
-pub const EE_CONTAGION_WORLD_CALAMITY_FUNCTOR: u32 = 15;
-pub const EE_CONTAGION_WORLD_CALAMITY_DUMP: u32 = 16;
-pub const EE_CONTAGION_WORLD_TEXT: u32 = 17;
-pub const EE_CONTAGION_WORLD_FILE: u32 = 18;
-pub const EE_CONTAGION_WORLD_CAPTURE: u32 = 19;
-
-/// Typed I/O payload for `ee_contagion_world`.
-pub enum EeContagionWorldIo<'a> {
-    None,
-    Near(&'a mut Vec<u64>),
-    Text(&'a str),
-    Number(ContagionNumber<'a>),
-    Capture(f32),
-}
-
-/// A near-unit list the C++ fills (`EE_CONTAGION_WORLD_NEAR`).
-pub struct EeContagionUnitList(pub(crate) Vec<u64>);
-
-impl EeContagionUnitList {
-    /// Appends a unit to the list `ee_contagion_world` fills.
-    pub fn push(&mut self, unit: u64) {
-        self.0.push(unit);
     }
 }
 

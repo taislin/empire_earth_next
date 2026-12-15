@@ -1,139 +1,189 @@
 use super::*;
-use std::collections::BTreeMap;
 
-/// A recording host: each statement asked (op, a, b, c), its answer from `answers` keyed by (op, a) (0 else).
+#[derive(Debug, PartialEq)]
+enum Event {
+    Forward(u64, Hit),
+    Adjusted,
+    Attacker(u64),
+    BadlyHurt,
+    Taken(u32, i32),
+    Dealt(u32, i32),
+    From(i32, i32),
+    DamageEffect,
+    Sparks,
+    Blood,
+    Points(i32),
+    Timers,
+    Loss(u32, i32),
+    Kill,
+    Explosion,
+    Ping,
+    Refresh,
+}
+use Event::*;
+
 #[derive(Default)]
 struct Mock {
-    log: Vec<(i32, u64, i64, i64)>,
-    answers: BTreeMap<(i32, u64), i64>,
+    state: Defense,
+    loss: super::Loss,
+    icbm: bool,
+    local: bool,
+    events: Vec<Event>,
 }
 
-impl Mock {
-    fn answer(mut self, op: i32, a: u64, value: i64) -> Self {
-        self.answers.insert((op, a), value);
-        self
+impl Combatant for Mock {
+    type Panel = ();
+    fn defense(&mut self, hit: Hit) -> (Defense, i32) {
+        let damage = if self.state.uses_modifiers(hit) {
+            self.events.push(Adjusted);
+            hit.damage - 2
+        } else {
+            hit.damage
+        };
+        (self.state, damage)
     }
-    fn ops(&self) -> Vec<i32> {
-        self.log.iter().map(|e| e.0).collect()
+    fn forward(&mut self, previous: u64, hit: Hit) {
+        self.events.push(Forward(previous, hit))
     }
-    fn count(&self, op: i32) -> usize {
-        self.log.iter().filter(|e| e.0 == op).count()
+    fn enemy_target(&self, attacker: u64) -> Option<u64> {
+        (attacker == 8).then_some(51)
     }
-    fn find(&self, op: i32) -> Option<(i32, u64, i64, i64)> {
-        self.log.iter().copied().find(|e| e.0 == op)
+    fn remember_attacker(&mut self, target: u64) -> bool {
+        self.events.push(Attacker(target));
+        true
     }
-}
-
-impl EuHost for Mock {
-    fn eu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64 {
-        assert_eq!(unit, 1);
-        if op == EE_UNITS_EU_PART_TAKE_HIT {
-            // SAFETY: the four values the body hands over
-            let v = unsafe { std::slice::from_raw_parts(b as usize as *const i64, 4) };
-            self.log.push((op, a, v[1], v[3]));
-            return 0;
+    fn calculate(&mut self, hit_points: i32, damage: i32) -> crate::combat::EeCombatHitPointsOut {
+        crate::combat::hit_points(&crate::combat::EeCombatHitPointsIn { hit_points, damage, max_hit_points: 100 })
+    }
+    fn badly_hurt(&mut self) {
+        self.events.push(BadlyHurt)
+    }
+    fn damage_taken(&mut self, player: u32, damage: i32) {
+        self.events.push(Taken(player, damage))
+    }
+    fn dealt(&mut self, player: u32, damage: i32) {
+        self.events.push(Dealt(player, damage))
+    }
+    fn attack_event(&mut self, attacker: u64) {
+        let (x, y) = event_origin((10, 11), (attacker != 0).then_some((3, 4)));
+        self.events.push(From(x, y))
+    }
+    fn damage_effect(&mut self, _: i32) {
+        self.events.push(DamageEffect)
+    }
+    fn impact(&mut self, sparks: bool) {
+        self.events.push(if sparks { Sparks } else { Blood })
+    }
+    fn store_points(&mut self, points: i32, reset_timers: bool) {
+        self.events.push(Points(points));
+        if reset_timers {
+            self.events.push(Timers);
         }
-        self.log.push((op, a, b, c));
-        *self.answers.get(&(op, a)).unwrap_or(&0)
+    }
+    fn loss(&self, attacker: u32) -> super::Loss {
+        super::Loss { credited_player: u64::from(attacker), ..self.loss }
+    }
+    fn record_loss(&mut self, player: u64, series: i32) {
+        self.events.push(Event::Loss(player as u32, series))
+    }
+    fn kill(&mut self) {
+        self.events.push(Kill)
+    }
+    type Explosion = ();
+    fn kind(&self) -> (u32, Self::Explosion) {
+        (if self.icbm { CP_ICBM } else { 0 }, ())
+    }
+    fn explode(&mut self, _: Self::Explosion) {
+        self.events.push(Explosion)
+    }
+    fn current(&self) -> bool {
+        self.local
+    }
+    fn selected_panel(&self) -> Option<Self::Panel> {
+        self.local.then_some(())
+    }
+    fn resource(&self) -> bool {
+        self.loss.category == RESOURCE
+    }
+    fn ping(&mut self) {
+        self.events.push(Ping)
+    }
+    fn refresh_selection(&mut self, _: Self::Panel) {
+        self.events.push(Refresh)
     }
 }
-
-const ATTACKER: u64 = 50;
 
 fn alive() -> Mock {
-    Mock::default()
-        .answer(EE_UNITS_EU_COMPLEX, 0, 1)
-        .answer(EE_UNITS_EU_HIT_POINTS, 0, 100)
-        .answer(EE_UNITS_EU_APPLY_MORALE, 0, 8)
-        .answer(EE_UNITS_EU_HIT_NEW_POINTS, 0, 92)
-        .answer(EE_UNITS_EU_NUM_PLAYERS, 0, 4)
-        .answer(EE_UNITS_EU_TILE_X, 0, 10)
-        .answer(EE_UNITS_EU_TILE_Y, 0, 11)
+    Mock { state: Defense { points: 100, complex: true, ..Default::default() }, ..Default::default() }
 }
+const HIT: Hit = Hit { attacker: 8, damage: 10, player: 2, mode: 1 };
 
 #[test]
 fn a_linked_part_passes_the_hit_to_its_first_part() {
-    let mut h = Mock::default().answer(EE_UNITS_EU_COMPLEX, 0, 1).answer(EE_UNITS_EU_PREVIOUS_PART, 0, 9);
-    take_hit(&mut h, 1, ATTACKER, 10, 2, 1);
-    assert_eq!(h.ops(), [EE_UNITS_EU_COMPLEX, EE_UNITS_EU_PREVIOUS_PART, EE_UNITS_EU_PART_TAKE_HIT]);
-    assert_eq!(h.log[2], (EE_UNITS_EU_PART_TAKE_HIT, 9, 10, 1));
+    let mut h = alive();
+    h.state.previous = 9;
+    take_hit(&mut h, HIT);
+    assert_eq!(h.events, [Forward(9, HIT)]);
 }
 
 #[test]
 fn a_cinematic_hit_only_sparks() {
-    let mut h = Mock::default().answer(EE_UNITS_EU_IN_CINEMATIC, 0, 1).answer(EE_UNITS_EU_HIT_POINTS, 0, 5).answer(
-        EE_UNITS_EU_HAS_BLOOD,
-        0,
-        1,
-    );
-    take_hit(&mut h, 1, 0, 10, 2, 1);
-    assert_eq!(h.count(EE_UNITS_EU_BLOOD), 1);
-    assert_eq!(h.count(EE_UNITS_EU_HIT_FORMULA), 0);
+    let mut h = alive();
+    h.state.visual_only = true;
+    take_hit(&mut h, HIT);
+    assert_eq!(h.events, [Sparks]);
+    h.events.clear();
+    h.state.points = 0;
+    take_hit(&mut h, HIT);
+    assert!(h.events.is_empty());
 }
 
 #[test]
 fn an_enemy_hit_adjusts_the_damage_and_remembers_the_attacker() {
-    let mut h = alive()
-        .answer(EE_UNITS_EU_ON_MAP, ATTACKER, 1)
-        .answer(EE_UNITS_EU_IS_ENEMY, ATTACKER, 1)
-        .answer(EE_UNITS_EU_TARGETABLE, ATTACKER, 1)
-        .answer(EE_UNITS_EU_COMPLEX_OF, ATTACKER, 51)
-        .answer(EE_UNITS_EU_SHOOTS_TRACERS, 51, 1)
-        .answer(EE_UNITS_EU_HAS_SPARKS, 0, 1)
-        .answer(EE_UNITS_EU_HAS_BLOOD, 0, 1)
-        .answer(EE_UNITS_EU_TILE_X, ATTACKER, 3)
-        .answer(EE_UNITS_EU_TILE_Y, ATTACKER, 4)
-        .answer(EE_UNITS_EU_HAS_UNITS_STATE, 0, 1);
-    take_hit(&mut h, 1, ATTACKER, 10, 2, 1);
-    // the modifiers, then the morale's damage into the formula
-    assert_eq!(h.find(EE_UNITS_EU_HIT_FORMULA), Some((EE_UNITS_EU_HIT_FORMULA, 0, 100, 8)));
-    assert_eq!(h.find(EE_UNITS_EU_SET_LAST_ATTACKER).map(|e| e.1), Some(51));
-    assert_eq!(h.find(EE_UNITS_EU_DAMAGE_TAKEN), Some((EE_UNITS_EU_DAMAGE_TAKEN, 0, 2, 8)));
-    assert_eq!(h.find(EE_UNITS_EU_ON_DEALT), Some((EE_UNITS_EU_ON_DEALT, 0, 2, 8)));
-    assert_eq!(h.find(EE_UNITS_EU_ADD_ATTACK_EVENT), Some((EE_UNITS_EU_ADD_ATTACK_EVENT, 0, 3, 4)));
-    // tracers: no sparks, blood instead
-    assert_eq!(h.count(EE_UNITS_EU_SPARKS), 0);
-    assert_eq!(h.count(EE_UNITS_EU_BLOOD), 1);
-    assert_eq!(h.find(EE_UNITS_EU_SET_HIT_POINTS), Some((EE_UNITS_EU_SET_HIT_POINTS, 0, 92, 0)));
-    assert_eq!(h.count(EE_UNITS_EU_KILL), 0);
+    let mut h = alive();
+    take_hit(&mut h, HIT);
+    assert_eq!(
+        h.events,
+        [Adjusted, Attacker(51), Taken(2, 8), Dealt(2, 8), From(3, 4), DamageEffect, Blood, Points(92), Timers]
+    );
 }
 
 #[test]
 fn a_ground_hit_skips_the_modifiers() {
     let mut h = alive();
-    take_hit(&mut h, 1, 0, 10, 0, 2);
-    assert_eq!(h.count(EE_UNITS_EU_APPLY_MODIFIERS), 0);
-    assert_eq!(h.find(EE_UNITS_EU_HIT_FORMULA), Some((EE_UNITS_EU_HIT_FORMULA, 0, 100, 10)));
-    // player 0 has no Lua count; the event is at the unit's own tile
-    assert_eq!(h.count(EE_UNITS_EU_ON_DEALT), 0);
-    assert_eq!(h.find(EE_UNITS_EU_ADD_ATTACK_EVENT), Some((EE_UNITS_EU_ADD_ATTACK_EVENT, 0, 10, 11)));
+    take_hit(&mut h, Hit { damage: 10, mode: 2, ..Default::default() });
+    assert_eq!(h.events, [Taken(0, 10), From(10, 11), DamageEffect, Sparks, Points(90), Timers]);
+    assert_eq!(event_origin((10, 11), Some((-1, 5))), (10, 11));
 }
 
 #[test]
 fn a_killing_hit_kills_and_counts_the_loss() {
-    let mut h = alive()
-        .answer(EE_UNITS_EU_HIT_NEW_POINTS, 0, 0)
-        .answer(EE_UNITS_EU_CATEGORY, 0, CATEGORY_AIRPLANE)
-        .answer(EE_UNITS_EU_COMPLEX_CATEGORY, 0, CATEGORY_GATE)
-        .answer(EE_UNITS_EU_PLAYER_ID, 0, 3)
-        .answer(EE_UNITS_EU_FIRST_PLAYER_ID, 0, 0)
-        .answer(EE_UNITS_EU_UNIT_TYPE, 0, UNIT_TYPE_CP_ICBM)
-        .answer(EE_UNITS_EU_IS_CURRENT_PLAYER, 0, 1)
-        .answer(EE_UNITS_EU_SELECTED, 0, 1);
-    take_hit(&mut h, 1, 0, 200, 2, 2);
-    assert_eq!(h.find(EE_UNITS_EU_STATS_RESET), Some((EE_UNITS_EU_STATS_RESET, 0, 2, 2)));
-    let ops = h.ops();
-    let kill = ops.iter().position(|&o| o == EE_UNITS_EU_KILL).unwrap();
-    assert_eq!(ops[kill + 1], EE_UNITS_EU_SET_HIT_POINTS);
-    assert_eq!(h.count(EE_UNITS_EU_ICBM_EXPLOSION), 1);
-    assert_eq!(h.count(EE_UNITS_EU_MINIMAP_PING), 1);
-    assert_eq!(ops.last(), Some(&EE_UNITS_EU_POST_424));
+    let mut h = alive();
+    h.icbm = true;
+    h.local = true;
+    h.loss = super::Loss { category: 3, complex_category: GATE, owner: 3, first: 0, ..Default::default() };
+    take_hit(&mut h, Hit { attacker: 0, damage: 200, player: 2, mode: 2 });
+    assert_eq!(
+        h.events,
+        [
+            BadlyHurt,
+            Taken(2, 200),
+            Dealt(2, 200),
+            From(10, 11),
+            Event::Loss(2, 2),
+            Kill,
+            Points(0),
+            Explosion,
+            Ping,
+            Refresh
+        ]
+    );
 }
 
 #[test]
 fn a_dead_resource_just_drops_to_zero() {
-    let mut h = alive().answer(EE_UNITS_EU_HIT_NEW_POINTS, 0, -5).answer(EE_UNITS_EU_CATEGORY, 0, CATEGORY_RESOURCE);
-    take_hit(&mut h, 1, 0, 200, 2, 2);
-    assert_eq!(h.find(EE_UNITS_EU_SET_HIT_POINTS), Some((EE_UNITS_EU_SET_HIT_POINTS, 0, 0, 0)));
-    assert_eq!(h.count(EE_UNITS_EU_KILL), 0);
+    let mut h = alive();
+    h.loss.category = RESOURCE;
+    take_hit(&mut h, Hit { attacker: 0, damage: 200, player: 2, mode: 2 });
+    assert_eq!(h.events, [BadlyHurt, Taken(2, 200), Dealt(2, 200), From(10, 11), Points(0)]);
 }

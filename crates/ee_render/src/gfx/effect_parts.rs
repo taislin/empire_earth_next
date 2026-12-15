@@ -8,6 +8,7 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::{DrawList, SpriteKind};
 use crate::gfx::effect_2d::Effect2DHost;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts};
 use crate::gfx::effect_state::{
@@ -16,9 +17,7 @@ use crate::gfx::effect_state::{
 };
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{
-    Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, EE_GFX_SPRITE_BLENDED, ZBUFFER_TEST_ONLY,
-};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
 
 /// `kEffect2DExhaustTrail` .. the kinds of this file.
 pub const EE_GFX_EFFECT_KIND_EXHAUST_TRAIL: i32 = 3;
@@ -83,12 +82,12 @@ fn make_parts<H: Effect2DHost>(r: &mut EeGfxEffectRecord, lift: f32, h: &mut H) 
 ///
 /// # Safety
 /// As `effect_2d::effect2d`.
-pub fn parts<H: Effect2DHost, R: Raster>(
+pub fn parts<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record lives across a host call
     let kind = r.kind;
@@ -186,7 +185,6 @@ pub fn parts<H: Effect2DHost, R: Raster>(
                 t.m[2][3] = part.position.z;
                 x.model_transform(model, &t);
                 x.model_scale(model, g.size);
-                x.model_prepare(model);
                 res = x.model_draw(model, 1.0);
                 i += 1;
             }
@@ -222,7 +220,6 @@ pub fn parts<H: Effect2DHost, R: Raster>(
                 t.m[2][3] = part.position.z;
                 x.model_transform(model, &t);
                 x.model_scale(model, scale);
-                x.model_prepare(model);
                 res = x.model_draw(model, 1.0);
                 i += 1;
             }
@@ -385,12 +382,12 @@ fn fire_part<H: Effect2DHost>(r: &mut EeGfxEffectRecord, i: u32, g: &EeGfxGraphi
 ///
 /// # Safety
 /// As `parts`.
-fn blast<H: Effect2DHost, R: Raster>(
+fn blast<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -444,21 +441,21 @@ fn blast<H: Effect2DHost, R: Raster>(
             let alpha = 1.0 - (g.param3 * age + (1.0 - g.param3));
             let offset = -g.alpha;
             let reference = alpha_ref(g);
-            x.sprite(EE_GFX_SPRITE_BLENDED, &p, white, s.rotation, size, alpha, 1.0, reference);
+            x.sprite(SpriteKind::Blended, &p, white, s.rotation, size, alpha, 1.0, reference);
             if !(delay >= 0.0) {
                 return 0;
             }
             p.x += s.velocity.x * offset;
             p.y += s.velocity.y * offset;
             p.z += s.velocity.z * offset;
-            x.sprite(EE_GFX_SPRITE_BLENDED, &p, white, s.rotation + 1.047_197_6, size2, alpha, 1.0, reference);
+            x.sprite(SpriteKind::Blended, &p, white, s.rotation + 1.047_197_6, size2, alpha, 1.0, reference);
             if !(delay2 >= 0.0) {
                 return 0;
             }
             p.x += s.velocity.x * offset;
             p.y += s.velocity.y * offset;
             p.z += s.velocity.z * offset;
-            x.sprite(EE_GFX_SPRITE_BLENDED, &p, white, s.rotation + 2.094_395_2, size3, alpha, 1.0, reference);
+            x.sprite(SpriteKind::Blended, &p, white, s.rotation + 2.094_395_2, size3, alpha, 1.0, reference);
             0
         }
         // 0xe6d9b: ages and moves along the direction, slowing to a stop at parameter 2's age, drifting with the wind
@@ -496,12 +493,12 @@ fn blast<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `parts`.
-fn plume<H: Effect2DHost, R: Raster>(
+fn plume<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -543,7 +540,7 @@ fn plume<H: Effect2DHost, R: Raster>(
             let size = (g.size - g.start_size) * s.draw_age + g.start_size;
             let white = EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 };
             x.sprite(
-                EE_GFX_SPRITE_BLENDED,
+                SpriteKind::Blended,
                 &s.draw_position,
                 white,
                 p.rotation,

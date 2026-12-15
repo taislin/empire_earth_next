@@ -18,10 +18,9 @@ use std::sync::{Mutex, OnceLock};
 use ee_base::math::types::GeTransformation;
 use ee_sim::world::ClassView;
 
-use crate::ge::cppobj;
-use crate::ge::modobj::{ee_ge_mod_ptr, EeGeModPtr, EeGeModel};
 use crate::gfx::effect_reads::layout;
 use crate::gfx::fill::{EeGfxFillObject, EeGfxFillUnit};
+use ee_sim::geom::model_handle::ModelHandle;
 
 /// The record's tag ('RFIL').
 pub const EE_GFX_RFIL_TAG: u32 = 0x4c49_4652;
@@ -29,7 +28,7 @@ const FNV_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
 
 /// A C++ array (a vector's elements or a flattened map): `count` entries from `data`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct EeGfxRfilSpan {
     pub data: *const c_void,
     pub count: usize,
@@ -42,12 +41,8 @@ pub struct EeGfxRfilPair {
     pub value: usize,
 }
 
-/// A flattened texture map: `count` pairs from `data`.
-#[derive(Clone, Copy)]
-pub struct EeGfxRfilPairs {
-    pub data: *const EeGfxRfilPair,
-    pub count: usize,
-}
+/// Keep the ordered entries alive while a reader has the frame.
+pub type EeGfxRfilPairs = std::sync::Arc<Vec<EeGfxRfilPair>>;
 
 /// One render unit (`EERenderUnit`, Rust-owned since LLE/UI round 13: gamecpp ro_lists.rs holds the pool): the
 /// fill's head, the extra bars' fractions, the turning parts (yaw angles for the turrets' models, roll for the
@@ -56,13 +51,16 @@ pub struct EeGfxRfilPairs {
 #[derive(Clone, Debug)]
 pub struct EeGfxListUnit {
     pub head: EeGfxFillUnit,
+    pub inner_collision_sphere: f32,
+    pub class_scale: f32,
+    pub air: bool,
     pub health_bars: Vec<f32>,
     pub turret_angles: Vec<f32>,
-    pub turret_models: Vec<usize>,
+    pub turret_models: Vec<Option<ModelHandle>>,
     pub orbital_angles: Vec<f32>,
-    pub orbital_models: Vec<usize>,
+    pub orbital_models: Vec<Option<ModelHandle>>,
     pub wheel_angles: Vec<f32>,
-    pub wheel_models: Vec<usize>,
+    pub wheel_models: Vec<Option<ModelHandle>>,
     pub name: Vec<u8>,
 }
 
@@ -77,6 +75,9 @@ impl Default for EeGfxListUnit {
         };
         EeGfxListUnit {
             head,
+            inner_collision_sphere: 0.0,
+            class_scale: 0.0,
+            air: false,
             health_bars: Vec::new(),
             turret_angles: Vec::new(),
             turret_models: Vec::new(),
@@ -112,6 +113,7 @@ pub struct EeGfxListGhost {
     pub cells: [[u8; 12]; 12],
     pub tile_x: i32,
     pub tile_y: i32,
+    pub land_building: bool,
 }
 
 impl Default for EeGfxListGhost {
@@ -122,6 +124,7 @@ impl Default for EeGfxListGhost {
             cells: [[0; 12]; 12],
             tile_x: 0,
             tile_y: 0,
+            land_building: false,
         }
     }
 }
@@ -137,7 +140,7 @@ pub struct EeGfxListLine {
 
 /// One filled frame.
 /// cbindgen:ignore
-#[derive(Clone, Copy)]
+#[derive(Clone, Default)]
 pub struct EeGfxRfilFrame {
     /// the keys: the frame counter, the physics' ticks, the sway clock, the yaw, the world's transformation, the
     /// flags (free camera 1, orthographic 2, ambient 4), the pointed-at unit's id (-1: none), the world's key, the
@@ -330,26 +333,34 @@ fn object_name(object: usize) -> u32 {
     if object == 0 {
         return 0;
     }
-    let file: usize = rd(object, layout().gobj_file_name);
-    if file == 0 {
-        return 0;
-    }
-    // SAFETY: a live UString
-    text32(c_text(unsafe { cppobj::str_text(file) }))
+    rd(object, layout().gobj_file_name_hash)
 }
 
-fn model_name(model: usize) -> u32 {
-    if model == 0 {
-        return 0;
-    }
-    // SAFETY: a live model's name
-    text32(c_text(unsafe {
-        cppobj::str_text(ee_ge_mod_ptr(cppobj::counted::<EeGeModel>(model), EeGeModPtr::Name) as usize)
-    }))
+fn model_name(model: Option<ModelHandle>) -> u32 {
+    let Some(model) = model else { return 0 };
+    text32(Some(&crate::gfx::effect_reads::model_info(Some(model)).name))
 }
 
-fn class_name(world: &ee_sim::World, class: usize) -> u32 {
-    ClassView::from_world_handle(world, class as u64).map_or(0, |c| c.unit_type() as u32)
+/// Class type names from the same arena that supplied this frame's world
+/// key. Missing or retired handles keep their pointer order but have name zero.
+#[derive(Default)]
+pub struct ClassNames(BTreeMap<u64, u32>);
+
+impl ClassNames {
+    pub fn capture(world: &ee_sim::World, handles: impl IntoIterator<Item = u64>) -> Self {
+        let mut names = Self::default();
+        for handle in handles {
+            names
+                .0
+                .entry(handle)
+                .or_insert_with(|| ClassView::from_world_handle(world, handle).map_or(0, |c| c.unit_type() as u32));
+        }
+        names
+    }
+
+    fn name(&self, handle: u64) -> u32 {
+        self.0.get(&handle).copied().unwrap_or_default()
+    }
 }
 
 fn floats_bytes(v: &[f32]) -> Vec<u8> {
@@ -361,7 +372,7 @@ fn transformation_bytes(t: &GeTransformation) -> Vec<u8> {
 }
 
 struct Ctx<'a> {
-    world: &'a ee_sim::World,
+    classes: &'a ClassNames,
 }
 
 impl Ctx<'_> {
@@ -369,10 +380,11 @@ impl Ctx<'_> {
         d.u32(v.len() as u32);
         d.floats(v);
     }
-    fn model_vector(&self, d: &mut Digest<'_>, v: &[usize]) {
+    fn model_vector(&self, d: &mut Digest<'_>, v: &[Option<ModelHandle>]) {
         d.u32(v.len() as u32);
         for &m in v {
-            d.pointer(m, model_name(m));
+            // (a model's identity: its handle, as the original's address)
+            d.pointer(ModelHandle::raw_of(m) as usize, model_name(m));
         }
     }
     fn unit_digest(&self, w: &mut Writer, unit: &EeGfxListUnit) -> u64 {
@@ -391,7 +403,7 @@ impl Ctx<'_> {
         let name = unit.name_bytes();
         d.u32(name.len() as u32);
         d.bytes(name);
-        d.pointer(u.info as usize, class_name(self.world, u.info as usize));
+        d.pointer(u.info as usize, self.classes.name(u.info));
         d.pointer(u.source as usize, object_name(u.source as usize));
         d.pointer(u.source2 as usize, object_name(u.source2 as usize));
         for f in [
@@ -441,7 +453,7 @@ impl Ctx<'_> {
         let mut d = Digest::new(w);
         d.bytes(&transformation_bytes(&u.transformation));
         d.floats(&u.player_color);
-        d.pointer(u.info as usize, class_name(self.world, u.info as usize));
+        d.pointer(u.info as usize, self.classes.name(u.info));
         d.pointer(u.source as usize, object_name(u.source as usize));
         d.pointer(u.source2 as usize, object_name(u.source2 as usize));
         d.f32(u.scale);
@@ -494,7 +506,7 @@ fn shadow_digest(w: &mut Writer, s: &EeGfxFillObject) -> u64 {
 ///
 /// # Safety
 /// The frame's pointers are live (the fill's lists, under the world's read lock).
-pub unsafe fn record(f: &EeGfxRfilFrame) -> Vec<u8> {
+pub unsafe fn record(classes: &ClassNames, f: &EeGfxRfilFrame) -> Vec<u8> {
     // SAFETY: the caller's contract (the pools and lists live for the call)
     let (unit_list, ghosts, lines) = unsafe {
         (
@@ -503,80 +515,74 @@ pub unsafe fn record(f: &EeGfxRfilFrame) -> Vec<u8> {
             slice(f.lines.data as *const EeGfxListLine, f.lines.count),
         )
     };
-    ee_sim::world::game_hooks::with_world(|world| {
-        let c = Ctx { world };
-        let unit_stride = std::mem::size_of::<EeGfxListUnit>();
-        let shadow_stride = std::mem::size_of::<EeGfxFillObject>();
-        let (units, shadows) = (f.units as usize, f.shadows as usize);
-        let mut w = Writer::default();
-        w.u32(f.frame);
-        w.u32(f.ticks);
-        w.u32(f.sway);
-        w.f32(f.yaw);
-        w.u64(fnv(&transformation_bytes(&f.world_transformation), FNV_BASIS));
-        w.u32(f.flags);
-        w.i32(f.picked);
-        w.u64(f.world_key);
-        w.f32(f.fighting);
-        w.f32(f.unit_count);
-        w.u32(f.units_used as u32);
-        for u in unit_list {
-            w.u32(u.head.unit_id as u32);
-            w.f32(u.head.opacity);
-            let digest = c.unit_digest(&mut w, u);
-            w.u64(digest);
+    let c = Ctx { classes };
+    let unit_stride = std::mem::size_of::<EeGfxListUnit>();
+    let shadow_stride = std::mem::size_of::<EeGfxFillObject>();
+    let (units, shadows) = (f.units as usize, f.shadows as usize);
+    let mut w = Writer::default();
+    w.u32(f.frame);
+    w.u32(f.ticks);
+    w.u32(f.sway);
+    w.f32(f.yaw);
+    w.u64(fnv(&transformation_bytes(&f.world_transformation), FNV_BASIS));
+    w.u32(f.flags);
+    w.i32(f.picked);
+    w.u64(f.world_key);
+    w.f32(f.fighting);
+    w.f32(f.unit_count);
+    w.u32(f.units_used as u32);
+    for u in unit_list {
+        w.u32(u.head.unit_id as u32);
+        w.f32(u.head.opacity);
+        let digest = c.unit_digest(&mut w, u);
+        w.u64(digest);
+    }
+    w.u32(f.shadows_used as u32);
+    for i in 0..f.shadows_used {
+        let s: EeGfxFillObject = rd(shadows, (i * shadow_stride) as u64);
+        w.f32(s.opacity);
+        w.f32(s.fraction);
+        let digest = shadow_digest(&mut w, &s);
+        w.u64(digest);
+    }
+    for (k, map) in f.maps.iter().enumerate() {
+        let entries: Vec<(usize, usize)> = map.iter().map(|p| (p.key, p.value)).collect();
+        if k < 3 {
+            texture_map(&mut w, &entries, units, unit_stride, f.units_used);
+        } else {
+            texture_map(&mut w, &entries, shadows, shadow_stride, f.shadows_used);
         }
-        w.u32(f.shadows_used as u32);
-        for i in 0..f.shadows_used {
-            let s: EeGfxFillObject = rd(shadows, (i * shadow_stride) as u64);
-            w.f32(s.opacity);
-            w.f32(s.fraction);
-            let digest = shadow_digest(&mut w, &s);
-            w.u64(digest);
-        }
-        for (k, map) in f.maps.iter().enumerate() {
-            let entries: Vec<(usize, usize)> =
-                span::<EeGfxRfilPair>(EeGfxRfilSpan { data: map.data as *const c_void, count: map.count })
-                    .iter()
-                    .map(|p| (p.key as usize, p.value as usize))
-                    .collect();
-            if k < 3 {
-                texture_map(&mut w, &entries, units, unit_stride, f.units_used);
-            } else {
-                texture_map(&mut w, &entries, shadows, shadow_stride, f.shadows_used);
-            }
-        }
-        let selected: Vec<usize> = span(f.selected_units);
-        w.u32(selected.len() as u32);
-        for u in selected {
-            w.i32(pool_index(u, units, unit_stride, f.units_used));
-        }
-        let selected: Vec<usize> = span(f.selected_objects);
-        w.u32(selected.len() as u32);
-        for s in selected {
-            w.i32(pool_index(s, shadows, shadow_stride, f.shadows_used));
-        }
-        w.i32(pool_index(f.selected_unit as usize, units, unit_stride, f.units_used));
-        w.i32(pool_index(f.selected_object as usize, shadows, shadow_stride, f.shadows_used));
-        w.i32(pool_index(f.label_unit as usize, units, unit_stride, f.units_used));
-        w.u32(if f.label_unit.is_null() { 0 } else { text32(c_text(f.label_name)) });
-        let ids: Vec<u32> = span(f.picked_ids);
-        w.u32(ids.len() as u32);
-        for id in ids {
-            w.u32(id as u32);
-        }
-        w.u32(ghosts.len() as u32);
-        for g in ghosts {
-            let digest = c.ghost_digest(&mut w, g);
-            w.u64(digest);
-        }
-        w.u32(lines.len() as u32);
-        for line in lines {
-            let digest = c.line_digest(&mut w, line);
-            w.u64(digest);
-        }
-        w.data
-    })
+    }
+    let selected: Vec<usize> = span(f.selected_units);
+    w.u32(selected.len() as u32);
+    for u in selected {
+        w.i32(pool_index(u, units, unit_stride, f.units_used));
+    }
+    let selected: Vec<usize> = span(f.selected_objects);
+    w.u32(selected.len() as u32);
+    for s in selected {
+        w.i32(pool_index(s, shadows, shadow_stride, f.shadows_used));
+    }
+    w.i32(pool_index(f.selected_unit as usize, units, unit_stride, f.units_used));
+    w.i32(pool_index(f.selected_object as usize, shadows, shadow_stride, f.shadows_used));
+    w.i32(pool_index(f.label_unit as usize, units, unit_stride, f.units_used));
+    w.u32(if f.label_unit.is_null() { 0 } else { text32(c_text(f.label_name)) });
+    let ids: Vec<u32> = span(f.picked_ids);
+    w.u32(ids.len() as u32);
+    for id in ids {
+        w.u32(id as u32);
+    }
+    w.u32(ghosts.len() as u32);
+    for g in ghosts {
+        let digest = c.ghost_digest(&mut w, g);
+        w.u64(digest);
+    }
+    w.u32(lines.len() as u32);
+    for line in lines {
+        let digest = c.line_digest(&mut w, line);
+        w.u64(digest);
+    }
+    w.data
 }
 
 /// The capture file, opened at the first fill (`EE_RENDER_CAPTURE`, absolute: the game changes into its data root
@@ -598,11 +604,11 @@ pub fn active() -> bool {
 ///
 /// # Safety
 /// As [`record`].
-pub unsafe fn write(frame: &EeGfxRfilFrame) {
+pub unsafe fn write(classes: &ClassNames, frame: &EeGfxRfilFrame) {
     let mut file = file().lock().unwrap();
     let Some(out) = file.as_mut() else { return };
     // SAFETY: the caller's contract
-    let data = unsafe { record(frame) };
+    let data = unsafe { record(classes, frame) };
     let mut bytes = Vec::with_capacity(data.len() + 8);
     bytes.extend_from_slice(&EE_GFX_RFIL_TAG.to_le_bytes());
     bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());

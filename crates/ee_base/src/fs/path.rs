@@ -43,7 +43,7 @@ pub fn path_find(
     for (i, archive) in archives.iter().enumerate() {
         let (result, member) = archive.find_member(lowered.bytes());
         if result == status::OK {
-            out_directory.assign(&archive.archive_file);
+            out_directory.assign(archive.archive_file());
             *out_member = member;
             *out_archive = i;
             return status::OK;

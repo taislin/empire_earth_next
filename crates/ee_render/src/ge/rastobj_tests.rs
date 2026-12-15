@@ -16,15 +16,7 @@ thread_local! {
 unsafe fn log_host(_owner: *mut c_void, op: EeGeRastOp, _obj: *mut c_void, a: isize, b: isize) -> isize {
     LOG.with(|l| l.borrow_mut().push((op, a, b)));
     match op {
-        EeGeRastOp::FontNew => 0x100,
-        EeGeRastOp::TextNew => 0x200,
         EeGeRastOp::NameNew => 0x300,
-        EeGeRastOp::ModelBoundingRadius | EeGeRastOp::ModelGraphicsRadius => 2.0f32.to_bits() as isize,
-        EeGeRastOp::ModelCenter => {
-            // SAFETY: a points at a point
-            unsafe { *(a as *mut Ge3DPoint) = Ge3DPoint { x: 0.0, y: 5.0, z: 0.0 } };
-            0
-        }
         _ => 0,
     }
 }
@@ -34,54 +26,21 @@ fn ops() -> Vec<(EeGeRastOp, isize, isize)> {
 }
 
 #[test]
-fn the_whole_constructor_and_destructor_without_a_device_are_the_plain_ones() {
-    let _lock = STATICS.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: the mock host answers every operation
-    unsafe {
-        let p = ee_ge_rast_new_drawing(log_host, 0x10 as *mut c_void, 0x20 as *const c_void, None, None);
-        assert!(!crate::ge::list2d::ready(), "no executor given: the draw list stays the tests'");
-        let made: Vec<EeGeRastOp> = ops().into_iter().map(|o| o.0).collect();
-        assert_eq!(made.first(), Some(&EeGeRastOp::NameNew));
-        assert_eq!(made.len(), 11);
-        // ee_dx7r_destroy_all with no DX7 rasterizer is this call (the dx7 module is not in the tests)
-        crate::ge::rastobj::EeGeRasterizer::destroy(p);
-        let gone: Vec<EeGeRastOp> = ops().into_iter().map(|o| o.0).collect();
-        use EeGeRastOp::*;
-        assert_eq!(gone, [FontDereference, TextDelete, LockDestroy, NameDelete]);
-    }
-}
-
-#[test]
-fn the_constructor_makes_the_debug_text_and_the_destructor_releases_it_in_order() {
+fn rasterizer_releases_drawing_lock_before_its_name() {
     let _lock = STATICS.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: the mock host answers every operation
     unsafe {
         let p = ee_ge_rast_new(log_host, 0x10 as *mut c_void, 0x20 as *const c_void);
         let made: Vec<EeGeRastOp> = ops().into_iter().map(|o| o.0).collect();
         use EeGeRastOp::*;
-        assert_eq!(
-            made,
-            [
-                NameNew,
-                LockCreate,
-                Verify,
-                FontNew,
-                TextNew,
-                TextSetAlignment,
-                TextSetFgColor,
-                TextSetBgColor,
-                TextSetFont,
-                TextSetIsTransparent,
-                TextSetLocation
-            ]
-        );
+        assert_eq!(made, [NameNew, LockCreate, Verify]);
         assert_eq!(ee_ge_rast_get(p, EeGeRastVal::Culling), 2);
         assert_eq!(ee_ge_rast_get(p, EeGeRastVal::ScreenId), 1);
         assert_eq!(ee_ge_rast_get(p, EeGeRastVal::IsActivated), 0);
-        assert_eq!(*ee_ge_rast_color(p, false), WHITE);
+        assert_eq!((*p).ambient_color, WHITE);
         crate::ge::rastobj::EeGeRasterizer::destroy(p);
         let gone: Vec<EeGeRastOp> = ops().into_iter().map(|o| o.0).collect();
-        assert_eq!(gone, [FontDereference, TextDelete, LockDestroy, NameDelete]);
+        assert_eq!(gone, [LockDestroy, NameDelete]);
     }
 }
 
@@ -91,9 +50,16 @@ fn a_screen_record_starts_as_the_original_and_deactivate_releases_its_surfaces()
     // SAFETY: the mock host answers every operation
     unsafe {
         let p = ee_ge_rast_new(log_host, 0x10 as *mut c_void, 0x20 as *const c_void);
-        ee_ge_rast_add_screen(p, 0x40 as *mut c_void);
-        let s = &mut *ee_ge_rast_screen(p, 0);
-        assert!(ee_ge_rast_screen(p, 1).is_null());
+        (*p).add_screen(0x40 as *mut c_void);
+        let first = std::ptr::from_ref((*p).screen(0));
+        assert_eq!(ee_ge_rast_get(p, EeGeRastVal::ScreenCount), 1);
+        for _ in 0..16 {
+            (*p).add_screen(0x41 as *mut c_void);
+        }
+        assert_eq!(std::ptr::from_ref((*p).screen(0)), first);
+        (*p).screen_mut(1).set_state(EeGeRastState::WaitForVSync, 0);
+        assert!(!(*p).screen(1).wait_for_vsync);
+        let s = (*p).screen_mut(0);
         assert_eq!(s.screen as usize, 0x40);
         assert!(s.wait_for_vsync && !s.is_screen_activated && !s.has_texture);
         assert_eq!((s.fog.density, s.fog.start, s.fog.end, s.fog.scale), (1.0, 0.0, 1.0, 1.0));
@@ -117,21 +83,21 @@ fn the_setters_record_each_state_and_the_fog_range_its_scale() {
     // SAFETY: the mock host answers every operation
     unsafe {
         let p = ee_ge_rast_new(log_host, 0x10 as *mut c_void, 0x20 as *const c_void);
-        ee_ge_rast_add_screen(p, 0x40 as *mut c_void);
-        ee_ge_rast_screen_set(p, 0, EeGeRastState::ZCompare, 7);
-        ee_ge_rast_screen_set(p, 0, EeGeRastState::FogDensity, 0.25f32.to_bits() as isize);
-        ee_ge_rast_screen_set(p, 0, EeGeRastState::WaitForVSync, 0);
-        ee_ge_rast_set_blending(p, 0, 5, 6);
-        ee_ge_rast_set_fog_range(p, 0, 2.0, 6.0);
-        let s = &*ee_ge_rast_screen(p, 0);
+        (*p).add_screen(0x40 as *mut c_void);
+        (*p).screen_mut(0).set_state(EeGeRastState::ZCompare, 7);
+        (*p).screen_mut(0).set_state(EeGeRastState::FogDensity, 0.25f32.to_bits() as isize);
+        (*p).screen_mut(0).set_state(EeGeRastState::WaitForVSync, 0);
+        (*p).screen_mut(0).set_blending(5, 6);
+        (*p).screen_mut(0).set_fog_range(2.0, 6.0);
+        let s = (*p).screen(0);
         assert_eq!((s.z_compare, s.blend_source, s.blend_destination), (7, 5, 6));
         assert_eq!((s.fog.density, s.fog.start, s.fog.end, s.fog.scale), (0.25, 2.0, 6.0, 0.25));
         assert!(!s.wait_for_vsync);
-        ee_ge_rast_set_ambient_color(p, &EeGeRastColor { red: 1.0, green: 0.5, blue: 0.25 });
-        ee_ge_rast_set_ambient_intensity(p, 2.0);
-        assert_eq!(*ee_ge_rast_color(p, true), EeGeRastColor { red: 2.0, green: 1.0, blue: 0.5 });
-        ee_ge_rast_set_ambient_color(p, &EeGeRastColor { red: 0.5, green: 0.5, blue: 0.5 });
-        assert_eq!(*ee_ge_rast_color(p, true), EeGeRastColor { red: 1.0, green: 1.0, blue: 1.0 });
+        (*p).set_ambient(Some(EeGeRastColor { red: 1.0, green: 0.5, blue: 0.25 }), 0.0);
+        (*p).set_ambient(None, 2.0);
+        assert_eq!((*p).computed_ambient_color, EeGeRastColor { red: 2.0, green: 1.0, blue: 0.5 });
+        (*p).set_ambient(Some(EeGeRastColor { red: 0.5, green: 0.5, blue: 0.5 }), 0.0);
+        assert_eq!((*p).computed_ambient_color, EeGeRastColor { red: 1.0, green: 1.0, blue: 1.0 });
         crate::ge::rastobj::EeGeRasterizer::destroy(p);
     }
 }

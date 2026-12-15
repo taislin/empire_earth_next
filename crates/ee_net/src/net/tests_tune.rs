@@ -158,3 +158,87 @@ fn the_conversions_are_x86_64s() {
     assert_eq!(f32_to_u32(x), x as u32);
     assert!(f32_to_u32(x) >= 0xff);
 }
+
+/// A server with the game's defaults (125 and 15 PTs a second at most and least, a 30 percent tuning threshold: the
+/// cost factor 100 / 30, a 350 ms send interval) and one client whose average physics tick is `cpu` ms.
+struct Pace {
+    cpu: u16,
+    fields: RefCell<std::collections::HashMap<u32, u32>>,
+}
+
+impl Pace {
+    fn new(cpu: u16) -> Self {
+        let fields = [
+            (Field::SendInterval, 350),
+            (Field::MaxPTsPerSecond, 125),
+            (Field::MinPTsPerSecond, 15),
+            (Field::CostFactor, (100.0f32 / 30.0).to_bits()),
+        ];
+        Pace { cpu, fields: RefCell::new(fields.into_iter().map(|(f, v)| (f as u32, v)).collect()) }
+    }
+}
+
+impl TuneHost for Pace {
+    fn get(&self, f: Field) -> u32 {
+        self.fields.borrow().get(&(f as u32)).copied().unwrap_or(0)
+    }
+    fn set(&self, f: Field, value: u32) {
+        self.fields.borrow_mut().insert(f as u32, value);
+    }
+    fn event_set(&self, _: u32) {}
+    fn mm_outstanding(&self, _: u32) -> u8 {
+        0
+    }
+    fn mm_highest_response_time(&self) -> u32 {
+        0
+    }
+    fn mm_highest_cpu(&self) -> u16 {
+        self.cpu
+    }
+    fn mm_lowest_ct(&self) -> u32 {
+        0
+    }
+    fn mm_resend(&self, _: u32) {}
+    fn mm_who(&self, _: u32) -> u8 {
+        0xff
+    }
+    fn mm_who_next(&self, _: u8, _: u32) -> u8 {
+        0xff
+    }
+    fn mm_num_clients(&self) -> u8 {
+        1
+    }
+    fn mm_slowest_responder(&self) -> u8 {
+        0xff
+    }
+    fn mm_slowest_client_cpu(&self) -> u8 {
+        0xff
+    }
+    fn mm_set_force_ct(&self, _: bool) {}
+    fn unregister_slot(&self, _: u8) {}
+    fn before_removing_players(&self) {}
+    fn boot_player(&self, _: u8, _: bool, _: bool) {}
+    fn report_laggers(&self, _: &[u8], _: bool) {}
+    fn remove_player_input(&self, _: u8) {}
+}
+
+/// The PTs a second and a communications tick the CPU tuning sets for an average physics tick of `cpu` ms.
+fn paced(cpu: u16) -> (u32, u32) {
+    let t = Tune::new(Pace::new(cpu), 10);
+    assert!(t.tune_for_slow_cpu());
+    (t.host.get(Field::PTsPerSecond), t.host.get(Field::PTsPerCt))
+}
+
+#[test]
+fn the_pt_rate_steps_up_when_the_physics_tick_reaches_two_ms() {
+    // 1000 / (ms * 3.33) narrowed to a byte as the original did: 1 ms is 300, whose low byte is 44; 2 ms is 150, past
+    // the maximum. So a physics tick that slows from under 2 ms on average to 2 ms almost triples the PT rate, and
+    // the local server runs that much further ahead of a halted simulation (the fixture's iced exercise checks the
+    // lead: fixture_game.py ICED_MAX_LEAD; Wave 5's media table scan, 8a38841b3, made exactly this step).
+    assert_eq!(paced(0), (44, 15), "an average under 1 ms counts as 1");
+    assert_eq!(paced(1), (44, 15));
+    assert_eq!(paced(2), (125, 43));
+    assert_eq!(paced(3), (100, 35));
+    assert_eq!(paced(10), (30, 10));
+    assert_eq!(paced(25), (15, 5), "the minimum");
+}

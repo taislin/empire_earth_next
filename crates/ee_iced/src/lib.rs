@@ -2,7 +2,7 @@
 //!
 //! iced draws into the game's back buffer on the game's own wgpu device (GX's `draw_overlay`), after the game's
 //! frame and before its software pointer, so the pointer stays on top and the fixture's frame captures show the UI.
-//! No winit: the game keeps SDL3, and [`events`] turns its platform events into iced's.
+//! The game owns the winit loop and [`events`] turns its platform events into iced's.
 //!
 //! - [`Overlay`]: one screen's runtime: the iced renderer (made on the first frame, made again when the device
 //!   changes), the widget tree's cache, the events queued since the last frame; [`Overlay::frame`] lays the screen
@@ -17,10 +17,12 @@ pub mod editor;
 pub mod events;
 pub mod font_audit;
 pub mod golden;
+pub mod graph;
 pub mod hud_widgets;
 pub mod overlay;
 pub mod placed_text;
 pub mod probe;
+pub mod shortcuts;
 pub mod skin;
 
 pub use controls::{
@@ -41,12 +43,12 @@ pub use hud_widgets::{
 pub use overlay::{Backdrop, Layer, Overlay, Target};
 pub use placed_text::{LineMetrics, MonoBitmap, PlacedGlyph, PlacedText};
 pub use probe::{ProbeWrap, Probed};
+pub use shortcuts::KeyShortcuts;
 pub use skin::{ButtonSkin, Rgba, SkinnedButton};
 pub use wgpu;
 
-/// The toolkit's drop-shadow offset in logical pixels on a target drawn at `render_scale` physical pixels per
-/// logical one ([`Target::scale`]; `draw2d.rs`: `round(scale).max(1)` physical pixels down-right, divided by the
-/// scale; a scale below 1 counts as 1).
+/// The toolkit renders shadows `round(scale).max(1)` physical pixels down and right. Convert to logical pixels
+/// using [`Target::scale`], clamping the render scale to at least one.
 pub fn shadow_offset_logical(render_scale: f32) -> f32 {
     let s = if render_scale > 1.0 { render_scale } else { 1.0 };
     s.round().max(1.0) / s

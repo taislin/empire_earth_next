@@ -409,9 +409,8 @@ function M.configure(o)
             PLAN[age][k] = v
         end
     end
-    for k, v in pairs(o.defence or {}) do
-        D.opts[k] = v
-    end
+    -- A restored script skips init. Apply the derived timings when the module loads in either case.
+    D.configure(o.defence)
     for k, v in pairs(o.order or {}) do   -- (lib.build_order's BO.OPT)
         BO.OPT[k] = v
     end

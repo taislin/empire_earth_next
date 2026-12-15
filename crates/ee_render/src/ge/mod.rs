@@ -5,8 +5,8 @@
 //! stores (`model_store.rs`, decoded from a glTF by `ee_openformats`; the `.cem` reader and writer were retired under
 //! D9), the pixel formats and a frame's store into a surface (`pixel.rs`), `GETexture`'s surface planning and
 //! `GETextureSet`'s grid (`texture.rs`), and the texture and model managers' decisions, names and texture pack
-//! (`managers.rs`) and the two managers, `GETexture`, `GEModel`, `GEBitmap` and `GEFontBitmap` whole (`manobj.rs`,
-//! `texobj.rs`, `texobj_tex.rs`, `modobj.rs`, `bmpobj.rs`, `fbobj.rs`) (`GETerrainMesh`'s drawing half is the renderer's
+//! (`managers.rs`) and the texture manager, `GETexture`, `GEBitmap` and `GEFontBitmap` whole (`texobj.rs`,
+//! `texobj_tex.rs`, `bmpobj.rs`, `fbobj.rs`; the models are the crate's `model_cache.rs` since R4.5b step 6) (`GETerrainMesh`'s drawing half is the renderer's
 //! `terrain_state.rs`, its terrain `ee_sim::terrain`), `GEViewport`'s matrices, planes and
 //! frustum (`viewport.rs`), `GEPhysicalModel`'s viewport test and its walks over the C++ models
 //! (`physical_walk.rs`), `GEBitmap`'s and
@@ -30,7 +30,8 @@
 pub mod bitmap;
 pub mod bmpobj;
 pub mod cppobj;
-pub mod fbobj;
+#[cfg(test)]
+mod fbobj;
 pub mod font;
 pub mod font_ffi;
 pub mod game_hosts;
@@ -43,17 +44,13 @@ mod golden_model_geom;
 #[cfg(test)]
 mod golden_visible;
 pub mod light;
-pub mod list2d;
 pub mod manager_ffi;
 /// cbindgen:ignore
 pub mod managers;
-pub mod manobj;
-pub mod model_ffi;
 pub mod model_geom;
 pub mod model_store;
-pub mod modobj;
 /// cbindgen:ignore
-pub mod physical;
+pub use ee_sim::geom::visibility as physical;
 /// cbindgen:ignore
 pub mod pixel;
 pub mod prim;

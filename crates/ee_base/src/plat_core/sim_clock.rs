@@ -8,7 +8,7 @@
 //!
 //! No factor (the default, and always in EE-AOC.exe without the test fixture): the clocks are the real ones and this
 //! module adds nothing to them. A factor set later rebases the clocks, so they never jump: each clock goes on from the
-//! value it had at the change. Wall-clock time (`PlatGetLocalTime`, `PlatTimeWallClock100ns`) is never scaled.
+//! value it had at the change. Wall-clock time (`local_time`, `PlatTimeWallClock100ns`) is never scaled.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

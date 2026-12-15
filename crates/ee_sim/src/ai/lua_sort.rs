@@ -1,5 +1,5 @@
-//! `table.sort` with a fixed pivot choice: Lua 5.5.1's quicksort (`ltablib.c`), statement for statement, with
-//! `l_randomizePivot` a constant.
+//! `table.sort` uses Lua 5.5.1's quicksort (`ltablib.c`) with a fixed pivot choice
+//! and bytewise default string ordering, consistent with `ai.keys`.
 //!
 //! Lua's own picks a new "random" pivot seed (`luaL_makeseed`: the time and addresses) after an unbalanced
 //! partition of more than 100 elements, which changes the order of elements that compare equal from run to run and
@@ -29,6 +29,12 @@ fn set2(l: LuaCtx<'_>, i: Idx, j: Idx) {
 /// Whether the value at `a` is less than the one at `b` in the sort's order.
 fn sort_comp(l: LuaCtx<'_>, a: i32, b: i32) -> bool {
     if l.is_nil(2) {
+        // Lua compares strings with strcoll. The UI's locale can put "x_" before "x1",
+        // changing the order of class lookups and their GetCost records across peers.
+        // Both operands must already be strings: converting numbers would mutate the stack.
+        if l.type_of(a) == LUA_TSTRING && l.type_of(b) == LUA_TSTRING {
+            return l.to_bytes(a).unwrap() < l.to_bytes(b).unwrap();
+        }
         l.compare_lt(a, b)
     } else {
         l.push_value(2);
@@ -210,6 +216,21 @@ mod tests {
             lua_close(raw);
             text
         }
+    }
+
+    #[test]
+    fn class_names_sort_by_bytes_unless_the_script_supplies_a_comparator() {
+        let names = run(r#"
+            local t = {"x_colony_ship", "x11a_transport_c_47", "x_a10_albatros_d_v", "x11_me110", "x11a_mig_15"}
+            sort(t)
+            local result = table.concat(t, ",")
+            sort(t, function(a, b) return #a > #b end)
+            return result .. "|" .. t[1]
+        "#);
+        assert_eq!(
+            names,
+            "x11_me110,x11a_mig_15,x11a_transport_c_47,x_a10_albatros_d_v,x_colony_ship|x11a_transport_c_47"
+        );
     }
 
     /// Distinct elements have one sorted order, whatever the pivots: the port must give the library's arrays, for

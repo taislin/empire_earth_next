@@ -24,8 +24,6 @@ pub struct Pointer {
     pub surface: AtomicUsize,
     /// +0x14 the `RTSMouse*`
     pub mouse: usize,
-    /// +0x18 the `GEWindow*`
-    pub window: usize,
     /// +0x1c drawing enabled (volatile in the original)
     pub shown: AtomicBool,
     /// +0x1d message 0x401: the thread ends
@@ -34,14 +32,13 @@ pub struct Pointer {
 
 impl Pointer {
     /// Hidden with no surface, no thread yet.
-    pub fn new(mouse: usize, window: usize) -> Self {
+    pub fn new(mouse: usize) -> Self {
         Pointer {
             thread: AtomicUsize::new(0),
             created: None,
             done: None,
             surface: AtomicUsize::new(0),
             mouse,
-            window,
             shown: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         }
@@ -150,18 +147,12 @@ pub fn main_loop(me: &Pointer) -> u32 {
             gd::mouse_refresh_xy();
             gd::mouse_update();
             gd::mouse_input_leave();
-            let mut position = Ge2DPoint { x: 0.0, y: 0.0 };
-            gd::mouse_position(me.mouse, &mut position);
+            let position = ee_render::gfx::input_views::mouse_position().unwrap_or_default();
             if position != last {
                 gd::mouse_begin_frame(me.mouse);
                 last = position;
-                let mut origin = Ge2DPoint { x: 0.0, y: 0.0 };
-                if !gd::full_screen(surface) {
-                    gd::client_origin(me.window, &mut origin);
-                }
-                gd::mouse_restore_at(me.mouse, surface, &origin);
-                gd::mouse_save_at(me.mouse, surface, &origin);
-                gd::mouse_draw_at(me.mouse, surface, &origin);
+                let origin = if gd::full_screen(surface) { Ge2DPoint::default() } else { gd::client_origin() };
+                gd::redraw_pointer(me.mouse, surface, origin);
                 gd::mouse_end_frame(me.mouse);
             }
         }
@@ -221,18 +212,17 @@ pub fn shown() -> bool {
 
 /// The thread's Shutdown: the quit message posted, its end awaited.
 pub fn shutdown() {
-    let pointer = current_ref();
-    let thread = pointer.thread.load(Ordering::Acquire) as *mut c_void;
-    let done = pointer.done.as_deref().map_or(core::ptr::null_mut(), |e| core::ptr::from_ref(e).cast_mut().cast());
-    // SAFETY: the live pointer's thread and end event
-    unsafe { crate::gamecpp::startup::ee_gamecpp_startup_quit_thread(thread, done) };
+    post_message(MESSAGE_QUIT);
+    if let Some(done) = current_ref().done.as_deref() {
+        done.wait(&ee_base::ts::PlatHost, ee_base::plat_sys::constants::PLAT_WAIT_INFINITE);
+    }
 }
 
-/// `new RTSMousePointer(gMouse, gGameWindow, 0)` into `gMousePointer`.
+/// Start the thread for the current mouse and publish its handle.
 #[cfg(not(test))]
 pub fn create() {
     use crate::gamecpp::globals::{get, set};
-    let pointer = Box::into_raw(Box::new(Pointer::new(get!(gMouse) as usize, get!(gGameWindow) as usize)));
+    let pointer = Box::into_raw(Box::new(Pointer::new(get!(gMouse) as usize)));
     construct(crate::gamecpp::records::at_head_mut(pointer as usize, 0), 0);
     set!(gMousePointer, pointer.cast());
 }
@@ -280,7 +270,7 @@ mod tests {
 
     #[test]
     fn messages_show_hide_quit_and_set_the_surface() {
-        let pointer = Pointer::new(1, 2);
+        let pointer = Pointer::new(1);
         handle_message(&pointer, 0x404, 0);
         assert!(pointer.shown.load(Ordering::Relaxed));
         handle_message(&pointer, 0x402, 0);

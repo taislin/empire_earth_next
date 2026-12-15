@@ -2,11 +2,8 @@
 //! the recursive critical section, the event, the read/write lock, the thread object with its two message queues,
 //! the scheduler's thread registry and window-event pump, and `TSInitialize`'s main-thread registration.
 //!
-//! C++ keeps the class names callers use (about 200 files): `TSCriticalSection`, `TSEvent`, `TSReadWriteLock` and
-//! `TSThread` have no data and no constructor; a pointer to one is a pointer to the Rust object
-//! ([`EeTsSection`], [`EeTsEvent`], [`EeTsLock`], [`EeTsThread`]) and every member is a one-line forwarder.
-//! `TSScheduler`'s statics create and destroy them. Every platform call is the original's, in its order, with the
-//! same arguments (the golden checks the sequence), so the threads interleave as before.
+//! The scheduler registers existing threads and starts Rust workers. The golden checks the order and arguments
+//! of platform calls, including lock creation and thread publication.
 //!
 //! Every function takes a [`Host`]: the platform layer and the Error System in the game ([`PlatHost`]), a recorded
 //! trace in the golden (`golden_ts.txt`, from `tests/thread/ts_golden.cpp`; `golden.rs` replays it).
@@ -38,8 +35,6 @@ const PRIORITY_ERROR: i32 = 0x7FFF_FFFF;
 
 /// A window-event pump (`TSThread::SetEventPump`): true when it dispatched an event.
 pub type EeTsPump = Option<fn() -> bool>;
-/// A thread's function (`TSScheduler::CreateThread`): its result is the thread's exit code (C ABI for legacy callers).
-pub type EeTsThreadFunction = Option<unsafe extern "C" fn(*mut c_void) -> u32>;
 /// Rust-ABI thread procedure for Rust-owned threads.
 pub type EeTsRustThreadFn = unsafe fn(*mut c_void) -> u32;
 
@@ -179,6 +174,7 @@ fn native(host: &impl Host) -> i32 {
 // ------------------------------------------------------------------------------------------- TSCriticalSection
 
 /// `TSCriticalSection`: a recursive platform mutex with its owner and recursion count (written under the lock).
+#[derive(Debug)]
 pub struct EeTsSection {
     mutex: AtomicPtr<c_void>,
     owner: AtomicU32,
@@ -337,9 +333,11 @@ impl EeTsLock {
             self.reading.set(host);
         }
         self.reading.wait(host, EE_TS_WAIT_INFINITE);
+        held::note(std::ptr::from_ref(self) as usize, 1, 0);
     }
     /// The last reader closes reading and lets writers in.
     pub fn read_unlock(&self, host: &impl Host) {
+        held::note(std::ptr::from_ref(self) as usize, -1, 0);
         if self.readers.fetch_sub(1, Relaxed).wrapping_sub(1) == 0 {
             self.reading.clear(host);
             self.no_readers.set(host);
@@ -348,8 +346,10 @@ impl EeTsLock {
     pub fn write_lock(&self, host: &impl Host) {
         self.write.enter(host);
         self.no_readers.wait(host, EE_TS_WAIT_INFINITE);
+        held::note(std::ptr::from_ref(self) as usize, 0, 1);
     }
     pub fn write_unlock(&self, host: &impl Host) {
+        held::note(std::ptr::from_ref(self) as usize, 0, -1);
         self.no_readers.set(host);
         self.write.leave(host);
     }
@@ -370,7 +370,7 @@ pub struct EeTsPosted {
 }
 
 enum ThreadBody {
-    Raw { function: EeTsThreadFunction, parameter: AtomicPtr<c_void> },
+    Registered,
     Rust { function: EeTsRustThreadFn, parameter: AtomicPtr<c_void> },
     Closure(Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>),
 }
@@ -407,20 +407,13 @@ pub struct EeTsThread {
 
 impl EeTsThread {
     /// The members in the original's order: the post lock, then the message lock's section.
-    fn new(
-        host: &impl Host,
-        function: EeTsThreadFunction,
-        parameter: *mut c_void,
-        handle: *mut c_void,
-        thread_id: u32,
-        suspended: bool,
-    ) -> Self {
+    fn new(host: &impl Host, body: ThreadBody, handle: *mut c_void, thread_id: u32, suspended: bool) -> Self {
         let post_lock = host.mutex_create();
         EeTsThread {
             message_lock: EeTsSection::new(host),
             messages: Mutex::default(),
             name: Mutex::default(),
-            body: ThreadBody::Raw { function, parameter: AtomicPtr::new(parameter) },
+            body,
             handle: AtomicPtr::new(handle),
             thread_id: AtomicU32::new(thread_id),
             suspended: AtomicBool::new(suspended),
@@ -429,41 +422,6 @@ impl EeTsThread {
         }
     }
 
-    fn new_rust(
-        host: &impl Host,
-        function: EeTsRustThreadFn,
-        parameter: *mut c_void,
-        handle: *mut c_void,
-        thread_id: u32,
-        suspended: bool,
-    ) -> Self {
-        let post_lock = host.mutex_create();
-        EeTsThread {
-            message_lock: EeTsSection::new(host),
-            messages: Mutex::default(),
-            name: Mutex::default(),
-            body: ThreadBody::Rust { function, parameter: AtomicPtr::new(parameter) },
-            handle: AtomicPtr::new(handle),
-            thread_id: AtomicU32::new(thread_id),
-            suspended: AtomicBool::new(suspended),
-            post_lock: AtomicPtr::new(post_lock),
-            posted: Mutex::default(),
-        }
-    }
-    fn new_closure(host: &impl Host, f: Box<dyn FnOnce() + Send + 'static>, suspended: bool) -> Self {
-        let post_lock = host.mutex_create();
-        EeTsThread {
-            message_lock: EeTsSection::new(host),
-            messages: Mutex::default(),
-            name: Mutex::default(),
-            body: ThreadBody::Closure(Mutex::new(Some(f))),
-            handle: AtomicPtr::new(std::ptr::null_mut()),
-            thread_id: AtomicU32::new(0),
-            suspended: AtomicBool::new(suspended),
-            post_lock: AtomicPtr::new(post_lock),
-            posted: Mutex::default(),
-        }
-    }
     /// The destructor: the handle closed (the thread runs on), the message and post locks destroyed.
     fn destroy_handles(&self, host: &impl Host) {
         host.thread_close(self.handle.load(Relaxed));
@@ -620,9 +578,8 @@ impl EeTsThread {
     /// The thread's procedure: its function on its parameter.
     pub fn run(&self) -> u32 {
         match &self.body {
+            ThreadBody::Registered => 0,
             // SAFETY: the function and parameter the creator gave
-            ThreadBody::Raw { function: Some(f), parameter } => unsafe { f(parameter.load(Relaxed)) },
-            ThreadBody::Raw { function: None, .. } => 0,
             ThreadBody::Rust { function, parameter } => unsafe { function(parameter.load(Relaxed)) },
             ThreadBody::Closure(slot) => {
                 if let Some(f) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -675,7 +632,9 @@ impl Scheduler {
     pub(crate) fn list_arcs(&self) -> Vec<Arc<EeTsThread>> {
         self.threads().clone()
     }
-    fn lookup(&self, thread: *const EeTsThread) -> Option<Arc<EeTsThread>> {
+    /// Clone the registered thread object without dereferencing the caller's
+    /// pointer. Its platform handles still belong to the scheduler.
+    pub fn lookup(&self, thread: *const EeTsThread) -> Option<Arc<EeTsThread>> {
         if thread.is_null() {
             return None;
         }
@@ -683,40 +642,6 @@ impl Scheduler {
     }
 
     /// `CreateThread(function, ...)`: registers and starts a thread object -> (it, the start's result).
-    pub fn create_thread(
-        &self,
-        host: &impl Host,
-        function: EeTsThreadFunction,
-        parameter: *mut c_void,
-        stack: u32,
-        suspended: bool,
-    ) -> (*mut EeTsThread, i32) {
-        let mut thread = std::ptr::null_mut();
-        let result = self.create_thread_into(host, &mut thread, function, parameter, stack, suspended);
-        (thread, result)
-    }
-
-    /// `CreateThread(outThread, function, ...)`: like [`Self::create_thread`], but `*out` holds the thread object
-    /// before it starts, as the original's reference parameter did. A running thread function reads it at once
-    /// (RTSMousePointer::Main receives on its `mThread`); stored only after the start, the new thread could read NULL.
-    /// (Creating the OS thread orders the store before anything the thread reads.)
-    pub fn create_thread_into(
-        &self,
-        host: &impl Host,
-        out: &mut *mut EeTsThread,
-        function: EeTsThreadFunction,
-        parameter: *mut c_void,
-        stack: u32,
-        suspended: bool,
-    ) -> i32 {
-        let thread = Arc::new(EeTsThread::new(host, function, parameter, std::ptr::null_mut(), 0, suspended));
-        let raw = Arc::as_ptr(&thread) as *mut EeTsThread;
-        self.threads().push(Arc::clone(&thread));
-        *out = raw;
-        thread.start(host, stack)
-    }
-
-    /// Like [`Self::create_thread`], but taking a Rust-ABI thread function.
     pub fn create_rust_thread(
         &self,
         host: &impl Host,
@@ -730,7 +655,8 @@ impl Scheduler {
         (thread, result)
     }
 
-    /// Like [`Self::create_thread_into`], but taking a Rust-ABI thread function.
+    /// Publish the registered object in `out` before starting the OS thread. A worker such as
+    /// RTSMousePointer::Main can read its own thread handle immediately on startup.
     pub fn create_rust_thread_into(
         &self,
         host: &impl Host,
@@ -740,21 +666,62 @@ impl Scheduler {
         stack: u32,
         suspended: bool,
     ) -> i32 {
-        let thread = Arc::new(EeTsThread::new_rust(host, function, parameter, std::ptr::null_mut(), 0, suspended));
-        let raw = Arc::as_ptr(&thread) as *mut EeTsThread;
+        self.create_rust_thread_with(
+            host,
+            |thread| *out = Arc::as_ptr(thread).cast_mut(),
+            function,
+            parameter,
+            stack,
+            suspended,
+        )
+    }
+
+    /// Publish a registered thread handle before the worker can read its mailbox.
+    pub fn create_owned_rust_thread_into(
+        &self,
+        host: &impl Host,
+        out: &mut Option<Arc<EeTsThread>>,
+        function: fn(*mut c_void) -> u32,
+        parameter: *mut c_void,
+        stack: u32,
+        suspended: bool,
+    ) -> i32 {
+        self.create_rust_thread_with(
+            host,
+            |thread| *out = Some(Arc::clone(thread)),
+            function,
+            parameter,
+            stack,
+            suspended,
+        )
+    }
+
+    fn create_rust_thread_with(
+        &self,
+        host: &impl Host,
+        publish: impl FnOnce(&Arc<EeTsThread>),
+        function: EeTsRustThreadFn,
+        parameter: *mut c_void,
+        stack: u32,
+        suspended: bool,
+    ) -> i32 {
+        let body = ThreadBody::Rust { function, parameter: AtomicPtr::new(parameter) };
+        let thread = Arc::new(EeTsThread::new(host, body, std::ptr::null_mut(), 0, suspended));
         self.threads().push(Arc::clone(&thread));
-        *out = raw;
+        publish(&thread);
         thread.start(host, stack)
     }
 
-    fn create_closure_thread(
+    /// Starts a registered closure and unregisters it immediately if startup fails.
+    pub fn create_closure_thread(
         &self,
         host: &impl Host,
         f: Box<dyn FnOnce() + Send + 'static>,
         stack: u32,
         suspended: bool,
     ) -> (*mut EeTsThread, i32) {
-        let thread = Arc::new(EeTsThread::new_closure(host, f, suspended));
+        let body = ThreadBody::Closure(Mutex::new(Some(f)));
+        let thread = Arc::new(EeTsThread::new(host, body, std::ptr::null_mut(), 0, suspended));
         let raw = Arc::as_ptr(&thread) as *mut EeTsThread;
         self.threads().push(Arc::clone(&thread));
         let result = thread.start(host, stack);
@@ -767,7 +734,7 @@ impl Scheduler {
 
     /// The private `CreateThread(handle, id, suspended)`: registers an existing thread.
     pub fn register_thread(&self, host: &impl Host, handle: *mut c_void, thread_id: u32, suspended: bool) -> i32 {
-        let thread = Arc::new(EeTsThread::new(host, None, std::ptr::null_mut(), handle, thread_id, suspended));
+        let thread = Arc::new(EeTsThread::new(host, ThreadBody::Registered, handle, thread_id, suspended));
         self.threads().push(thread);
         EE_TS_OK
     }
@@ -797,8 +764,8 @@ impl Scheduler {
         let threads = self.threads();
         threads.iter().find(|t| t.thread_id() == id).map_or(std::ptr::null_mut(), |t| Arc::as_ptr(t) as *mut EeTsThread)
     }
-    #[cfg(test)]
-    pub(crate) fn current_arc(&self, host: &impl Host) -> Option<Arc<EeTsThread>> {
+    /// Keep the calling thread alive across event dispatch and recursive message-lock restoration.
+    pub fn current_arc(&self, host: &impl Host) -> Option<Arc<EeTsThread>> {
         let id = host.current_thread_id();
         self.threads().iter().find(|t| t.thread_id() == id).cloned()
     }
@@ -806,6 +773,11 @@ impl Scheduler {
     pub fn set_pump(&self, pump: EeTsPump, thread_id: u32) {
         *self.pump.lock().unwrap_or_else(|e| e.into_inner()) = pump;
         self.pump_thread.store(thread_id, Relaxed);
+    }
+    /// Whether the calling thread is the pump's (the window events' thread; false before a pump is set).
+    pub fn is_pump_thread(&self, host: &impl Host) -> bool {
+        self.pump.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            && host.current_thread_id() == self.pump_thread.load(Relaxed)
     }
     /// One pump call on the pump's thread -> it dispatched an event (false elsewhere or without a pump).
     fn pump_here(&self, host: &impl Host) -> bool {
@@ -848,7 +820,12 @@ impl Default for Scheduler {
 /// The game's scheduler.
 pub static SCHEDULER: Scheduler = Scheduler::new();
 
-// ------------------------------------------------------------------------------------------- the C interface
+/// Whether the calling thread is the game's window pump thread (the UI thread).
+pub fn on_pump_thread() -> bool {
+    SCHEDULER.is_pump_thread(&PlatHost)
+}
+
+// ------------------------------------------------------------------------------------------- platform entry points
 
 /// The platform thread procedure of every created thread: `thread` is its [`EeTsThread`].
 pub fn ee_ts_thread_main(thread: *mut c_void) -> u32 {
@@ -880,137 +857,6 @@ pub unsafe fn ee_ts_section_leave(section: *const EeTsSection) {
     (*section).leave(&PlatHost)
 }
 
-/// `TSScheduler::CreateEvent` -> the result; `*out` is set only on success.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_ts_event_new(out: *mut *mut EeTsEvent, manual: bool) -> i32 {
-    match EeTsEvent::create(&PlatHost, manual) {
-        Ok(e) => {
-            *out = Box::into_raw(e);
-            EE_TS_OK
-        }
-        Err(r) => r,
-    }
-}
-/// # Safety
-/// `event` is NULL or from [`ee_ts_event_new`], not used again.
-pub unsafe fn ee_ts_event_free(event: *mut EeTsEvent) {
-    if !event.is_null() {
-        Box::from_raw(event).destroy(&PlatHost);
-    }
-}
-/// # Safety
-/// `event` is live.
-pub unsafe fn ee_ts_event_set(event: *const EeTsEvent) -> i32 {
-    (*event).set(&PlatHost)
-}
-/// # Safety
-/// `event` is live.
-pub unsafe fn ee_ts_event_clear(event: *const EeTsEvent) -> i32 {
-    (*event).clear(&PlatHost)
-}
-/// # Safety
-/// `event` is live.
-pub unsafe fn ee_ts_event_wait(event: *const EeTsEvent, timeout: u32) -> i32 {
-    (*event).wait(&PlatHost, timeout)
-}
-/// # Safety
-/// `lock` is live.
-pub unsafe fn ee_ts_lock_read(lock: *const EeTsLock) {
-    (*lock).read_lock(&PlatHost);
-    held::note(lock as usize, 1, 0);
-}
-/// # Safety
-/// `lock` is live.
-pub unsafe fn ee_ts_lock_read_unlock(lock: *const EeTsLock) {
-    held::note(lock as usize, -1, 0);
-    (*lock).read_unlock(&PlatHost)
-}
-/// # Safety
-/// `lock` is live.
-pub unsafe fn ee_ts_lock_write(lock: *const EeTsLock) {
-    (*lock).write_lock(&PlatHost);
-    held::note(lock as usize, 0, 1);
-}
-/// # Safety
-/// `lock` is live.
-pub unsafe fn ee_ts_lock_write_unlock(lock: *const EeTsLock) {
-    held::note(lock as usize, 0, -1);
-    (*lock).write_unlock(&PlatHost)
-}
-
-/// `TSScheduler::CreateThread(function, ...)` -> the start's result; `*out` is the registered thread object.
-///
-/// # Safety
-/// `out` is writable; the function may run on the new thread with its parameter.
-pub unsafe fn ee_ts_thread_new(
-    out: *mut *mut EeTsThread,
-    function: EeTsThreadFunction,
-    parameter: *mut c_void,
-    stack: u32,
-    suspended: bool,
-) -> i32 {
-    SCHEDULER.create_thread_into(&PlatHost, &mut *out, function, parameter, stack, suspended)
-}
-/// `TSScheduler::DestroyThread`.
-///
-/// # Safety
-/// `thread` is NULL or a thread object (a registered one is freed).
-pub unsafe fn ee_ts_thread_free(thread: *mut EeTsThread) -> i32 {
-    SCHEDULER.destroy_thread(&PlatHost, thread)
-}
-/// `TSScheduler::GetCurrentThread`.
-pub fn ee_ts_thread_current() -> *mut EeTsThread {
-    SCHEDULER.current(&PlatHost)
-}
-/// # Safety
-/// `thread` is live.
-pub unsafe fn ee_ts_thread_set_priority(thread: *const EeTsThread, priority: i32) -> i32 {
-    (*thread).set_priority(&PlatHost, priority)
-}
-/// # Safety
-/// `thread` is live.
-pub unsafe fn ee_ts_thread_post(
-    thread: *const EeTsThread,
-    message: u32,
-    p1: *mut c_void,
-    p2: *mut c_void,
-    queue: bool,
-) -> i32 {
-    (*thread).post(&PlatHost, message, p1, p2, queue)
-}
-/// `Receive`: the outputs are written unless nothing was taken.
-///
-/// # Safety
-/// `thread` is live; the outputs are writable.
-pub unsafe fn ee_ts_thread_receive(
-    thread: *const EeTsThread,
-    message: *mut u32,
-    p1: *mut *mut c_void,
-    p2: *mut *mut c_void,
-) -> i32 {
-    let (result, taken) = (*thread).receive(&PlatHost, &SCHEDULER);
-    if let Some(m) = taken {
-        *message = m.message;
-        *p1 = m.parameter1;
-        *p2 = m.parameter2;
-    }
-    result
-}
-/// # Safety
-/// `thread` is live; `name` is NULL or NUL-terminated.
-pub unsafe fn ee_ts_thread_set_name(thread: *const EeTsThread, name: *const std::ffi::c_char) {
-    let bytes = if name.is_null() { &b""[..] } else { std::ffi::CStr::from_ptr(name).to_bytes() };
-    (*thread).set_name(bytes)
-}
-/// The thread's message lock (`LockMessageQueue`/`UnlockMessageQueue` enter and leave it).
-///
-/// # Safety
-/// `thread` is live.
-pub unsafe fn ee_ts_thread_message_lock(thread: *const EeTsThread) -> *const EeTsSection {
-    (*thread).message_lock()
-}
 /// `TSThread::SetEventPump`.
 pub fn ee_ts_set_event_pump(pump: EeTsPump, thread_id: u32) {
     SCHEDULER.set_pump(pump, thread_id)
@@ -1036,11 +882,74 @@ pub fn ee_ts_shutdown(_forced: bool) {
     SCHEDULER.shutdown(&PlatHost)
 }
 
+/// A platform event destroyed with its last owner. A waiter or signaler can
+/// hold an Arc to this event without borrowing a worker's mutable state.
+pub struct ScopedEvent(Option<Box<EeTsEvent>>);
+
+impl ScopedEvent {
+    pub fn create(manual: bool) -> Result<Self, i32> {
+        EeTsEvent::create(&PlatHost, manual).map(|event| Self(Some(event)))
+    }
+}
+
+impl core::ops::Deref for ScopedEvent {
+    type Target = EeTsEvent;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().expect("live event")
+    }
+}
+
+impl Drop for ScopedEvent {
+    fn drop(&mut self) {
+        if let Some(event) = self.0.take() {
+            event.destroy(&PlatHost);
+        }
+    }
+}
+
 /// Safe Rust wrappers over the Thread System's section, event, and thread handles for downstream crates.
 pub mod safe {
     use super::*;
 
-    struct OwnedSection(Option<EeTsSection>);
+    /// A recursive platform section whose last owner releases the native mutex.
+    #[derive(Debug)]
+    pub struct OwnedSection(Option<EeTsSection>);
+
+    impl Default for OwnedSection {
+        fn default() -> Self {
+            Self(Some(EeTsSection::new(&PlatHost)))
+        }
+    }
+
+    /// Keeps a recursive section alive while a callback borrows its owning record again.
+    /// The same thread must leave the platform mutex it entered.
+    #[must_use = "the section is released when its guard is dropped"]
+    pub struct SectionGuard {
+        section: Arc<OwnedSection>,
+        _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    impl Drop for SectionGuard {
+        fn drop(&mut self) {
+            self.section.leave();
+        }
+    }
+
+    impl OwnedSection {
+        pub fn lock(self: &Arc<Self>) -> SectionGuard {
+            self.enter();
+            SectionGuard { section: Arc::clone(self), _thread: std::marker::PhantomData }
+        }
+
+        pub fn enter(&self) {
+            self.0.as_ref().unwrap().enter(&PlatHost);
+        }
+        pub fn leave(&self) {
+            self.0.as_ref().unwrap().leave(&PlatHost);
+        }
+    }
+
     impl Drop for OwnedSection {
         fn drop(&mut self) {
             if let Some(s) = self.0.take() {
@@ -1049,17 +958,8 @@ pub mod safe {
         }
     }
 
-    struct OwnedEvent(Option<Box<EeTsEvent>>);
-    impl Drop for OwnedEvent {
-        fn drop(&mut self) {
-            if let Some(e) = self.0.take() {
-                e.destroy(&PlatHost);
-            }
-        }
-    }
-
     static SAFE_SECTIONS: Mutex<Vec<Option<Arc<OwnedSection>>>> = Mutex::new(Vec::new());
-    static SAFE_EVENTS: Mutex<Vec<Option<Arc<OwnedEvent>>>> = Mutex::new(Vec::new());
+    static SAFE_EVENTS: Mutex<Vec<Option<Arc<ScopedEvent>>>> = Mutex::new(Vec::new());
 
     fn insert_slot<T>(table: &Mutex<Vec<Option<Arc<T>>>>, value: T) -> usize {
         let mut slots = table.lock().unwrap_or_else(|e| e.into_inner());
@@ -1089,7 +989,7 @@ pub mod safe {
 
     /// Create a new recursive critical section.
     pub fn section_new() -> usize {
-        insert_slot(&SAFE_SECTIONS, OwnedSection(Some(EeTsSection::new(&PlatHost))))
+        insert_slot(&SAFE_SECTIONS, OwnedSection::default())
     }
 
     /// Destroy a critical section created by `section_new`.
@@ -1100,25 +1000,21 @@ pub mod safe {
     /// Enter a critical section.
     pub fn section_enter(section: usize) {
         if let Some(s) = get_slot(&SAFE_SECTIONS, section) {
-            if let Some(sec) = s.0.as_ref() {
-                sec.enter(&PlatHost);
-            }
+            s.enter();
         }
     }
 
     /// Leave a critical section.
     pub fn section_leave(section: usize) {
         if let Some(s) = get_slot(&SAFE_SECTIONS, section) {
-            if let Some(sec) = s.0.as_ref() {
-                sec.leave(&PlatHost);
-            }
+            s.leave();
         }
     }
 
     /// Create a new event (manual reset when `manual` is true). Returns 0 on failure.
     pub fn event_new(manual: bool) -> usize {
-        match EeTsEvent::create(&PlatHost, manual) {
-            Ok(e) => insert_slot(&SAFE_EVENTS, OwnedEvent(Some(e))),
+        match ScopedEvent::create(manual) {
+            Ok(e) => insert_slot(&SAFE_EVENTS, e),
             Err(_) => 0,
         }
     }
@@ -1131,7 +1027,7 @@ pub mod safe {
     /// Set (signal) an event.
     pub fn event_set(event: usize) -> i32 {
         match get_slot(&SAFE_EVENTS, event) {
-            Some(e) => e.0.as_deref().map_or(EE_TS_OK, |ev| ev.set(&PlatHost)),
+            Some(e) => e.set(&PlatHost),
             None => EE_TS_OK,
         }
     }
@@ -1139,7 +1035,7 @@ pub mod safe {
     /// Clear (reset) an event.
     pub fn event_clear(event: usize) -> i32 {
         match get_slot(&SAFE_EVENTS, event) {
-            Some(e) => e.0.as_deref().map_or(EE_TS_OK, |ev| ev.clear(&PlatHost)),
+            Some(e) => e.clear(&PlatHost),
             None => EE_TS_OK,
         }
     }
@@ -1147,14 +1043,14 @@ pub mod safe {
     /// Wait on a single event up to `timeout` ms.
     pub fn event_wait(event: usize, timeout: u32) -> i32 {
         match get_slot(&SAFE_EVENTS, event) {
-            Some(e) => e.0.as_deref().map_or(EE_TS_WAIT_FAILED, |ev| ev.wait(&PlatHost, timeout)),
+            Some(e) => e.wait(&PlatHost, timeout),
             None => EE_TS_WAIT_FAILED,
         }
     }
 
     /// Wait on any of `events` up to `timeout` ms.
     pub fn event_wait_any(events: &[usize], timeout: u32) -> i32 {
-        let arcs: Vec<Arc<OwnedEvent>> = {
+        let arcs: Vec<Arc<ScopedEvent>> = {
             let slots = SAFE_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = Vec::with_capacity(events.len());
             for &id in events {
@@ -1165,14 +1061,14 @@ pub mod safe {
             }
             out
         };
-        let refs: Vec<&EeTsEvent> = arcs.iter().filter_map(|a| a.0.as_deref()).collect();
+        let refs: Vec<_> = arcs.iter().map(|a| -> &EeTsEvent { a }).collect();
         EeTsEvent::wait_any(&PlatHost, &refs, timeout)
     }
 
     /// Underlying platform handle (`TSEvent::GetHandle`), or 0 if `event == 0`.
     pub fn event_handle(event: usize) -> usize {
         match get_slot(&SAFE_EVENTS, event) {
-            Some(e) => e.0.as_deref().map_or(0, |ev| ev.handle() as usize),
+            Some(e) => e.handle() as usize,
             None => 0,
         }
     }
@@ -1186,7 +1082,7 @@ pub mod safe {
         raw as usize
     }
 
-    /// Destroy a thread created by `thread_spawn` / `ee_ts_thread_new`.
+    /// Destroy a thread created by [`thread_spawn`].
     pub fn thread_free(thread: usize) -> i32 {
         if thread == 0 {
             return EE_TS_OK;
@@ -1214,6 +1110,20 @@ pub mod safe {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn section_guard_keeps_recursive_lock_live_until_last_exit() {
+        let section = Arc::new(safe::OwnedSection::default());
+        let weak = Arc::downgrade(&section);
+        let first = section.lock();
+        {
+            let _nested = section.lock();
+        }
+        drop(section);
+        assert!(weak.upgrade().is_some());
+        drop(first);
+        assert!(weak.upgrade().is_none());
+    }
 
     /// A platform that hands out handles and records the calls.
     #[derive(Default)]
@@ -1323,7 +1233,8 @@ mod tests {
     fn receive_counts_quit_and_user_messages_or_queued_ids() {
         let h = Fake::default();
         let sch = Scheduler::new();
-        let t = EeTsThread::new(&h, None, std::ptr::null_mut(), std::ptr::null_mut(), 1, false);
+        let t = EeTsThread::new(&h, ThreadBody::Registered, std::ptr::null_mut(), 1, false);
+        assert_eq!(t.run(), 0);
         assert_eq!(t.receive(&h, &sch).0, EE_TS_NOT_FOUND);
         t.post(&h, 0x11, std::ptr::null_mut(), std::ptr::null_mut(), false);
         assert_eq!(t.receive(&h, &sch).0, EE_TS_NOT_FOUND);
@@ -1341,10 +1252,51 @@ mod tests {
     }
 
     #[test]
+    fn owned_worker_uses_the_registered_mailbox() {
+        let host = Fake { current: Cell::new(77), ..Fake::default() };
+        let scheduler = Scheduler::new();
+        let mut slot = None;
+        let result = scheduler.create_owned_rust_thread_into(&host, &mut slot, |_| 0, std::ptr::null_mut(), 0, false);
+        assert_eq!(result, EE_TS_OK);
+        let worker = slot.take().unwrap();
+        let current = scheduler.current(&host);
+        assert_eq!(current, Arc::as_ptr(&worker).cast_mut());
+        assert_eq!(worker.post(&host, 0x502, std::ptr::null_mut(), std::ptr::null_mut(), true), EE_TS_OK);
+        assert_eq!(scheduler.lookup(current).unwrap().receive(&host, &scheduler).1.unwrap().message, 0x502);
+        let weak = Arc::downgrade(&worker);
+        drop(worker);
+        assert_eq!(scheduler.destroy_thread(&host, current), EE_TS_OK);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn closure_workers_run_once_after_registration() {
+        let host = Fake::default();
+        let scheduler = Scheduler::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&calls);
+        let (raw, result) = scheduler.create_closure_thread(
+            &host,
+            Box::new(move || {
+                counter.fetch_add(1, Relaxed);
+            }),
+            0,
+            false,
+        );
+        assert_eq!(result, EE_TS_OK);
+        let worker = scheduler.lookup(raw).unwrap();
+        assert_eq!(calls.load(Relaxed), 0);
+        assert_eq!(worker.run(), 0);
+        assert_eq!(worker.run(), 0);
+        assert_eq!(calls.load(Relaxed), 1);
+        assert_eq!(scheduler.destroy_thread(&host, raw), EE_TS_OK);
+    }
+
+    #[test]
     fn the_registry_finds_and_destroys_threads() {
         let h = Fake { current: Cell::new(77), ..Fake::default() };
         let sch = Scheduler::new();
-        let (t, r) = sch.create_thread(&h, None, std::ptr::null_mut(), 0, true);
+        let (t, r) = sch.create_rust_thread(&h, |_| 0, std::ptr::null_mut(), 0, true);
         assert_eq!(r, EE_TS_OK);
         assert_eq!(sch.current(&h), t);
         assert_eq!(sch.current_index(&h), Some(0));
@@ -1367,5 +1319,21 @@ mod tests {
         let many: Vec<&EeTsEvent> = (0..65).map(|_| &*e).collect();
         assert_eq!(EeTsEvent::wait_any(&h, &many, 0), EE_TS_WAIT_FAILED);
         assert_eq!(EeTsEvent::wait_any(&h, &many[..3], 0), 2);
+    }
+
+    #[test]
+    fn the_pump_thread_is_the_one_set_with_a_pump() {
+        fn pump() -> bool {
+            false
+        }
+        let (h, s) = (Fake::default(), Scheduler::new());
+        h.current.set(7);
+        assert!(!s.is_pump_thread(&h), "no pump set");
+        s.set_pump(None, 7);
+        assert!(!s.is_pump_thread(&h), "a thread without a pump");
+        s.set_pump(Some(pump), 7);
+        assert!(s.is_pump_thread(&h));
+        h.current.set(8);
+        assert!(!s.is_pump_thread(&h), "another thread (the UI fixture's)");
     }
 }

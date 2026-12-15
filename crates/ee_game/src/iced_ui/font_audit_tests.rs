@@ -69,19 +69,12 @@ impl crate::screens::menus::MenuHost for RealAuditHost {
     fn pop(&mut self) {}
     fn switch_to(&mut self, _form: u32) {}
     fn set_open_event(&mut self, _form: u32, _event: u32) {}
-    fn show(&mut self, _control: u32, _mode: u32) {}
-    fn set_label(&mut self, _control: u32, _text: &[u8]) {}
     fn edit_text(&mut self, _control: u32) -> Vec<u8> {
         b"Augustus".to_vec()
     }
     fn set_edit_text(&mut self, _control: u32, _text: &[u8]) {}
-    fn add_hot_key(&mut self, _key: u32, _m1: u32, _m2: u32, _event: u32) {}
     fn set_close_event(&mut self, _form: u32, _event: u32) {}
-    fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
     fn open_form(&mut self, _form: u32) {}
-    fn entity_index(&mut self) -> u32 {
-        0
-    }
     fn string(&mut self, id: u32) -> Vec<u8> {
         self.real_str(id).into_bytes()
     }
@@ -89,7 +82,6 @@ impl crate::screens::menus::MenuHost for RealAuditHost {
         Some(self.real_str(id).into_bytes())
     }
     fn message(&mut self, _text: &[u8], _last: bool) {}
-    fn set_label_lines(&mut self, _form: u32, _control: u32, _text: &[u8]) {}
     fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
         b"v2.00".to_vec()
     }
@@ -107,25 +99,6 @@ impl crate::screens::menus::MenuHost for RealAuditHost {
     ) {
     }
     fn start_local_server(&mut self, _human: &[u8]) {}
-}
-
-impl crate::screens::save_load::SaveLoadHost for RealAuditHost {
-    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-        if op == crate::screens::custom_campaign::EE_SCREENS_OP_FORM_LIST_COUNT {
-            2
-        } else {
-            0
-        }
-    }
-    fn text(&mut self, _which: u32, arg: u32) -> Vec<u8> {
-        format!("Empire Save {}", (arg & 0xffff) + 1).into_bytes()
-    }
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-        0
-    }
-    fn string(&mut self, id: u32) -> Vec<u8> {
-        self.real_str(id).into_bytes()
-    }
 }
 
 impl crate::screens::lobby_form::LobbyHost for RealAuditHost {
@@ -326,6 +299,9 @@ impl crate::screens::post_game::PostGameHost for RealAuditHost {
             levels: [0; 5],
         }
     }
+    fn series(&mut self, _: u32, _: u32) -> Vec<ee_sim::units::player_stats::EeUnitsStatPoint> {
+        unreachable!("records == 0")
+    }
     fn record(&mut self, _index: u32) -> crate::screens::post_game::EeScreensPgsRecord {
         unreachable!("records == 0")
     }
@@ -365,20 +341,11 @@ impl editor_triggers::EditorTriggersHost for RealAuditHost {
     fn string(&mut self, id: u32) -> String {
         self.real_str(id)
     }
-    fn label_text(&mut self, _control: u32) -> String {
+    fn load_status(&mut self) -> String {
         "Victory Trigger".into()
     }
-    fn list_lines(&mut self, _control: u32) -> Vec<String> {
-        vec!["Trigger 1".into(), "Trigger 2".into()]
-    }
-    fn list_selection(&mut self, _control: u32) -> Option<usize> {
-        Some(0)
-    }
-    fn is_visible(&mut self, _control: u32) -> bool {
+    fn ui_hidden(&mut self) -> bool {
         true
-    }
-    fn is_checked(&mut self, _control: u32) -> bool {
-        false
     }
 }
 
@@ -481,15 +448,30 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     a.audited += 1;
 
     // 5. campaign (real English string-table texts)
-    let s = campaign::CampaignPicker::new(campaign::Assets::synthetic(), campaign::Texts::read(&mut *host));
+    let s = campaign::CampaignPicker::new(
+        campaign::Assets::synthetic(),
+        campaign::Texts::read(&mut *host, &Default::default()),
+    );
     a.screen("campaign", s.view::<AuditR>(SIZE), 5);
     a.audited += 1;
+
+    let mut files = crate::iced_ui::nav::Model::default();
+    for control in [3, 4] {
+        files.list_append(control, b"Empire Save 1");
+        files.list_append(control, b"Empire Save 2");
+        files.list_select(control, 0, false);
+    }
+    let picker = |kind| {
+        let mut snap = file_picker::Snapshot::localized(kind, |id| host.real_str(id));
+        snap.read_model(kind, &files);
+        snap
+    };
 
     // 6. load_save (file_picker LoadGame with real English texts + 2 save files)
     let s = file_picker::FilePicker::new(
         file_picker::FilePickerKind::LoadGame,
         file_picker::Assets::synthetic(),
-        file_picker::Snapshot::read(&mut *host, file_picker::FilePickerKind::LoadGame),
+        picker(file_picker::FilePickerKind::LoadGame),
     );
     a.screen("load_save", s.view::<AuditR>(SIZE), 5);
     a.audited += 1;
@@ -498,7 +480,7 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     let s = file_picker::FilePicker::new(
         file_picker::FilePickerKind::InGameLoad,
         file_picker::Assets::synthetic(),
-        file_picker::Snapshot::read(&mut *host, file_picker::FilePickerKind::InGameLoad),
+        picker(file_picker::FilePickerKind::InGameLoad),
     );
     a.screen("in_game_load", s.view::<AuditR>(SIZE), 5);
     a.audited += 1;
@@ -507,18 +489,28 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     let s = file_picker::FilePicker::new(
         file_picker::FilePickerKind::Scenario,
         file_picker::Assets::synthetic(),
-        file_picker::Snapshot::read(&mut *host, file_picker::FilePickerKind::Scenario),
+        picker(file_picker::FilePickerKind::Scenario),
     );
     a.screen("scenario_picker", s.view::<AuditR>(SIZE), 5);
     a.audited += 1;
 
     // 8. pause_menu (real English string-table texts)
-    let s = pause_menu::PauseMenu::new(pause_menu::Assets::synthetic(), pause_menu::Texts::read(&mut *host));
+    let s = pause_menu::PauseMenu::new(
+        pause_menu::Assets::synthetic(),
+        pause_menu::Texts::read(&mut *host, &Default::default()),
+    );
     a.screen("pause_menu", s.view::<AuditR>(SIZE), 5);
     a.audited += 1;
 
     // 9. chat_log (real English string-table texts + 2 chat lines)
-    let s = chat_log::ChatLogDialog::new(chat_log::Assets::synthetic(), chat_log::Texts::read(&mut *host));
+    let s = chat_log::ChatLogDialog::new(
+        chat_log::Assets::synthetic(),
+        chat_log::Texts::read(
+            &mut *host,
+            b"  [Player 1] Attack at dawn (1)!\n  [Player 2] Attack at dawn (2)!\n",
+            false,
+        ),
+    );
     a.screen("chat_log", s.view::<AuditR>(SIZE), 4);
     a.audited += 1;
 
@@ -570,52 +562,60 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     let hud_snap = hud::Snapshot {
         controls: vec![
             hud::LiveControl {
+                player_color: None,
                 index: 0,
                 rect_frac: [0.02, 0.01, 0.12, 0.04],
                 text: "Food: 500".into(),
-                pressed: false,
                 disabled: false,
                 queue_count: 0,
                 button_icon_id: None,
+                sprite_source: None,
+                blink_start: None,
                 attr_icons: (None, None),
                 status: None,
                 status_detail: None,
                 help: String::new(),
             },
             hud::LiveControl {
+                player_color: None,
                 index: 1,
                 rect_frac: [0.15, 0.01, 0.25, 0.04],
                 text: "Wood: 350".into(),
-                pressed: false,
                 disabled: false,
                 queue_count: 0,
                 button_icon_id: None,
+                sprite_source: None,
+                blink_start: None,
                 attr_icons: (None, None),
                 status: None,
                 status_detail: None,
                 help: String::new(),
             },
             hud::LiveControl {
+                player_color: None,
                 index: 3,
                 rect_frac: [0.28, 0.01, 0.38, 0.04],
                 text: "Gold: 200".into(),
-                pressed: false,
                 disabled: false,
                 queue_count: 0,
                 button_icon_id: None,
+                sprite_source: None,
+                blink_start: None,
                 attr_icons: (None, None),
                 status: None,
                 status_detail: None,
                 help: String::new(),
             },
             hud::LiveControl {
+                player_color: None,
                 index: 4,
                 rect_frac: [0.41, 0.01, 0.51, 0.04],
                 text: "Pop: 12/25".into(),
-                pressed: false,
                 disabled: false,
                 queue_count: 0,
                 button_icon_id: None,
+                sprite_source: None,
+                blink_start: None,
                 attr_icons: (None, None),
                 status: None,
                 status_detail: None,
@@ -629,7 +629,10 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     a.audited += 1;
 
     // 13. save_game (real English texts + file list + text_input)
-    let s = save_game::SaveGameDialog::new(save_game::Assets::synthetic(), save_game::Snapshot::read(&mut *host));
+    files.set_edit_text(save_game::CONTROL_SAVE_NAME, b"Empire Save 1");
+    let mut save = save_game::Snapshot::localized(false, |id| host.real_str(id));
+    save.read_model(&files);
+    let s = save_game::SaveGameDialog::new(save_game::Assets::synthetic(), save);
     a.screen("save_game", s.view::<AuditR>(SIZE), 6);
     a.audited += 1;
 
@@ -791,7 +794,7 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
     a.screen("editor_triggers", s.view::<AuditR>(SIZE), 6);
     a.audited += 1;
 
-    // 26. lan_lobby (populated lobby Texts + player name + chat + game row)
+    // 26. lan_lobby (populated lobby Texts + player name + game row)
     let lan_snap = lan_lobby::Snapshot {
         mode: lan_lobby::ViewMode::Browser,
         texts: lan_lobby::Texts::read(lobby),
@@ -807,12 +810,6 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
             ..Default::default()
         }],
         selected_game: Some(Default::default()),
-        chat: vec![lan_lobby::ChatEntry {
-            sender: "Augustus".into(),
-            text: "Ready for LAN match!".into(),
-            team: false,
-            whisper: false,
-        }],
         ..Default::default()
     };
     // the lobby's text is a mono picture where the lobby is drawn 1:1 (won::fonts::lobby_text); the audit reads the
@@ -862,6 +859,8 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
             text: "Pick your civ!".into(),
             is_system: false,
             is_team: false,
+            whisper: None,
+            emote: false,
         }],
         ..Default::default()
     };

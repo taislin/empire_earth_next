@@ -23,8 +23,6 @@ pub mod formations;
 pub mod game_ids;
 /// Model-triangle hit tests and physical model walks (moved out of ee_render::ge, R4.2).
 pub mod geom;
-/// The game's functions the simulation calls: a table ee_game registers at startup.
-pub mod host;
 /// Typed simulation object identifiers (Phase 3 object model).
 pub mod ids;
 /// The game network message type ids for the C++ headers.

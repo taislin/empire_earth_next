@@ -1,6 +1,5 @@
 //! Safe Rust entry points for the tech tree, `EEEvent`, and the calamity classes.
 
-use crate::tech::calamity_cast::{self, EeCalamityCast};
 use crate::tech::calamity_start;
 use crate::tech::calamity_update::{
     self, CalamityHost, EeCalamityCall, EeCalamityParams, EeCalamityReply, EeCalamityState,
@@ -80,30 +79,6 @@ pub fn ee_calamity_stop(
     calamity_start::stop(&mut FnCalamityHost(host), state, params)
 }
 
-/// `CanCastAt` (`calamity_cast::can_cast_at`) over the cast host.
-pub fn ee_calamity_can_cast_at(
-    cast: &EeCalamityCast,
-    host: impl FnMut(&mut EeCalamityState, &EeCalamityCall) -> EeCalamityReply,
-) -> i32 {
-    calamity_cast::can_cast_at(&mut FnCalamityHost(host), cast)
-}
-
-/// A unit class's `IsValidTarget` (`calamity_cast::valid_target`).
-pub fn ee_calamity_valid_target(
-    cast: &EeCalamityCast,
-    host: impl FnMut(&mut EeCalamityState, &EeCalamityCall) -> EeCalamityReply,
-) -> bool {
-    calamity_cast::valid_target(&mut FnCalamityHost(host), cast)
-}
-
-/// A location class's `IsValidLocation` (`calamity_cast::valid_location`).
-pub fn ee_calamity_valid_location(
-    cast: &EeCalamityCast,
-    host: impl FnMut(&mut EeCalamityState, &EeCalamityCall) -> EeCalamityReply,
-) -> bool {
-    calamity_cast::valid_location(&mut FnCalamityHost(host), cast)
-}
-
 /// `EECalamity::GetDiscreteUpdates` (`contagion::discrete_updates`).
 pub fn ee_calamity_discrete_updates(elapsed: f32, discrete: f32) -> EeCalamityDiscrete {
     contagion::discrete_updates(elapsed, discrete)
@@ -112,17 +87,6 @@ pub fn ee_calamity_discrete_updates(elapsed: f32, discrete: f32) -> EeCalamityDi
 /// The fire's burn on infection (`contagion::fire_burn`).
 pub fn ee_contagion_fire_burn(burn: i32, max_hit_points: i32) -> i32 {
     contagion::fire_burn(burn, max_hit_points)
-}
-
-/// `EETechTreeNode::NeedsUnitMedia` (`tree::needs_unit_media`).
-pub fn ee_tech_needs_unit_media(
-    has_class: bool,
-    family: i32,
-    editor_obsoleted: bool,
-    obsolete_epoch: i32,
-    start_epoch: i32,
-) -> bool {
-    tree::needs_unit_media(has_class, family, editor_obsoleted, obsolete_epoch, start_epoch)
 }
 
 /// `EETechTreeEpoch::GetBuildTime` (`tree::epoch_build_time`).

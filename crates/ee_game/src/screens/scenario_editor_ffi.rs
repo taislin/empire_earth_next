@@ -1,20 +1,13 @@
-//! The scenario editor's events' host over the C++ calls (`scenario_editor.rs`; `ee_screenscpp_se`,
-//! `Scenario Editor/EESEEvents.cpp`).
-
-use crate::screens::menus_ffi::Form;
+//! Dispatch editor commands to the live form without a control entity.
 use crate::screens::scenario_editor::SeHost;
 
-struct Editor<'a>(&'a mut Form);
+struct Editor(usize);
 
-impl SeHost for Editor<'_> {
-    // (the toolkit's ops and the texts answered in Rust: editor_direct.rs)
-    fn call(&mut self, op: u32, a: u32, b: u32) -> u32 {
-        if let Some(r) = crate::screens::editor_direct::se(self.0 .0, self.0 .1, op, a, b) {
-            return r;
-        }
+impl SeHost for Editor {
+    fn call(&mut self, op: u32, a: u32, _b: u32) -> u32 {
         use crate::screens::editor_tabsx as tabsx;
-        let (form, entity) = (self.0 .0 as usize, self.0 .1 as usize);
-        if let Some(r) = tabsx::se(&mut crate::screens::editor_sefmx::cpp, &mut tabsx::sex, form, entity, op, a, b) {
+        let form = self.0;
+        if let Some(r) = tabsx::se(&mut crate::screens::editor_sefmx::cpp, &mut tabsx::sex, form, op, a) {
             return r;
         }
         // (once EESEEvents.cpp's ee_screenscpp_se)
@@ -30,15 +23,32 @@ impl SeHost for Editor<'_> {
             _ => 0,
         }
     }
-    fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
-        crate::screens::editor_direct::se_text(self.0 .1, which, arg)
-    }
-    fn set_edit_text(&mut self, text: &[u8]) {
-        crate::screens::editor_direct::se_set_text(self.0 .1, text)
-    }
 }
 
 /// One of the editor's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
-    crate::screens::scenario_editor::dispatch(&mut Editor(host), event)
+pub(crate) fn dispatch(form: usize, event: u32) -> Option<i32> {
+    crate::screens::scenario_editor::dispatch(&mut Editor(form), event)
+}
+
+/// Repeated clicks on the same row still center the camera.
+pub(crate) fn select_object_unit(form: usize, line: u32) {
+    let mut valid = false;
+    crate::screens::editor_form_ffi::update_model(form, |m| {
+        if (line as usize) < m.object_fields.unit_labels.len() {
+            m.object_fields.unit_line = Some(line as usize);
+            valid = true;
+        }
+    });
+    if valid {
+        crate::screens::scenario_editor::center_object_unit(&mut Editor(form), line);
+    }
+}
+
+/// Mode changes can come from an entry load, the editor or a replay.
+pub(crate) fn select_object_mode(form: usize, mode: crate::screens::editor_object::ObjectMode) {
+    let on_map = mode == crate::screens::editor_object::ObjectMode::Map;
+    if (Editor(form).call(crate::screens::scenario_editor::EE_SCREENS_SE_OP_OBJECT_IS_MAP, 0, 0) != 0) == on_map {
+        return;
+    }
+    crate::screens::scenario_editor::set_object_mode(&mut Editor(form), on_map);
 }

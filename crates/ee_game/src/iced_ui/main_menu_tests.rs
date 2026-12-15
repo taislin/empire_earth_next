@@ -36,6 +36,8 @@ fn simulator(menu: &MainMenu) -> Simulator<'_, Message, Theme, Cpu> {
 
 // ---- logic
 
+const HELP_DELAY_JUST_SHORT: std::time::Duration = std::time::Duration::from_millis(1999);
+
 #[test]
 fn a_press_is_its_screen_event() {
     let mut m = menu();
@@ -123,6 +125,10 @@ fn hovering_a_button_shows_its_help_line() {
     for message in messages {
         m.update(message);
     }
+    // not before the pointer has rested the form's help delay (2 s, as the toolkit's form)
+    m.set_pointer_rest(HELP_DELAY_JUST_SHORT);
+    assert!(simulator(&m).find("Help 1").is_err(), "no help before the delay");
+    m.set_pointer_rest(std::time::Duration::from_millis(2000));
     let mut ui = simulator(&m);
     ui.find("Help 1").expect("the multiplayer button's help line");
     assert!(ui.find("Help 0").is_err());
@@ -156,6 +162,7 @@ fn pixels_plain_and_hovered() {
     };
     let centre: Point = button_rect(&BUTTONS[0], SIZE).center();
     m.update(Message::Hover(0, true));
+    m.set_pointer_rest(std::time::Duration::from_secs(5));
     let mut ui = simulator(&m);
     ui.point_at(centre);
     ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
@@ -164,7 +171,64 @@ fn pixels_plain_and_hovered() {
 }
 
 #[test]
+fn single_player_keeps_its_focus_colour_while_another_button_is_hovered() {
+    let mut m = menu();
+    assert!(m.shows_focus(0));
+    assert!(!(1..BUTTONS.len()).any(|n| m.shows_focus(n)));
+    // Multiplayer hovered, its help up: Single Player still in its focus colour (the toolkit's form)
+    m.update(Message::Hover(1, true));
+    assert!(m.shows_focus(0));
+    assert!(!m.shows_focus(1));
+    // Single Player hovered: drawn hovered
+    m.update(Message::Hover(1, false));
+    m.update(Message::Hover(0, true));
+    assert!(!m.shows_focus(0));
+}
+
+#[test]
+fn pixels_another_button_hovered() {
+    // Multiplayer hovered with its help line, Single Player in its focus colour
+    let mut m = menu();
+    let centre: Point = button_rect(&BUTTONS[1], SIZE).center();
+    m.update(Message::Hover(1, true));
+    m.set_pointer_rest(HELP_DELAY_JUST_SHORT + std::time::Duration::from_millis(1)); // its help line: the delay passed
+    let mut ui = simulator(&m);
+    ui.point_at(centre);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
+    check(&mut ui, "main_menu_multiplayer_hovered");
+}
+
+#[test]
 fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let m = menu();
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("main_menu", |size| m.view::<Cpu>(size));
+}
+
+#[test]
+fn the_help_waits_for_the_pointer_to_rest_the_forms_delay() {
+    // the toolkit's form shows a control's help after mHelpTextTimeDelay at rest: 2 s for the main menu
+    assert_eq!(HELP_DELAY, crate::iced_ui::theme::HelpDelay::ms(2000));
+    assert_eq!(HELP_DELAY.shown(Some(1), std::time::Duration::from_millis(1999)), None);
+    assert_eq!(HELP_DELAY.shown(Some(1), std::time::Duration::from_millis(2000)), Some(1));
+    assert_eq!(HELP_DELAY.shown(None::<usize>, std::time::Duration::from_secs(9)), None);
+    // hovered but not yet at rest long enough: the button lights, no banner
+    let mut m = menu();
+    m.update(Message::Hover(2, true));
+    m.set_pointer_rest(std::time::Duration::from_millis(500));
+    assert!(simulator(&m).find("Help 2").is_err());
+    m.set_pointer_rest(std::time::Duration::from_millis(2500));
+    simulator(&m).find("Help 2").expect("the banner after the delay");
+}
+
+#[test]
+fn the_help_key_names_the_hovered_button() {
+    // the runtime's help wait runs while this key stays the same (PointerRest)
+    let mut m = menu();
+    assert_eq!(m.help_key(), None);
+    m.update(Message::Hover(2, true));
+    assert_eq!(m.help_key(), Some(2));
+    m.update(Message::Hover(3, true));
+    assert_eq!(m.help_key(), Some(3));
+    m.update(Message::Hover(3, false));
+    assert_eq!(m.help_key(), None);
 }

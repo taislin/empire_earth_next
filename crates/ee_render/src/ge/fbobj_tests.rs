@@ -274,9 +274,8 @@ unsafe fn serve(owner: usize, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> i
                 0
             }
             EeGeFbOp::TextSetByte => {
-                let byte = a as u8 as c_char;
                 let mut cell = [0u8; 8];
-                PlatCp1252ToUtf8(&byte, 1, cell.as_mut_ptr().cast(), 8);
+                PlatCp1252ToUtf8(&[a as u8], 1, Some(&mut cell));
                 let n = cell.iter().position(|&c| c == 0).unwrap_or(8);
                 set_text(obj, &cell[..n]);
                 0

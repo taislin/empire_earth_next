@@ -1,86 +1,76 @@
-//! The unit hosts' statements that were one call of a unit or class member whose body is Rust (the units' lane,
-//! round 17): `ee_units_eu_host`'s and `ee_units_cu_host`'s (EEUnit.cpp, EEComplexUnit.cpp) member calls answered
-//! here with the Rust entry point the member called, before the C++ host is asked; their cases left the hosts'
-//! switches. A virtual member is dispatched on the unit's object kind (`EEUnit` or `EEComplexUnit`, the only two
-//! unit classes), as its vtable would. Also the reference counts (`UReferenceCounter::mReferenceCount`, the unit
-//! head's counter) and the out-of-synch dump's lines that only print a value Rust has (written to the dump's `FILE*`
-//! with the C format's text).
+//! Simple and complex units forward member calls directly to the Rust implementation.
+//! The unit's object kind selects the implementation of virtual calls. This module also
+//! manages arena holder counts and writes unit values to the out-of-sync dump.
 
 #![cfg(not(test))]
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
+use crate::units::cu_records::RecordQuery;
 use std::os::raw::c_void;
-use std::ptr::null_mut;
 
-use crate::units::cls_dispatch::*;
-use crate::units::cu_body::*;
-use crate::units::cu_cargo::*;
-use crate::units::cu_dump::*;
-use crate::units::cu_life::*;
-use crate::units::cu_misc::*;
-use crate::units::cu_small::*;
-use crate::units::cu_world::*;
 use crate::units::eu_body::*;
-use crate::units::eu_hit::*;
-use crate::units::eu_more::*;
+use crate::units::eu_more::{self, game::Game as Simple};
 use crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
-use crate::units::rec::{with_unit, with_unit_mut, with_units, with_units_mut};
-use crate::units::u12a_small::*;
-use crate::units::uc_rest::EE_UNITS_UC_DO_R_UNIT_REMOVED;
-use crate::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED;
-use crate::units::uu_cloak::{EE_UNITS_CK_DO_LAND_CONTINENT_OF, EE_UNITS_CK_DO_REMOVE_CLOAK_EFFECT};
+use crate::units::rec;
+use crate::units::step::UnitStep;
 
-/// `kActionUnderAttack`
-const ACTION_UNDER_ATTACK: i32 = 2018;
+fn with_registered<R>(f: impl FnOnce(&crate::World) -> R) -> R {
+    (&crate::astar::world_view::RegisteredWorld as &dyn crate::world::game_hooks::GameWorld).inspect(f)
+}
 
 pub(crate) fn p(h: u64) -> *mut c_void {
     h as usize as *mut c_void
 }
 
-/// Resolves `unit` to its [`crate::ids::UnitId`] once and runs `f` with mutable unit-table access.
-fn with_unit_id_mut<R>(
-    unit: u64,
-    f: impl FnOnce(&mut crate::world::unit::Units, crate::ids::UnitId) -> R,
-) -> Option<R> {
-    with_units_mut(|units| {
-        let id = units.id_of_handle(unit)?;
-        Some(f(units, id))
-    })
-}
-
-/// `mReferenceCount` of a unit (arena holder count).
-pub(crate) fn reference_count(unit: u64) -> u32 {
-    with_units(|units| units.id_of_handle(unit).and_then(|id| units.holders(id))).unwrap_or(0)
-}
-
 /// `UReferenceCounter::Reference()` on a unit (increments arena holder count).
 pub(crate) fn add_unit_ref(unit: u64) {
-    with_unit_id_mut(unit, |units, id| units.add_holder(id));
+    unit_reference(unit);
 }
 
-/// `UReferenceCounter::Reference()` on a unit (increments arena holder count).
-pub fn unit_reference(unit: u64) {
-    add_unit_ref(unit);
+pub(crate) fn add_unit_ref_in(owner: &dyn crate::world::game_hooks::GameWorld, unit: u64) {
+    owner.update(|w| UnitStep::for_tick(w, unit).retain());
+}
+
+/// Retain the unit and return the same arena generation the holder protects.
+pub fn unit_reference(unit: u64) -> Option<crate::ids::UnitId> {
+    UnitStep::live(unit, |mut step| step.retain())
 }
 
 /// `RTSUnit::Dereference()` on a unit: decrements the arena holder count, or at the last holder invokes the virtual
 /// `LastDereference` of its class (H6: dying units remain readable until the last holder releases).
 pub(crate) fn release_unit_ref(unit: u64) {
-    let (remaining, complex) = with_unit_id_mut(unit, |units, id| {
-        let remaining = units.release_holder(id);
-        let complex = units.get(id).is_some_and(|u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT);
-        (remaining, complex)
-    })
-    .unwrap_or((None, false));
-    if remaining.is_none_or(|n| n > 0) {
-        return;
+    let _ = release_and_read(unit, |_, _| ());
+}
+
+pub(crate) fn release_unit_ref_in(owner: &dyn crate::world::game_hooks::GameWorld, unit: u64) {
+    use super::cu_records::Release;
+    let Some(release) = owner.update(|w| UnitStep::for_tick(w, unit).release(|_, _| ())) else { return };
+    match release {
+        Release::Retained(()) => {}
+        Release::Complex(pending) => {
+            crate::units::cu_small::last_dereference(&mut crate::units::cu_body::game::Game::default(), unit, pending);
+        }
+        Release::Simple => eu_more::last_dereference(&mut Simple, unit),
     }
-    if complex {
-        crate::units::cu_small::game::run_small(EE_UNITS_CU_S_DO_LAST_DEREFERENCE, unit, (0, 0));
-    } else {
-        crate::units::eu_more::game::run_eu_more(EE_UNITS_EUM_DO_LAST_DEREFERENCE, unit, (0, 0, 0));
+}
+
+/// Copy fields from a surviving unit while releasing the creator's holder.
+/// The projection only reads the supplied records. A last dereference can
+/// reenter unit teardown, so dispatch that after releasing the world.
+pub(crate) fn release_and_read<R>(
+    unit: u64,
+    inspect: impl FnOnce(&crate::world::unit::Units, &crate::world::unit::Unit) -> R,
+) -> Option<R> {
+    use super::cu_records::Release;
+    match UnitStep::live(unit, |step| step.release(inspect))? {
+        Release::Retained(snapshot) => return Some(snapshot),
+        Release::Complex(pending) => {
+            crate::units::cu_small::last_dereference(&mut crate::units::cu_body::game::Game::default(), unit, pending);
+        }
+        Release::Simple => eu_more::last_dereference(&mut Simple, unit),
     }
+    None
 }
 
 /// `RTSUnit::Dereference()` on a unit: decrements the arena holder count, or at the last holder invokes the virtual
@@ -89,79 +79,74 @@ pub fn unit_dereference(unit: u64) {
     release_unit_ref(unit);
 }
 
-/// Sets the arena holder count of `unit` to `value`, returning `true` if `unit` is in the arena.
-fn set_arena_holders(unit: u64, value: u32) -> bool {
-    with_unit_id_mut(unit, |units, id| units.set_holders(id, value)).unwrap_or(false)
+pub(crate) fn is_complex_in(w: &crate::World, unit: u64) -> bool {
+    rec::unit_in(w, unit).is_some_and(|u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT)
 }
 
-fn is_complex(unit: u64) -> bool {
-    with_unit(unit, |u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT).unwrap_or(false)
+pub(crate) fn is_complex(unit: u64) -> bool {
+    with_registered(|w| is_complex_in(w, unit))
+}
+
+pub(crate) fn class_for(owner: &dyn crate::world::game_hooks::GameWorld, unit: u64) -> u64 {
+    owner.inspect(|w| rec::unit_class_handle_in(w, unit))
 }
 
 /// `mUnitClass`
 pub(crate) fn class(unit: u64) -> u64 {
-    crate::units::rec::unit_class_handle(unit)
-}
-
-/// `mUnitClass->FindAction(key)` (`ee_units_script_find` over the class's script)
-fn find_action(unit: u64, key: i32) -> u64 {
-    let script =
-        crate::units::host_fwd::with_unit_and_class(unit, |_, _, cls| cls.map(|c| c.links.mAIScript.raw() as u64))
-            .flatten()
-            .unwrap_or(0);
-    crate::units::script::ee_units_script_find(script, key)
+    class_for(&crate::astar::world_view::RegisteredWorld, unit)
 }
 
 /// Marks `unit` dying in the arena and returns whether it is a complex unit.
-fn mark_dying_is_complex(unit: u64) -> bool {
-    with_unit_id_mut(unit, |units, id| {
+pub(super) fn mark_dying_is_complex(unit: u64) -> bool {
+    UnitStep::live(unit, |step| {
+        let Some(id) = step.key else { return false };
+        let units = step.world.units_mut();
         units.mark_dying(id);
         units.get(id).is_some_and(|u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT)
     })
-    .unwrap_or(false)
 }
 
 /// The virtual `SightOn(x, y)` / `SightOff(x, y)` (an `EEUnit`'s are empty).
-fn sight(unit: u64, x: i64, y: i64, on: bool) -> i64 {
+fn sight(unit: u64, x: i64, y: i64, on: bool) {
     if is_complex(unit) {
         crate::units::sight_host::ee_units_sight(unit, x as u32, y as u32, u8::from(on));
     }
-    0
+}
+
+fn sight_here_for(owner: &dyn crate::world::game_hooks::GameWorld, unit: u64, on: bool) {
+    let Some((x, y)) = owner.inspect(|w| {
+        let u = rec::unit_in(w, unit)?;
+        (u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT).then_some((u.rts.mTileX as u32, u.rts.mTileY as u32))
+    }) else {
+        return;
+    };
+    crate::units::sight_host::ee_units_sight(unit, x, y, u8::from(on));
 }
 
 /// `SightOn`/`SightOff` at the unit's own tile.
-fn sight_here(unit: u64, on: bool) -> i64 {
-    let Some((x, y)) = with_unit(unit, |u| (u.rts.mTileX as i64, u.rts.mTileY as i64)) else {
-        return 0;
-    };
-    sight(unit, x, y, on)
+fn sight_here(unit: u64, on: bool) {
+    sight_here_for(&crate::astar::world_view::RegisteredWorld, unit, on);
+}
+
+pub(crate) fn is_foundation_in(w: &crate::World, unit: u64) -> bool {
+    rec::unit_in(w, unit).is_some_and(|u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT && u.complex.mIsFoundation)
 }
 
 /// The virtual `IsFoundation()` (an `EEUnit`'s is false).
 pub(crate) fn is_foundation(unit: u64) -> i64 {
-    i64::from(
-        with_unit(unit, |u| u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT && u.complex.mIsFoundation)
-            .unwrap_or(false),
-    )
+    i64::from(with_registered(|w| is_foundation_in(w, unit)))
 }
 
 /// The complex unit's location's x, y, z (its transformation's last column)
 fn location(unit: u64) -> [f32; 3] {
-    with_unit(unit, |u| {
-        let m = &u.physical_model.location.m;
-        [m[0][3], m[1][3], m[2][3]]
+    with_registered(|w| {
+        rec::unit_in(w, unit)
+            .map(|u| {
+                let m = &u.physical_model.location.m;
+                [m[0][3], m[1][3], m[2][3]]
+            })
+            .unwrap_or([0.0; 3])
     })
-    .unwrap_or([0.0; 3])
-}
-
-/// `fputs(text, file)`
-///
-/// # Safety
-/// `file` a live `FILE*` open for writing.
-pub(crate) unsafe fn put(file: u64, text: &str) -> i64 {
-    // SAFETY: the caller's contract
-    unsafe { libc::fwrite(text.as_ptr().cast(), 1, text.len(), file as usize as *mut libc::FILE) };
-    0
 }
 
 // ---- units round 20 (fork C): the owner's and the class's members whose bodies are Rust (player_kind.rs,
@@ -169,53 +154,33 @@ pub(crate) unsafe fn put(file: u64, text: &str) -> i64 {
 
 /// `mPlayer` (an `EEPlayer*`)
 pub(crate) fn owner(unit: u64) -> u64 {
-    crate::units::rec::unit_player_handle(unit)
+    super::cu_view::LocalOwnership.live(unit).owner
 }
 
-/// `GetUnitClass()->GetUnitType()`
-fn unit_type(unit: u64) -> i32 {
-    crate::units::host_fwd::with_unit_and_class(unit, |_, _, cls| cls.map(|c| c.fields.mUnitType as i32))
-        .flatten()
-        .unwrap_or(0)
+/// Resolve the owner and producing type together. Player callbacks must
+/// run after the unit and class borrows end.
+fn owner_and_type(unit: u64) -> (u64, i32) {
+    with_registered(|w| {
+        rec::unit_and_class_in(w, unit)
+            .map(|(u, cls)| {
+                let player = rec::player_handle_in(w, u.rts.mPlayer);
+                (player, cls.map_or(0, |c| c.fields.mUnitType as i32))
+            })
+            .unwrap_or_default()
+    })
 }
 
-/// `IsHuman()` (the player's kind tag; false for none)
-pub(crate) fn human(player: u64) -> i64 {
-    i64::from(crate::units::player_kind::kind_of(player) == crate::units::player_kind::EeUnitsPlayerKindTag::Human)
+pub(super) fn unit_type(unit: u64) -> i32 {
+    owner_and_type(unit).1
 }
 
-/// A class member without arguments (`IsLandBuilding`, `FliesOver`: `ee_units_uck_dispatch(row, class, ...)`)
-pub(crate) fn class_test(row: usize, class: u64) -> i64 {
-    i64::from(crate::units::uck_dispatch::game::run_dispatch(row, (class, 0), (0, 0, 0), None) != 0)
-}
-
-fn is_land_building_category(cat: u32) -> bool {
-    use crate::units::cls_dispatch::EE_UNIT_CLASS_BODIES;
-    let body =
-        if (cat as usize) < 256 { EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING][cat as usize] } else { 0 };
-    body == 1 || body == 3
-}
-
-/// `IsLandBuilding()` of the class `class` (pure table lookup via `EE_UNIT_CLASS_BODIES`).
-pub(crate) fn is_land_building_class(class: u64) -> bool {
-    crate::units::host_fwd::with_class(class, |c| is_land_building_category(c.fields.mCategory)).unwrap_or(false)
+pub(crate) fn is_aircraft_in(world: &crate::World, class: u64) -> bool {
+    crate::units::rec::ClassRef::Handle(class).resolve(world).is_some_and(crate::units::cls_dispatch::is_aircraft)
 }
 
 /// `IsAircraft()` of the class `class`
 pub(crate) fn is_aircraft(class: u64) -> i64 {
-    use crate::unit_ids::EEUnitCategory::{kUnitCategoryNavalBuilding, kUnitCategorySpaceBuilding};
-    crate::units::host_fwd::with_class(class, |c| {
-        let (air_type, category) = (c.fields.mAirTrafficType, c.fields.mCategory);
-        if air_type == 0
-            || category == kUnitCategoryNavalBuilding as u32
-            || category == kUnitCategorySpaceBuilding as u32
-        {
-            0
-        } else {
-            i64::from(!is_land_building_category(category))
-        }
-    })
-    .unwrap_or(0)
+    i64::from((super::unit_queries::UnitQueries { unit: 0, class }).inspect_target(|t| is_aircraft_in(t.world, class)))
 }
 
 /// Runs `f` on `player`'s owned [`EeUnitsPlayerObjects`] in `World`.
@@ -223,836 +188,610 @@ fn with_player_objects<R>(
     player: u64,
     f: impl FnOnce(&crate::units::player_objects::EeUnitsPlayerObjects) -> R,
 ) -> Option<R> {
-    crate::units::rec::with_player_ref(player, |p| f(&p.objects))
-}
-
-/// `EEGetAttackFrameSet(unit)` over the records (cu_wheel.rs)
-pub(crate) fn attack_frame_set(unit: u64) -> i32 {
-    crate::units::host_fwd::with_world_read(|t| {
-        let Some(u) = crate::units::rec::unit_view(t, unit) else { return 0 };
-        let Some(class) = u.class() else { return 0 };
-        let Some(stats) = u.stats() else { return 0 };
-        let cx = u.complex_fields();
-        crate::units::cu_wheel::ee_units_cu_attack_frame_set(
-            cx.mIsSpecialAttack,
-            class.unit_type() as u32,
-            stats.upgrade().fields.mCanFireOverWalls,
-            cx.mIsFiringHigh,
-        )
-    })
-}
-
-/// `gWorld.mEffectManager->CreateUnitEffect(unit, effect, NULL, keeps_unit, 0, 0)` (world effects.rs: the game's
-/// registered effects)
-pub(crate) fn unit_effect(unit: u64, graphic_effect: u64, keeps_unit: bool) {
-    use crate::world::effects::{effects, EffectPlace, EffectRequest};
-    effects().create(&EffectRequest {
-        graphic_effect,
-        place: EffectPlace::Unit { unit, keeps_unit, tag_point: 0, goal_index: 0 },
-    });
-}
-
-/// `EEGraphicEffect::Get(index)`
-fn graphic_effect(index: u32) -> u64 {
-    crate::world::effects::effects().graphic_effect(index)
+    crate::units::player::with_player(crate::units::player::PlayerLookup::SlotOf(player), |p| f(&p.objects))
 }
 
 /// `EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>(GetUnitClass())`: the unit's class when it is a transport, else 0
 pub(crate) fn transport_class(unit: u64) -> u64 {
-    crate::units::host_fwd::with_unit_and_class(unit, |_, _, cls| {
-        let cls = cls?;
-        let category = cls.fields.mCategory;
-        let kinds = if category < 256 { crate::units::kinds::EE_UNIT_CLASS_KINDS[category as usize] } else { 0 };
-        (kinds & crate::units::kinds::EE_CLASS_KIND_TRANSPORT != 0).then(|| cls.as_handle())
-    })
-    .flatten()
-    .unwrap_or(0)
-}
-
-/// `gWorld.mGameOptions.mIsScenarioGame`
-fn scenario_game() -> i64 {
-    i64::from(crate::world::view::world_options(false).mIsScenarioGame)
-}
-
-/// `gWorld.mClearing`
-fn world_clearing() -> i64 {
-    crate::units::host_fwd::with_world_read(|t| {
-        crate::world::view::WorldView::global(t).map_or(0, |w| i64::from(w.clearing()))
+    with_registered(|w| {
+        rec::unit_and_class_in(w, unit).and_then(|(_, cls)| cls).map_or(0, crate::units::cu_cargo::transport_handle)
     })
 }
 
-/// `%6.6f` of a float as the C formats a finite one (None: the C's own text for a NaN or an infinity)
-fn f6(v: f32) -> Option<String> {
-    v.is_finite().then(|| format!("{:6.6}", v as f64))
-}
-
-/// The answer of `ee_units_eu_host`'s (EEUnit.cpp) statement `op` when its member's body is Rust (None: the game's
-/// host answers it).
-///
-/// # Safety
-/// As the host's: `unit` a live `EEUnit` (or the unit being made: none of these runs on one), `a` the statement's
-/// object.
-pub(crate) unsafe fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> {
-    {
-        Some(match op {
-            // units round 20 (fork C): the owner's members (player_kind.rs) and records
-            EE_UNITS_EU_UNIT_TAKEN => {
-                crate::units::player_kind::unit_taken(owner(unit), unit, b != 0);
-                0
-            }
-            EE_UNITS_EU_DAMAGE_TAKEN => {
-                crate::units::player_kind::damage_taken(owner(unit), b as u32 as i32, c as i32, unit);
-                0
-            }
-            EE_UNITS_EU_SELECTED => {
-                let (complex, selected_group) = crate::world::game_hooks::with_world(|w| {
-                    let u = crate::units::rec::unit_in(w, unit)?;
-                    let complex = w.units().handle_of_opt(u.unit.mComplexUnit);
-                    let group = u
-                        .rts
-                        .mPlayer
-                        .and_then(|pid| w.player(pid))
-                        .map_or(null_mut(), |p| p.objects.mSelectedGroup.cast());
-                    Some((complex, group))
-                })
-                .unwrap_or((0, null_mut()));
-                i64::from(crate::units::group_host::ee_units_group_contains(selected_group, p(complex)))
-            }
-            EE_UNITS_EU_REMOVE_OFF_MAP => {
-                crate::units::player_lists::player_off_map(
-                    owner(unit),
-                    crate::units::player_lists::OffMapOp::Remove { unit },
-                );
-                0
-            }
-            EE_UNITS_EUM_CLEARING => world_clearing(),
-            // the effects on the unit (world effects.rs; the class's from its links record)
-            EE_UNITS_EU_SPARKS => {
-                let effect = crate::units::rec::with_unit_class(unit, |_, c| c.links.mImpactSparksEffect.raw() as u64)
-                    .unwrap_or(0);
-                unit_effect(unit, effect, false);
-                0
-            }
-            EE_UNITS_EU_BLOOD => {
-                let effect = crate::units::rec::with_unit_class(unit, |_, c| c.links.mImpactBloodEffect.raw() as u64)
-                    .unwrap_or(0);
-                unit_effect(unit, effect, false);
-                0
-            }
-            EE_UNITS_EU_DEATH_EFFECT => {
-                let effect =
-                    crate::units::rec::with_unit_class(unit, |_, c| c.links.mDeathEffect.raw() as u64).unwrap_or(0);
-                unit_effect(unit, effect, false);
-                0
-            }
-            EE_UNITS_EU_EFFECT_ON_SELF => {
-                unit_effect(unit, a, false);
-                0
-            }
-            EE_UNITS_EU_ICBM_EXPLOSION => {
-                // kGraphicEffectAircraftExplosion
-                unit_effect(unit, graphic_effect(207), false);
-                0
-            }
-            EE_UNITS_EU_HAS_UNDER_ATTACK => {
-                let complex = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(unit).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
-                });
-                i64::from(find_action(complex, ACTION_UNDER_ATTACK) != 0)
-            }
-            EE_UNITS_EU_ACTION_CHANGED => {
-                let complex = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(unit).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
-                });
-                crate::units::uck_kinds::game::ee_units_uck_call(
-                    EE_UNITS_UCK_DO_ACTION_CHANGED,
-                    p(class(complex)),
-                    p(complex),
-                    0,
-                    0,
-                    0,
-                    0.0,
-                );
-                0
-            }
-            EE_UNITS_EU_KILL => {
-                if mark_dying_is_complex(unit) {
-                    crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_KILL, p(unit), 1, 0, 0);
-                } else {
-                    crate::units::eu_body::game::ee_units_eu_body(EE_UNITS_EU_DO_KILL, p(unit), 1, 0, 0);
-                }
-                0
-            }
-            EE_UNITS_EU_IS_FOUNDATION => is_foundation(unit),
-            EE_UNITS_EU_SIGHT_MOVED => {
-                if let Some((true, tx, ty)) = with_unit(unit, |u| {
-                    (u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT, u.rts.mTileX as i64, u.rts.mTileY as i64)
-                }) {
-                    crate::units::cu_world::game::ee_units_cu_sight_moved(p(unit), tx, ty, b, c);
-                }
-                0
-            }
-            EE_UNITS_EU_REMOVE_FROM_REGION => crate::units::uck_dispatch::game::run_dispatch(
-                EE_UNITS_BODY_REMOVE_FROM_REGION,
-                (class(unit), 0),
-                (unit, 0, 0),
-                None,
-            ),
-            EE_UNITS_EU_REMOVE_FROM_TILE => crate::units::uck_dispatch::game::run_dispatch(
-                EE_UNITS_BODY_REMOVE_FROM_TILE,
-                (class(unit), 0),
-                (unit, 0, 0),
-                None,
-            ),
-            EE_UNITS_EU_ADD_TO_TILE => crate::units::uck_dispatch::game::run_dispatch(
-                EE_UNITS_BODY_ADD_TO_TILE,
-                (class(unit), 0),
-                (unit, 0, 0),
-                None,
-            ),
-            EE_UNITS_EU_ADD_TO_REGION => crate::units::uck_dispatch::game::run_dispatch(
-                EE_UNITS_BODY_ADD_TO_REGION,
-                (class(unit), 0),
-                (unit, 0, 0),
-                None,
-            ),
-            EE_UNITS_EU_UPDATE_HIDDEN => {
-                crate::units::hidden::ee_units_update_hidden(unit);
-                0
-            }
-            EE_UNITS_EU_SIGHT_OFF_HERE => sight_here(unit, false),
-            EE_UNITS_EU_SIGHT_ON_HERE => sight_here(unit, true),
-            // eu_more.rs's
-            EE_UNITS_EUM_UNIT_REMOVED => {
-                crate::units::uc_rest::game::call(EE_UNITS_UC_DO_R_UNIT_REMOVED, (class(unit), 0), (0, 0, 0));
-                0
-            }
-            // RTSUnit::CopyFrom is empty
-            EE_UNITS_EUM_RTS_COPY_FROM => 0,
-            EE_UNITS_EUM_REFERENCE_COUNT => reference_count(unit) as u64 as i64,
-            EE_UNITS_EUM_REFERENCE_ONE => {
-                set_arena_holders(unit, 1);
-                0
-            }
-            EE_UNITS_EUM_ZERO_REFERENCES => {
-                set_arena_holders(unit, 0);
-                0
-            }
-            EE_UNITS_EUM_REFERENCE_OF => {
-                unit_reference(a);
-                0
-            }
-            EE_UNITS_EUM_MOVE_TO_TILE => {
-                crate::units::eu_body::game::ee_units_eu_body(
-                    EE_UNITS_EU_DO_MOVE_TO,
-                    p(unit),
-                    b as i32 as i64,
-                    c as i32 as i64,
-                    0,
-                );
-                0
-            }
-            EE_UNITS_EUM_CARBON_ROCK => {
-                let t = unit_type(unit) as u32 as u64;
-                i64::from(matches!(t, 0x2fb | 0x306 | 0x307 | 0x340..=0x345 | 0x348 | 0x24b | 0x24c))
-            }
-            EE_UNITS_EUM_CX_RESET_COMPLEX => {
-                crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_RESET, p(unit), 1, 0, 0);
-                0
-            }
-            EE_UNITS_EUM_RESET_EE_UNIT => {
-                crate::units::eu_more::game::ee_units_eu_more(EE_UNITS_EUM_DO_RESET, p(unit), null_mut(), 0, 0);
-                0
-            }
-            // units round 20: the statements that called a former virtual or a one-call member
-            EE_UNITS_EUM_FREE_NODE => {
-                crate::units::unit_calls::game::ee_units_unit_call(
-                    crate::units::unit_calls::EE_UNITS_VC_FREE_NODE,
-                    p(unit),
-                    0,
-                    0,
-                    0,
-                    0,
-                );
-                0
-            }
-            EE_UNITS_EUM_RTS_RESET => {
-                crate::world::game_hooks::rts_reset(unit);
-                0
-            }
-            EE_UNITS_EUM_INITIALIZE => {
-                crate::world::game_hooks::rts_initialize(unit, b as i32 as i64);
-                0
-            }
-            EE_UNITS_EUM_SHUTDOWN => i64::from(ee_base::util::system::ee_util_shutdown_in_progress()),
-            EE_UNITS_EUM_DEREFERENCE_LAST_ATTACKER => {
-                let last = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(unit).map_or(0, |u| units.handle_of_opt(u.complex.mLastAttacker))
-                });
-                unit_dereference(last);
-                0
-            }
-            // units round 21 (fork C): the statements whose callee is Rust (host_fwd.rs)
-            _ => return crate::units::host_fwd::eu(op, unit, a, b, c),
+impl crate::units::cu_body::UnitServices for crate::units::cu_body::game::Game {
+    fn set_land_planet(&mut self, unit: u64) {
+        crate::units::uu_cloak::game::set_land_planet(unit);
+    }
+    fn refund_technology(&mut self, unit: u64, node: u64, fraction: f32) {
+        let (player, kind) = owner_and_type(unit);
+        if let Some(refs) = crate::units::player::refs_of(player) {
+            refs.economy(|e| e.refund(node, kind as i32, fraction));
+        }
+    }
+    fn part_unit_completed(&mut self, part: u64, player: u64) {
+        crate::units::player_kind::unit_completed(player, part);
+    }
+    fn player_views(&mut self, part: u64, player: i64) -> bool {
+        with_player_objects(player as u64, |o| o.mViewedUnit.raw() as u64 == part).unwrap_or(false)
+    }
+    fn player_selected_views(&mut self, part: u64, player: i64) -> bool {
+        with_player_objects(player as u64, |o| o.mSelectedViewedUnit.raw() as u64 == part).unwrap_or(false)
+    }
+    fn player_update_selection(&mut self, _part: u64, player: i64) {
+        crate::units::selection::update_selection(&mut crate::units::group_host::GameGroups, player as u64, 0, true);
+    }
+    fn player_clear_selected_viewed(&mut self, _part: u64, player: i64) {
+        crate::units::player_body::set_selected_viewed_unit(
+            &mut crate::units::group_host::GameGroups,
+            player as u64,
+            0,
+        );
+    }
+    fn set_off_map_reason(&mut self, other: u64, reason: i64) {
+        crate::units::player_lists::set_off_map_reason(other, reason as i32);
+    }
+    fn flies_over(&mut self, unit: u64, selected: Option<std::num::NonZeroU64>) -> bool {
+        crate::units::cls_dispatch::class_flies_over(selected.map_or_else(|| class(unit), std::num::NonZeroU64::get))
+    }
+    fn class_is_aircraft(&mut self, unit: u64, selected: Option<std::num::NonZeroU64>) -> bool {
+        (super::unit_queries::UnitQueries { unit, class: 0 }).inspect_target(|t| match selected {
+            Some(cls) => is_aircraft_in(t.world, cls.get()),
+            None => t
+                .unit()
+                .and_then(|u| u.unit.mUnitClass)
+                .and_then(|id| crate::units::rec::ClassRef::Slot(id).resolve(t.world))
+                .is_some_and(crate::units::cls_dispatch::is_aircraft),
         })
+    }
+    fn transport_domains(&mut self, unit: u64) -> u8 {
+        with_registered(|w| rec::unit_and_class_in(w, unit).and_then(|(_, c)| c).map_or(0, |c| c.fields.mDomains))
+    }
+    fn transport_unload_range(&mut self, unit: u64) -> f32 {
+        with_registered(|w| rec::unit_and_class_in(w, unit).and_then(|(_, c)| c).map_or(0.0, |c| c.fields.mUnloadRange))
+    }
+    fn capture_in_reach(&mut self, unit: u64, target: u64, result: (bool, i64)) {
+        let (reach, before) = result;
+        let tag = with_registered(|w| rec::unit_in(w, unit).map_or(0, |u| u.complex.mWeaponTagPoint as u64 as u32));
+        crate::combat::cg_query::ee_combat_capture_read_of(
+            0,
+            crate::combat::cg_query::EE_COMBAT_HR_IN_REACH,
+            unit,
+            target,
+            i32::from(reach),
+            before as u32,
+            tag,
+            0,
+        );
+    }
+    fn capture_can_reach(&mut self, unit: u64, target: u64, result: bool) {
+        crate::combat::cg_query::ee_combat_capture_read_of(
+            1,
+            crate::combat::cg_query::EE_COMBAT_XR_CAN_REACH_UNIT,
+            unit,
+            target,
+            i32::from(result),
+            0,
+            0,
+            0,
+        );
+    }
+    fn capture_bordering(&mut self, unit: u64, target: u64, result: bool) {
+        crate::combat::cg_query::ee_combat_capture_read_of(
+            1,
+            crate::combat::cg_query::EE_COMBAT_XR_BORDERING,
+            unit,
+            target,
+            i32::from(result),
+            0,
+            0,
+            0,
+        );
+    }
+    fn sight_on(&mut self, unit: u64, tile: (i64, i64)) {
+        let (x, y) = tile;
+        sight(unit, x, y, true);
+    }
+    fn sight_off(&mut self, unit: u64, tile: (i64, i64)) {
+        let (x, y) = tile;
+        sight(unit, x, y, false);
+    }
+    fn kill_part(&mut self, part: u64, killed: bool) {
+        if mark_dying_is_complex(part) {
+            crate::units::cu_body::kill(&mut crate::units::cu_body::game::Game::default(), part, killed, false, false);
+        } else {
+            crate::units::eu_body::game::kill(part, killed, false, false);
+        }
+    }
+    fn kill_unit(&mut self, other: u64) {
+        if mark_dying_is_complex(other) {
+            crate::units::cu_body::kill(&mut crate::units::cu_body::game::Game::default(), other, false, false, false);
+        } else {
+            crate::units::eu_body::game::kill(other, false, false, false);
+        }
+    }
+    fn unit_kill(&mut self, unit: u64, flags: i64) {
+        crate::units::eu_body::game::kill(unit, flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+    }
+    fn unit_remove(&mut self, unit: u64) {
+        let foundation = with_registered(|w| rec::unit_in(w, unit).is_some_and(|u| u.complex.mIsFoundation));
+        eu_more::remove(&mut Simple, unit, foundation);
+    }
+    fn unit_load_media(&mut self, unit: u64, foundation: bool) {
+        eu_more::load_media(&mut Simple, unit, foundation);
+    }
+    fn remove_cloak_effect(&mut self, unit: u64) {
+        crate::units::uu_cloak::remove_cloak_effect(&mut crate::units::uu_cloak::game::Game, unit);
+    }
+    fn random_point_ahead(&mut self, unit: u64, point: &mut [f32; 4]) -> bool {
+        let mut out = [0.0f32; 2];
+        let r = crate::units::landing::ee_units_random_point_ahead(unit, &mut out);
+        point[0] = out[0];
+        point[1] = out[1];
+        r
+    }
+    fn part_set_away(&mut self, part: u64) {
+        let z = super::step::UnitStep::live(part, |step| {
+            super::uc_body::UnitEdit::KeepMapPosition.apply_in(step.world, part);
+            step.key.and_then(|id| step.world.units().get(id)).map_or(0., |u| u.complex.mLastMapPosition.z)
+        });
+        crate::units::u12a_small::game::cu_set_location(part, -10000.0, -10000.0, z, true);
+    }
+    fn in_reach_of(&mut self, unit: u64, other: u64) -> bool {
+        crate::units::u12a_small::is_in_reach(
+            Default::default(),
+            &mut crate::units::cu_body::game::Game::default(),
+            other,
+            unit,
+        )
+    }
+    fn get_position(&mut self, unit: u64, position: &mut [f32; 4]) {
+        let l = location(unit);
+        position[..3].copy_from_slice(&l);
+    }
+    fn distance_squared_to_tile(&mut self, unit: u64, tile: (i64, i64)) -> f32 {
+        let (x, y) = tile;
+        let m = with_registered(|w| rec::unit_in(w, unit).map_or([[0.0; 4]; 4], |u| u.physical_model.location.m));
+        crate::units::u12a_small::game::cu_distance_squared_to_tile(&m, x as i32, y as i32)
+    }
+    fn unit_container_dereference(&mut self, other: u64) {
+        let link = crate::units::cu_records::Query::Container.live(other) as u64;
+        unit_dereference(link);
+    }
+    fn holder_release(&mut self, unit: u64) {
+        let holder = crate::units::cu_records::Query::Holder.live(unit) as u64;
+        crate::units::cu_world::release_held(&mut crate::units::cu_body::game::Game::default(), holder, unit);
+    }
+    fn unit_init(&mut self, unit: u64, identity: (u64, i64)) {
+        let (kind, player) = identity;
+        let class = if kind != 0 { kind } else { class(unit) };
+        eu_more::init_complex(&mut Simple, unit, class, player as u64);
+    }
+    // The base EEUnit contributes zero for all checksum flags.
+    fn unit_checksum(&mut self, _flags: i64) -> i32 {
+        0
+    }
+    fn sound_parameters(&mut self, unit: u64, sound: u64, parameters: &mut [f32; 4]) {
+        let [v, pa, pi, ..] = parameters;
+        crate::units::uck_dispatch::game::ee_units_uck_sound(p(class(unit)), p(unit), p(sound), v, pa, pi);
+    }
+    fn has_swim_animation(&mut self, unit: u64) -> bool {
+        crate::units::pm_host::has_swim_animation(unit)
+    }
+    fn is_swimming(&mut self, unit: u64) -> bool {
+        crate::units::pm_host::is_swimming(unit)
+    }
+    fn reference_other(&mut self, _unit: u64, other: u64) {
+        unit_reference(other);
+    }
+    fn reset_complex(&mut self, unit: u64) {
+        crate::units::cu_life::reset(&mut crate::units::cu_body::game::Game::default(), unit, 1, false);
+    }
+    fn reset_rts(&mut self, unit: u64) {
+        eu_more::Lifecycle::rts_reset(&mut Simple, unit);
+    }
+    fn generated_count(&mut self, unit: u64) -> usize {
+        with_registered(|w| rec::unit_in(w, unit).map_or(0, |u| u.complex.mAreaEffects.len()))
+    }
+    fn reset_unit(&mut self, unit: u64) {
+        eu_more::reset(&mut Simple, unit);
+    }
+    fn action_changed(&mut self, unit: u64) {
+        crate::units::uck_kinds::game::action_changed(class(unit), unit);
+    }
+    fn unit_action_changed(&mut self, _unit: u64, other: u64) {
+        crate::units::uck_kinds::game::action_changed(class(other), other);
+    }
+    fn unit_copy_from(&mut self, unit: u64, other: u64) {
+        eu_more::copy_from(&mut Simple, unit, other);
+    }
+
+    fn unit_taken(&mut self, unit: u64, suppress: bool) {
+        crate::units::player_kind::unit_taken(owner(unit), unit, suppress);
+    }
+    fn update_free_unit_power(&mut self, _unit: u64, player: u64) {
+        // `UpdateFreeUnitPower()`: EEPlayerUnits(player, 12)
+        if let Some(refs) = crate::units::player::refs_of(player) {
+            crate::units::player::with_ref(&refs, |p| p.update_free_unit_power());
+        }
+    }
+    fn can_produce(&mut self, unit: u64, technology: i64) -> bool {
+        let (player, kind) = owner_and_type(unit);
+        crate::units::player_kind::can_produce(player, (technology as i32, kind, 1), false, 2, None)
+    }
+    fn pay(&mut self, unit: u64, node: u64) {
+        let (player, kind) = owner_and_type(unit);
+        crate::units::player_kind::ee_units_player_pay(p(player), p(node), kind, 1.0);
+    }
+    fn can_afford(&mut self, unit: u64, node: u64) -> bool {
+        let (player, kind) = owner_and_type(unit);
+        crate::units::player::refs_of(player).is_some_and(|r| r.can_afford(node, kind, 1))
+    }
+    fn hero_count(&mut self, unit: u64) -> i32 {
+        crate::units::player::refs_of(owner(unit)).map_or(0, |r| r.hero_count(true, true))
+    }
+    fn part_owner(&mut self, _unit: u64, part: u64) -> u64 {
+        owner(part)
+    }
+    fn off_map_info(&mut self, _unit: u64, cargo: u64) -> u64 {
+        let found = cargo != 0
+            && crate::units::player_lists::with_player_lists(owner(cargo), |l| {
+                l.off_map.iter().rev().any(|r| r.mUnit.raw() as u64 == cargo)
+            })
+            .unwrap_or(false);
+        if found {
+            cargo
+        } else {
+            0
+        }
+    }
+    fn deselect(&mut self, unit: u64, part: u64) {
+        crate::units::selection::deselect_unit(&mut crate::units::group_host::GameGroups, owner(unit), part);
+    }
+    fn is_land_building(&mut self, unit: u64) -> bool {
+        crate::units::cls_dispatch::class_is_land_building(class(unit))
+    }
+    fn part_is_land_building(&mut self, _unit: u64, part: u64) -> bool {
+        crate::units::cls_dispatch::class_is_land_building(class(part))
+    }
+    fn affecting_count(&mut self, unit: u64) -> usize {
+        with_registered(|w| rec::unit_in(w, unit).map_or(0, |u| u.complex.mAffectingAreaEffects.len()))
+    }
+
+    fn transport_class(&mut self, unit: u64) -> u64 {
+        transport_class(unit)
+    }
+    fn transport_has_room(&mut self, unit: u64, check: crate::units::cu_cargo::RoomCheck) -> bool {
+        crate::units::ucn_noted::ee_units_ucn_has_room(check.class, unit, check.complex)
+    }
+    fn show_local_refund(&mut self, unit: u64) -> Option<u64> {
+        let (owner, target) = super::player_units::UnitQuery::Unit(unit).read(|world, unit| {
+            let owner = crate::units::rec::player_handle_in(
+                world,
+                world.units().get_by_handle(unit).and_then(|u| u.rts.mPlayer),
+            );
+            let current =
+                crate::world::WorldView::from_world(world).and_then(|w| w.current_player()).map_or(0, |p| p.handle());
+            (owner == current).then(|| (owner, super::uu_cases::Attachment::capture(world, unit)))
+        })??;
+        target.create(crate::game_ids::EEGraphicEffectID::kGraphicEffectDisbandUnitEmitter, true);
+        Some(owner)
+    }
+
+    fn show_teleport_arrival(&mut self, unit: u64, cargo: u64) {
+        use super::cu_records::{ClassField, Query};
+        let arrival = super::player_units::UnitQuery::Unit(unit).read(|world, carrier| {
+            (Query::Class(ClassField::UnitType).get(world, carrier) == super::cu_cargo::UNIT_TYPE_TELEPORTER)
+                .then(|| super::uu_cases::Attachment::capture(world, cargo))
+        });
+        if let Some(Some(target)) = arrival {
+            target.create(crate::game_ids::EEGraphicEffectID::kGraphicEffectCalamityTeleportIn, false);
+        }
+    }
+    fn reference_unit(&mut self, unit: u64) {
+        unit_reference(unit);
+    }
+    fn sight_on_here(&mut self, unit: u64) {
+        sight_here(unit, true);
+    }
+    fn part_sight_off(&mut self, _unit: u64, part: u64) {
+        sight_here(part, false);
+    }
+    fn part_sight_on(&mut self, _unit: u64, part: u64) {
+        sight_here(part, true);
+    }
+    fn other_is_foundation(&mut self, _unit: u64, other: u64) -> bool {
+        is_foundation(other) != 0
+    }
+    fn add_dead_statistic(&mut self, unit: u64) -> i32 {
+        crate::units::player_rest::game::ee_units_dead_unit_statistic(unit)
+    }
+    fn unit_dead_statistic(&mut self, _unit: u64, cargo: u64) -> i32 {
+        crate::units::player_rest::game::ee_units_dead_unit_statistic(cargo)
+    }
+    fn dereference(&mut self, _unit: u64, other: u64) {
+        unit_dereference(other);
+    }
+    fn floor_coordinate(&mut self, _unit: u64, value: f32) -> i32 {
+        ee_base::math::um::floor(value)
+    }
+    fn float_to_long(&mut self, _unit: u64, value: f32) -> i32 {
+        ee_base::math::um::lrintf(value)
     }
 }
 
-/// The answer of `ee_units_cu_host`'s (EEComplexUnit.cpp) statement `op` when its member's body is Rust (None: the
-/// game's host answers it).
-///
-/// # Safety
-/// As the host's: `unit` a live `EEComplexUnit`, `a` the statement's object (another unit, a file), `f` its floats.
-pub(crate) unsafe fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 4]) -> Option<i64> {
-    {
-        use crate::units::player::{EE_UNITS_PLAYER_CAN_AFFORD, EE_UNITS_PLAYER_HERO_COUNT};
-        use crate::units::player_econ::EE_UNITS_ECON_REFUND_TECHNOLOGY;
-        use crate::units::player_kind as pk;
-        // the host's `theClass`: the class `a`, else the unit's
-        let the_class = || if a != 0 { a } else { class(unit) };
-        Some(match op {
-            // units round 20 (fork C): the owner's members (player_kind.rs, player_econ.rs)
-            EE_UNITS_CU_UNIT_TAKEN => {
-                pk::unit_taken(owner(unit), unit, b != 0);
-                0
-            }
-            EE_UNITS_CU_UPDATE_FREE_UNIT_POWER => {
-                // `UpdateFreeUnitPower()`: EEPlayerUnits(player, 12)
-                if let Some(refs) = crate::units::player::refs_of(a) {
-                    crate::units::player_units::ee_units_player_units(&refs, 12, null_mut(), false, false);
-                }
-                0
-            }
-            EE_UNITS_CU_CAN_PRODUCE => i64::from(pk::ee_units_player_can_produce(
-                p(owner(unit)),
-                b as i32,
-                unit_type(unit),
-                1,
-                false,
-                2,
-                null_mut(),
-            )),
-            EE_UNITS_CU_REFUND_TECHNOLOGY | EE_UNITS_CU_PLAYER_REFUND_TECHNOLOGY => {
-                let fraction = f32::from_bits(b as u32);
-                if let Some(refs) = crate::units::player::refs_of(owner(unit)) {
-                    crate::units::player_econ::game::ee_units_player_econ(
-                        &refs,
-                        EE_UNITS_ECON_REFUND_TECHNOLOGY,
-                        p(a),
-                        unit_type(unit) as i64,
-                        0,
-                        0,
-                        0,
-                        0,
-                        fraction,
-                        null_mut(),
-                    );
-                }
-                0
-            }
-            EE_UNITS_CU_REFUND_ONE => {
-                if let Some(refs) = crate::units::player::refs_of(owner(unit)) {
-                    crate::units::player_econ::game::ee_units_player_econ(
-                        &refs,
-                        EE_UNITS_ECON_REFUND_TECHNOLOGY,
-                        p(a),
-                        unit_type(unit) as i64,
-                        0,
-                        0,
-                        0,
-                        0,
-                        1.0,
-                        null_mut(),
-                    );
-                }
-                0
-            }
-            EE_UNITS_CU_PART_UNIT_COMPLETED => {
-                pk::unit_completed(b as u64, a);
-                0
-            }
-            EE_UNITS_CU_PAY => {
-                pk::ee_units_player_pay(p(owner(unit)), p(a), unit_type(unit), 1.0);
-                0
-            }
-            EE_UNITS_CU_CAN_AFFORD => {
-                let v = crate::units::player::refs_of(owner(unit)).map_or(0, |refs| {
-                    crate::units::player_econ::ee_units_player_virtual(
-                        &refs,
-                        EE_UNITS_PLAYER_CAN_AFFORD,
-                        p(a),
-                        unit_type(unit) as i64,
-                        1,
-                        false,
-                    )
-                });
-                i64::from(v != 0)
-            }
-            EE_UNITS_CU_HERO_COUNT => crate::units::player::refs_of(owner(unit)).map_or(0, |refs| {
-                crate::units::player_econ::ee_units_player_virtual(
-                    &refs,
-                    EE_UNITS_PLAYER_HERO_COUNT,
-                    null_mut(),
-                    1,
-                    1,
-                    false,
-                )
-            }) as i32 as i64,
-            EE_UNITS_CU_UNIT_IS_HUMAN => human(owner(a)),
-            EE_UNITS_CU_PLAYER_IS_HUMAN => human(owner(unit)),
-            EE_UNITS_CU_EE_PLAYER => owner(a) as i64,
-            // the player's objects record
-            EE_UNITS_CU_OFF_MAP_INFO => {
-                let found = a != 0
-                    && crate::units::player_lists::with_player_lists(owner(a), |l| {
-                        l.off_map.iter().rev().any(|r| r.mUnit.raw() as u64 == a)
-                    })
-                    .unwrap_or(false);
-                if found {
-                    a as i64
-                } else {
-                    0
-                }
-            }
-            EE_UNITS_CU_SET_OFF_MAP_REASON => {
-                let _ = crate::units::player_lists::with_player_lists_mut(owner(a), |l| {
-                    if let Some(info) = l.off_map_find(a) {
-                        info.mReason = b as i32;
-                    }
-                });
-                0
-            }
-            EE_UNITS_CU_ACTIVE_GROUP_HAS => {
-                let group = with_player_objects(owner(unit), |o| o.mActiveGroup.cast()).unwrap_or(null_mut());
-                i64::from(crate::units::group_host::ee_units_group_contains(group, p(a)))
-            }
-            EE_UNITS_CU_PLAYER_VIEWS => {
-                i64::from(with_player_objects(b as u64, |o| o.mViewedUnit.raw() as u64 == a).unwrap_or(false))
-            }
-            EE_UNITS_CU_PLAYER_SELECTED_VIEWS => {
-                i64::from(with_player_objects(b as u64, |o| o.mSelectedViewedUnit.raw() as u64 == a).unwrap_or(false))
-            }
-            EE_UNITS_CU_DESELECT => {
-                crate::units::group_host::selection_call(owner(unit), 7, (a, 0), &[], (false, false));
-                0
-            }
-            EE_UNITS_CU_PLAYER_UPDATE_SELECTION => {
-                crate::units::group_host::selection_call(b as u64, 0, (0, 0), &[], (true, false));
-                0
-            }
-            EE_UNITS_CU_PLAYER_CLEAR_SELECTED_VIEWED => {
-                crate::units::player_body::game::ee_units_player_body(
-                    p(b as u64),
-                    crate::units::player_body::EE_UNITS_PLAYER_DO_SET_SELECTED_VIEWED,
-                    0,
-                    0,
-                    0,
-                    0.0,
-                );
-                0
-            }
-            EE_UNITS_CU_NUM_TOWNS => crate::units::player_lists::with_player_lists(owner(unit), |l| {
-                crate::units::player_lists::ee_units_lists_len(l, crate::units::player_lists::EE_UNITS_LISTS_TOWNS)
-            })
-            .unwrap_or(0) as u32 as i64,
-            EE_UNITS_CU_TOWN_AT => crate::units::player_lists::with_player_lists(owner(unit), |l| {
-                crate::units::player_lists::ee_units_lists_at(
-                    l,
-                    crate::units::player_lists::EE_UNITS_LISTS_TOWNS,
-                    b as u32 as usize,
-                )
-            })
-            .unwrap_or(0) as i64,
-            // the class's members (uck_dispatch.rs)
-            EE_UNITS_CU_IS_LAND_BUILDING => class_test(EE_UNITS_BODY_IS_LAND_BUILDING, class(unit)),
-            EE_UNITS_CU_PART_IS_LAND_BUILDING => class_test(EE_UNITS_BODY_IS_LAND_BUILDING, class(a)),
-            EE_UNITS_CU_FLIES_OVER => class_test(EE_UNITS_BODY_FLIES_OVER, the_class()),
-            EE_UNITS_CU_CLASS_IS_AIRCRAFT => is_aircraft(the_class()),
-            // the area-effect lists' sizes (the record's)
-            EE_UNITS_CU_AFFECTING_SIZE | EE_UNITS_CU_AFFECTING_COUNT => {
-                with_unit(unit, |u| u.complex.mAffectingAreaEffects.len() as i64).unwrap_or(0)
-            }
-            EE_UNITS_CU_AREA_EFFECTS_SIZE | EE_UNITS_CU_AREA_EFFECT_COUNT => {
-                with_unit(unit, |u| u.complex.mAreaEffects.len() as i64).unwrap_or(0)
-            }
-            EE_UNITS_CU_WORLD_CLEARING => world_clearing(),
-            EE_UNITS_CU_SCENARIO_GAME => scenario_game(),
-            EE_UNITS_CU_RANDOM => i64::from(crate::units::uc_view::physics_generate().to_bits()),
-            // the unit sets (app unit_sets.rs)
-            EE_UNITS_CU_UNIT_SET => crate::app::unit_sets::set_handle(b as u32 as usize) as i64,
-            EE_UNITS_CU_SET_HAS_TYPE => i64::from(crate::app::unit_sets::contains_handle(a, unit_type(unit) as u32)),
-            EE_UNITS_CU_SET99_HAS_TYPE => {
-                i64::from(crate::app::unit_sets::ee_unit_sets_contains(99, unit_type(unit) as u32))
-            }
-            EE_UNITS_CU_SET_CONTAINS_UNIT => {
-                i64::from(crate::app::unit_sets::contains_handle(a, unit_type(b as u64) as u32))
-            }
-            EE_UNITS_CU_INSURANCE_COVERS => {
-                let set = b as i32 as u32 as usize;
-                i64::from(crate::app::unit_sets::ee_unit_sets_contains(set, unit_type(unit) as u32))
-            }
-            // the unit's transport class (`EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>`)
-            EE_UNITS_CU_TRANSPORT_CLASS => transport_class(unit) as i64,
-            EE_UNITS_CU_TRANSPORT_DOMAINS => {
-                crate::units::rec::with_unit_class(unit, |_, c| i64::from(c.fields.mDomains)).unwrap_or(0)
-            }
-            EE_UNITS_CU_TRANSPORT_UNLOAD_RANGE => {
-                crate::units::rec::with_unit_class(unit, |_, c| i64::from(c.fields.mUnloadRange.to_bits())).unwrap_or(0)
-            }
-            EE_UNITS_CU_TRANSPORT_HAS_ROOM => {
-                let complex_a = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
-                });
-                i64::from(crate::units::ucn_noted::ee_units_ucn_has_room(transport_class(unit), unit, complex_a))
-            }
-            // the effects (world effects.rs)
-            EE_UNITS_CU_DISBAND_EFFECT => {
-                // kGraphicEffectDisbandUnitEmitter, kept by its unit
-                unit_effect(unit, graphic_effect(188), true);
-                0
-            }
-            EE_UNITS_CU_TELEPORT_IN_EFFECT => {
-                // kGraphicEffectCalamityTeleportIn
-                unit_effect(a, graphic_effect(180), false);
-                0
-            }
-            EE_UNITS_CU_T_CAPTURE_IN_REACH => {
-                let tag = with_unit(unit, |u| u.complex.mWeaponTagPoint as u64 as u32).unwrap_or(0);
-                crate::combat::cg_query::ee_combat_capture_read_of(
-                    0,
-                    crate::combat::cg_query::EE_COMBAT_HR_IN_REACH,
-                    unit,
-                    a,
-                    i32::from(b != 0),
-                    c as u32,
-                    tag,
-                    0,
-                );
-                0
-            }
-            EE_UNITS_CU_S_CAPTURE_CAN_REACH | EE_UNITS_CU_S_CAPTURE_BORDERING => {
-                let func = if op == EE_UNITS_CU_S_CAPTURE_CAN_REACH {
-                    crate::combat::cg_query::EE_COMBAT_XR_CAN_REACH_UNIT
-                } else {
-                    crate::combat::cg_query::EE_COMBAT_XR_BORDERING
-                };
-                crate::combat::cg_query::ee_combat_capture_read_of(1, func, unit, a, b as i32, 0, 0, 0);
-                0
-            }
-            EE_UNITS_CU_S_REFERENCE_OTHER | EE_UNITS_CU_REFERENCE => {
-                unit_reference(a);
-                0
-            }
-            EE_UNITS_CU_REFERENCE_THIS => {
-                unit_reference(unit);
-                0
-            }
-            EE_UNITS_CU_S_ZERO_REFERENCES => {
-                set_arena_holders(unit, 0);
-                0
-            }
-            EE_UNITS_CU_UNIT_REFERENCE_COUNT => reference_count(a) as u64 as i64,
-            EE_UNITS_CU_S_SIGHT_ON_HERE => sight_here(unit, true),
-            EE_UNITS_CU_PART_SIGHT_OFF => sight_here(a, false),
-            EE_UNITS_CU_PART_SIGHT_ON => sight_here(a, true),
-            EE_UNITS_CU_SIGHT_ON => sight(unit, b, c, true),
-            EE_UNITS_CU_SIGHT_OFF => sight(unit, b, c, false),
-            EE_UNITS_CU_OTHER_IS_FOUNDATION => is_foundation(a),
-            EE_UNITS_CU_IS_FOUNDATION_NOW => is_foundation(unit),
-            EE_UNITS_CU_S_RESET_COMPLEX => {
-                crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_RESET, p(unit), 1, 0, 0);
-                0
-            }
-            EE_UNITS_CU_S_RESET_UNIT => {
-                crate::units::eu_more::game::ee_units_eu_more(EE_UNITS_EUM_DO_RESET, p(unit), null_mut(), 0, 0);
-                0
-            }
-            EE_UNITS_CU_S_FREE_NODE => {
-                crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_FREE_NODE, p(unit), 0, 0, 0);
-                0
-            }
-            EE_UNITS_CU_ACTION_CHANGED => {
-                crate::units::uck_kinds::game::ee_units_uck_call(
-                    EE_UNITS_UCK_DO_ACTION_CHANGED,
-                    p(class(unit)),
-                    p(unit),
-                    0,
-                    0,
-                    0,
-                    0.0,
-                );
-                0
-            }
-            EE_UNITS_CU_UNIT_ACTION_CHANGED => {
-                crate::units::uck_kinds::game::ee_units_uck_call(
-                    EE_UNITS_UCK_DO_ACTION_CHANGED,
-                    p(class(a)),
-                    p(a),
-                    0,
-                    0,
-                    0,
-                    0.0,
-                );
-                0
-            }
-            EE_UNITS_CU_KILL_PART => {
-                let flags = i64::from(b != 0);
-                if mark_dying_is_complex(a) {
-                    crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_KILL, p(a), flags, 0, 0);
-                } else {
-                    crate::units::eu_body::game::ee_units_eu_body(EE_UNITS_EU_DO_KILL, p(a), flags, 0, 0);
-                }
-                0
-            }
-            EE_UNITS_CU_KILL_UNIT => {
-                if mark_dying_is_complex(a) {
-                    crate::units::cu_body::game::ee_units_cu_body(EE_UNITS_CU_DO_KILL, p(a), 0, 0, 0);
-                } else {
-                    crate::units::eu_body::game::ee_units_eu_body(EE_UNITS_EU_DO_KILL, p(a), 0, 0, 0);
-                }
-                0
-            }
-            EE_UNITS_CU_UNIT_KILL => {
-                crate::units::eu_body::game::ee_units_eu_body(EE_UNITS_EU_DO_KILL, p(unit), b & 7, 0, 0);
-                0
-            }
-            EE_UNITS_CU_SET_COMMAND => {
-                let cmd = crate::ids::ActionHandle::from_u64(find_action(unit, b as i32));
-                with_unit_mut(unit, |u| u.complex.mCommand = cmd);
-                0
-            }
-            EE_UNITS_CU_UNIT_REMOVE => {
-                let foundation = with_unit(unit, |u| u.complex.mIsFoundation).unwrap_or(false);
-                crate::units::eu_more::game::ee_units_eu_more(
-                    EE_UNITS_EUM_DO_REMOVE,
-                    p(unit),
-                    null_mut(),
-                    i64::from(foundation),
-                    0,
-                );
-                0
-            }
-            EE_UNITS_CU_UNIT_LOAD_MEDIA => {
-                crate::units::eu_more::game::ee_units_eu_more(
-                    EE_UNITS_EUM_DO_LOAD_MEDIA,
-                    p(unit),
-                    null_mut(),
-                    i64::from(b != 0),
-                    0,
-                );
-                0
-            }
-            EE_UNITS_CU_ADD_DEAD_STATISTIC => {
-                crate::units::player_rest::game::ee_units_dead_unit_statistic(unit) as i64
-            }
-            EE_UNITS_CU_UNIT_DEAD_STATISTIC => crate::units::player_rest::game::ee_units_dead_unit_statistic(a) as i64,
-            EE_UNITS_CU_REMOVE_CLOAK_EFFECT => {
-                crate::units::uu_cloak::game::ee_units_ck_body(EE_UNITS_CK_DO_REMOVE_CLOAK_EFFECT, unit, 0, 0, 0);
-                0
-            }
-            EE_UNITS_CU_UNIT_SET_PLANET => {
-                let id = crate::units::uu_cloak::game::ee_units_ck_body(EE_UNITS_CK_DO_LAND_CONTINENT_OF, a, 0, 0, 0);
-                with_unit_mut(a, |u| u.complex.mPlanetID = id as u16);
-                0
-            }
-            EE_UNITS_CU_RANDOM_POINT_AHEAD => {
-                let mut out = [0.0f32; 2];
-                let r = crate::units::landing::ee_units_random_point_ahead(unit, &mut out);
-                fl[0] = out[0];
-                fl[1] = out[1];
-                i64::from(r)
-            }
-            EE_UNITS_CU_PART_SET_AWAY => {
-                let z = location(a)[2];
-                crate::units::u12a_small::game::ee_units_cu_tiny(
-                    EE_UNITS_CU_T_DO_SET_LOCATION,
-                    p(a),
-                    null_mut(),
-                    1,
-                    0,
-                    -10000.0,
-                    -10000.0,
-                    z,
-                );
-                0
-            }
-            EE_UNITS_CU_IN_REACH_OF => crate::units::u12a_small::game::ee_units_cu_tiny(
-                EE_UNITS_CU_T_DO_IS_IN_REACH,
-                p(a),
-                p(unit),
-                0,
-                0,
-                0.0,
-                0.0,
-                0.0,
-            ),
-            EE_UNITS_CU_GET_POSITION => {
-                let l = location(unit);
-                fl[..3].copy_from_slice(&l);
-                0
-            }
-            EE_UNITS_CU_DISTANCE_SQUARED_TO_TILE => {
-                let m = with_unit(unit, |u| u.physical_model.location.m).unwrap_or([[0.0; 4]; 4]);
-                let d = crate::units::u12a_small::game::cu_distance_squared_to_tile(&m, b as i32, c as i32);
-                i64::from(d.to_bits())
-            }
-            // units round 20: the statements that called a former virtual or a one-call member
-            EE_UNITS_CU_DEREFERENCE => {
-                unit_dereference(a);
-                0
-            }
-            EE_UNITS_CU_UNIT_CONTAINER_DEREFERENCE => {
-                let container = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mContainer))
-                });
-                unit_dereference(container);
-                0
-            }
-            // `mHolder->ReleaseHeld(this)`
-            EE_UNITS_CU_HOLDER_RELEASE => {
-                let holder = crate::units::rec::with_units(|units| {
-                    units.get_by_handle(unit).map_or(0, |u| units.handle_of_opt(u.complex.mHolder))
-                });
-                crate::units::cu_body::game::ee_units_cu_body(
-                    EE_UNITS_CU_DO_RELEASE_HELD,
-                    p(holder),
-                    unit as i64,
-                    0,
-                    0,
-                );
-                0
-            }
-            EE_UNITS_CU_UNIT_FREE_NODE => {
-                crate::world::game_hooks::rts_free_node(unit);
-                0
-            }
-            EE_UNITS_CU_S_RESET => {
-                crate::world::game_hooks::rts_reset(unit);
-                0
-            }
-            EE_UNITS_CU_UNIT_COPY_FROM => {
-                crate::units::eu_more::game::ee_units_eu_more(EE_UNITS_EUM_DO_COPY_FROM, p(unit), p(a), 0, 0);
-                0
-            }
-            // `EEUnit::Init(class a (0: the unit's), player b)`
-            EE_UNITS_CU_UNIT_INIT => {
-                let class = if a != 0 { a } else { class(unit) };
-                crate::units::eu_more::game::ee_units_eu_more(EE_UNITS_EUM_DO_INIT_COMPLEX, p(unit), p(class), 0, b);
-                0
-            }
-            // EEUnit::GetChecksum's 0; the area-effect lists' items after their Clear: empty
-            EE_UNITS_CU_UNIT_CHECKSUM | EE_UNITS_CU_AFFECTING_ITEMS_CLEAR | EE_UNITS_CU_AREA_EFFECTS_ITEMS_CLEAR => 0,
-            // `SetNextFrame(b)`
-            EE_UNITS_CU_SET_NEXT_FRAME => {
-                with_unit_mut(unit, |u| {
-                    if u.complex.mNextFrame != b as i32 {
-                        u.complex.mNextFrame = b as i32;
-                    }
-                });
-                0
-            }
-            // `GetPosition(mLastMapPosition)` of the unit or of its part `a`
-            EE_UNITS_CU_KEEP_MAP_POSITION | EE_UNITS_CU_PART_KEEP_MAP_POSITION => {
-                let u_handle = if op == EE_UNITS_CU_KEEP_MAP_POSITION { unit } else { a };
-                with_unit_mut(u_handle, |u| {
-                    let m = &u.physical_model.location.m;
-                    u.complex.mLastMapPosition = ee_base::math::types::Ge3DPoint { x: m[0][3], y: m[1][3], z: m[2][3] };
-                });
-                0
-            }
-            EE_UNITS_CU_SHUTDOWN => i64::from(ee_base::util::system::ee_util_shutdown_in_progress()),
-            // `ee_units_uck_sound(class, this, sound a, &f[0], &f[1], &f[2])`
-            EE_UNITS_CU_SOUND_PARAMETERS => {
-                let [v, pa, pi, ..] = fl;
-                crate::units::uck_dispatch::game::ee_units_uck_sound(p(class(unit)), p(unit), p(a), v, pa, pi);
-                0
-            }
-            // `UMFloor(b's float)`, `UMFloatToLong(b's float)` (ee_base um.rs: the same rounding)
-            EE_UNITS_CU_UM_FLOOR => i64::from(ee_base::math::um::floor(f32::from_bits(b as u32))),
-            EE_UNITS_CU_FLOAT_TO_LONG => i64::from(ee_base::math::um::lrintf(f32::from_bits(b as u32))),
-            // cu_dump.rs's lines (`a` the dump's file)
-            EE_UNITS_CU_DUMP_ACTION => {
-                let t = crate::world::WorldRead::begin();
-                let kind = crate::units::rec::unit_view(&t, unit).map_or(0, |u| u.command_type());
-                let raw_name = crate::units::script::action_name(kind);
-                let name_bytes = raw_name.strip_suffix(b"\0").unwrap_or(raw_name);
-                let line = format!(
-                    "OUT OF SYNCH DUMP:  Action:             {}({})\n",
-                    String::from_utf8_lossy(name_bytes),
-                    kind as u32 as i32
-                );
-                put(a, &line)
-            }
-            EE_UNITS_CU_DUMP_NO_GROUP => put(a, "OUT OF SYNCH DUMP:  This unit has no active group\n"),
-            EE_UNITS_CU_DUMP_GOALS => put(a, "OUT OF SYNCH DUMP:  **************    GOALS        *************\n"),
-            EE_UNITS_CU_DUMP_LOCATION => put(a, &format!("OUT OF SYNCH DUMP:  Goal Location (x): {}\n", f6(fl[0])?)),
-            EE_UNITS_CU_DUMP_LOCATION_Y => put(a, &format!("OUT OF SYNCH DUMP:  Goal Location (y): {}\n", f6(fl[1])?)),
-            EE_UNITS_CU_DUMP_LOCATION_Z => put(a, &format!("OUT OF SYNCH DUMP:  Goal Location (z): {}\n", f6(fl[2])?)),
-            EE_UNITS_CU_DUMP_AUTO_WAYPOINT => put(a, "OUT OF SYNCH DUMP:  Location Goal Is An AutoWaypoint\n"),
-            EE_UNITS_CU_DUMP_NOT_AUTO_WAYPOINT => put(a, "OUT OF SYNCH DUMP:  Location Goal Is Not An AutoWaypoint\n"),
-            EE_UNITS_CU_DUMP_GOAL_STATE => {
-                let goal = with_unit(unit, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw) as usize)
-                    .unwrap_or(0);
-                let kind = crate::units::goal_obj::goal_kind_at(goal);
-                put(a, &format!("OUT OF SYNCH DUMP:  Current Goal:\t{:6}\n", kind as i32))
-            }
-            EE_UNITS_CU_DUMP_AREA_HEADER => {
-                put(a, "OUT OF SYNCH DUMP:  **************************** Unit Area Effects ********************\n\n")
-            }
-            EE_UNITS_CU_DUMP_AFFECTING_HEADER => put(
-                a,
-                "OUT OF SYNCH DUMP:  **************************** Unit Area Effects Affected By ********************\n",
-            ),
-            EE_UNITS_CU_DUMP_GENERATED_HEADER => put(
-                a,
-                "\nOUT OF SYNCH DUMP:  **************************** Unit Area Effects Generated ********************\n",
-            ),
-            EE_UNITS_CU_DUMP_QUEUE => {
-                let len = crate::units::goals::with_queue(unit, b as usize, |q| q.len()).unwrap_or(0);
-                put(
-                    a,
-                    &format!(
-                        "OUT OF SYNCH DUMP:  ************** GOAL Queue({:6}) Number Of Goals({:6}) *************\n",
-                        b as i32, len
-                    ),
-                )
-            }
-            EE_UNITS_CU_DUMP_WAYPOINT_SIZE => {
-                let len = crate::units::waypoints::with_list(unit, |w| w.len()).unwrap_or(0);
-                put(a, &format!("OUT OF SYNCH DUMP:  Waypoint Size:{}\n", len))
-            }
-            EE_UNITS_CU_DUMP_GOAL_KIND => {
-                let g =
-                    crate::units::goals::with_queue(unit, b as usize, |q| q.goal(c as usize)).flatten().unwrap_or(0);
-                put(
-                    a,
-                    &format!(
-                        "OUT OF SYNCH DUMP:  Goal Number({:6}) Has a type of:\t{:6}\n",
-                        c as i32,
-                        i32::from(crate::units::goal_obj::goal_kind_at(g as usize))
-                    ),
-                )
-            }
-            EE_UNITS_CU_DUMP_GROUP => {
-                let group =
-                    with_unit(unit, |u| u.complex.mActiveGroup.map_or(0, crate::ids::GroupId::to_raw)).unwrap_or(0);
-                let action = crate::units::group_obj::active_group_fields(group).mAction;
-                let text = format!("OUT OF SYNCH DUMP:  This unit has an active group with an action of {action}\n");
-                put(a, &text)
-            }
-            EE_UNITS_CU_DUMP_AFFECTING => {
-                let item =
-                    with_unit(unit, |u| u.complex.mAffectingAreaEffects.items()[b as usize]).unwrap_or(null_mut());
-                (crate::host::game().ee_screens_ae_dump)(item.cast(), p(a));
-                0
-            }
-            EE_UNITS_CU_DUMP_AREA_EFFECT => {
-                let item = with_unit(unit, |u| u.complex.mAreaEffects.items()[b as usize]).unwrap_or(null_mut());
-                (crate::host::game().ee_screens_ae_dump)(item.cast(), p(a));
-                0
-            }
-            // units round 21 (fork C): the statements whose callee is Rust (host_fwd.rs)
-            _ => return crate::units::host_fwd::cu(op, unit, a, b, c, fl),
+/// Unit handle bound to an explicit [`GameWorld`](crate::world::game_hooks::GameWorld) across callbacks.
+pub(super) struct OwnedLiveUnit<'a> {
+    pub(super) owner: &'a dyn crate::world::game_hooks::GameWorld,
+    pub(super) unit: u64,
+}
+
+impl Relocation for OwnedLiveUnit<'_> {
+    fn prepare(&mut self, origin: &MoveOrigin, (x, y): (i64, i64)) {
+        use crate::app::minimap::live::{move_unit, Movement};
+        use crate::units::{cu_view, player_lists};
+        let unit = self.unit;
+        let (tx, ty) = origin.coords;
+        if x == crate::units::eu_body::OFF_MAP {
+            let time = origin.off_map_time;
+            player_lists::player_off_map_in(
+                self.owner,
+                origin.owner,
+                player_lists::OffMapOp::Add { unit, x: tx as i32, y: ty as i32, time },
+            );
+        } else if tx == crate::units::eu_body::OFF_MAP {
+            player_lists::player_off_map_in(self.owner, origin.owner, player_lists::OffMapOp::Remove { unit });
+        }
+        if origin.complex && (tx == OFF_MAP || x == OFF_MAP) {
+            self.owner.update(|w| cu_view::UnitEdit::FinishCollisionPass.apply_in(w, unit));
+        }
+        if self.owner.inspect(|w| rec::unit_in(w, unit).is_some_and(|u| u.unit.mHitPoints != 0))
+            && !self.cloaked_enemy()
+            && (self.current() || !self.owner.inspect(|w| is_foundation_in(w, unit)))
+        {
+            move_unit(unit, Movement::MoveTo([x as i32, y as i32]));
+        }
+        if let Some((true, tx, ty)) = self.owner.inspect(|w| {
+            rec::unit_in(w, unit)
+                .map(|u| (u.rts.mObjectKind.mValue == EE_OBJECT_COMPLEX_UNIT, u.rts.mTileX, u.rts.mTileY))
+        }) {
+            crate::units::cu_world::game::ee_units_cu_sight_moved(p(unit), i64::from(tx), i64::from(ty), x, y);
+        }
+    }
+    fn leave(&mut self, origin: &MoveOrigin, to: (i64, i64)) -> bool {
+        use crate::units::uck_dispatch::game;
+        let unit = self.unit;
+        let Some(same_region) = self.owner.inspect(|w| {
+            let (u, c) = rec::unit_and_class_in(w, unit)?;
+            let map = w.map()?;
+            map.tile_at_pos(u.rts.mTile?)?;
+            if c.is_some_and(|c| c.fields.mTileSize > 1) {
+                return Some(false);
+            }
+            let size = map
+                .unit_regions_ref()
+                .filter(|_| map.unit_regions_handle() == origin.regions as usize)
+                .map_or(0, |r| r.size() as i32);
+            Some(
+                within_region(origin.coords, to, size)
+                    && crate::world::WorldView::from_world(w).is_some_and(|v| !v.rts().get().mMap.is_null())
+                    && map.tile(i64::from(to.0 as u32), i64::from(to.1 as u32)).is_some(),
+            )
+        }) else {
+            return false;
+        };
+        if !same_region {
+            game::region_membership(class_for(self.owner, unit), unit, false);
+            crate::units::host_fwd::update_influence(unit, crate::cp::influence::InfluenceChange::Leave);
+        }
+        game::tile_membership(class_for(self.owner, unit), unit, false);
+        same_region
+    }
+    fn enter(&mut self, to: (i64, i64), same_region: bool) {
+        use crate::units::uck_dispatch::game;
+        let unit = self.unit;
+        game::tile_membership(class_for(self.owner, unit), unit, true);
+        if !same_region {
+            game::region_membership(class_for(self.owner, unit), unit, true);
+            crate::units::host_fwd::update_influence(
+                unit,
+                crate::cp::influence::InfluenceChange::Enter(to.0 as i32, to.1 as i32),
+            );
+        }
+    }
+}
+
+impl OwnedLiveUnit<'_> {
+    pub(super) fn selected_owner(
+        &self,
+        require_tile: bool,
+    ) -> Option<std::sync::Arc<crate::world::game_hooks::SharedWorld>> {
+        self.owner.inspect(|world| {
+            let record = rec::unit_in(world, self.unit)?;
+            if require_tile && record.rts.mTileNode.is_none() {
+                return None;
+            }
+            let local = crate::world::WorldView::from_world(world)?.current_player()?.handle();
+            if rec::player_handle_in(world, record.rts.mPlayer) != local {
+                return None;
+            }
+            (crate::units::cu_records::Query::Selected.get(world, self.unit) != 0).then(|| world.shared.clone())
         })
+    }
+    fn cloaked_enemy(&self) -> bool {
+        crate::units::uu_reads::cloaked_enemy(self.unit)
+    }
+    pub(super) fn current(&self) -> bool {
+        let local = self.owner.inspect(|w| super::cu_view::LocalOwnership.resolve(w, self.unit));
+        local.viewer == Some(local.owner)
+    }
+    fn unit_owner(&self) -> u64 {
+        self.owner.inspect(|w| super::cu_view::LocalOwnership.resolve(w, self.unit).owner)
+    }
+}
+
+impl UnitLife for OwnedLiveUnit<'_> {
+    fn points(&self) -> i64 {
+        self.owner.inspect(|w| rec::unit_in(w, self.unit).map_or(0, |u| i64::from(u.unit.mHitPoints)))
+    }
+    fn write_points(&mut self, value: i32) {
+        self.owner.update(|w| crate::units::cu_view::UnitEdit::HitPoints(value).apply_in(w, self.unit));
+    }
+    fn refresh(&mut self) {
+        let unit = self.unit;
+        self.owner.update(|w| {
+            let Some((u, class)) = rec::unit_and_class_in(w, unit) else { return };
+            if class.is_some_and(|c| c.fields.mIsInactive) && u.unit.mHitPoints <= 0 {
+                let handle = w.units().handle_of_opt(u.unit.mComplexUnit);
+                if handle != 0 {
+                    crate::app::active_ffi::queue_unit_in(w, handle, true);
+                }
+            }
+        });
+        if let Some(owner) = self.selected_owner(true) {
+            crate::units::host_fwd::post_424(&owner);
+        }
+    }
+    fn begin_death(&mut self) {
+        use crate::units::dm_body;
+        let unit = self.unit;
+        let (tile, off_map, player) = self
+            .owner
+            .inspect(|w| {
+                let u = rec::unit_in(w, unit)?;
+                Some((
+                    u.rts.mTile.and_then(|t| w.map()?.tile_at_pos(t)).map_or(0, |t| t.as_handle() as u64),
+                    i64::from(u.rts.mTileX) == crate::units::eu_body::OFF_MAP,
+                    rec::player_handle_in(w, u.rts.mPlayer),
+                ))
+            })
+            .unwrap_or_default();
+        if off_map {
+            crate::units::player_lists::player_off_map_in(
+                self.owner,
+                player,
+                crate::units::player_lists::OffMapOp::Remove { unit },
+            );
+        }
+        sight_here_for(self.owner, unit, false);
+        // Sight updates can change the image list. Keep the original tile,
+        // but resolve the dying unit and its owner again after the update.
+        use dm_body::DmHost;
+        let mut manager = dm_body::game::Game::for_owner(self.owner);
+        let reveal = manager.read(|world| {
+            let u = rec::unit_in(world, unit)?;
+            if u.rts.mObjectKind.mValue != EE_OBJECT_COMPLEX_UNIT || !u.complex.mIsFoundation {
+                return None;
+            }
+            let owner = crate::world::UnitView::from_world_handle(world, unit)?.player_in(world);
+            let id = owner.as_ref().map_or(0, |p| i64::from(p.id() as i32));
+            dm_body::get_doppelganger(world, tile, unit, id)?;
+            Some((u.rts.mTileX, u.rts.mTileY, owner.map_or(0, |p| p.handle())))
+        });
+        if let Some((x, y, owner)) = reveal {
+            dm_body::tile_shown(&mut manager, tile, i64::from(x), i64::from(y), owner);
+        }
+    }
+    fn complex(&self) -> bool {
+        self.owner.inspect(|w| rec::complex_handle_in(w, self.unit)) != 0
+    }
+    fn death_effects(&mut self) {
+        use crate::units::audio::{self, Playback};
+        let unit = self.unit;
+        if let Some((provider, effect)) = self.owner.inspect(|w| {
+            let (_, c) = rec::unit_and_class_in(w, unit)?;
+            let effect = c?.links.mDeathEffect;
+            (!effect.is_null()).then_some((w.shared.effects, effect))
+        }) {
+            crate::units::host_fwd::create_unit_effect(provider, unit, effect.raw() as u64, false);
+        }
+        let link = self.owner.inspect(|w| audio::UnitCue::Death.resolve(w, unit)).handle;
+        if link != 0 {
+            let (mut volume, mut pan, mut pitch) = (0.0, 0.0, 0.0);
+            crate::units::uck_dispatch::game::ee_units_uck_sound(
+                p(class_for(self.owner, unit)),
+                p(unit),
+                p(link),
+                &mut volume,
+                &mut pan,
+                &mut pitch,
+            );
+            // Parameter lookup can invoke class behavior, so read the sound again.
+            self.owner
+                .inspect(|w| audio::UnitCue::Death.resolve(w, unit))
+                .play(Playback::Spatial([volume, pan, pitch]));
+        }
+    }
+    fn class(&self) -> (i64, i64) {
+        self.owner
+            .inspect(|w| {
+                rec::unit_and_class_in(w, self.unit)
+                    .and_then(|(_, c)| c)
+                    .map(|c| (i64::from(c.fields.mCategory), i64::from(c.fields.mUnitType)))
+            })
+            .unwrap_or_default()
+    }
+    fn clear_resource(&mut self) {
+        self.owner.update(|w| crate::units::cu_view::UnitEdit::ResourceAmount(0).apply_in(w, self.unit));
+    }
+    fn take(&mut self, amount: i32) -> i32 {
+        self.owner.update(|w| {
+            crate::units::cu_view::UnitEdit::TakeResource(amount).apply_in(w, self.unit);
+            rec::unit_in(w, self.unit).map_or(0, |u| u.unit.mResourceAmount)
+        })
+    }
+    fn restore_sight(&mut self) {
+        sight_here_for(self.owner, self.unit, true);
+    }
+    fn leave_minimap(&mut self) {
+        use crate::app::minimap::live::{move_unit, Movement};
+        if !self.cloaked_enemy() {
+            move_unit(self.unit, Movement::MoveTo([crate::units::eu_body::OFF_MAP as i32; 2]));
+        }
+    }
+    fn release_camera(&mut self) {
+        for slot in 0..2 {
+            // Recheck the next slot after release, which can retire the unit.
+            let selected = self.owner.inspect(|world| {
+                rec::unit_in(world, self.unit)?;
+                let id = world.shared.camera.unit(slot);
+                (super::ffi::UnitLookup::Live.resolve_in(world, id) as u64 == self.unit).then(|| world.shared.clone())
+            });
+            if let Some(owner) = selected {
+                owner.camera.release(slot, |id| {
+                    let held = self.owner.inspect(|world| {
+                        rec::unit_in(world, self.unit).map_or(0, |_| super::ffi::UnitLookup::Live.resolve_in(world, id))
+                    });
+                    if held != 0 {
+                        release_unit_ref_in(self.owner, held as u64);
+                    }
+                });
+            }
+        }
+    }
+    fn taken(&mut self, keep: bool) {
+        crate::units::player_kind::unit_taken(self.unit_owner(), self.unit, keep);
+    }
+    fn remove(&mut self) {
+        crate::units::player_units::kill_unit(crate::units::player_units::Roster::OwnerOf(self.unit), self.unit, false);
+    }
+}
+
+/// The unit remains a handle across visibility, placement and combat callbacks.
+pub(super) struct LiveUnit(pub(super) u64);
+
+impl LiveUnit {
+    fn as_owned(&self) -> OwnedLiveUnit<'static> {
+        OwnedLiveUnit { owner: &crate::astar::world_view::RegisteredWorld, unit: self.0 }
+    }
+    /// Selection uses the selected group of the complex unit, not the
+    /// active group used by the cargo panel.
+    pub(super) fn selected_owner(
+        &self,
+        require_tile: bool,
+    ) -> Option<std::sync::Arc<crate::world::game_hooks::SharedWorld>> {
+        self.as_owned().selected_owner(require_tile)
+    }
+    pub(super) fn current(&self) -> bool {
+        self.as_owned().current()
     }
 }

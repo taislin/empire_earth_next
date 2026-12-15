@@ -403,58 +403,42 @@ fn applying_heights_clamps_flattens_and_sets_the_tiles() {
 
 #[test]
 fn aoi_options_read_layout_and_the_other_keys() {
-    // the games' script directory: the file is built there and read by aoi_options
-    let dir = std::env::temp_dir().join(format!("ee_aoi_opts_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("AgeOfAI Options.txt");
-    let read = || Game::aoi_options(&format!("{}/", dir.display()).into_bytes());
-    std::fs::write(&file, "layout 2\nrotation 3\nland 0\nclimate 2\nrivers 0\n# a comment\n").unwrap();
-    assert_eq!(read(), [2, 3, 0, 2, 0], "options were not read");
+    let read = |t: &[u8]| Game::aoi_options(Some(t));
+    assert_eq!(read(b"layout 2\nrotation 3\nland 0\nclimate 2\nrivers 0\n# a comment\n"), [2, 3, 0, 2, 0],
+        "options were not read");
     // tabs, '=' and comments also work
-    std::fs::write(&file, "layout\t4\nrotation = 1\n; rivers 0\n").unwrap();
-    let opts = read();
+    let opts = read(b"layout\t4\nrotation = 1\n; rivers 0\n");
     assert_eq!((opts[0], opts[1]), (4, 1), "tab/equals separators");
     // the lakes layout, a climate zone by name, and the land amount
-    std::fs::write(&file, "layout 6\nland 4\nclimate_zones poles\nlakes 2\n").unwrap();
-    assert_eq!(read(), [6, -1, 4, 4, 7], "the newer keys were not read");
+    assert_eq!(read(b"layout 6\nland 4\nclimate_zones poles\nlakes 2\n"), [6, -1, 4, 4, 7], "the newer keys were not read");
     // the hill lands and the oases ride in the land and river slots; the swamps above the climate zones and the
     // fjords above the oases
-    std::fs::write(&file, "land 1\nhills 2\nrivers 0\noases 2\nswamps 2\nfjords 1\n").unwrap();
-    assert_eq!(read(), [0, -1, 1 + 10, 1 + 18, 9 * 2 + 27], "hills/oases/swamps/fjords were not packed");
+    assert_eq!(read(b"land 1\nhills 2\nrivers 0\noases 2\nswamps 2\nfjords 1\n"), [0, -1, 1 + 10, 1 + 18, 9 * 2 + 27],
+        "hills/oases/swamps/fjords were not packed");
     // the start's resource preset rides above the layout: layout 2, many
-    std::fs::write(&file, "layout 2\nstart_resources many\n").unwrap();
-    assert_eq!(read()[0], 2 + 9 * (3 + 1), "start_resources were not packed");
+    assert_eq!(read(b"layout 2\nstart_resources many\n")[0], 2 + 9 * (3 + 1), "start_resources were not packed");
     // the erosion rides above the hills in the land slot: land 2, hills 1, erosion 2
-    std::fs::write(&file, "land 2\nhills 1\nerosion 2\n").unwrap();
-    assert_eq!(read()[2], 2 + 5 * (1 + 3 * 2), "erosion was not packed");
+    assert_eq!(read(b"land 2\nhills 1\nerosion 2\n")[2], 2 + 5 * (1 + 3 * 2), "erosion was not packed");
     // the start citizens' crescent rides above the swamps
-    std::fs::write(&file, "start_citizens crescent\n").unwrap();
-    assert_eq!(read()[3], 1 + 27, "start_citizens was not packed");
+    assert_eq!(read(b"start_citizens crescent\n")[3], 1 + 27, "start_citizens was not packed");
     // the nomad start rides above the crescent
-    std::fs::write(&file, "start_nomads settlement\n").unwrap();
-    assert_eq!(read()[3], 1 + 81, "start_nomads was not packed");
+    assert_eq!(read(b"start_nomads settlement\n")[3], 1 + 81, "start_nomads was not packed");
     // the start kind rides above the resource preset: layout 1, landfall
-    std::fs::write(&file, "layout 1\nstart_kind landfall\n").unwrap();
-    let opts = read();
+    let opts = read(b"layout 1\nstart_kind landfall\n");
     assert_eq!(opts[0], 1 + 54 * 3, "start_kind was not packed");
     assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 3, "the start kind was not read");
     // the TOWN start
-    std::fs::write(&file, "start_kind town\n").unwrap();
-    let opts = read();
+    let opts = read(b"start_kind town\n");
     assert_eq!(opts[0], 54, "the town kind was not packed");
     assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 1);
     // the PLANETFALL start
-    std::fs::write(&file, "start_kind planetfall\n").unwrap();
-    let opts = read();
+    let opts = read(b"start_kind planetfall\n");
     assert_eq!(opts[0], 54 * 4, "the planetfall kind was not packed");
     assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 4);
     // start_nomads without start_kind is the nomad start
-    std::fs::write(&file, "start_nomads settlement\n").unwrap();
-    assert_eq!(crate::rmap::generator::aoi_start_kind(read()), 2);
-    // an absent file keeps the defaults
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(read(), [0, -1, 2, 1, 1]);
-    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(crate::rmap::generator::aoi_start_kind(read(b"start_nomads settlement\n")), 2);
+    // no options text keeps the defaults
+    assert_eq!(Game::aoi_options(None), [0, -1, 2, 1, 1]);
 }
 
 #[test]
@@ -487,7 +471,7 @@ fn landfall_finds_each_players_water() {
 fn landfall_ship_class_follows_the_start_epoch() {
     let mut f = Fixture::new(8);
     f.state.start_epoch = 0;
-    assert_eq!(f.run(&mut Fake::new(8), |g, _| g.landfall_ship_class()), None, "no data here: no transport");
+    assert_eq!(f.run(&mut Fake::new(8), |g, h| g.landfall_ship_class(h)), None, "no data here: no transport");
 }
 
 #[test]

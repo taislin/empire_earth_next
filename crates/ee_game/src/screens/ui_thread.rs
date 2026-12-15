@@ -8,11 +8,20 @@
 //! the original read them. The window events' state (the original's statics: minimised, the saved volumes, the
 //! Control and AltGr keys, an open composition) is [`EventState`].
 
+use super::chat_log::ChatLogEntry;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// The host: one op with up to three arguments (pointers and values as `i64`) and its answer.
 pub trait UiHost {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64;
+
+    /// A payload is consumed even if the receiving HUD has closed. Only the
+    /// message host owns chat deliveries, other event hosts have none.
+    fn take_chat(&mut self, _entry: usize) -> Option<ChatLogEntry> {
+        None
+    }
+    fn show_chat(&mut self, _line: &ChatLogEntry) {}
+    fn log_chat(&mut self, _line: ChatLogEntry) {}
 }
 
 // ---- the thread messages' ops (`ee_screenscpp_ui_message`)
@@ -48,7 +57,8 @@ pub const EE_SCREENS_UI_OP_ON_STACK: u32 = 14;
 pub const EE_SCREENS_UI_OP_VISIBLE: u32 = 15;
 /// `gUIManager->RedrawAll()`.
 pub const EE_SCREENS_UI_OP_REDRAW: u32 = 16;
-/// Form a's control b (a `UIStatusBar`): `SetCurrentRangeValue(c)`.
+/// Operation 17 in the original loading-screen trace, now translated to a screen ID.
+#[cfg(test)]
 pub const EE_SCREENS_UI_OP_STATUS_VALUE: u32 = 17;
 /// `this->ResizeGameScreen(gGameWindowWidth, gGameWindowHeight, true, true)`.
 pub const EE_SCREENS_UI_OP_RESIZE_GAME: u32 = 18;
@@ -68,7 +78,7 @@ pub const EE_SCREENS_UI_OP_SET_UPDATING: u32 = 24;
 pub const EE_SCREENS_UI_OP_SET_QUITTING: u32 = 25;
 /// `this->LoadSavedGame(a)`.
 pub const EE_SCREENS_UI_OP_LOAD_SAVED_GAME: u32 = 26;
-/// The posted event a: `ProcessEvent(NULL, b)`, then its `Dereference`.
+/// Consume the posted event identified by queue key a and dispatch it with entity b.
 pub const EE_SCREENS_UI_OP_PROCESS_EVENT: u32 = 27;
 /// `gGraphics->PostPause() == kErrorOK`.
 pub const EE_SCREENS_UI_OP_GFX_POST_PAUSE: u32 = 28;
@@ -112,14 +122,6 @@ pub const EE_SCREENS_UI_OP_ERROR_CALLBACK: u32 = 45;
 pub const EE_SCREENS_UI_OP_DELETE_FORM: u32 = 46;
 /// `delete` the error dialog's callback data a.
 pub const EE_SCREENS_UI_OP_DELETE_ERROR_DATA: u32 = 47;
-/// The chat log entry a shown on the main game form (`DisplayChat`).
-pub const EE_SCREENS_UI_OP_CHAT_SHOW: u32 = 48;
-/// The chat log entry a's `mType`.
-pub const EE_SCREENS_UI_OP_CHAT_TYPE: u32 = 49;
-/// `EEUIECLEFormManager::AddEntry` of the chat log entry a.
-pub const EE_SCREENS_UI_OP_CHAT_LOG: u32 = 50;
-/// `delete` the chat log entry a.
-pub const EE_SCREENS_UI_OP_DELETE_CHAT: u32 = 51;
 // (52..58: the play-movie (0x41c) and movie-done (0x41d) messages' ops, gone with the movies)
 /// The main game form's `ShowInformation` of the dialog message a.
 pub const EE_SCREENS_UI_OP_SHOW_INFORMATION: u32 = 59;
@@ -161,6 +163,24 @@ pub const EE_SCREENS_UI_OP_LOBBY: u32 = 75;
 pub const EE_SCREENS_UI_OP_LAG: u32 = 76;
 /// `this->mMessageQueueDone->Set()`.
 pub const EE_SCREENS_UI_OP_QUEUE_DONE: u32 = 77;
+/// The screen stack's oldest queued request run (`iced_ui::take_screen_request`: a model-backed screen pushed or
+/// swapped in).
+pub const EE_SCREENS_UI_OP_SCREEN_REQUEST: u32 = 78;
+/// `gUIManager->GetCurrentForm() == GetFormByID(a)`: the top screen of all is form a's (a model-backed screen by its
+/// form id, the screen stack's top).
+pub const EE_SCREENS_UI_OP_CURRENT_FORM_IS: u32 = 79;
+/// The screens' `SwapForm` / `Push` of form a by its id (a model-backed screen goes on the screen stack).
+pub const EE_SCREENS_UI_OP_SWAP_ID: u32 = 80;
+pub const EE_SCREENS_UI_OP_PUSH_ID: u32 = 81;
+/// `gUIManager->IsFormVisible(GetFormByID(a))`: form a's screen is drawn.
+pub const EE_SCREENS_UI_OP_VISIBLE_ID: u32 = 82;
+/// Form a's status bar b `SetCurrentRangeValue(c)` (the loading screen's: its model's).
+pub const EE_SCREENS_UI_OP_STATUS_VALUE_ID: u32 = 83;
+
+/// `SwitchToForm` or `OpenForm` of a model-backed screen (`iced_ui::nav`): it has no form for the message to carry,
+/// so the request waits on the screen stack's queue and the message has no parameter; the UI thread runs it as 0x414
+/// and 0x40d ran theirs.
+pub const EE_SCREENS_UI_MSG_SCREEN_REQUEST: u32 = 0x450;
 
 const SCREENS_UI_LOCK_UI: i64 = 0;
 const SCREENS_UI_LOCK_READ: i64 = 1;
@@ -196,9 +216,6 @@ impl<H: UiHost> Ops<'_, H> {
     fn has(&mut self, global: i64) -> bool {
         self.a(EE_SCREENS_UI_EV_HAS, global) != 0
     }
-    fn form(&mut self, id: i64) -> i64 {
-        self.a(EE_SCREENS_UI_OP_FORM_BY_ID, id)
-    }
     /// `gUIManager != NULL && gUIManager->mMainGameForm != NULL`.
     fn has_main(&mut self) -> bool {
         self.o(EE_SCREENS_UI_OP_HAS_MANAGER) != 0 && self.o(EE_SCREENS_UI_OP_MAIN_FORM) != 0
@@ -223,13 +240,12 @@ impl<H: UiHost> Ops<'_, H> {
         self.unlock(SCREENS_UI_LOCK_UI);
         self.o(EE_SCREENS_UI_OP_RESUME);
     }
-    /// The splash form's status bar `control` set to `value` when the splash form is visible (0x443).
+    /// The splash form's status bar `control` set to `value` when the splash form is visible (0x443), by its id (the
+    /// loading screen is model-backed: no form).
     fn splash_status(&mut self, control: i64, value: i64) {
         self.lock(SCREENS_UI_LOCK_UI);
-        let splash = self.form(SCREENS_UI_FORM_SPLASH);
-        if self.a(EE_SCREENS_UI_OP_VISIBLE, splash) != 0 {
-            let splash = self.form(SCREENS_UI_FORM_SPLASH);
-            self.0.op(EE_SCREENS_UI_OP_STATUS_VALUE, splash, control, value);
+        if self.a(EE_SCREENS_UI_OP_VISIBLE_ID, SCREENS_UI_FORM_SPLASH) != 0 {
+            self.0.op(EE_SCREENS_UI_OP_STATUS_VALUE_ID, SCREENS_UI_FORM_SPLASH, control, value);
         }
         self.unlock(SCREENS_UI_LOCK_UI);
     }
@@ -242,12 +258,12 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
         0x407 => {
             h.o(EE_SCREENS_UI_OP_PAUSE);
             h.o(EE_SCREENS_UI_OP_RESIZE_GAME);
-            let current = h.o(EE_SCREENS_UI_OP_CURRENT_FORM);
-            let swap = current == h.form(SCREENS_UI_FORM_LOBBY)
-                || current == h.form(SCREENS_UI_FORM_SINGLE_PLAYER_LOAD)
-                || current == h.form(SCREENS_UI_FORM_SCENARIO_INTRO);
-            let splash = h.form(SCREENS_UI_FORM_SPLASH);
-            h.a(if swap { EE_SCREENS_UI_OP_SWAP } else { EE_SCREENS_UI_OP_PUSH }, splash);
+            // (by form id: the scenario intro is a screen of the screen stack, no form)
+            let swap = h.a(EE_SCREENS_UI_OP_CURRENT_FORM_IS, SCREENS_UI_FORM_LOBBY) != 0
+                || h.a(EE_SCREENS_UI_OP_CURRENT_FORM_IS, SCREENS_UI_FORM_SINGLE_PLAYER_LOAD) != 0
+                || h.a(EE_SCREENS_UI_OP_CURRENT_FORM_IS, SCREENS_UI_FORM_SCENARIO_INTRO) != 0;
+            // (the loading screen by its id too)
+            h.a(if swap { EE_SCREENS_UI_OP_SWAP_ID } else { EE_SCREENS_UI_OP_PUSH_ID }, SCREENS_UI_FORM_SPLASH);
             h.lock(SCREENS_UI_LOCK_WRITE);
             h.o(EE_SCREENS_UI_OP_SCREEN_ACTIVE);
             h.unlock(SCREENS_UI_LOCK_WRITE);
@@ -295,12 +311,10 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
         }
         0x40a => {
             h.lock(SCREENS_UI_LOCK_UI);
-            if h.o(EE_SCREENS_UI_OP_HAS_MANAGER) != 0 {
-                let current = h.o(EE_SCREENS_UI_OP_CURRENT_FORM);
-                if current == h.form(SCREENS_UI_FORM_SPLASH) {
-                    let splash = h.form(SCREENS_UI_FORM_SPLASH);
-                    h.0.op(EE_SCREENS_UI_OP_STATUS_VALUE, splash, SCREENS_UI_SPLASH_LOAD_STATUS, p1);
-                }
+            if h.o(EE_SCREENS_UI_OP_HAS_MANAGER) != 0
+                && h.a(EE_SCREENS_UI_OP_CURRENT_FORM_IS, SCREENS_UI_FORM_SPLASH) != 0
+            {
+                h.0.op(EE_SCREENS_UI_OP_STATUS_VALUE_ID, SCREENS_UI_FORM_SPLASH, SCREENS_UI_SPLASH_LOAD_STATUS, p1);
             }
             h.unlock(SCREENS_UI_LOCK_UI);
         }
@@ -348,6 +362,9 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
         0x414 => h.paused_ui_read(|h| {
             h.a(EE_SCREENS_UI_OP_PUSH, p1);
         }),
+        EE_SCREENS_UI_MSG_SCREEN_REQUEST => h.paused_ui_read(|h| {
+            h.o(EE_SCREENS_UI_OP_SCREEN_REQUEST);
+        }),
         0x417 => {
             h.o(EE_SCREENS_UI_OP_PAUSE);
             h.lock(SCREENS_UI_LOCK_UI);
@@ -366,17 +383,15 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
             h.o(EE_SCREENS_UI_OP_RESUME);
         }
         0x418 => {
-            if !h.has_main() {
-                return;
-            }
-            h.lock(SCREENS_UI_LOCK_UI);
-            h.a(EE_SCREENS_UI_OP_CHAT_SHOW, p1);
-            h.unlock(SCREENS_UI_LOCK_UI);
-            if h.a(EE_SCREENS_UI_OP_CHAT_TYPE, p1) != 2 {
-                h.a(EE_SCREENS_UI_OP_CHAT_LOG, p1);
-            }
-            if p1 != 0 {
-                h.a(EE_SCREENS_UI_OP_DELETE_CHAT, p1);
+            let visible = h.has_main();
+            let Some(line) = h.0.take_chat(p1 as usize) else { return };
+            if visible {
+                h.lock(SCREENS_UI_LOCK_UI);
+                h.0.show_chat(&line);
+                h.unlock(SCREENS_UI_LOCK_UI);
+                if line.kind != 2 {
+                    h.0.log_chat(line);
+                }
             }
         }
         0x422 => {
@@ -561,20 +576,14 @@ pub const EE_SCREENS_UI_EV_QUITTING: u32 = 18;
 pub const EE_SCREENS_UI_EV_FULL_SCREEN: u32 = 19;
 /// `PlatWindowMinimize` of the game window.
 pub const EE_SCREENS_UI_EV_MINIMIZE: u32 = 20;
-/// `gUserInterface->OpenIMECompositionString()`.
-pub const EE_SCREENS_UI_EV_IME_OPEN: u32 = 21;
-/// `gUserInterface->UpdateIMECompositionString(a, b, c)` (a: the text).
-pub const EE_SCREENS_UI_EV_IME_UPDATE: u32 = 22;
-/// `gUserInterface->AddIMEResultString(a)`.
-pub const EE_SCREENS_UI_EV_IME_RESULT: u32 = 23;
-/// `gUserInterface->CloseIMECompositionString()`.
-pub const EE_SCREENS_UI_EV_IME_CLOSE: u32 = 24;
 /// `gUIManager->UpdateTranslatedKey(a, 1)` (a: one character's bytes, zero-padded to 8).
+#[cfg(test)]
 pub const EE_SCREENS_UI_EV_TRANSLATED_KEY: u32 = 25;
 
 /// `gUserInterface` (for `EE_SCREENS_UI_EV_HAS`).
 pub const EE_SCREENS_UI_GLOBAL_USER_INTERFACE: i64 = 0;
 /// `gUIManager`.
+#[cfg(test)]
 pub const EE_SCREENS_UI_GLOBAL_MANAGER: i64 = 1;
 /// `gConductor`.
 pub const EE_SCREENS_UI_GLOBAL_CONDUCTOR: i64 = 2;
@@ -599,9 +608,13 @@ const SCREENS_UI_EVENT_FOCUS_GAINED: u32 = 4;
 const SCREENS_UI_EVENT_FOCUS_LOST: u32 = 5;
 const SCREENS_UI_EVENT_MINIMIZED: u32 = 6;
 const SCREENS_UI_EVENT_RESTORED: u32 = 7;
+#[cfg(test)]
 const SCREENS_UI_EVENT_KEY_DOWN: u32 = 9;
+#[cfg(test)]
 const SCREENS_UI_EVENT_KEY_UP: u32 = 10;
+#[cfg(test)]
 const SCREENS_UI_EVENT_TEXT: u32 = 11;
+#[cfg(test)]
 const SCREENS_UI_EVENT_TEXT_EDITING: u32 = 12;
 
 /// The window events' state (the original's statics), each read and written where the original did: a host call
@@ -611,13 +624,16 @@ pub struct EventState {
     /// The volumes were read (the original's function statics' first-call initialisation).
     pub started: AtomicBool,
     /// An input method composition is open (`sComposing`).
+    #[cfg(test)]
     pub composing: AtomicBool,
     /// The master and music volumes saved while minimised (f32 bits).
     pub master_volume: AtomicU32,
     pub music_volume: AtomicU32,
-    /// `sMinimized`, `sControlDown`, `sAltDown`.
+    /// Whether the window is minimized.
     pub minimized: AtomicBool,
+    #[cfg(test)]
     pub control_down: AtomicBool,
+    #[cfg(test)]
     pub alt_down: AtomicBool,
 }
 
@@ -625,51 +641,62 @@ impl EventState {
     pub const fn new() -> Self {
         EventState {
             started: AtomicBool::new(false),
+            #[cfg(test)]
             composing: AtomicBool::new(false),
             master_volume: AtomicU32::new(0),
             music_volume: AtomicU32::new(0),
             minimized: AtomicBool::new(false),
+            #[cfg(test)]
             control_down: AtomicBool::new(false),
+            #[cfg(test)]
             alt_down: AtomicBool::new(false),
         }
     }
 }
 
-/// One window event (`PlatInputEvent`'s type, its key's virtual key, its text's bytes up to the terminator, the
-/// composition's cursor and length).
+/// The historical replay also exercises the retired translated-key path.
+#[cfg(test)]
 pub struct WindowEvent<'a> {
     pub kind: u32,
     pub virtual_key: u32,
-    /// The text's address, handed back to the host's IME ops.
-    pub text_address: i64,
     pub text: &'a [u8],
-    pub cursor: i32,
-    pub length: i32,
 }
 
-/// `PlatUtf8Decode`'s byte count of the character at the start of `text` (0 at its end).
+#[cfg(test)]
 pub type Utf8Length = fn(&[u8]) -> usize;
 
-/// [`Utf8Length`] by `PlatUtf8Decode` itself: `text` must lie in a zero-terminated string (the event's).
+/// Match the platform decoder's single-byte fallback for malformed or truncated input.
+#[cfg(test)]
 pub fn plat_utf8_length(text: &[u8]) -> usize {
-    let mut n = 0u32;
-    // the decoder stops at the terminator after the slice
-    unsafe { ee_base::plat_core::string::PlatUtf8Decode(text.as_ptr().cast(), &mut n) };
-    n as usize
+    if text.is_empty() {
+        0
+    } else {
+        ee_base::plat_core::utf8::decode(text).1
+    }
 }
 
+#[cfg(test)]
 fn is_control_key(key: u32) -> bool {
     // VK_CONTROL, VK_LCONTROL, VK_RCONTROL
     key == 0x11 || key == 0xa2 || key == 0xa3
 }
 
+#[cfg(test)]
 fn is_alt_key(key: u32) -> bool {
     // VK_MENU, VK_RMENU
     key == 0x12 || key == 0xa5
 }
 
 /// `EEUserInterface::HandleEvent`: one game window event.
-pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, utf8_length: Utf8Length) {
+pub fn handle_event(
+    host: &mut impl UiHost,
+    st: &EventState,
+    #[cfg(not(test))] kind: u32,
+    #[cfg(test)] ev: &WindowEvent,
+    #[cfg(test)] utf8_length: Utf8Length,
+) {
+    #[cfg(test)]
+    let kind = ev.kind;
     let mut h = Ops(host);
     if !st.started.load(Relaxed) {
         let master = h.o(EE_SCREENS_UI_EV_MASTER_VOLUME) as u32;
@@ -681,7 +708,7 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
     // while the lobby is shown it owns the event loop and passes these on (EELobbyForwardEvent)
     if h.o(EE_SCREENS_UI_EV_LOBBY_SHOWN) != 0
         && !matches!(
-            ev.kind,
+            kind,
             SCREENS_UI_EVENT_MINIMIZED
                 | SCREENS_UI_EVENT_RESTORED
                 | SCREENS_UI_EVENT_RESIZED
@@ -691,7 +718,7 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
     {
         return;
     }
-    match ev.kind {
+    match kind {
         SCREENS_UI_EVENT_QUIT | SCREENS_UI_EVENT_CLOSE => {
             // a shown lobby closes its own window (the event came through it); shut a hidden one down here
             if h.o(EE_SCREENS_UI_EV_LOBBY_OPEN) != 0 && h.o(EE_SCREENS_UI_EV_LOBBY_SHOWN) == 0 {
@@ -773,6 +800,7 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
             }
         }
         // Control, and AltGr (Control + Alt: the one Alt WM_KEYDOWN sees)
+        #[cfg(test)]
         SCREENS_UI_EVENT_KEY_DOWN => {
             if !st.control_down.load(Relaxed) {
                 st.control_down.store(is_control_key(ev.virtual_key), Relaxed);
@@ -781,6 +809,7 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
                 st.alt_down.store(is_alt_key(ev.virtual_key), Relaxed);
             }
         }
+        #[cfg(test)]
         SCREENS_UI_EVENT_KEY_UP => {
             if st.control_down.load(Relaxed) {
                 st.control_down.store(!is_control_key(ev.virtual_key), Relaxed);
@@ -789,29 +818,20 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
                 st.alt_down.store(!is_alt_key(ev.virtual_key), Relaxed);
             }
         }
+        #[cfg(test)]
         SCREENS_UI_EVENT_TEXT_EDITING => {
             if !h.has(EE_SCREENS_UI_GLOBAL_USER_INTERFACE) || !h.has(EE_SCREENS_UI_GLOBAL_MANAGER) {
                 return;
             }
-            if !ev.text.is_empty() {
-                if !st.composing.load(Relaxed) {
-                    h.o(EE_SCREENS_UI_EV_IME_OPEN);
-                    st.composing.store(true, Relaxed);
-                }
-                h.0.op(EE_SCREENS_UI_EV_IME_UPDATE, ev.text_address, ev.cursor as i64, ev.length as i64);
-            } else if st.composing.load(Relaxed) {
-                h.o(EE_SCREENS_UI_EV_IME_CLOSE);
-                st.composing.store(false, Relaxed);
-            }
+            // Iced already received the preedit. Suppress the following commit as a gameplay shortcut.
+            st.composing.store(!ev.text.is_empty(), Relaxed);
         }
-        // WM_CHAR, one per character; a composition's result (GCS_RESULTSTR)
+        #[cfg(test)]
         SCREENS_UI_EVENT_TEXT => {
             if st.composing.load(Relaxed)
                 && h.has(EE_SCREENS_UI_GLOBAL_USER_INTERFACE)
                 && h.has(EE_SCREENS_UI_GLOBAL_MANAGER)
             {
-                h.a(EE_SCREENS_UI_EV_IME_RESULT, ev.text_address);
-                h.o(EE_SCREENS_UI_EV_IME_CLOSE);
                 st.composing.store(false, Relaxed);
                 return;
             }
@@ -823,7 +843,7 @@ pub fn handle_event(host: &mut impl UiHost, st: &EventState, ev: &WindowEvent, u
                     let mut key = [0u8; 8];
                     key[..n.min(8)].copy_from_slice(&ev.text[at..at + n.min(8)]);
                     if !matches!(key[0], b'\t' | 0x1b | 8 | b'\r') {
-                        h.a(EE_SCREENS_UI_EV_TRANSLATED_KEY, key.as_ptr() as i64);
+                        h.a(EE_SCREENS_UI_EV_TRANSLATED_KEY, i64::from_le_bytes(key));
                     }
                     if n == 0 {
                         break;

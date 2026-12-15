@@ -71,12 +71,20 @@ impl Surfaces for &EeGfxMouseSurfaces {
         destination: &GeRectangle,
         transparent: bool,
     ) -> i32 {
-        let (source, destination) = (source as *const GeRectangle as *const f32, destination as *const GeRectangle);
         // SAFETY: two live surfaces; the rectangles live for the call
         #[cfg(not(test))]
         return unsafe {
             let surface = crate::ge::cppobj::counted::<crate::dx7::surfobj::EeDx7Surface>(from as usize);
-            crate::dx7::surfobj::ee_dx7sf_copy_to(surface, to, source, destination as *const f32, transparent)
+            use crate::dx7::gx::{RawGx, RawHost};
+            crate::dx7::surfobj::EeDx7Surface::copy_to(
+                surface,
+                &mut RawGx,
+                &mut RawHost,
+                to,
+                *source,
+                *destination,
+                transparent,
+            )
         };
         #[cfg(test)]
         {

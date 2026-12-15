@@ -529,6 +529,7 @@ fn snapshot_main_plain() {
 fn snapshot_main_hover_help() {
     let mut s = screen_with(DialogSnapshot::None);
     s.update(Message::Hover(HelpTarget::Accept, true));
+    s.set_pointer_rest(std::time::Duration::from_secs(5));
     let mut sim = simulator(&s);
     check_snapshot(&mut sim, "civ_builder_hover");
 }
@@ -976,21 +977,25 @@ fn scroll_offset_syncs_from_toolkit_host_and_emits_scroll_sync_on_scroll_set() {
     assert_eq!(screen.scroll_offset(ScrollList::Purchased), 3);
     assert_eq!(screen.scroll_offset(ScrollList::SaveFiles), 4);
 
-    // Scrolling in iced updates local state and queues ScrollSync targeting the toolkit list control.
-    assert!(screen.update(Message::ScrollSet { list: ScrollList::Available, offset: 11 }).is_empty());
-    assert!(screen.update(Message::ScrollSet { list: ScrollList::Purchased, offset: 5 }).is_empty());
-    assert!(screen.update(Message::ScrollSet { list: ScrollList::SaveFiles, offset: 2 }).is_empty());
-    assert!(screen.update(Message::ScrollSet { list: ScrollList::LoadFiles, offset: 1 }).is_empty());
+    // Scrolling in iced updates local state and sets the list's first line shown in the model.
+    let scroll = |screen: &mut CivBuilderScreen, list, offset| screen.update(Message::ScrollSet { list, offset });
     assert_eq!(
-        screen.take_pending_scroll_syncs(),
-        vec![
-            ScrollSync { form: FORM_CIV_BUILDER, control: CTL_AVAILABLE_LIST, offset: 11 },
-            ScrollSync { form: FORM_CIV_BUILDER, control: CTL_PURCHASED_LIST, offset: 5 },
-            ScrollSync { form: FORM_CIV_SAVE, control: CTL_SAVE_FILE_LIST, offset: 2 },
-            ScrollSync { form: FORM_CIV_LOAD, control: CTL_LOAD_FILE_LIST, offset: 1 },
-        ]
+        scroll(&mut screen, ScrollList::Available, 11),
+        [Action::Scroll { form: FORM_CIV_BUILDER, control: CTL_AVAILABLE_LIST, offset: 11 }]
     );
-    assert!(screen.take_pending_scroll_syncs().is_empty());
+    assert_eq!(
+        scroll(&mut screen, ScrollList::Purchased, 5),
+        [Action::Scroll { form: FORM_CIV_BUILDER, control: CTL_PURCHASED_LIST, offset: 5 }]
+    );
+    assert_eq!(
+        scroll(&mut screen, ScrollList::SaveFiles, 2),
+        [Action::Scroll { form: FORM_CIV_SAVE, control: CTL_SAVE_FILE_LIST, offset: 2 }]
+    );
+    assert_eq!(
+        scroll(&mut screen, ScrollList::LoadFiles, 1),
+        [Action::Scroll { form: FORM_CIV_LOAD, control: CTL_LOAD_FILE_LIST, offset: 1 }]
+    );
+    assert_eq!(screen.scroll_offset(ScrollList::Available), 11);
 }
 
 #[test]

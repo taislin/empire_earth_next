@@ -6,7 +6,9 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::unnecessary_cast)]
 use crate::units::uu::k::UU_CATEGORY_NAVAL_CITIZEN;
 use crate::units::uu::k::UU_MOVEMENT_SEA;
-use crate::units::uu::{can_stand_on, pick_tile_near, tiles_around, units_on_tiles, UuHost, UuView};
+use crate::units::uu::{
+    pick_tile_near, stand_with_reservation, tiles_around, units_on_tiles, PlacementRead, UuHost, UuView,
+};
 use crate::units::uu_tiles::{tiles_near_point, Tile};
 use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint};
 use ee_base::math::um::floor;
@@ -113,12 +115,9 @@ pub fn find_open_spot<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, out
     let mut free;
     loop {
         let p = points[i];
-        if me.0.active_group != 0 {
-            // (the C++ asks and drops the answer)
-            h.reserved(me.0.active_group, [p[0], p[1], 0.0]);
-        }
+        let reservation = (me.0.active_group != 0).then_some((me.0.active_group, [p[0], p[1], 0.]));
         let tile: Tile = [crate::units::uu_tiles::trunc_long(p[0]), crate::units::uu_tiles::trunc_long(p[1])];
-        free = can_stand_on(h, tile, unit);
+        free = stand_with_reservation(h, tile, unit, reservation);
         for &u in &units {
             if !free {
                 break;
@@ -153,8 +152,13 @@ pub fn find_open_spot<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, out
 /// `EEFindResourceSpot` (0x248709): a moving target's open spot; else of the tiles around it (its own first), those in
 /// the unit's path area first (a stable sort), the tiles of another continent dropped (kept apart when connected, and
 /// used when no other is left; not for a naval citizen), the first free one ([`pick_tile_near`]).
-pub fn find_resource_spot<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, out: &mut [f32; 3]) -> bool {
-    let other = UuView(h.unit(target));
+pub fn find_resource_spot<H: UuHost + ?Sized>(
+    h: &mut H,
+    unit: u64,
+    target: u64,
+    other: UuView,
+    out: &mut [f32; 3],
+) -> bool {
     if other.0.stats_max_velocity > 0.0 {
         return find_open_spot(h, unit, target, out);
     }
@@ -213,14 +217,16 @@ pub fn find_next_free_tile<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64
 /// through the line's ends and a point 10 above the last (a wall's line from its tile, extended, when longer than
 /// three tiles).
 pub fn wall_side_tiles<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, tiles: &mut Vec<Tile>) {
-    let t = UuView(h.unit(target));
+    let (t, endpoints) = h.read_placement(|view| {
+        let t = view.record(target);
+        let gate = t.class().category() == crate::units::uu::k::UU_CATEGORY_GATE;
+        (t, gate.then(|| view.gate_points(target)))
+    });
     let cls = t.class();
-    let gate = cls.category() == crate::units::uu::k::UU_CATEGORY_GATE;
-    if !gate && !cls.is_wall() {
+    if endpoints.is_none() && !cls.is_wall() {
         return;
     }
-    let (first, second) = if gate {
-        let ends = h.gate_ends(target);
+    let (first, second) = if let Some(ends) = endpoints {
         (ends[0], ends[1])
     } else {
         let mut line = Vec::new();
@@ -240,8 +246,7 @@ pub fn wall_side_tiles<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, ti
 
 /// `EEGetWallSpot` (0x248c7e): a still target's tiles on the unit's side of its wall, the first free one; a moving
 /// target's open spot.
-pub fn wall_spot<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, out: &mut [f32; 3]) -> bool {
-    let t = UuView(h.unit(target));
+pub fn wall_spot<H: UuHost + ?Sized>(h: &mut H, unit: u64, target: u64, t: UuView, out: &mut [f32; 3]) -> bool {
     if t.0.stats_max_velocity <= 0.0 {
         let mut tiles = tiles_around(h, unit, target, t.tile_x(), t.tile_y(), t.class().tile_size(), 1, 0, false);
         wall_side_tiles(h, unit, t.0.complex, &mut tiles);

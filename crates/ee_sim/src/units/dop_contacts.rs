@@ -8,85 +8,66 @@
 //! ClearContacts also removes the unit from its contacts' lists, so a unit-by-unit rebuild would undo its
 //! neighbours'.
 
-#![cfg(not(test))]
-
-use crate::units::dop_file::*;
-use crate::units::dop_load::*;
+#[cfg(not(test))]
+use super::dop_file::restore_loaded_contacts;
+use super::step::UnitStep;
+#[cfg(not(test))]
 use crate::world::game_hooks;
 
-/// The load's statements on the lists and the fixups (`EE_UNITS_UNIT_LOAD_SET`'s and `_GET`'s) for the complex unit
-/// `unit` being read (None: not one of them).
-#[allow(clippy::unnecessary_cast)] // c_ulong is u32 on Windows, u64 on LP64
-pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64> {
-    use crate::units::unit_load::EE_UNITS_UNIT_LOAD_SET;
-    Some(match (op, index) {
-        (EE_UNITS_UNIT_LOAD_GET, EE_UNITS_UNIT_LOAD_GET_CONTACTS_EMPTY) => {
-            i64::from(game_hooks::with_world(|w| w.dop_contacts_loaded.is_empty()))
-        }
-        (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACTS_REGISTER) => {
-            game_hooks::after_load(Box::new(|| {
-                restore_loaded_contacts(&mut crate::units::dop_repair::game::Game);
-            }));
-            0
-        }
-        (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACTS_BEGIN) => {
-            let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
-            game_hooks::with_world_mut(|w| w.dop_contacts_loaded.push((unit, id, Vec::new())));
-            0
-        }
-        (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACT_ID) => {
-            game_hooks::with_world_mut(|w| {
-                if let Some(last) = w.dop_contacts_loaded.last_mut() {
-                    last.2.push(value as u32);
-                }
-            });
-            0
-        }
-        _ => return None,
-    })
+impl UnitStep<'_> {
+    /// The first list schedules the two-pass restore even when it is empty.
+    /// Older saves without a contact section still need the original unit ID.
+    fn stage_contacts(self, contacts: Option<Vec<u32>>) -> (u32, bool) {
+        let Some(contacts) = contacts else { return (self.id, false) };
+        let saved = &mut self.world.dop_contacts_loaded;
+        let first = saved.is_empty();
+        saved.push((self.handle, self.id, contacts));
+        (self.id, first)
+    }
 }
 
-/// Registers `state` to be applied to `unit` on the loaded game's first tick.
-pub(crate) fn register_live_state(unit: u64, state: crate::units::dop_load::EeUnitsLiveState) {
-    let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
-    game_hooks::after_load(Box::new(move || {
-        crate::units::dop_load::game::apply(unit, id, &state);
-    }));
+#[cfg(not(test))]
+/// Queue the two-pass restore before the first saved unit's own state.
+pub(crate) fn register_live_state(
+    owner: &dyn game_hooks::GameWorld,
+    unit: u64,
+    mut state: crate::units::dop_load::EeUnitsLiveState,
+) {
+    // Capture the loading world's queue with the unit. Schedule both phases after releasing the world.
+    let (fixups, (id, first)) = owner.update(|world| {
+        let fixups = world.shared.fixups.clone();
+        let staged = UnitStep::for_tick(world, unit).stage_contacts(state.contacts.take());
+        (fixups, staged)
+    });
+    if first {
+        fixups.queue(game_hooks::WorldFixup::Then(Box::new(|world| {
+            // Detach before clearing peers: releases may re-enter the world.
+            let saved = std::mem::take(&mut world.dop_contacts_loaded);
+            Some(Box::new(move || {
+                use crate::units::cu_body::game::Game;
+                restore_loaded_contacts(
+                    saved,
+                    |id| crate::units::player_units::UnitQuery::WorldId(id).read(|_, h| h).unwrap_or_default(),
+                    |id| crate::units::player_units::UnitQuery::WorldComplex(id).read(|_, h| h).unwrap_or_default(),
+                    crate::units::cu_world::clear_loaded_contacts,
+                    |unit, peer| crate::units::cu_cargo::add_contact(&mut Game::default(), unit, peer),
+                );
+                None
+            }))
+        })));
+    }
+    fixups.queue(super::dop_load::restore_state(unit, id, state));
 }
 
-/// The first tick's statements on the lists being restored (`EE_UNITS_DOP_CONTACTS_*`; None: not one of them).
-pub(crate) fn restore_op(op: i32, a: u64, b: i64, c: i64) -> Option<i64> {
-    let at = |i: i64| game_hooks::with_world(|w| w.dop_contacts_taken[i as usize].clone());
-    Some(match op {
-        EE_UNITS_DOP_CONTACTS_TAKE => {
-            game_hooks::with_world_mut(|w| {
-                w.dop_contacts_taken = std::mem::take(&mut w.dop_contacts_loaded);
-            });
-            0
-        }
-        EE_UNITS_DOP_CONTACTS_COUNT => game_hooks::with_world(|w| w.dop_contacts_taken.len() as i64),
-        EE_UNITS_DOP_CONTACTS_VALID => {
-            let (unit, id, _) = at(b);
-            i64::from(game_hooks::world_unit(id) == unit)
-        }
-        EE_UNITS_DOP_CONTACTS_ID_COUNT => at(b).2.len() as i64,
-        EE_UNITS_DOP_CONTACTS_UNIT => game_hooks::world_complex(at(b).2[c as usize]) as i64,
-        EE_UNITS_DOP_CONTACTS_CLEAR => {
-            crate::units::cu_body::game::run_body(
-                crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_CONTACTS,
-                at(b).0,
-                (0, 0, 0),
-            );
-            0
-        }
-        EE_UNITS_DOP_CONTACTS_ADD => {
-            crate::units::cu_body::game::run_body(
-                crate::units::cu_cargo::EE_UNITS_CU_DO_ADD_CONTACT,
-                at(b).0,
-                (a as i64, 0, 0),
-            );
-            0
-        }
-        _ => return None,
-    })
+#[test]
+fn contact_restore_begins_with_the_first_present_list_and_preserves_loaded_ids() {
+    let mut world = crate::World::new();
+    let (key, unit) = world.units_mut().insert(Box::new(crate::world::Unit::new(true)), true);
+    world.units_mut().get_mut(key).unwrap().rts.mUnitID = 74;
+    assert_eq!(UnitStep::new(&mut world, unit, false).stage_contacts(None), (74, false));
+    assert!(world.dop_contacts_loaded.is_empty());
+    assert_eq!(UnitStep::new(&mut world, unit, false).stage_contacts(Some(vec![])), (74, true));
+    world.units_mut().get_mut(key).unwrap().rts.mUnitID = 75;
+    assert_eq!(UnitStep::new(&mut world, unit, false).stage_contacts(Some(vec![4, 3])), (75, false));
+    assert_eq!(world.dop_contacts_loaded, [(unit, 74, vec![]), (unit, 75, vec![4, 3])]);
 }

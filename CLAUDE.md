@@ -25,7 +25,7 @@ python -I update.py                                                # pull, refre
 
 - The Rust crates (rust/crates, docs/progress/crate-restructure.md): `ee_base` (platform, leaves, files, input, the GE
   math, the PNG reader), `ee_data`, `ee_sim` (never render, audio or ui), `ee_render`, `ee_audio`, `ee_net`, `ee_ui`,
-  `ee_won_net` <- `ee_won_gui` <- `ee_won_lobby`, and `ee_game`, the one static library (`ee_game.lib`). An old crate
+  `ee_won_net` <- `ee_won_core` (the lobby's shared model primitives) <- `ee_won_lobby`, and `ee_game`, the one static library (`ee_game.lib`). An old crate
   is a module named after it (`ee_units` is `ee_sim::units`; its C names, `ee_units_*`, are unchanged).
 - The Rust library's C interface is one generated header per module: include `rust/<crate>/<module>.h` (e.g.
   `rust/sim/units.h`, `rust/won_net/ffi.h`) for the modules a file calls, not the umbrella `rust/all.h` (it
@@ -37,7 +37,7 @@ python -I update.py                                                # pull, refre
   still reads `C:\EEX\...`. Don't set `EE_ORIG_SRC_ROOT` (it moves the staging root), and never stage into `C:\`.
 - Builds reuse objects from a content-addressed cache shared by all worktrees (`tools/objcache.py`, `C:\EEX-objcache-store`; `EE_OBJ_CACHE=off` disables it).
 - New units without an original address go into `units.EXTRA_UNITS` (`tools/units.py`, per module).
-- Linux/macOS: `python -I tools/fetch_posix.py sdl3 fonts`, then `python -I tools/xbuild.py game -j 8`.
+- Linux/macOS: `python -I tools/fetch_posix.py fonts fonts-cjk`, then `python -I tools/xbuild.py game -j 8`.
   - `xbuild.py test` runs the platform tests (`tests/platform`).
   - `xbuild.py targets` lists what this machine can build.
   - `posix_game.py` drives the game (see README.md).
@@ -47,8 +47,8 @@ python -I update.py                                                # pull, refre
 The owner also develops on an Apple Silicon Mac. There the Windows build, its harness (`tools/harness/game_session.py`,
 a Win32 debugger) and `tools/gates.sh` cannot run; the POSIX tooling below stands in for them.
 
-- Setup: `brew install cmake ninja python@3.12 rustup`, then `rustup-init -y`. The system `python3` is 3.9: run every tool with
-  `/opt/homebrew/bin/python3.12 -I ...`. Then `fetch_posix.py sdl3 fonts` (above).
+- Setup: `brew install python@3.12 rustup`, then `rustup-init -y`. The system `python3` is 3.9: run every tool with
+  `/opt/homebrew/bin/python3.12 -I ...`. Then `fetch_posix.py fonts fonts-cjk` (above).
 - Build: `python3.12 -I tools/xbuild.py game -j 12` -> `build/xbuild/macos-arm64/game/ee-aoc` and `Empire Earth AoC.app`
   (about 40 s).
   - `--sanitize address` (or `undefined`) builds into `game-address/`. Run it first for any crash: ASan stops at the

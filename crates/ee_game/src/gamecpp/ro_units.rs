@@ -1,6 +1,6 @@
 //! The units' render object's own bodies (was EEROUnits.cpp): the media's load and release (the bar rhombi, the line
 //! batch, then ee_gfx ro_units.rs' textures and models), the frame's draws over the render lists' view (the models
-//! and rings, then the labels), and the raster table's bar, screen-line and label entries. Each C++ call or member is
+//! and rings, then the labels), and the opacity host. Each C++ call or member is
 //! a case of EEROUnits.cpp's `EERoUnitsOp`; the passes themselves are ee_gfx's (units_lists.rs, ro_units.rs).
 //!
 //! Only a game with a window runs these (the tour, gates.sh): EE-SIM draws nothing.
@@ -8,85 +8,74 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ee_base::math::types::GeRectangle;
-use ee_render::gfx::effects::EeGfxColor;
-use ee_render::gfx::raster::{EeGfxRaster, EeGfxScreenLine};
+use ee_base::math::types::Ge3DPoint;
+use ee_render::gfx::fill::EeGfxOpacityHost;
 use ee_render::gfx::rfil::EeGfxRfilFrame;
 use ee_render::gfx::ro_units::{ee_gfx_ro_units_load, ee_gfx_ro_units_release, EeGfxUnitsScene};
+
+use super::ro_raster::ee_gamecpp_ro_raster as raster;
+use super::P;
 
 /// `gUnitPanelActive` (0x5297a0): the current player has a selection or a viewed unit (EEROUserInterface's
 /// FrameStarting sets it; the units' scene and the UI's z-buffer clears read it).
 pub static RU_UNIT_PANEL_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// The rasterizer as the Rust draws call it (`gEERustRaster`, EERenderObject.cpp).
-pub fn raster() -> &'static EeGfxRaster {
-    super::ro_raster::ee_gamecpp_ro_raster()
-}
-
 /// The render lists as ee_gfx reads them in place (ro_lists.rs' view, valid until the next fill).
 pub fn lists_view() -> EeGfxRfilFrame {
-    // SAFETY: a plain record of pointers and counts (C++'s `= {}`)
-    let mut frame: EeGfxRfilFrame = unsafe { super::mem_zeroed() };
+    let mut frame = EeGfxRfilFrame::default();
     super::ro_lists::view(&mut frame);
     frame
 }
 
-/// The raster table's `bar_set`: the bar rhombus `which` (0 the fill, 1 its back) given a rectangle and four
-/// vertex colours, each kept when null.
-pub fn ee_gamecpp_ru_bar_set(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor) {
-    let r = if rect.is_null() { None } else { Some(*super::records::ref_of(rect)) };
-    let cs = if colors.is_null() {
-        None
-    } else {
-        let s = super::slice_from_raw(colors, 4);
-        Some([s[0], s[1], s[2], s[3]])
-    };
-    if let Some(slot) = ee_render::renderer::world2d::BarSlot::from_index(which) {
-        super::ro_models::bar_set(slot, r, cs);
-    }
+// ---- the units' opacity (ee_gfx fill.rs EeGfxOpacityHost; was EERenderObject.cpp's EEOpacity*)
+
+/// `unit->GetModel()->mModels[index]`.
+fn unit_model_part(unit: u64, index: u32) -> Option<ee_sim::geom::model_handle::ModelHandle> {
+    let object = crate::gamecpp::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
+    ee_render::gfx::effect_reads::Gobj(object).model(index as usize)
+}
+fn opacity_model_center(_: *mut c_void, unit: u64, index: u32) -> Ge3DPoint {
+    ee_render::gfx::effect_reads::model_center(unit_model_part(unit, index))
+}
+fn opacity_model_radius(_: *mut c_void, unit: u64, index: u32, frame: u32) -> f32 {
+    ee_render::gfx::effect_reads::model_radius(unit_model_part(unit, index), frame as usize)
+}
+fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
+    super::rast::world_terrain().mesh_z(x, y)
 }
 
-/// The raster table's `screen_lines`: `count` lines of the batch in the line texture from u `start_u` to `end_u`,
-/// drawn as one batch.
-///
-/// # Safety
-/// `lines` holds `count` (at most 64) lines.
-pub fn ee_gamecpp_ru_screen_lines(lines: &[EeGfxScreenLine], start_u: f32, end_u: f32) -> i32 {
-    super::ro_models::record_placement_lines(lines, start_u, end_u);
-    0
-}
-
-/// The raster table's `label`: a transparent centred text in the labels' font (`font` 0 the default, 1 Tahoma 12,
-/// 2 Tahoma 16) and `color` at (`x`, `y`), drawn clipped by the targets ee_gfx gives for its height: the main game
-/// form's `view` and `strip`, or the scenario editor's `view`.
-#[allow(clippy::too_many_arguments)]
-pub fn ee_gamecpp_ru_label(
-    text: *const u8,
-    x: f32,
-    y: f32,
-    color: EeGfxColor,
-    font: u32,
-    view: *const GeRectangle,
-    strip: *const GeRectangle,
-    bottom: f32,
-) {
-    let free_camera = crate::gamecpp::globals::get!(gFreeCamera);
-    let text_bytes = super::cstr_bytes(text.cast());
-    let est_height = match font {
-        1 => 12.0,
-        2 => 16.0,
-        _ => 10.0,
+/// EERenderObject::GetUnitOpacity: a unit's opacity this frame (see-through modes, its own fade, buildings fading in
+/// front of the near clipping plane); whether it is drawn translucent.
+pub(super) fn unit_opacity(
+    owner: &crate::sim_world::WorldCell,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+    unit: P,
+    stats_scale: f32,
+    show_hidden: i32,
+    opacity: &mut f32,
+) -> bool {
+    let host = EeGfxOpacityHost {
+        context: std::ptr::null_mut(),
+        model_center: opacity_model_center,
+        model_radius: opacity_model_radius,
+        mesh_z: opacity_mesh_z,
     };
-    let targets =
-        ee_render::gfx::units::label_targets(y, if free_camera { 0.0 } else { est_height }, bottom, free_camera);
-    let mut clips = Vec::with_capacity(2);
-    if targets & 1 != 0 || targets & 4 != 0 {
-        clips.push(*super::records::ref_of(view));
-    }
-    if targets & 2 != 0 {
-        clips.push(*super::records::ref_of(strip));
-    }
-    super::ro_models::record_label(text_bytes, x, y, [color.red, color.green, color.blue], font as u8, &clips);
+    let viewport = super::rast::game_viewport_ref();
+    let cinematic = super::records::g_fields().mInCinematic;
+    let orthographic = super::global_objects::with_pref(|p| p.mB5D6);
+    let facts = super::records::read_unit_in(owner, super::records::UnitKey::Handle(unit), |world, unit| {
+        Some(ee_render::gfx::fill::EeGfxUnitOpacityFacts::of(world, unit, show_hidden, stats_scale))
+    })
+    .expect("a unit");
+    ee_render::gfx::fill::unit_opacity_from_facts(
+        &facts,
+        || camera.free(),
+        cinematic,
+        orthographic,
+        viewport,
+        &host,
+        opacity,
+    )
 }
 
 /// The units' pass of the effects: queue 3 (`DrawPass5`), batched per texture.
@@ -99,19 +88,19 @@ fn ru_units_effects(_: *mut c_void) {
 }
 
 /// The frame's render lists drawn by ee_gfx (the models and rings, or the labels) with the scene's settings.
-pub fn ee_gamecpp_ru_draw(labels: bool) {
+pub fn ee_gamecpp_ru_draw(camera: &ee_sim::world::camera_targets::CameraTargets, labels: bool) {
     let frame = lists_view();
     // SAFETY: the address of gU4E9330 (a float)
     let grid_phase = super::globals::get!(gU4E9330);
     let scene = EeGfxUnitsScene {
         context: std::ptr::null_mut(),
-        viewport: super::rast::frame_viewport() as *const _,
+        viewport: &camera.frame,
         orthographic: super::orthographic(),
         cinematic: super::ro_views::snapshot().in_cinematic,
         collision_spheres: super::records::g_fields().mShowCollisionSpheres,
         interpolate_frames: super::global_objects::with_pref(|p| p.mAnimationSmoothing),
         model_detail: super::global_objects::with_pref(|p| p.mModelDetail),
-        free_camera: crate::gamecpp::globals::get!(gFreeCamera),
+        free_camera: camera.free(),
         panel_active: RU_UNIT_PANEL_ACTIVE.load(Ordering::Relaxed),
         grid_phase,
         camera_yaw: super::render_object::camera_yaw(),
@@ -137,9 +126,9 @@ pub fn ee_gamecpp_ru_draw(labels: bool) {
 }
 
 /// EEROUnits::FrameDone: the unit labels (not in cinematics), then the effects' pass 3.
-pub fn ee_gamecpp_ru_frame_done() {
+pub fn ee_gamecpp_ru_frame_done(camera: &ee_sim::world::camera_targets::CameraTargets) {
     if !super::ro_views::snapshot().in_cinematic {
-        ee_gamecpp_ru_draw(true);
+        ee_gamecpp_ru_draw(camera, true);
     }
     // SAFETY: the graphics thread's frame
     super::effect_queues_draw(3);
@@ -163,13 +152,6 @@ pub fn ee_gamecpp_ru_release_media() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_bar_set_keeps_what_is_null() {
-        // nothing to set: no C++ call (a host call in a test panics)
-        ee_gamecpp_ru_bar_set(0, std::ptr::null(), std::ptr::null());
-        assert!(!RU_UNIT_PANEL_ACTIVE.load(Ordering::Relaxed));
-    }
 
     #[test]
     fn the_lists_view_reads_the_rust_pools() {

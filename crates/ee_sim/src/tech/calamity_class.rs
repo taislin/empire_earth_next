@@ -12,7 +12,7 @@
 //! What each class did in its own overrides is a table by its enum (`mClassEnum`, the `EECalamityEnum`):
 //! - [`get_mode`]: how `Initialize` fetched each effect and sound (unconditionally, when the id is not 0, when it is
 //!   above 0), [`fill`]: the numbers `Initialize` computed from the db record and the effects;
-//! - [`media_step`]: `LoadMedia`'s, `UnloadMedia`'s and the destructor's steps in each class's order;
+//! - [`ClassSnapshot::assets`] and [`ClassSnapshot::releases`]: `LoadMedia`'s, `UnloadMedia`'s and the destructor's steps in each class's order;
 //! - [`sound_mode`]: `PlaySound`; [`functor_kind`]: the contagion functor `Initialize` made; [`target_kind`]: the
 //!   base class the manager makes for the kind (the subclasses are gone: their world steps are EECalamityUpdate.cpp's);
 //! - [`run`]: the parameters and sounds `Start`, `Stop` and `Update` handed to the Rust bodies;
@@ -119,6 +119,69 @@ pub struct EeCalamityData {
 
 const _: () = assert!(core::mem::size_of::<EeCalamityData>() == 236);
 
+impl EeCalamityData {
+    /// Decode a little-endian database record without copying padding or
+    /// constructing an invalid Rust boolean from a noncanonical flag.
+    pub fn from_db_bytes(bytes: &[u8; std::mem::size_of::<Self>()]) -> Self {
+        use std::mem::offset_of;
+        let word = |at: usize| bytes[at..at + 4].try_into().unwrap();
+        Self {
+            mLabel: std::array::from_fn(|i| bytes[offset_of!(Self, mLabel) + i]),
+            mFloatParam1: f32::from_le_bytes(word(offset_of!(Self, mFloatParam1))),
+            mFloatParam2: f32::from_le_bytes(word(offset_of!(Self, mFloatParam2))),
+            mQuakeMinimumStrength: f32::from_le_bytes(word(offset_of!(Self, mQuakeMinimumStrength))),
+            mQuakeStrength: f32::from_le_bytes(word(offset_of!(Self, mQuakeStrength))),
+            mUnused1: f32::from_le_bytes(word(offset_of!(Self, mUnused1))),
+            mRange: f32::from_le_bytes(word(offset_of!(Self, mRange))),
+            mUnusedDatabaseID: i32::from_le_bytes(word(offset_of!(Self, mUnusedDatabaseID))),
+            mID: i32::from_le_bytes(word(offset_of!(Self, mID))),
+            mClassEnum: i32::from_le_bytes(word(offset_of!(Self, mClassEnum))),
+            mUnusedTargetKind: i32::from_le_bytes(word(offset_of!(Self, mUnusedTargetKind))),
+            mLifeTime: i32::from_le_bytes(word(offset_of!(Self, mLifeTime))),
+            mUnused2: i32::from_le_bytes(word(offset_of!(Self, mUnused2))),
+            mGraphicEffectID1: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID1))),
+            mGraphicEffectID2: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID2))),
+            mGraphicEffectID3: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID3))),
+            mGraphicEffectID4: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffectID4))),
+            mUnused3: i32::from_le_bytes(word(offset_of!(Self, mUnused3))),
+            mUnused4: i32::from_le_bytes(word(offset_of!(Self, mUnused4))),
+            mUnused5: i32::from_le_bytes(word(offset_of!(Self, mUnused5))),
+            mUnitClassIndex: i32::from_le_bytes(word(offset_of!(Self, mUnitClassIndex))),
+            mIntParam1: i32::from_le_bytes(word(offset_of!(Self, mIntParam1))),
+            mIntParam2: i32::from_le_bytes(word(offset_of!(Self, mIntParam2))),
+            mIntParam3: i32::from_le_bytes(word(offset_of!(Self, mIntParam3))),
+            mIntParam4: i32::from_le_bytes(word(offset_of!(Self, mIntParam4))),
+            mIntParam5: i32::from_le_bytes(word(offset_of!(Self, mIntParam5))),
+            mIntParam6: i32::from_le_bytes(word(offset_of!(Self, mIntParam6))),
+            mUnused6: bytes[offset_of!(Self, mUnused6)] != 0,
+            mBoolParam1: bytes[offset_of!(Self, mBoolParam1)] != 0,
+            mUnused7: bytes[offset_of!(Self, mUnused7)] != 0,
+            mUnused8: bytes[offset_of!(Self, mUnused8)] != 0,
+            mIsCastByAllSelected: bytes[offset_of!(Self, mIsCastByAllSelected)] != 0,
+            mIsBlockedByImmunity: bytes[offset_of!(Self, mIsBlockedByImmunity)] != 0,
+            mSoundID: i32::from_le_bytes(word(offset_of!(Self, mSoundID))),
+            mSecondarySoundID: i32::from_le_bytes(word(offset_of!(Self, mSecondarySoundID))),
+            mCost: i32::from_le_bytes(word(offset_of!(Self, mCost))),
+            mUnitSet: u32::from_le_bytes(word(offset_of!(Self, mUnitSet))),
+            mNameID: i32::from_le_bytes(word(offset_of!(Self, mNameID))),
+            mUnusedClassFlag: bytes[offset_of!(Self, mUnusedClassFlag)] != 0,
+        }
+    }
+}
+
+#[test]
+fn database_flags_and_words_do_not_depend_on_padding() {
+    let mut bytes = [0; std::mem::size_of::<EeCalamityData>()];
+    bytes[128..132].copy_from_slice(&(-27i32).to_le_bytes());
+    bytes[std::mem::offset_of!(EeCalamityData, mBoolParam1)] = 255;
+    bytes[std::mem::offset_of!(EeCalamityData, mSoundID) - 1] = 47;
+    let record = EeCalamityData::from_db_bytes(&bytes);
+    assert_eq!(record.mID, -27);
+    assert!(record.mBoolParam1);
+    assert!(!record.mIsBlockedByImmunity);
+    assert_eq!(record.mSoundID, 0);
+}
+
 impl Default for EeCalamityData {
     fn default() -> Self {
         Self {
@@ -163,6 +226,82 @@ impl Default for EeCalamityData {
             mUnusedClassFlag: false,
         }
     }
+}
+
+/// Manager index for a fresh lookup or an existing class retained by a goal.
+#[derive(Clone, Copy, Debug)]
+pub enum ClassKey {
+    Index(u32),
+    Handle(u64),
+}
+
+/// Immutable simulation data and opaque resource handles. Only the game
+/// dereferences resource handles and owns their lifetime.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClassSnapshot {
+    pub cast: crate::tech::calamity_cast::EeCalamityCast,
+    pub handle: u64,
+    pub kind: i32,
+    pub range: i32,
+    pub cost: i32,
+    pub cast_by_all: bool,
+    pub unit_set: u32,
+    pub unit_class: i32,
+    pub radii: [f32; 2],
+    pub effects: [u64; 4],
+    pub sounds: [u64; 2],
+}
+
+impl ClassSnapshot {
+    pub fn read(handle: u64, fields: &EeCalamityClassFields) -> Self {
+        use crate::tech::calamity_cast::{EeCalamityCast, EeCalamityCastMode as Mode};
+        let mut cast = EeCalamityCast {
+            mode: match target_kind(fields.mClassEnum) {
+                EE_CALAMITY_TARGET_GLOBAL => Mode::Global,
+                EE_CALAMITY_TARGET_LOCATION => Mode::Location,
+                _ if fields.mClassEnum == kind::SPECIAL_ATTACK => Mode::SpecialAttack,
+                _ => Mode::Unit,
+            },
+            class_enum: fields.mClassEnum,
+            cost: fields.mCost,
+            blocked_by_immunity: fields.mIsBlockedByImmunity,
+            ..Default::default()
+        };
+        cast_fields(fields, &mut cast, 0xc); // kTerrainSpace
+        Self {
+            cast,
+            handle,
+            kind: fields.mClassEnum,
+            range: fields.mRange,
+            cost: fields.mCost,
+            cast_by_all: fields.mIsCastByAllSelected,
+            unit_set: fields.mUnitSet,
+            unit_class: fields.mUnitClassIndex,
+            radii: [fields.mMinimumRadius, fields.mMaximumRadius],
+            effects: [fields.mGraphicEffect1, fields.mGraphicEffect2, fields.mGraphicEffect3, fields.mGraphicEffect4]
+                .map(|p| p as u64),
+            sounds: [fields.mSound as u64, fields.mSecondarySound as u64],
+        }
+    }
+}
+
+#[test]
+fn simulation_snapshot_uses_record_kind_not_manager_index() {
+    let fields = EeCalamityClassFields {
+        mClassEnum: kind::VOLCANO,
+        mCost: 75,
+        mRange: 12,
+        mUnitSet: 7,
+        mUnitClassIndex: 25,
+        mMinimumRadius: 2.5,
+        mMaximumRadius: 6.5,
+        mIsCastByAllSelected: true,
+        ..Default::default()
+    };
+    let class = ClassSnapshot::read(123, &fields);
+    assert_eq!((class.handle, class.kind, class.cost, class.range), (123, kind::VOLCANO, 75, 12));
+    assert_eq!((class.unit_set, class.unit_class, class.radii), (7, 25, [2.5, 6.5]));
+    assert!(class.cast_by_all);
 }
 
 /// A calamity class's numbers (`EECalamityClass` derives from it). The base members first, in their order; then
@@ -344,55 +483,49 @@ impl EeCalamityClassMedia {
     }
 }
 
-/// How `Initialize` fetched a slot ([`get_mode`]).
-pub const EE_CALAMITY_GET_NONE: u32 = 0;
-/// `Get(id)` whatever the id (`Get(0)` is the table's first entry).
-pub const EE_CALAMITY_GET_ALWAYS: u32 = 1;
-/// `if (id != 0)`.
-pub const EE_CALAMITY_GET_NONZERO: u32 = 2;
-/// `if (id > 0)`.
-pub const EE_CALAMITY_GET_POSITIVE: u32 = 3;
-
-/// The slots of [`get_mode`]: effects 1-4 are 0-3, the sound 4, the secondary sound 5.
-const NONE: u32 = EE_CALAMITY_GET_NONE;
-const ALWAYS: u32 = EE_CALAMITY_GET_ALWAYS;
-const NONZERO: u32 = EE_CALAMITY_GET_NONZERO;
-const POSITIVE: u32 = EE_CALAMITY_GET_POSITIVE;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    Never,
+    Always,
+    Nonzero,
+    Positive,
+}
+impl Fetch {
+    pub fn accepts(self, id: i32) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::Nonzero => id != 0,
+            Self::Positive => id > 0,
+        }
+    }
+}
 
 /// How the class's `Initialize` fetched slot `slot` (effects 1-4 as 0-3, the sound 4, the secondary sound 5). An
 /// effect it fetched it referenced (the C++ references a non-null one; the classes that referenced without a test
 /// would have crashed on a null one).
-pub fn get_mode(class_enum: i32, slot: u32) -> u32 {
-    let modes: [u32; 6] = match class_enum {
-        kind::AREA_EFFECT => [NONZERO, NONZERO, NONZERO, NONE, NONZERO, NONE],
-        kind::AE_EXTRA_DAMAGE => [POSITIVE, POSITIVE, NONE, NONE, ALWAYS, NONE],
-        kind::AE_MIND_CONTROL => [POSITIVE, POSITIVE, POSITIVE, NONE, ALWAYS, NONE],
-        kind::CLOAKING => [NONZERO, NONE, NONE, NONE, NONZERO, NONE],
-        kind::DROP_OBJECT => [NONZERO, NONZERO, NONZERO, NONE, NONZERO, NONE],
-        kind::EARTHQUAKE => [ALWAYS, ALWAYS, NONE, NONE, ALWAYS, NONE],
-        kind::FIRE => [POSITIVE, ALWAYS, NONE, NONE, ALWAYS, NONE],
-        kind::HURRICANE => [NONZERO, NONZERO, NONZERO, NONE, ALWAYS, NONE],
-        kind::LEPROSY => [ALWAYS, NONE, NONE, NONE, ALWAYS, NONE],
-        kind::LOGIC_BOMB => [NONZERO, NONZERO, NONZERO, NONE, NONZERO, NONE],
-        kind::METEOR_STORM => [NONE, NONE, NONE, NONE, ALWAYS, NONE],
-        kind::MORALE => [POSITIVE, NONE, NONE, NONE, ALWAYS, ALWAYS],
-        kind::PLAGUE => [ALWAYS, NONE, NONE, NONE, ALWAYS, ALWAYS],
-        kind::TELEPORT => [POSITIVE, POSITIVE, NONE, NONE, ALWAYS, ALWAYS],
-        kind::TIME_WARP => [NONZERO, NONZERO, NONZERO, NONZERO, ALWAYS, ALWAYS],
-        kind::VOLCANO => [ALWAYS, ALWAYS, ALWAYS, NONE, ALWAYS, NONE],
-        _ => [NONE; 6],
+pub fn get_mode(class_enum: i32, slot: usize) -> Fetch {
+    use Fetch::*;
+    let modes = match class_enum {
+        kind::AREA_EFFECT => [Nonzero, Nonzero, Nonzero, Never, Nonzero, Never],
+        kind::AE_EXTRA_DAMAGE => [Positive, Positive, Never, Never, Always, Never],
+        kind::AE_MIND_CONTROL => [Positive, Positive, Positive, Never, Always, Never],
+        kind::CLOAKING => [Nonzero, Never, Never, Never, Nonzero, Never],
+        kind::DROP_OBJECT => [Nonzero, Nonzero, Nonzero, Never, Nonzero, Never],
+        kind::EARTHQUAKE => [Always, Always, Never, Never, Always, Never],
+        kind::FIRE => [Positive, Always, Never, Never, Always, Never],
+        kind::HURRICANE => [Nonzero, Nonzero, Nonzero, Never, Always, Never],
+        kind::LEPROSY => [Always, Never, Never, Never, Always, Never],
+        kind::LOGIC_BOMB => [Nonzero, Nonzero, Nonzero, Never, Nonzero, Never],
+        kind::METEOR_STORM => [Never, Never, Never, Never, Always, Never],
+        kind::MORALE => [Positive, Never, Never, Never, Always, Always],
+        kind::PLAGUE => [Always, Never, Never, Never, Always, Always],
+        kind::TELEPORT => [Positive, Positive, Never, Never, Always, Always],
+        kind::TIME_WARP => [Nonzero, Nonzero, Nonzero, Nonzero, Always, Always],
+        kind::VOLCANO => [Always, Always, Always, Never, Always, Never],
+        _ => [Never; 6],
     };
-    modes.get(slot as usize).copied().unwrap_or(NONE)
-}
-
-/// Whether a slot of mode `mode` is fetched for the record's id `id`.
-pub fn fetches(mode: u32, id: i32) -> bool {
-    match mode {
-        EE_CALAMITY_GET_ALWAYS => true,
-        EE_CALAMITY_GET_NONZERO => id != 0,
-        EE_CALAMITY_GET_POSITIVE => id > 0,
-        _ => false,
-    }
+    modes.get(slot).copied().unwrap_or(Never)
 }
 
 /// The calamity flag each class's constructor set (`mClassFlags`; the units its contagion holds carry it).
@@ -603,98 +736,117 @@ pub fn target_kind(class_enum: i32) -> u32 {
     }
 }
 
-/// The step lists of [`media_step`]: `LoadMedia(player, on demand)`.
-pub const EE_CALAMITY_MEDIA_LOAD: u32 = 0;
-/// `UnloadMedia(player)`.
-pub const EE_CALAMITY_MEDIA_UNLOAD: u32 = 1;
-/// The class's destructor.
-pub const EE_CALAMITY_MEDIA_DESTROY: u32 = 2;
+/// A live class loads and unloads the same assets in the same order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassAsset {
+    Effect(u64),
+    Sound(u64),
+    Unit(i32),
+    Buttons(i32),
+}
 
-/// A step ([`media_step`]) after the last one.
-pub const EE_CALAMITY_STEP_END: u32 = 0;
-/// Effect 1..4 (`EE_CALAMITY_STEP_EFFECT1 + i - 1`): `Load(on demand)`, `Unload()` or `Dereference()` when it is
-/// set.
-pub const EE_CALAMITY_STEP_EFFECT1: u32 = 1;
-/// The sound: `LoadMedia()` or `UnloadMedia()` when it is set.
-pub const EE_CALAMITY_STEP_SOUND: u32 = 5;
-/// The secondary sound, as the sound.
-pub const EE_CALAMITY_STEP_SECONDARY_SOUND: u32 = 6;
-/// The unit class `mUnitClassIndex`'s media: loaded when on demand and its media mask set to 0x7f, or unloaded.
-pub const EE_CALAMITY_STEP_UNIT_MEDIA: u32 = 7;
-/// The unit class `mUnitClassIndex`'s buttons: loaded or unloaded.
-pub const EE_CALAMITY_STEP_UNIT_BUTTONS: u32 = 8;
-/// The sound manager's `Unload` of the sound's sample (the volcano's destructor).
-pub const EE_CALAMITY_STEP_SAMPLE: u32 = 9;
-/// `delete mFunctor`.
-pub const EE_CALAMITY_STEP_FUNCTOR: u32 = 10;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    Effect(u64),
+    Sample(u64),
+    Functor,
+}
 
-const E1: u32 = EE_CALAMITY_STEP_EFFECT1;
-const E2: u32 = EE_CALAMITY_STEP_EFFECT1 + 1;
-const E3: u32 = EE_CALAMITY_STEP_EFFECT1 + 2;
-const E4: u32 = EE_CALAMITY_STEP_EFFECT1 + 3;
-const S1: u32 = EE_CALAMITY_STEP_SOUND;
-const S2: u32 = EE_CALAMITY_STEP_SECONDARY_SOUND;
-const UM: u32 = EE_CALAMITY_STEP_UNIT_MEDIA;
-const UB: u32 = EE_CALAMITY_STEP_UNIT_BUTTONS;
-const SM: u32 = EE_CALAMITY_STEP_SAMPLE;
-const FN: u32 = EE_CALAMITY_STEP_FUNCTOR;
+// The longest list (volcano) holds four effects, a sound, a unit and its buttons.
+fn ordered<T: Copy, const N: usize>(assets: [T; N]) -> [Option<T>; 7] {
+    const {
+        assert!(N <= 7);
+    }
+    let mut items = [None; 7];
+    items[..N].copy_from_slice(&assets.map(Some));
+    items
+}
 
-fn media_steps(class_enum: i32, list: u32) -> &'static [u32] {
-    let (load, unload, destroy): (&'static [u32], &'static [u32], &'static [u32]) = match class_enum {
-        kind::AREA_EFFECT | kind::AE_EXTRA_DAMAGE | kind::AE_MIND_CONTROL => {
-            (&[E1, E2, E3, S1], &[E1, E2, E3, S1], &[E2, E1, E3, FN])
-        }
-        kind::CLOAKING => (&[E1, S1], &[E1, S1], &[E1]),
-        kind::DROP_OBJECT | kind::LOGIC_BOMB => (&[E1, E2, E3, S1], &[E1, E2, E3, S1], &[E1, E2, E3]),
-        kind::EARTHQUAKE => (&[E2, E1, S1], &[E2, E1, S1], &[E2, E1]),
-        kind::FIRE => (&[E1, E2, S1], &[E1, E2, S1], &[FN, E1, E2]),
-        kind::HURRICANE => (&[E2, E3, S1, UM, UB], &[E2, E3, S1, UM, UB], &[E2, E3, E1]),
-        kind::LEPROSY => (&[E1, S1], &[E1, S1], &[E1, FN]),
-        kind::METEOR_STORM => (&[S1, UM], &[S1, UM], &[]),
-        kind::MORALE => (&[E1, S1, S2], &[E1, S1, S2], &[E1]),
-        kind::PLAGUE => (&[E1, S1, S2], &[E1, S1, S2], &[E1, FN]),
-        kind::TELEPORT => (&[E2, E1, S1, S2], &[E2, E1, S1, S2], &[E1, E2]),
-        kind::TIME_WARP => (&[E1, E2, E3, E4, S1, S2], &[E1, E2, E3, E4, S1, S2], &[E1, E2, E3, E4]),
-        kind::VOLCANO => (&[E1, E2, E3, E4, S1, UM, UB], &[E1, E2, E3, E4, S1, UM, UB], &[SM, E1, E2, E3, E4]),
-        _ => (&[], &[], &[]),
-    };
-    match list {
-        EE_CALAMITY_MEDIA_LOAD => load,
-        EE_CALAMITY_MEDIA_UNLOAD => unload,
-        EE_CALAMITY_MEDIA_DESTROY => destroy,
-        _ => &[],
+impl ClassSnapshot {
+    pub fn assets(&self) -> impl Iterator<Item = ClassAsset> {
+        use ClassAsset::*;
+        let [e1, e2, e3, e4] = self.effects.map(Effect);
+        let [sound, secondary] = self.sounds.map(Sound);
+        let items = match self.kind {
+            kind::CLOAKING => ordered([e1, sound]),
+            kind::AREA_EFFECT
+            | kind::AE_EXTRA_DAMAGE
+            | kind::AE_MIND_CONTROL
+            | kind::DROP_OBJECT
+            | kind::LOGIC_BOMB => ordered([e1, e2, e3, sound]),
+            kind::EARTHQUAKE => ordered([e2, e1, sound]),
+            kind::FIRE => ordered([e1, e2, sound]),
+            kind::HURRICANE => ordered([e2, e3, sound, Unit(self.unit_class), Buttons(self.unit_class)]),
+            kind::LEPROSY => ordered([e1, sound]),
+            kind::METEOR_STORM => ordered([sound, Unit(self.unit_class)]),
+            kind::MORALE => ordered([e1, sound, secondary]),
+            kind::PLAGUE => ordered([e1, sound, secondary]),
+            kind::TELEPORT => ordered([e2, e1, sound, secondary]),
+            kind::TIME_WARP => ordered([e1, e2, e3, e4, sound, secondary]),
+            kind::VOLCANO => ordered([e1, e2, e3, e4, sound, Unit(self.unit_class), Buttons(self.unit_class)]),
+            _ => ordered([]),
+        };
+        items.into_iter().flatten().filter(|asset| !matches!(asset, Effect(0) | Sound(0)))
+    }
+    pub fn releases(&self) -> impl Iterator<Item = Release> {
+        use Release::*;
+        let [e1, e2, e3, e4] = self.effects.map(Effect);
+        let items = match self.kind {
+            kind::AREA_EFFECT | kind::AE_EXTRA_DAMAGE | kind::AE_MIND_CONTROL => ordered([e2, e1, e3, Functor]),
+            kind::CLOAKING => ordered([e1]),
+            kind::DROP_OBJECT | kind::LOGIC_BOMB => ordered([e1, e2, e3]),
+            kind::EARTHQUAKE => ordered([e2, e1]),
+            kind::FIRE => ordered([Functor, e1, e2]),
+            kind::HURRICANE => ordered([e2, e3, e1]),
+            kind::LEPROSY => ordered([e1, Functor]),
+            kind::MORALE => ordered([e1]),
+            kind::PLAGUE => ordered([e1, Functor]),
+            kind::TELEPORT => ordered([e1, e2]),
+            kind::TIME_WARP => ordered([e1, e2, e3, e4]),
+            kind::VOLCANO => ordered([Sample(self.sounds[0]), e1, e2, e3, e4]),
+            _ => ordered([]),
+        };
+        items.into_iter().flatten().filter(|asset| !matches!(asset, Effect(0) | Sample(0)))
     }
 }
-
-/// Step `index` of the class's list `list` (`EE_CALAMITY_MEDIA_*`), in the class's own order;
-/// [`EE_CALAMITY_STEP_END`] past the last.
-pub fn media_step(class_enum: i32, list: u32, index: u32) -> u32 {
-    media_steps(class_enum, list).get(index as usize).copied().unwrap_or(EE_CALAMITY_STEP_END)
+#[test]
+fn preload_preserves_class_order_and_skips_absent_media() {
+    use ClassAsset::*;
+    let mut row = ClassSnapshot {
+        kind: kind::HURRICANE,
+        effects: [11, 22, 33, 0],
+        sounds: [55, 66],
+        unit_class: 77,
+        ..Default::default()
+    };
+    assert_eq!(row.assets().collect::<Vec<_>>(), [Effect(22), Effect(33), Sound(55), Unit(77), Buttons(77)]);
+    row.kind = kind::TIME_WARP;
+    row.effects[1] = 0;
+    assert_eq!(row.assets().collect::<Vec<_>>(), [Effect(11), Effect(33), Sound(55), Sound(66)]);
 }
 
-/// `PlaySound(calamity)`: nothing.
-pub const EE_CALAMITY_PLAY_NONE: u32 = 0;
-/// The class's sound as the calamity's referenced main sound, from the start (`SetSound(PlayAndReturnReferencedNode
-/// (sample, volume, 0, 1, looping))`).
-pub const EE_CALAMITY_PLAY_NODE: u32 = 1;
-/// The class's sound once at the target location (`EEComputeSoundParameters` with the calamities' falloff).
-pub const EE_CALAMITY_PLAY_AT_TARGET: u32 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playback {
+    Silent,
+    Node,
+    AtTarget,
+}
 
 /// What the class's `PlaySound` did.
-pub fn sound_mode(class_enum: i32) -> u32 {
+pub fn sound_mode(class_enum: i32) -> Playback {
     match class_enum {
-        kind::EARTHQUAKE | kind::HURRICANE | kind::VOLCANO => EE_CALAMITY_PLAY_NODE,
-        kind::METEOR_STORM => EE_CALAMITY_PLAY_AT_TARGET,
-        _ => EE_CALAMITY_PLAY_NONE,
+        kind::EARTHQUAKE | kind::HURRICANE | kind::VOLCANO => Playback::Node,
+        kind::METEOR_STORM => Playback::AtTarget,
+        _ => Playback::Silent,
     }
 }
 
-/// [`run`]'s `which`: `Start`.
-pub const EE_CALAMITY_RUN_START: u32 = 0;
-/// `Stop`.
-pub const EE_CALAMITY_RUN_STOP: u32 = 1;
-/// `Update`.
-pub const EE_CALAMITY_RUN_UPDATE: u32 = 2;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Start,
+    Stop,
+    Update { elapsed: f32 },
+}
 
 /// [`EeCalamityClassRun::sounds`]: the run gets the class's sound.
 pub const EE_CALAMITY_RUN_SOUND: u32 = 1;
@@ -723,9 +875,8 @@ fn run_sounds(class_enum: i32) -> u32 {
     }
 }
 
-/// The class's `Start` (`which` 0), `Stop` (1) or `Update` (2): `EECalamityBaseParams` over the sounds it passed,
-/// then its own parameters.
-pub fn run(fields: &EeCalamityClassFields, media: &EeCalamityClassMedia, which: u32) -> EeCalamityClassRun {
+/// Select the sounds and parameters for the current phase.
+pub fn run(fields: &EeCalamityClassFields, media: &EeCalamityClassMedia, phase: Phase) -> EeCalamityClassRun {
     let class_enum = fields.mClassEnum as i32;
     let mut sounds = run_sounds(class_enum);
     if media.present & EE_CALAMITY_MEDIA_SOUND == 0 {
@@ -745,7 +896,7 @@ pub fn run(fields: &EeCalamityClassFields, media: &EeCalamityClassMedia, which: 
     let effect1 = if media.has(1) { EE_CALAMITY_EFFECT1 } else { 0 };
     let effect2 = if media.has(2) { EE_CALAMITY_EFFECT2 } else { 0 };
     let mut runs = true;
-    if which == EE_CALAMITY_RUN_UPDATE {
+    if matches!(phase, Phase::Update { .. }) {
         match class_enum {
             kind::AREA_EFFECT | kind::LEPROSY => p.area_delay = fields.mEffect1Duration as u32,
             kind::AE_EXTRA_DAMAGE | kind::AE_MIND_CONTROL => {
@@ -819,7 +970,7 @@ pub fn run(fields: &EeCalamityClassFields, media: &EeCalamityClassMedia, which: 
             kind::VOLCANO => p.start_size = media.size[0],
             _ => {}
         }
-        if which == EE_CALAMITY_RUN_STOP {
+        if matches!(phase, Phase::Stop) {
             runs = !matches!(
                 class_enum,
                 kind::CONSCRIPTION | kind::METEOR_STORM | kind::SPECIAL_ATTACK | kind::SPECIAL_LOCATION
@@ -915,16 +1066,6 @@ pub fn cast_fields(
 // SAFETY (every function below): the caller passes valid, aligned pointers for the documented reads and writes; the
 // records are copied in and out, so no reference into C++ memory lives past the call.
 
-/// [`get_mode`].
-pub fn ee_calamity_class_get_mode(class_enum: i32, slot: u32) -> u32 {
-    get_mode(class_enum, slot)
-}
-
-/// [`fetches`].
-pub fn ee_calamity_class_fetches(mode: u32, id: i32) -> bool {
-    fetches(mode, id)
-}
-
 /// [`functor_kind`].
 pub fn ee_calamity_class_functor_kind(class_enum: i32) -> u32 {
     functor_kind(class_enum)
@@ -933,16 +1074,6 @@ pub fn ee_calamity_class_functor_kind(class_enum: i32) -> u32 {
 /// [`target_kind`].
 pub fn ee_calamity_class_target_kind(class_enum: i32) -> u32 {
     target_kind(class_enum)
-}
-
-/// [`media_step`].
-pub fn ee_calamity_class_media_step(class_enum: i32, list: u32, index: u32) -> u32 {
-    media_step(class_enum, list, index)
-}
-
-/// [`sound_mode`].
-pub fn ee_calamity_class_sound_mode(class_enum: i32) -> u32 {
-    sound_mode(class_enum)
 }
 
 /// [`targets_by_functor`].

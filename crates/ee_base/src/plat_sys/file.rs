@@ -19,7 +19,7 @@ mod platform;
 /// Platform file operations plus the C-API `Plat*` wrappers (defined once across POSIX and Win32).
 pub mod imp {
     pub use super::platform::*;
-    use crate::plat_sys::constants::{PlatFileResult, PlatFindData, PLAT_ATTR_INVALID};
+    use crate::plat_sys::constants::{PlatFileResult, PLAT_ATTR_INVALID};
     use std::ffi::{c_char, c_void, CStr};
     use std::ptr::null_mut;
 
@@ -104,23 +104,6 @@ pub mod imp {
             }
             None => 0,
         }
-    }
-
-    pub unsafe fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *mut PlatFind {
-        if pattern.is_null() {
-            #[cfg(unix)]
-            crate::plat_sys::last_error::set(crate::plat_sys::last_error::ERROR_FILE_NOT_FOUND);
-            return null_mut();
-        }
-        find_first(CStr::from_ptr(pattern), &mut *out)
-    }
-
-    pub unsafe fn PlatFindNext(find: *mut PlatFind, out: *mut PlatFindData) -> PlatFileResult {
-        find_next(find, &mut *out)
-    }
-
-    pub unsafe fn PlatFindClose(find: *mut PlatFind) {
-        find_close(find);
     }
 }
 

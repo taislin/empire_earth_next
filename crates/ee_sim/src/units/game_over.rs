@@ -1,8 +1,5 @@
-//! `EEWorld::CheckGameOver` and `EEWorldCanRecover` (the object-storage plan's lane P): the end-of-game decision
-//! over the players' and units' fields, in the C++'s order (its gotos as the flow below). The players are read
-//! through a [`GameOverHost`] (the game's reads them through the world views, game_over_host in
-//! tile_sight_host.rs); the calls that change the game (RemovePlayerFromGame, SetGameResult), the virtual
-//! `IsHuman`, the teams' victory conditions, the rules and the citizen's `CanAfford` stay C++ host calls.
+//! Victory and recovery decisions in match order. The live game supplies player
+//! views and applies player removals before the remaining teams are counted.
 
 /// What the decision reads and calls (players by index into `gWorld.mPlayers`, units by address).
 pub trait GameOverHost {
@@ -11,10 +8,10 @@ pub trait GameOverHost {
     fn num_players(&mut self) -> u64;
     fn scenario(&mut self) -> bool;
     fn defeat_without_recovery(&mut self) -> bool;
-    /// `mTeams.size()`, team i's `GetVictoryState()`, its `mPlayers`
-    fn teams(&mut self) -> usize;
-    fn team_state(&mut self, team: usize) -> i64;
-    fn team_players(&mut self, team: usize) -> Vec<u64>;
+    /// Teams eligible for victory, in match order before individual defeats.
+    fn standings(&mut self) -> Vec<(i64, Vec<u64>)>;
+    /// Re-read membership after removals, returning the sole remaining team if any.
+    fn sole_team(&mut self) -> Option<Vec<u64>>;
     /// whether `mPlayers[i]` is set; its `mObserverMode`, `mEndOfGameCount`, `mGameResult`, `IsHuman()`
     fn exists(&mut self, player: u64) -> bool;
     fn observer(&mut self, player: u64) -> bool;
@@ -81,17 +78,14 @@ pub fn check_game_over<H: GameOverHost + ?Sized>(h: &mut H) -> i64 {
     }
     let next = 'decide: {
         if h.victory_enabled() {
-            let mut i = 0;
-            while i < h.teams() {
-                let state = h.team_state(i);
+            for (state, members) in h.standings() {
                 if state != 0 {
                     // (the C++ set it to 0 first: never read)
-                    for p in h.team_players(i) {
+                    for p in members {
                         results.push((p, state));
                     }
                     result = 2;
                 }
-                i += 1;
             }
             if result != 0 {
                 break 'decide Next::Results;
@@ -128,12 +122,13 @@ pub fn check_game_over<H: GameOverHost + ?Sized>(h: &mut H) -> i64 {
             if humans == 0 {
                 break 'decide Next::Alone;
             }
-            let teams = h.teams();
-            if !h.victory_enabled() || teams > 1 || teams == 0 {
+            let members = h.sole_team();
+            if !h.victory_enabled() {
                 break 'decide Next::Done;
             }
+            let Some(members) = members else { break 'decide Next::Done };
             result = 2;
-            for p in h.team_players(0) {
+            for p in members {
                 results.push((p, 1));
             }
         }
@@ -169,6 +164,24 @@ pub fn check_game_over<H: GameOverHost + ?Sized>(h: &mut H) -> i64 {
         i += 1;
     }
     result
+}
+
+#[cfg(not(test))]
+impl RecoverUnit {
+    pub fn read(token: &crate::world::WorldRead, unit: u64) -> Self {
+        use crate::units::player_views::land_building;
+        let Some(u) = crate::units::rec::unit_view(token, unit) else { return RecoverUnit::default() };
+        let class = u.class();
+        RecoverUnit {
+            hit_points: u.hit_points(),
+            first_part: u.previous_part_handle() == 0,
+            vital: class.is_some_and(|c| c.vital()),
+            naval_citizen: class.is_some_and(|c| c.category() == 0x16),
+            land_building: class.is_some_and(|c| land_building(&c)),
+            unit_type: class.map_or(0, |c| c.unit_type()),
+            built: u.is_built(),
+        }
+    }
 }
 
 #[cfg(test)]

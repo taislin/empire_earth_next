@@ -79,29 +79,72 @@ fn replay(_logic: *mut c_void, op: Op, a: *mut c_void, b: *mut c_void, c: isize,
     result.parse().unwrap_or(0)
 }
 
+// Decode the archived room input here. Live actions no longer carry widget pointers.
+fn replay_room_action(lan: &EeWonLan, kind: isize, event: *mut c_void) {
+    match kind {
+        100001 => {}
+        100008 => {
+            if lan.on_bool(Op::EventDirectIsDelete, event) {
+                lan.remove_direct_connect(lan.on_ptr(Op::EventDirectGame, event) as isize);
+            } else if lan.on_bool(Op::EventDirectIsAdd, event) {
+                lan.add_direct_connect();
+            }
+        }
+        100012 => lan.handle_chat_command(lan.on_ptr(Op::EventComponent, event)),
+        100005 => {
+            let client = lan.on_ptr(Op::EventClientActionClient, event);
+            let connected = lan.is_connected();
+            let room_spec = lan.on(Op::EventClientActionRoomSpec, event) as i32;
+            let action = lan.on(Op::EventClientActionAction, event) as i32;
+            match lanlogic::client_action(connected, room_spec, !client.is_null(), action) {
+                18 => {
+                    let room_spec = lan.on(Op::EventClientActionRoomSpec, event);
+                    if !lan.my_client().is_null() && !client.is_null() {
+                        lan.op(Op::LanShowClientOptions, client, null_mut(), room_spec, 0);
+                    }
+                }
+                5 => {
+                    lan.op(Op::SetClientIgnored, client, null_mut(), 1, 8);
+                }
+                12 => {
+                    lan.op(Op::SetClientIgnored, client, null_mut(), 0, 8);
+                }
+                16 => {
+                    let room_spec = lan.on(Op::EventClientActionRoomSpec, event);
+                    lan.op(Op::LanSetChatInput, client, null_mut(), room_spec, 0);
+                }
+                7 => {
+                    lan.on(Op::KickClientFromLobby, client);
+                }
+                _ => {}
+            }
+        }
+        _ => panic!("unknown archived room action {kind}"),
+    }
+}
+
 fn call_of(n: u32) -> EeWonLanCall {
     use EeWonLanCall::*;
-    const ALL: [EeWonLanCall; 18] = [
-        Control,
-        ComponentEvent,
-        HostGame,
-        JoinGame,
-        SendToCaptain,
-        BroadcastToGame,
-        SendToClient,
-        AdvertiseGame,
-        RemoveGameAdvertisement,
-        KickClient,
-        LeaveGame,
-        Logout,
-        SocketClosed,
-        NetworkTimer,
-        RecvMsg,
-        DiscoveryTimer,
-        DiscoveryRecv,
-        Accept,
-    ];
-    ALL[(n - 1) as usize]
+    match n {
+        1 => Control,
+        3 => HostGame,
+        4 => JoinGame,
+        5 => SendToCaptain,
+        6 => BroadcastToGame,
+        7 => SendToClient,
+        8 => AdvertiseGame,
+        9 => RemoveGameAdvertisement,
+        10 => KickClient,
+        11 => LeaveGame,
+        12 => Logout,
+        13 => SocketClosed,
+        14 => NetworkTimer,
+        15 => RecvMsg,
+        16 => DiscoveryTimer,
+        17 => DiscoveryRecv,
+        18 => Accept,
+        _ => panic!("unknown recorded call {n}"),
+    }
 }
 
 #[test]
@@ -115,7 +158,7 @@ fn the_object_makes_the_original_calls_in_order() {
             let rest = line.strip_prefix("== ").expect("a call line");
             let (head, message) = rest.split_once(" m:").unwrap();
             let f: Vec<&str> = head.split(' ').collect();
-            let call = call_of(f[0].parse().unwrap());
+            let code: u32 = f[0].parse().unwrap();
             let a = usize::from_str_radix(f[1], 16).unwrap() as *mut c_void;
             let b = usize::from_str_radix(f[2], 16).unwrap() as *mut c_void;
             let mut c: isize = f[3].parse().unwrap();
@@ -137,7 +180,12 @@ fn the_object_makes_the_original_calls_in_order() {
             }
             ops += expect.len();
             EXPECT.with(|e| *e.borrow_mut() = expect);
-            let got = lan.call(call, a, b, c, d);
+            let got = if code == 2 {
+                replay_room_action(&lan, c, a);
+                0
+            } else {
+                lan.call(call_of(code), a, b, c, d)
+            };
             let left = EXPECT.with(|e| e.borrow().len());
             let mismatch = MISMATCH.with(|m| m.borrow_mut().take());
             assert_eq!(mismatch, None, "sequence {name}: {line}");
@@ -147,7 +195,7 @@ fn the_object_makes_the_original_calls_in_order() {
         }
         sequences += 1;
     }
-    assert!(sequences >= 100 && calls >= 800 && ops >= 3000, "{sequences} {calls} {ops}");
+    assert_eq!((sequences, calls, ops), (111, 888, 3786));
 }
 
 #[test]
@@ -327,7 +375,8 @@ fn team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only() {
     }
     // the host reads it as the joiner's and sends the line to the joiner's team only: itself (shown locally) and
     // the joiner (its socket); never the opponent
-    host.handle_message(Msg::built(&wire[2..]), 0x102 as *mut c_void);
+    let sender = 0x102 as *mut c_void;
+    host.handle_message(Msg::built(&wire[2..]), sender);
     let reached = deliver(take_sent());
     assert_eq!(reached, vec![0x102], "the line goes out to the teammate's socket only");
     let shown = take_shown();
@@ -341,7 +390,7 @@ fn team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only() {
     assert!(joiner.send_chat_line(&line, false));
     let request = take_sent();
     assert_eq!(request.len(), 1);
-    host.handle_message(Msg::built(&request[0].2[2..]), 0x102 as *mut c_void);
+    host.handle_message(Msg::built(&request[0].2[2..]), sender);
     let mut reached = deliver(take_sent());
     reached.sort_unstable();
     assert_eq!(reached, vec![0x102, 0x103], "a line to everyone reaches every other player's socket");
@@ -356,4 +405,61 @@ fn team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only() {
         ],
         "every player shows it, none as a team line"
     );
+
+    // 3. The host relays an opponent whisper without displaying it to the host's team.
+    joiner.send_whisper(&line, crate::lanview::ClientId(0x103));
+    let requests = take_sent();
+    assert_eq!(requests.len(), 1);
+    let wire = &requests[0].2;
+    assert!(
+        matches!(lan::read_game(wire, 2), Ok(GameMsg::ChatRequest {flags:lan::CHAT_WHISPER, target:0x103, text}) if text == line)
+    );
+    host.handle_message(Msg::built(&wire[2..]), sender);
+    assert_eq!(deliver(take_sent()), [0x103, 0x102]);
+    assert_eq!(
+        take_shown(),
+        [(OPPONENT, lan::CHAT_WHISPER, "flank east".to_owned()), (JOINER, lan::CHAT_WHISPER, "flank east".to_owned()),]
+    );
+}
+
+/// The answers to the LAN name and port dialogs (P3-6 step 2: the dialogs are asked; what the original did after
+/// its run is the answer's continuation): `ops` the scripted host's lines (as the golden's), the answer applied.
+fn answered(ops: &[&str], apply: impl FnOnce(&EeWonLan)) {
+    let lan = EeWonLan::new(0x52 as *mut c_void, Some(replay));
+    EXPECT.with(|e| *e.borrow_mut() = ops.iter().map(|s| s.to_string()).collect());
+    apply(&lan);
+    let left = EXPECT.with(|e| e.borrow().len());
+    let mismatch = MISMATCH.with(|m| m.borrow_mut().take());
+    assert_eq!((mismatch, left), (None, 0));
+}
+
+#[test]
+fn the_lan_name_answer_saves_a_confirmed_name() {
+    use crate::lanview::DialogAnswer;
+    // OK with a name: saved (the lobby's object; none in a driver's world) and the lobby event 0x186d2
+    answered(&["140 0 0 100050 0 -> 0"], |l| l.lan_name_answered(&DialogAnswer::ok(vec!["Bo".into()])));
+    // OK with no name, or a cancel: nothing
+    answered(&[], |l| l.lan_name_answered(&DialogAnswer::ok(vec![String::new()])));
+    answered(&[], |l| l.lan_name_answered(&DialogAnswer::cancel()));
+}
+
+#[test]
+fn the_lan_port_answer_restarts_discovery_on_a_change() {
+    use crate::lanview::DialogAnswer;
+    // the golden's change from 2301 to 2302: the port saved, discovery restarted (the golden's ops after the run)
+    answered(
+        &[
+            "254 0 0 2302 0 -> 0",
+            "296 0 0 0 0 -> 0",
+            "294 0 0 0 0 -> 0",
+            "295 0 0 0 0 -> 0",
+            "287 0 0 0 0 -> 0",
+            "207 0 0 0 0 -> 32769",
+            "285 0 8001 m:04 -> 0",
+        ],
+        |l| l.lan_port_answered(2301, &DialogAnswer::ok(vec!["2302".into()])),
+    );
+    // the same port, or a cancel: nothing
+    answered(&[], |l| l.lan_port_answered(2301, &DialogAnswer::ok(vec!["2301".into()])));
+    answered(&[], |l| l.lan_port_answered(2301, &DialogAnswer::cancel()));
 }

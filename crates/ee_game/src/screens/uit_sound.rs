@@ -7,9 +7,6 @@ use ee_audio::sound::managerobj::{
     ee_sound_manager_stop_all_one_shots,
 };
 use ee_sim::game_ids::EESoundID;
-use ee_ui::buttonobj::EeUiButtonCall;
-use ee_ui::controlobj::EeUiControlCall;
-use ee_ui::direct;
 
 use crate::gamecpp::gameops_direct::sound_object_get;
 use crate::gamecpp::globals::get;
@@ -48,49 +45,4 @@ pub(crate) fn ui_set_master_volume(volume: f32) {
 /// `gSoundManager->SetMasterVolume(gMasterVolume)` (the preferences' sound volume).
 pub(crate) fn mf_master_volume() {
     ui_set_master_volume(crate::gamecpp::records::settings().mSoundVolume)
-}
-
-// ---- the controls' toolkit members (the Rust control by its C++ pointer: ee_ui::direct)
-
-/// `SetAlwaysDirty(true)`.
-pub(crate) fn cu_always_dirty(control: usize) {
-    direct::with_fields(control as direct::Cpp, |r| r.mAlwaysDirty = true);
-}
-pub(crate) fn su_always_dirty(control: usize) {
-    cu_always_dirty(control)
-}
-/// `ReleaseCapturedMouse()`.
-pub(crate) fn mm_release(control: usize) {
-    direct::control_call(control as direct::Cpp, EeUiControlCall::ReleaseMouse, 0, 0);
-}
-/// `SetBorderOpacity(opacity)`.
-pub(crate) fn upb_border_opacity(button: usize, opacity: f32) {
-    direct::with_fields(button as direct::Cpp, |r| r.mBorderOpacity = opacity);
-}
-/// `SetBorderThickness(thickness)`.
-pub(crate) fn upb_border_thickness(button: usize, thickness: u32) {
-    direct::control_call(button as direct::Cpp, EeUiControlCall::SetBorderThickness, thickness as isize, 0);
-}
-/// `GetState()`.
-pub(crate) fn sbm_state(button: usize) -> u32 {
-    direct::button_call(button as direct::Cpp, EeUiButtonCall::State, 0, 0).unwrap_or(0) as u32
-}
-/// The status button's button object (`SBB(button)->mButtonObject`) released / acquired.
-pub(crate) fn sbt_object_release(button: usize) {
-    let o = crate::screens::uit_direct::with_rec!(
-        button,
-        StatusButtonObjects,
-        crate::screens::hud_fields::EeScreensStatusButtonObjects,
-        |r| r.mButtonObject
-    );
-    crate::gamecpp::db_media::ee_gamecpp_db_button_release(o);
-}
-pub(crate) fn sbt_object_acquire(button: usize) {
-    let o = crate::screens::uit_direct::with_rec!(
-        button,
-        StatusButtonObjects,
-        crate::screens::hud_fields::EeScreensStatusButtonObjects,
-        |r| r.mButtonObject
-    );
-    crate::gamecpp::db_media::ee_gamecpp_db_button_acquire(o);
 }

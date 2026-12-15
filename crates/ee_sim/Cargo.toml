@@ -8,6 +8,10 @@ publish.workspace = true
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# Only downstream test targets request the per-thread simulation fixture.
+test-world = []
+
 [dependencies]
 ee_base = { path = "../ee_base" }
 ee_data = { path = "../ee_data" }

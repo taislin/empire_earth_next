@@ -6,6 +6,36 @@ use super::runtime::{MailboxClipboard, Runtime, Screen};
 use super::*;
 
 #[test]
+fn scenario_picker_swap_uses_model_screens_before_any_form_is_allocated() {
+    assert!(form_available(FORM_SCENARIO_INTRO));
+    assert!(form_available(FORM_SCENARIO_LOAD));
+    assert!(!form_available(0));
+    let mut state = mailbox::Mailbox::default();
+    state.stack.push(ScreenId::PauseMenu);
+    state.activated_music = Some(ScreenId::ScenarioPicker);
+    // Publishing the picker after the temporary override was restored must not restart the theme.
+    assert_eq!(state.uncovered_music(Some(ScreenId::ScenarioPicker)), None);
+    // A later return from the world still activates the uncovered row.
+    state.stack = vec![ScreenId::Hud];
+    assert_eq!(state.uncovered_music(Some(ScreenId::ScenarioPicker)), Some(ScreenId::ScenarioPicker));
+    assert_eq!(state.uncovered_music(Some(ScreenId::Hud)), None);
+}
+
+#[test]
+fn load_screens_use_the_menu_theme_except_during_an_in_game_swap() {
+    use ScreenId::{InGameLoad, LoadSave, ScenarioPicker};
+    let original = row_music(ScenarioPicker);
+    assert_eq!(original, br"sounds\EEIntro.mp3");
+    assert_eq!(row_music(LoadSave), original);
+    assert_eq!(row_music(InGameLoad), b"none");
+    set_row_music(ScenarioPicker, b"");
+    let suppressed = row_music(ScenarioPicker);
+    set_row_music(ScenarioPicker, &original);
+    assert!(suppressed.is_empty());
+    assert_eq!(row_music(ScenarioPicker), original);
+}
+
+#[test]
 fn every_toolkit_form_names_its_screen_and_the_pseudo_screens_have_none() {
     // the screens that are toolkit forms of their own: the form names the screen again
     for screen in ALL_SCREENS {
@@ -24,24 +54,6 @@ fn every_toolkit_form_names_its_screen_and_the_pseudo_screens_have_none() {
     assert_eq!(ScreenId::ScenarioEditor.toolkit_form(), Some(u32::MAX));
     assert_eq!(ScreenId::from_form(0), None);
     assert_eq!(ScreenId::from_form(999), None);
-}
-
-#[test]
-fn iced_draws_the_forms_of_the_enabled_screens_unless_the_toolkit_must() {
-    let forms = |enabled: &[ScreenId], toolkit_drawn: &[u32]| {
-        iced_drawn_forms(enabled.iter().copied(), toolkit_drawn).into_iter().collect::<Vec<_>>()
-    };
-    // the scenario editor's form (u32::MAX) with its main shell or with its sub-dialogs on
-    assert_eq!(forms(&[ScreenId::ScenarioEditor], &[]), [FORM_SCENARIO_EDITOR]);
-    assert_eq!(forms(&[ScreenId::EditorSubscreens], &[]), [FORM_SCENARIO_EDITOR]);
-    // the triggers dialog alone: drawn over the toolkit's editor, which stays the toolkit's
-    assert!(forms(&[ScreenId::EditorTriggers], &[]).is_empty());
-    // a form under a toolkit form is the toolkit's
-    assert_eq!(forms(&[ScreenId::Hud, ScreenId::PauseMenu], &[FORM_MAIN_GAME]), [FORM_PAUSE_MENU]);
-    assert_eq!(
-        forms(&ALL_SCREENS, &[]).len(),
-        ALL_SCREENS.iter().filter_map(|s| s.toolkit_form()).collect::<BTreeSet<_>>().len()
-    );
 }
 
 /// A runtime whose main menu and single player pictures are the tests' (no files, no fonts from disk).
@@ -97,34 +109,16 @@ fn the_hud_stays_under_a_dialog_and_comes_back_alone() {
     assert!(rt.layers.is_empty());
 }
 
-/// A visible toolkit form of the tests: its id, and whether its iced screen is on.
-fn screen_of(&(id, on): &(u32, bool)) -> Option<ScreenId> {
-    ScreenId::from_form(id).filter(|_| on)
-}
-
 #[test]
-fn the_iced_layers_are_the_run_of_iced_forms_at_the_top() {
-    // the HUD with the pause menu over it, both iced: both layers, bottom first
-    let split = split_stack(&[(FORM_MAIN_GAME, true), (FORM_PAUSE_MENU, true)], screen_of);
-    assert_eq!(split.iced.iter().map(|l| l.0).collect::<Vec<_>>(), [ScreenId::Hud, ScreenId::PauseMenu]);
-    assert!(split.toolkit_drawn.is_empty());
-
-    // the iced HUD under the toolkit's pause menu: iced draws nothing, the toolkit draws the HUD as well
-    let split = split_stack(&[(FORM_MAIN_GAME, true), (FORM_PAUSE_MENU, false)], screen_of);
-    assert!(split.iced.is_empty());
-    assert_eq!(split.toolkit_drawn, [(FORM_MAIN_GAME, true)]);
-
-    // the toolkit's HUD under the iced pause menu: the pause menu alone
-    let split = split_stack(&[(FORM_MAIN_GAME, false), (FORM_PAUSE_MENU, true)], screen_of);
-    assert_eq!(split.iced.iter().map(|l| l.0).collect::<Vec<_>>(), [ScreenId::PauseMenu]);
-    assert!(split.toolkit_drawn.is_empty());
-
-    // the civilization builder and its name dialog: one layer, named by the top form
-    let split = split_stack(&[(FORM_CIV_BUILDER, true), (FORM_CIV_NAME, true)], screen_of);
-    assert_eq!(split.iced.iter().map(|l| l.0).collect::<Vec<_>>(), [ScreenId::CivName]);
-
-    // nothing up
-    assert!(split_stack(&[], screen_of).iced.is_empty());
+fn visible_layers_keep_stack_order_and_resolve_each_layer_once() {
+    let ids = |forms: &[u32]| {
+        visible_layers(forms, |&id| ScreenId::from_form(id)).into_iter().map(|l| l.0).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&[FORM_MAIN_GAME, FORM_PAUSE_MENU]), [ScreenId::Hud, ScreenId::PauseMenu]);
+    assert_eq!(ids(&[FORM_CIV_BUILDER, FORM_CIV_NAME]), [ScreenId::CivName]);
+    assert_eq!(ids(&[FORM_SCENARIO_EDITOR]), [ScreenId::ScenarioEditor]);
+    assert_eq!(ids(&[FORM_MAIN_GAME, 999, FORM_PAUSE_MENU]), [ScreenId::PauseMenu]);
+    assert!(ids(&[]).is_empty());
 }
 
 #[test]
@@ -150,13 +144,10 @@ fn a_covering_screen_takes_every_click_and_the_hud_only_those_on_its_panels() {
 
 #[test]
 fn the_editor_sub_dialogs_cover_only_the_tabs_that_cover_the_game_view() {
-    // (triggers tab, a sub-dialog tab, the main shell on)
-    assert_eq!(editor_screen(true, true, true), Some(ScreenId::EditorTriggers));
-    assert_eq!(editor_screen(false, true, false), Some(ScreenId::EditorSubscreens));
-    assert_eq!(editor_screen(false, true, true), Some(ScreenId::EditorSubscreens));
-    // a map-editing tab (terrain, units): the main shell, or the toolkit's editor, never the sub-dialogs
-    assert_eq!(editor_screen(false, false, true), Some(ScreenId::ScenarioEditor));
-    assert_eq!(editor_screen(false, false, false), None);
+    assert_eq!(editor_screen(true, true), ScreenId::EditorTriggers);
+    assert_eq!(editor_screen(true, false), ScreenId::EditorTriggers);
+    assert_eq!(editor_screen(false, true), ScreenId::EditorSubscreens);
+    assert_eq!(editor_screen(false, false), ScreenId::ScenarioEditor);
     // the tabs that cover the game view (`editor_form.rs`: only Players and Instructions have `full_view: true`)
     use crate::screens::editor_groups::{TAB_INSTRUCTIONS, TAB_MAP, TAB_PLAYERS, TAB_TERRAIN, TAB_UNITS};
     for tab in [TAB_PLAYERS, TAB_INSTRUCTIONS] {
@@ -207,9 +198,9 @@ fn a_screen_set_holds_each_screen_once_and_the_civ_builder_as_one() {
     }
     let others = ALL_SCREENS.iter().filter(|&&s| set.contains(s)).count();
     assert_eq!(others, 5);
-    // every layer its own bit: 34 screens, the builder's four forms one layer
+    // every layer its own bit: 35 screens, the builder's four forms one layer
     let bits: BTreeSet<u64> = ALL_SCREENS.iter().map(|&s| ScreenSet::bit(s)).collect();
-    assert_eq!(bits.len(), 31);
+    assert_eq!(bits.len(), 32);
 }
 
 pub(super) fn font_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -310,18 +301,150 @@ fn keys_go_to_the_game_unless_a_text_input_has_the_focus() {
     let deliver_only = KeyRoute { deliver: true, consume: false };
     let both = KeyRoute { deliver: true, consume: true };
 
+    // Preedit and its UTF-8 commit go to the focused input, including when
+    // the world underneath the editor also has keyboard shortcuts.
+    use ee_iced::events::{text_event, TextInput, PLAT_EVENT_TEXT, PLAT_EVENT_TEXT_EDITING};
+    use iced_core::input_method::Event as Ime;
+    for (kind, value, expected) in [
+        (PLAT_EVENT_TEXT_EDITING, "a", Ime::Preedit("a".into(), Some(0..1))),
+        (PLAT_EVENT_TEXT, "あ", Ime::Commit("あ".into())),
+    ] {
+        let event = text_event(TextInput { event_type: kind, bytes: value.as_bytes(), cursor: 0, length: 1 }).unwrap();
+        assert_eq!(event, Event::InputMethod(expected));
+        assert_eq!(key_route(true, true, false, &event), both);
+        assert_eq!(key_route(true, false, true, &event), both);
+    }
+
     // no iced screen: the game's
-    assert_eq!(key_route(false, false, &key(Named::Enter)), KeyRoute { deliver: false, consume: false });
+    assert_eq!(key_route(false, false, false, &key(Named::Enter)), KeyRoute { deliver: false, consume: false });
     // a screen up, nothing focused (the HUD in play): the screen sees it, the game's hot keys still work
-    assert_eq!(key_route(true, false, &key(Named::F3)), deliver_only);
-    assert_eq!(key_route(true, false, &typed), deliver_only);
+    assert_eq!(key_route(true, false, false, &key(Named::F3)), deliver_only);
+    assert_eq!(key_route(true, false, false, &typed), deliver_only);
     // a focused text input: typing and Enter are the input's
-    assert_eq!(key_route(true, true, &typed), both);
-    assert_eq!(key_route(true, true, &key(Named::Enter)), both);
-    assert_eq!(key_route(true, true, &key(Named::Backspace)), both);
+    assert_eq!(key_route(true, true, false, &typed), both);
+    assert_eq!(key_route(true, true, false, &key(Named::Enter)), both);
+    assert_eq!(key_route(true, true, false, &key(Named::Backspace)), both);
     // Escape still reaches the toolkit's form (its cancel), and the window's focus is everyone's
-    assert_eq!(key_route(true, true, &key(Named::Escape)), deliver_only);
-    assert_eq!(key_route(true, true, &focus), deliver_only);
+    assert_eq!(key_route(true, true, false, &key(Named::Escape)), deliver_only);
+    assert_eq!(key_route(true, true, false, &focus), deliver_only);
+    // a model-backed screen on top (no toolkit form under it): every key is its own, Escape too; not the window's
+    assert_eq!(key_route(true, false, true, &key(Named::F3)), both);
+    assert_eq!(key_route(true, false, true, &key(Named::Escape)), both);
+    assert_eq!(key_route(true, false, true, &typed), both);
+    assert_eq!(key_route(true, false, true, &focus), deliver_only);
+}
+
+#[test]
+fn the_model_backed_screens_and_the_others() {
+    use ScreenId::*;
+    let backed = [
+        MainMenu,
+        GameTools,
+        SinglePlayer,
+        Campaign,
+        CustomCampaign,
+        CampaignScenario,
+        ScenarioIntro,
+        CivChoice,
+        CivBuilder,
+        CivName,
+        CivSave,
+        CivLoad,
+        RandomMap,
+        Settings,
+        CampaignEditor,
+        LoadSave,
+        InGameLoad,
+        ScenarioPicker,
+        SaveGame,
+        ChatLog,
+        PauseMenu,
+        ChatInput,
+        DebugSound,
+        Diplomacy,
+        Splash,
+        PostGame,
+        ModalDialog,
+    ];
+    for screen in ALL_SCREENS {
+        assert_eq!(screen.is_model_backed(), backed.contains(&screen), "{screen:?}");
+    }
+    assert!(!creates_toolkit_form(FORM_GAME_TOOLS));
+    assert!(!creates_toolkit_form(FORM_MAIN_MENU));
+    assert!(!creates_toolkit_form(FORM_SINGLE_PLAYER));
+    assert!(!creates_toolkit_form(FORM_CAMPAIGN) && !creates_toolkit_form(FORM_CUSTOM_CAMPAIGN));
+    assert!(!creates_toolkit_form(FORM_CAMPAIGN_SCENARIO) && !creates_toolkit_form(FORM_SCENARIO_INTRO));
+    assert!(!creates_toolkit_form(FORM_CIV_CHOICE) && !creates_toolkit_form(FORM_CIV_BUILDER));
+    assert!(!creates_toolkit_form(FORM_CIV_LOAD) && !creates_toolkit_form(FORM_SETTINGS));
+    assert!(!creates_toolkit_form(FORM_CAMPAIGN_EDITOR));
+    assert!(!creates_toolkit_form(FORM_PAUSE_MENU) && !creates_toolkit_form(FORM_CHAT_LOG));
+    assert!(!creates_toolkit_form(FORM_CHAT_INPUT) && !creates_toolkit_form(FORM_DIPLOMACY));
+    assert!(!creates_toolkit_form(FORM_SPLASH));
+    assert!(!creates_toolkit_form(FORM_MODAL_DIALOG));
+    assert!(row_music(ModalDialog).is_empty());
+    assert!(creates_toolkit_form(FORM_MAIN_GAME));
+}
+
+#[test]
+fn nav_events_queued_from_a_callback_follow_the_existing_events() {
+    queue_nav_event(0);
+    queue_nav_event(7);
+    queue_nav_event(11);
+    let mut seen = Vec::new();
+    dispatch_nav_events(|event| {
+        seen.push(event);
+        if event == 7 {
+            queue_nav_event(23);
+        }
+    });
+    assert_eq!(seen, [7, 11, 23]);
+    dispatch_nav_events(|_| panic!("already delivered"));
+}
+
+#[test]
+fn a_model_backed_screens_requests_queue_in_order() {
+    // a toolkit form's switch is posted with its form; a model-backed screen's waits on the queue
+    assert!(!request_screen(FORM_MAIN_GAME, false));
+    assert!(request_screen(FORM_CAMPAIGN, false));
+    assert!(request_screen(FORM_CUSTOM_CAMPAIGN, true));
+    assert_eq!(take_screen_request(), Some((FORM_CAMPAIGN, false)));
+    assert_eq!(take_screen_request(), Some((FORM_CUSTOM_CAMPAIGN, true)));
+    assert_eq!(take_screen_request(), None);
+}
+
+#[test]
+fn a_model_backed_screens_hot_keys_are_its_forms() {
+    use iced_core::keyboard::{key::Named, Event as K, Key, Location, Modifiers};
+    let released = |key: Key, modifiers: Modifiers| {
+        Event::Keyboard(K::KeyReleased {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: iced_core::keyboard::key::Physical::Unidentified(
+                iced_core::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: Location::Standard,
+            modifiers,
+        })
+    };
+    let d = || Key::Character("d".into());
+    let dump = |code| Some(actions::ScreenAction::Menu(actions::MenuAction::MainGameEvent(code)));
+    // the main menu's media dump on the key's release, Ctrl+D the loaded media, Ctrl+Shift+D all of it
+    assert_eq!(
+        hot_key_action(ScreenId::MainMenu, &released(d(), Modifiers::CTRL), false),
+        dump(crate::screens::main_game::EE_SCREENS_MG_DUMP_MEDIA)
+    );
+    assert_eq!(
+        hot_key_action(
+            ScreenId::MainMenu,
+            &released(Key::Character("D".into()), Modifiers::CTRL | Modifiers::SHIFT),
+            false
+        ),
+        dump(crate::screens::main_game::EE_SCREENS_MG_DUMP_MEDIA_ALL)
+    );
+    // D alone, another key, a press, another screen: none
+    assert_eq!(hot_key_action(ScreenId::MainMenu, &released(d(), Modifiers::empty()), false), None);
+    assert_eq!(hot_key_action(ScreenId::MainMenu, &released(Key::Named(Named::Escape), Modifiers::CTRL), false), None);
+    assert_eq!(hot_key_action(ScreenId::GameTools, &released(d(), Modifiers::CTRL), false), None);
 }
 
 #[test]
@@ -363,6 +486,7 @@ fn menus_draw_over_a_cleared_backdrop_and_in_game_screens_over_the_frame() {
         ScreenId::Hud,
         ScreenId::PauseMenu,
         ScreenId::ChatInput,
+        ScreenId::DebugSound,
         ScreenId::ChatLog,
         ScreenId::Diplomacy,
         ScreenId::ScenarioEditor,
@@ -383,18 +507,23 @@ fn every_screen_with_a_full_screen_background_preloads_it() {
 
 #[test]
 fn screen_action_click_sound_classification() {
-    assert!(ScreenAction::Event(1).plays_click_sound());
-    assert!(ScreenAction::Settings(settings::Action::Event(1)).plays_click_sound());
-    assert!(ScreenAction::PauseMenuEvent(1).plays_click_sound());
-    assert!(ScreenAction::SaveLoadEvent(1).plays_click_sound());
-    assert!(!ScreenAction::SetEditText { control: 1, text: "hi".into() }.plays_click_sound());
-    assert!(!ScreenAction::Settings(settings::Action::SetRange { control: 1, value: 50 }).plays_click_sound());
-    assert!(!ScreenAction::ListSelect { form: 1, control: 1, line: 0 }.plays_click_sound());
+    use super::actions::{InGameAction, LobbyAction, MenuAction};
+    assert!(ScreenAction::Menu(MenuAction::Event(1)).plays_click_sound());
+    use crate::screens::settings_model::SettingsAct;
+    let settings_action = |control, act| ScreenAction::Menu(MenuAction::Settings(settings::Action::new(control, act)));
+    assert!(settings_action(18, SettingsAct::Click).plays_click_sound());
+    assert!(ScreenAction::InGame(InGameAction::PauseMenuEvent(1)).plays_click_sound());
+    assert!(ScreenAction::Menu(MenuAction::SaveLoadEvent(1)).plays_click_sound());
+    assert!(!ScreenAction::Menu(MenuAction::SetEditText { control: 1, text: "hi".into() }).plays_click_sound());
+    assert!(!settings_action(settings::CTL_MUSIC_VOLUME, SettingsAct::Range(50)).plays_click_sound());
+    assert!(!ScreenAction::Menu(MenuAction::ListSelect { form: 1, control: 1, line: 0 }).plays_click_sound());
     assert!(!ScreenAction::PlaySound(theme::BUTTON_DOWN_SOUND).plays_click_sound());
-    assert!(ScreenAction::WonInternet(won_internet::Action::RefreshGames).plays_click_sound());
-    assert!(ScreenAction::WonDialogs(won_dialogs::Action::DismissDialog).plays_click_sound());
-    assert!(ScreenAction::WonStaging(won_staging::Action::LaunchGame).plays_click_sound());
-    assert!(!ScreenAction::WonStaging(won_staging::Action::SendChat("hi".into())).plays_click_sound());
+    assert!(ScreenAction::Lobby(LobbyAction::WonInternet(won_internet::Action::RefreshGames)).plays_click_sound());
+    assert!(ScreenAction::Lobby(LobbyAction::WonDialogs(won_dialogs::Action::DismissDialog)).plays_click_sound());
+    assert!(ScreenAction::Lobby(LobbyAction::WonStaging(won_staging::Action::LaunchGame)).plays_click_sound());
+    assert!(
+        !ScreenAction::Lobby(LobbyAction::WonStaging(won_staging::Action::SendChat("hi".into()))).plays_click_sound()
+    );
 }
 
 #[test]
@@ -416,7 +545,7 @@ fn first_keystroke_after_clicking_text_input_does_not_fire_game_hotkey() {
     });
 
     // Before clicking the text input, pressing 'a' is NOT consumed (game hotkey fires).
-    let before = key_route(true, text_focused, &hotkey_a);
+    let before = key_route(true, text_focused, false, &hotkey_a);
     assert!(!before.consume);
 
     // Clicking inside the text input updates `text_focused` synchronously before the next frame draws.
@@ -425,13 +554,13 @@ fn first_keystroke_after_clicking_text_input_does_not_fire_game_hotkey() {
     assert!(text_focused, "clicking inside text input must focus synchronously");
 
     // The very first keystroke in the same frame MUST be consumed so it does not fire a game hotkey!
-    let first_key = key_route(true, text_focused, &hotkey_a);
+    let first_key = key_route(true, text_focused, false, &hotkey_a);
     assert!(first_key.deliver && first_key.consume, "first keystroke must be consumed by text input");
 
     // Clicking outside the text input clears `text_focused` synchronously so hotkeys resume.
     update_focus_on_mouse(&click, Point::new(10.0, 10.0), &input_bounds, &mut text_focused);
     assert!(!text_focused);
-    assert!(!key_route(true, text_focused, &hotkey_a).consume);
+    assert!(!key_route(true, text_focused, false, &hotkey_a).consume);
 }
 
 #[test]
@@ -472,19 +601,10 @@ fn probed_editor_state_reports_rendered_tab_and_trigger_sub_independently_of_too
         fn string(&mut self, id: u32) -> String {
             format!("s{id}")
         }
-        fn label_text(&mut self, _control: u32) -> String {
+        fn load_status(&mut self) -> String {
             String::new()
         }
-        fn list_lines(&mut self, _control: u32) -> Vec<String> {
-            Vec::new()
-        }
-        fn list_selection(&mut self, _control: u32) -> Option<usize> {
-            None
-        }
-        fn is_visible(&mut self, _control: u32) -> bool {
-            false
-        }
-        fn is_checked(&mut self, _control: u32) -> bool {
+        fn ui_hidden(&mut self) -> bool {
             false
         }
     }
@@ -624,20 +744,11 @@ fn render_time_font_audit_rejects_unknown_families_and_passes_real_screens() {
         fn string(&mut self, id: u32) -> String {
             format!("s{id}")
         }
-        fn label_text(&mut self, _control: u32) -> String {
+        fn load_status(&mut self) -> String {
             "Sample".into()
         }
-        fn list_lines(&mut self, _control: u32) -> Vec<String> {
-            vec!["Trigger 1".into()]
-        }
-        fn list_selection(&mut self, _control: u32) -> Option<usize> {
-            Some(0)
-        }
-        fn is_visible(&mut self, _control: u32) -> bool {
+        fn ui_hidden(&mut self) -> bool {
             true
-        }
-        fn is_checked(&mut self, _control: u32) -> bool {
-            false
         }
     }
 
@@ -736,19 +847,10 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn string(&mut self, id: u32) -> String {
             self.resolve(id)
         }
-        fn label_text(&mut self, _control: u32) -> String {
+        fn load_status(&mut self) -> String {
             String::new()
         }
-        fn list_lines(&mut self, _control: u32) -> Vec<String> {
-            Vec::new()
-        }
-        fn list_selection(&mut self, _control: u32) -> Option<usize> {
-            None
-        }
-        fn is_visible(&mut self, _control: u32) -> bool {
-            false
-        }
-        fn is_checked(&mut self, _control: u32) -> bool {
+        fn ui_hidden(&mut self) -> bool {
             false
         }
     }
@@ -829,7 +931,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn form_size(&mut self) -> (f32, f32) {
             (1024.0, 768.0)
         }
-        fn background_state(&mut self, _bg_id: u32) -> Option<(bool, [f32; 4])> {
+        fn background_state(&mut self, _bg: &hud::BgDef) -> Option<(bool, [f32; 4])> {
             None
         }
         fn string(&mut self, id: u32) -> String {
@@ -838,14 +940,11 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn label_text(&mut self, _control: u32) -> String {
             String::new()
         }
-        fn is_visible(&mut self, _control: u32) -> bool {
+        fn is_visible(&mut self, _control: &hud::ControlDef) -> bool {
             true
         }
-        fn control_rect(&mut self, _control: u32) -> Option<[f32; 4]> {
+        fn control_rect(&mut self, _control: &hud::ControlDef) -> Option<[f32; 4]> {
             None
-        }
-        fn is_pressed(&mut self, _control: u32) -> bool {
-            false
         }
         fn status_bar(&mut self, _control: u32) -> Option<(i32, i32)> {
             None
@@ -894,6 +993,9 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
                 levels: [0; 5],
             }
         }
+        fn series(&mut self, _: u32, _: u32) -> Vec<ee_sim::units::player_stats::EeUnitsStatPoint> {
+            unreachable!("records == 0")
+        }
         fn record(&mut self, _index: u32) -> crate::screens::post_game::EeScreensPgsRecord {
             unreachable!("records == 0")
         }
@@ -904,19 +1006,12 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn pop(&mut self) {}
         fn switch_to(&mut self, _form: u32) {}
         fn set_open_event(&mut self, _form: u32, _event: u32) {}
-        fn show(&mut self, _control: u32, _mode: u32) {}
-        fn set_label(&mut self, _control: u32, _text: &[u8]) {}
         fn edit_text(&mut self, _control: u32) -> Vec<u8> {
             Vec::new()
         }
         fn set_edit_text(&mut self, _control: u32, _text: &[u8]) {}
-        fn add_hot_key(&mut self, _key: u32, _m1: u32, _m2: u32, _event: u32) {}
         fn set_close_event(&mut self, _form: u32, _event: u32) {}
-        fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
         fn open_form(&mut self, _form: u32) {}
-        fn entity_index(&mut self) -> u32 {
-            0
-        }
         fn string(&mut self, id: u32) -> Vec<u8> {
             self.resolve(id).into_bytes()
         }
@@ -925,7 +1020,6 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
             (!s.is_empty()).then(|| s.into_bytes())
         }
         fn message(&mut self, _text: &[u8], _last: bool) {}
-        fn set_label_lines(&mut self, _form: u32, _control: u32, _text: &[u8]) {}
         fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
             Vec::new()
         }
@@ -976,28 +1070,6 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         }
     }
 
-    impl crate::screens::custom_campaign::CustomCampaignHost for RealStringHost {
-        fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
-        fn set_open_event(&mut self, _form: u32, _event: u32) {}
-        fn set_close_event(&mut self, _form: u32, _event: u32) {}
-        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-            0
-        }
-        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
-            Vec::new()
-        }
-        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-            0
-        }
-        fn string(&mut self, id: u32) -> Vec<u8> {
-            self.resolve(id).into_bytes()
-        }
-        fn string_checked(&mut self, id: u32) -> Option<Vec<u8>> {
-            let s = self.resolve(id);
-            (!s.is_empty()).then(|| s.into_bytes())
-        }
-    }
-
     impl crate::screens::diplomacy::DiplomacyHost for RealStringHost {
         fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
             0
@@ -1008,7 +1080,14 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
             Vec::new()
         }
-        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+        fn set_label(&mut self, _control: u32, _text: &[u8]) {}
+        fn label_number(&mut self, _control: u32) -> i32 {
+            0
+        }
+        fn tribute(&mut self, _control: u32) -> i32 {
+            0
+        }
+        fn set_tribute(&mut self, _control: u32, _amount: i32) {}
         fn string(&mut self, id: u32) -> Vec<u8> {
             self.resolve(id).into_bytes()
         }
@@ -1027,21 +1106,6 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
             }
         }
         fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
-        fn string(&mut self, id: u32) -> Vec<u8> {
-            self.resolve(id).into_bytes()
-        }
-    }
-
-    impl crate::screens::save_load::SaveLoadHost for RealStringHost {
-        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-            0
-        }
-        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
-            Vec::new()
-        }
-        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-            0
-        }
         fn string(&mut self, id: u32) -> Vec<u8> {
             self.resolve(id).into_bytes()
         }
@@ -1178,7 +1242,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
 
     let mut host = RealStringHost::new();
 
-    // Runtime Snapshot::read / Texts::read across ALL 29 iced screens:
+    // Runtime Snapshot::read / Texts::read across the iced screens:
     // 1. Scenario Editor main shell (all 7 form tabs + EDITOR_TABS & TOOLBAR_BUTTONS help strings)
     for tab in 0..7 {
         host.active_tab = tab;
@@ -1229,16 +1293,23 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
     let _ = post_game::Texts::read(&mut host);
 
     // 9-12. Campaign Selection, Campaign Scenario, Scenario Intro, Custom Campaign
-    let _ = campaign::Texts::read(&mut host);
+    let _ = campaign::Texts::read(&mut host, &Default::default());
     let _ = campaign_scenario::Snapshot::read(&mut host);
     let _ = scenario_intro::Snapshot::read(&mut host);
-    let _ = custom_campaign::Snapshot::read(&mut host);
+    let _ = custom_campaign::Snapshot::localized(|id| host.resolve(id));
 
     // 13-16. In-game Chat Input, Chat Log, Diplomacy, Pause Menu
     let _ = chat_input::Snapshot::read(&mut host);
-    let _ = chat_log::Texts::read(&mut host);
+    let _ = chat_log::Texts::read(&mut host, b"", true);
     let _ = diplomacy::Snapshot::read(&mut host);
-    let _ = pause_menu::Texts::read(&mut host);
+    // (the menu's open resolves its renamed buttons' strings: Unpause, Return to Editor)
+    let state = std::sync::Mutex::new(crate::screens::main_game_options::MainGameOptions::new());
+    crate::screens::main_game_options::dispatch(
+        &mut host,
+        &state,
+        crate::screens::main_game_options::EE_SCREENS_GO_OPEN,
+    );
+    let _ = pause_menu::Texts::read(&mut host, &Default::default());
 
     // 17-25. Main Menu, Single Player, Game Tools, Random Map, Settings (menu + in-game),
     //        Save Game, Load Save, Scenario Picker, Splash
@@ -1248,10 +1319,14 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
     let _ = random_map::Snapshot::read(&mut host);
     let _ = settings::Texts::read(&mut host, false);
     let _ = settings::Texts::read(&mut host, true);
-    let _ = save_game::Snapshot::read(&mut host);
-    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
-    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::InGameLoad);
-    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::Scenario);
+    let _ = save_game::Snapshot::localized(false, |id| host.resolve(id));
+    for kind in [
+        file_picker::FilePickerKind::LoadGame,
+        file_picker::FilePickerKind::InGameLoad,
+        file_picker::FilePickerKind::Scenario,
+    ] {
+        let _ = file_picker::Snapshot::localized(kind, |id| host.resolve(id));
+    }
     let _ = splash::Snapshot::read(&mut host);
 
     // 26-29. WON / LAN screens (LobbyStrings key lookups: lan_lobby, won_internet, won_staging, won_dialogs)
@@ -1278,13 +1353,25 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
     let lobby_key_count = lobby_keys.borrow().len();
     assert!(lobby_key_count >= 100, "expected >= 100 WON/LAN lobby string keys, got {lobby_key_count}");
 
-    // Static source scan across ALL 28 screen modules (covering all 29 screens, including view()/update()
+    // The developer-only sound panel's OK button and ten sound names.
+    let _ = debug_sound::Texts::read(&mut host);
+
+    // Static source scan across all screen modules (including view()/update()
     // as well as Snapshot::read/Texts::read): extract every `const IDS_*` / `const STR_*` numeric u32 / [u32; N]
     // and every numeric literal passed to `string(N)`, `tr(host, N)`, `read_str(host, N)`, `ctl_or_str(host, _, N)`.
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let iced_dir = manifest_dir.join("src/iced_ui");
-    const NON_SCREEN_FILES: &[&str] =
-        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "ui_db.rs", "golden.rs"];
+    const NON_SCREEN_FILES: &[&str] = &[
+        "mod.rs",
+        "runtime.rs",
+        "mailbox.rs",
+        "nav.rs",
+        "theme.rs",
+        "toolkit_text.rs",
+        "ui_db.rs",
+        "golden.rs",
+        "hud_model.rs",
+    ];
     let mut static_ids = BTreeSet::new();
     let mut screen_files = 0usize;
     let mut entries: Vec<_> = std::fs::read_dir(&iced_dir).expect("read src/iced_ui").filter_map(Result::ok).collect();
@@ -1355,16 +1442,12 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
             }
         }
     }
-    assert_eq!(screen_files, 29, "expected all 29 screen modules (covering all 31 iced screens)");
+    assert_eq!(screen_files, 34, "expected all 34 screen modules");
     for &id in &static_ids {
         host.resolve(id);
     }
 
-    assert!(
-        host.seen.len() >= 350,
-        "expected >= 350 resolved string IDs across all 29 screens, got {}",
-        host.seen.len()
-    );
+    assert!(host.seen.len() >= 350, "expected >= 350 resolved string IDs across all screens, got {}", host.seen.len());
     assert!(
         host.missing.is_empty(),
         "iced screens reference string table IDs missing from the real English string table: {:?}",
@@ -1381,7 +1464,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         csv_path.display()
     );
     eprintln!(
-        "OK: resolved {} unique iced screen string IDs ({} static + runtime) across all 29 screens ({} modules + {} WON/LAN keys) + verified {}",
+        "OK: resolved {} unique iced screen string IDs ({} static + runtime) across all screens ({} modules + {} WON/LAN keys) + verified {}",
         host.seen.len(),
         static_ids.len(),
         screen_files,
@@ -1423,18 +1506,13 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
         if start >= bytes.len() || bytes[start] != b'"' {
             return None;
         }
-        let mut i = start + 1;
         let mut out = String::new();
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'\\' && i + 1 < bytes.len() {
-                out.push(bytes[i + 1] as char);
-                i += 2;
-            } else if b == b'"' {
-                return Some((out, i + 1));
-            } else {
-                out.push(b as char);
-                i += 1;
+        let mut chars = clean[start + 1..].char_indices();
+        while let Some((offset, ch)) = chars.next() {
+            match ch {
+                '\\' => out.push(chars.next()?.1),
+                '"' => return Some((out, start + offset + 2)),
+                _ => out.push(ch),
             }
         }
         None
@@ -1617,7 +1695,7 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
     let mut bound = std::collections::HashMap::new();
     let mut k = 0;
     while k < bytes.len() {
-        let kw = ["const ", "static ", "let mut ", "let "].into_iter().find(|kw| clean[k..].starts_with(kw));
+        let kw = ["const ", "static ", "let mut ", "let "].into_iter().find(|kw| bytes[k..].starts_with(kw.as_bytes()));
         if let Some(kw) = kw.filter(|_| k == 0 || !is_ident(bytes[k - 1])) {
             let n0 = k + kw.len();
             let n1 = (n0..bytes.len()).find(|&j| !is_ident(bytes[j])).unwrap_or(bytes.len());
@@ -1666,7 +1744,7 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
     let mut i = 0;
     while i < bytes.len() {
         for &(callee, arg_idx) in CALLS {
-            if clean[i..].starts_with(callee) {
+            if bytes[i..].starts_with(callee.as_bytes()) {
                 let boundary_before = i == 0 || !is_ident(bytes[i - 1]);
                 let is_string_lookup = callee == "text" && clean[..i].ends_with("lobbystrings::");
                 let after = i + callee.len();
@@ -1706,6 +1784,9 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
 fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
     // Self-check: verify the scanner catches direct literals, flat_btn turbofish, format!, .into(), and if/else
     // captions while ignoring comments, pure symbols, and variable captions.
+    let unicode = find_hardcoded_ui_literals(r#"let input = "か"; text("Café");"#);
+    assert_eq!(unicode.len(), 1);
+    assert!(unicode[0].1.contains("Café"));
     let sample_bad = r#"
         let a = text("Hello World");
         let b = FlatButton::new(skin, "btn_save", "Save");
@@ -1737,8 +1818,17 @@ fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
 
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let iced_dir = manifest_dir.join("src/iced_ui");
-    const NON_SCREEN_FILES: &[&str] =
-        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "ui_db.rs", "golden.rs"];
+    const NON_SCREEN_FILES: &[&str] = &[
+        "mod.rs",
+        "runtime.rs",
+        "mailbox.rs",
+        "nav.rs",
+        "theme.rs",
+        "toolkit_text.rs",
+        "ui_db.rs",
+        "golden.rs",
+        "hud_model.rs",
+    ];
 
     let mut files_to_scan: Vec<(String, std::path::PathBuf)> = Vec::new();
     // 1. Top-level iced_ui screen modules
@@ -1808,4 +1898,131 @@ fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
         violations.join("\n")
     );
     eprintln!("OK: audited {scanned} iced UI source files (screens + won/ + bridge/ + ee_iced widgets) with 0 hardcoded user-facing literals");
+}
+
+#[test]
+fn await_pump_waits_for_two_ui_thread_passes_after_the_call() {
+    use std::time::Duration;
+    // no pass: the wait gives up
+    assert!(!await_pump(Duration::from_millis(30)));
+    // one pass (perhaps begun before the change) is not enough; the second ends the wait
+    let pass = || mailbox(|m| m.pumps = m.pumps.wrapping_add(1));
+    let ui = std::thread::spawn(move || {
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(20));
+            pass();
+        }
+    });
+    assert!(await_pump(Duration::from_secs(10)));
+    ui.join().unwrap();
+}
+
+#[test]
+fn the_help_wait_runs_while_the_pointer_stays_over_one_control_of_the_top_screen() {
+    use super::runtime::PointerRest;
+    use std::time::Duration;
+    let main = Some(ScreenId::MainMenu);
+    let mut rest = PointerRest::default();
+    // nothing hovered: the wait runs, but there is no help to show
+    assert_eq!(rest.frame(main, None, 500), Duration::ZERO);
+    // the pointer enters button 1: the wait starts there (the toolkit's SetMouseOverControl starts its help poll)
+    assert_eq!(rest.frame(main, Some(1), 1000), Duration::ZERO);
+    assert_eq!(rest.frame(main, Some(1), 2500), Duration::from_millis(1500));
+    // moving within the button or pressing it keeps the wait (the same control)
+    assert_eq!(rest.frame(main, Some(1), 3000), Duration::from_millis(2000));
+    // another button starts it again, and so does leaving every button
+    assert_eq!(rest.frame(main, Some(2), 3100), Duration::ZERO);
+    assert_eq!(rest.frame(main, None, 3200), Duration::ZERO);
+    assert_eq!(rest.frame(main, Some(2), 3300), Duration::ZERO);
+    assert_eq!(rest.frame(main, Some(2), 3400), Duration::from_millis(100));
+    // a new top screen starts it again, and so does the screen under coming back to the top (the settings closed
+    // over a pointer that stays on a menu button: the toolkit's Deactivate cleared the form's mouse-over)
+    assert_eq!(rest.frame(Some(ScreenId::Settings), None, 3500), Duration::ZERO);
+    assert_eq!(rest.frame(main, Some(2), 9000), Duration::ZERO);
+    assert_eq!(rest.frame(main, Some(2), 10_999), Duration::from_millis(1999));
+}
+
+#[test]
+fn the_top_screen_shows_its_help_once_its_forms_delay_passed() {
+    // the fixture's `iced_help` line: a capture waits for the banner the toolkit's capture shows
+    use std::time::Duration;
+    let (mut rt, _, _) = runtime_with_menus();
+    rt.open(OpenedTexts::MainMenu(main_menu::Texts::default())).expect("opens");
+    assert!(!rt.layers[0].help_shown(Duration::from_secs(9)), "nothing hovered: no help");
+    let Some(Screen::MainMenu(m)) = rt.layers.last_mut() else { panic!("the main menu") };
+    let _ = m.update(main_menu::Message::Hover(1, true));
+    assert!(!rt.layers[0].help_shown(Duration::from_millis(1999)), "the main menu's delay is 2 s");
+    assert!(rt.layers[0].help_shown(Duration::from_millis(2000)));
+}
+
+#[test]
+fn chat_fixture_reads_the_opening_snapshot_and_live_recipient_controls() {
+    let mut m = mailbox::Mailbox::default();
+    for is_observer in [true, false] {
+        m.nav.push(ScreenId::ChatInput, &[]);
+        assert_eq!(chat_input_line(m.nav.model_of(FORM_CHAT_INPUT).unwrap()), None);
+        m.remember_opened(&OpenedTexts::ChatInput(chat_input::Snapshot { is_observer, ..Default::default() }));
+        let model = m.nav.model_of(FORM_CHAT_INPUT).unwrap();
+        if is_observer {
+            assert_eq!(chat_input_line(model).as_deref(), Some("chat_input observer 1 radios 4\n"));
+            for c in [chat_input::CTL_ALLY, chat_input::CTL_ALL, chat_input::CTL_ENEMY, chat_input::CTL_CUSTOM] {
+                model.set_display_mode(c, 0);
+            }
+            assert_eq!(chat_input_line(model).as_deref(), Some("chat_input observer 1 radios 0\n"));
+        } else {
+            assert_eq!(chat_input_line(model).as_deref(), Some("chat_input observer 0 radios 4\n"));
+        }
+        assert_eq!(m.nav.pop(&[]), Some(ScreenId::ChatInput));
+    }
+}
+
+#[test]
+fn order_fixture_only_targets_the_viewport_of_the_active_drawn_hud() {
+    let mut m = mailbox::Mailbox::default();
+    let point = Point::new(30.0, 25.0);
+    m.stack.push(ScreenId::Hud);
+    m.top_form = hud::FORM_MAIN_GAME;
+    assert_eq!(hud_mouseover(&m, point), None);
+    let bounds = Rectangle { x: 20.0, y: 10.0, width: 80.0, height: 40.0 };
+    m.hud_hit_rects.push(bounds);
+    assert_eq!(hud_mouseover(&m, point), Some(-2));
+    m.hud_db = Some(hud::Form11Db::builtin().into());
+    m.probed.push(ee_iced::Probed { key: "hud_cmd_2", label: String::new(), bounds });
+    assert_eq!(hud_mouseover(&m, point), Some(79));
+    let world = Point::new(310.0, 310.0);
+    assert_eq!(hud_mouseover(&m, world), Some(-1));
+    assert!(map_cursor(&m, world));
+    assert!(!map_cursor(&m, point));
+    m.hud.command_drag.begin(Default::default(), Default::default(), true);
+    assert!(map_cursor(&m, point));
+    m.hud.command_drag.cancel();
+    assert!(!map_cursor(&m, point));
+    m.hud_mouse_captured = true;
+    assert_eq!(hud_mouseover(&m, world), None);
+    m.hud_mouse_captured = false;
+    m.stack.push(ScreenId::ChatInput);
+    assert_eq!(hud_mouseover(&m, world), None);
+}
+
+#[test]
+fn fixture_world_events_use_the_action_for_their_screen() {
+    use crate::screens::main_game::EE_SCREENS_MG_CANCEL_UI_MODE as cancel;
+    use crate::screens::main_game_options::EE_SCREENS_GO_RETURN_TO_EDITOR_YES as resume;
+    use crate::screens::scenario_editor::EE_SCREENS_SE_TEST_SCENARIO as play;
+    use actions::{EditorAction, InGameAction};
+    assert_eq!(
+        fixture_world_action(FORM_MAIN_GAME, cancel),
+        Some(ScreenAction::InGame(InGameAction::Hud(hud::Action::MainGameEvent(cancel))))
+    );
+    assert_eq!(
+        fixture_world_action(FORM_MAIN_GAME, resume),
+        Some(ScreenAction::InGame(InGameAction::Hud(hud::Action::OptionsEvent(resume))))
+    );
+    assert_eq!(
+        fixture_world_action(FORM_SCENARIO_EDITOR, play),
+        Some(ScreenAction::Editor(EditorAction::ScenarioEditor(scenario_editor::Action::ScenarioEvent(play))))
+    );
+    assert_eq!(fixture_world_action(FORM_SETTINGS, play), None);
+    assert_eq!(fixture_world_action(FORM_MAIN_GAME, play), None);
+    assert_eq!(fixture_world_action(FORM_SCENARIO_EDITOR, cancel), None);
 }

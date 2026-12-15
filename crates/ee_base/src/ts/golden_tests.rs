@@ -21,7 +21,9 @@ struct Recorded<'a> {
 }
 
 thread_local! {
-    static RECORDED: Cell<*const Recorded<'static>> = const { Cell::new(std::ptr::null()) };
+    // The recorded host runs the worker synchronously at th.run. Capture its argument
+    // without storing a borrowed recorder in thread-local storage.
+    static THREAD_CALL: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 impl Recorded<'_> {
@@ -173,8 +175,8 @@ impl Host for Recorded<'_> {
 fn pump() -> bool {
     unreachable!("the recorded host answers the pump")
 }
-unsafe fn thread_function(param: *mut c_void) -> u32 {
-    RECORDED.with(|r| (*r.get()).line(format!("fn {}", param as usize)));
+fn thread_function(param: *mut c_void) -> u32 {
+    assert_eq!(THREAD_CALL.replace(Some(param as usize)), None, "multiple callbacks for one th.run");
     (param as usize as u32).wrapping_mul(3).wrapping_add(1)
 }
 
@@ -398,7 +400,13 @@ impl Objects {
                         t.message_lock().leave(r);
                         None
                     }
-                    "th.run" => Some(format!("= {}", t.run())),
+                    "th.run" => {
+                        let result = t.run();
+                        if let Some(param) = THREAD_CALL.take() {
+                            r.line(format!("fn {param}"));
+                        }
+                        Some(format!("= {result}"))
+                    }
                     "th.issusp" => Some(format!("= {}", t.is_suspended() as u8)),
                     "th.isterm" => Some(format!("= {}", (t.exit_code(r) != 259) as u8)),
                     "th.name" => {
@@ -445,8 +453,6 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             threads: Default::default(),
             sch: Scheduler::new(),
         };
-        // SAFETY: the pointer is cleared before `r` goes away
-        RECORDED.with(|c| c.set((&r as *const Recorded<'_>).cast::<Recorded<'static>>()));
         while r.failed.borrow().is_none() && r.pos.get() < lines.len() {
             let k = r.pos.get();
             let line = lines[k];
@@ -457,8 +463,8 @@ fn replay(text: &str) -> (usize, usize, Option<String>) {
             r.pos.set(k + 1);
             let f: Vec<&str> = line.split(' ').collect();
             objects.act(&r, &f);
+            assert_eq!(THREAD_CALL.take(), None, "worker called outside th.run");
         }
-        RECORDED.with(|c| c.set(std::ptr::null()));
         if let Some(what) = r.failed.take() {
             failed += 1;
             if first.is_none() {

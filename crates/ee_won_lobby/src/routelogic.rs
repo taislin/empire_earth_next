@@ -4,7 +4,7 @@
 //! friends' searches, the chat commands, the moderation, the connect and join sequences).
 //!
 //! The C++ keeps `RoutingLogic` as the shell callers use (`NetLogic`'s vtable, `LobbyLogic`'s tracker and
-//! completions, the server list and game list it owns, the six dialogs' `SmartPtr`s, the game data type) and
+//! completions, the server list and game list it owns, the dialogs' `SmartPtr`s, the game data type) and
 //! forwards every method here. Every call on a C++ object (the model's servers, rooms, players, friends and games,
 //! the routing connection and its ops, the dialogs, the events, the `Lobby*` helpers) is one op of the host in
 //! `RoutingLogic.cpp`, the original's statements with no decision between them. The decisions over values
@@ -19,10 +19,12 @@ use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use ee_won_gui::handles::SyncCell;
+use ee_won_core::handles::SyncCell;
 
+use crate::lanview::DialogAnswer;
 use crate::resource::EeWonLobbyRes as Res;
 use crate::routing;
+use ee_won_net::rc::WonObj;
 use ee_won_net::routecpp::Value;
 use ee_won_net::routeop::{
     EE_WON_RTF_BY_WON_ID, EE_WON_RTF_CAPTAIN_ID, EE_WON_RTF_CLIENT_FLAGS, EE_WON_RTF_CLIENT_ID, EE_WON_RTF_FLAGS16,
@@ -44,9 +46,10 @@ pub enum EeWonRouteLogicOp {
     /// `delete (GUIString*)a`.
     TextFree,
     /// `((GUIString*)a)->length()`.
+    #[cfg(test)]
     TextLength,
     /// a list `a` the host made (`kind` b: 1 data objects, 2 directory entities, 3 a client iterator) deleted.
-    ListFree,
+    ListFree = 5,
     /// text `a`'s (`GUIString*`, 0 the empty text) `wchar_t` unit count; its units written to `b` (`uint32_t`s)
     /// when not 0 (WONLobby round 14: the requests [`conn_request`] makes read their texts with it).
     TextUnits,
@@ -129,8 +132,10 @@ pub enum EeWonRouteLogicOp {
     SetReconnectId,
     /// `new ClientOptionsPopup` held by a `SmartPtr`, `Init(a, b, c)`, `LobbyOpenPopup(it, PopupFlag_StandardPopup,
     /// -1, -1)`.
+    #[cfg(test)]
     ClientOptions,
     /// `new FriendOptionsPopup`, `Init(a, b)`, opened as `ClientOptions`.
+    #[cfg(test)]
     FriendOptions,
 
     // ---- the model
@@ -309,18 +314,22 @@ pub enum EeWonRouteLogicOp {
     /// `mFriend.get()`, 4 its `mAction`, 5 its `mValue`, 6 the jump's `mGroupId`, 7 Quick Play's `mGameType`, 8 the
     /// client action's `GetRoomSpec()`, 9 its `GetClient()`, 10 its `GetAction()`, 11 the join room's `mGroupId`, 12
     /// the join friend's room `mFriend.get()`, 13 `mComponent`.
+    #[cfg(test)]
     EventNum,
     /// `L->GetServer(event a's mAddress)` (a create room, join room or query server groups event).
+    #[cfg(test)]
     EventServer,
     /// `((LobbyServer*)b)->GetAddress() == ((JumpToRoomEvent*)a)->mAddress`.
+    #[cfg(test)]
     EventAddressIs,
     /// `((LobbyGame*)a)->GetName() == ((JumpToRoomEvent*)b)->mRoomName`.
+    #[cfg(test)]
     GameNameIsEvent,
     /// the friend's (`a`) `GetAddress().IsValid()`.
-    FriendAddressValid,
+    FriendAddressValid = 150,
     /// `L->GetServer(((LobbyFriend*)a)->GetAddress())`.
     FriendServer,
-    /// `LobbyDoDialog(dialog a)` (1 add friend, 2 admin action, 3 bad user, 4 create room, 5 password, 6 room).
+    /// `LobbyDoDialog(dialog a)` (1 add friend, 2 admin action, 3 bad user, 4 create room, 5 password).
     DialogDo,
     /// dialog a's `Reset`: create room `Reset(b != 0)`, password `Reset()`, admin action `Reset(b, (LobbyClient*)c)`,
     /// add friend `Reset()`.
@@ -328,14 +337,14 @@ pub enum EeWonRouteLogicOp {
     /// a dialog's text, new: 1 the create room's `GetRoomName()`, 2 its `GetPassword()`, 3 the password's
     /// `GetPassword()`, 4 the admin action's `GetExplanation()`, 5 the add friend's `GetName()`.
     DialogText,
-    /// a dialog's value: 1 the admin action's `GetApplyToServer()`, 2 its `GetNumSeconds()`, 3 the room dialog's
-    /// `GetParent() != NULL`.
+    /// a dialog's value: 1 the admin action's `GetApplyToServer()`, 2 its `GetNumSeconds()`.
+    #[cfg(test)]
     DialogNum,
-    /// `GetLobbyWindow()->EndDialog(-1, NULL, L->mRoomDialog.get())`.
-    RoomDialogEnd,
     /// `RoutingBadUserList l; ((RoutingOp*)a)->GetBadUsers(l); L->mBadUserDialog->SetUserList(l, b != 0)`.
-    BadUserSet,
+    #[cfg(test)]
+    BadUserSet = 157,
     /// `L->mBadUserDialog->GetIds(ids)`, each pushed to sink `a` by `ee_won_routelogic_push`.
+    #[cfg(test)]
     BadUserIds,
 
     // ---- the events broadcast (`LobbyBroadcastEvent(new ..., true)`)
@@ -373,9 +382,10 @@ pub enum EeWonRouteLogicOp {
     /// `ServerChangedEvent((LobbyServer*)a, b)`.
     EvServerChanged,
     /// `SetChatInputEvent(2, client a's name, b, false)`.
+    #[cfg(test)]
     EvSetChatInput,
     /// `LobbySendEventTo(new ChatCommandErrorEvent(LOBBY_STRING(RoutingLogic_NotCaptain_String)), (Component*)a)`.
-    EvNotCaptain,
+    EvNotCaptain = 187,
 
     // ---- the friends' searches, the server and room lists
     /// `LobbyGetUDPManager()`.
@@ -446,12 +456,8 @@ pub enum EeWonRouteLogicOp {
     ConnCreateGameObject,
     /// `delete (WriteBuffer*)a`.
     BufFree,
-    /// `((ComponentEvent*)a)->mType`.
-    EventType,
-    /// `L->mServerList->FindServer(event a's Address)`.
-    EventFindServer,
     /// the user status op `a`'s Rust object (`EeWonUserStatus*`).
-    StatusOpRust,
+    StatusOpRust = 314,
     /// `ClientModeratedEvent(C(a), b, G(c)->GetName(), d, op e's time, true, op e's comment)` broadcast.
     EvModeratedGroup,
     /// `ClientModeratedEvent(C(a), b, S(c)->GetName(), d, op e's time, true, op e's comment)` broadcast.
@@ -472,10 +478,8 @@ pub enum EeWonRouteLogicOp {
     GroupQueryNew,
     /// `L->RunTrackedOp(a, QueryServerGroupsDone, 0)`.
     RunTrackedGroups,
-    /// `((ComponentEvent*)a)->mComponent`.
-    EventComponent,
     /// `LobbyOnInternetScreen()`.
-    OnInternetScreen,
+    OnInternetScreen = 326,
     /// `LobbyUserCanceledLastStatusOp()`.
     UserCanceledLast,
 }
@@ -520,13 +524,11 @@ pub enum EeWonRouteLogicCall {
     Logout,
     /// `EnterInternetScreen(a != 0)`.
     EnterInternet,
-    /// `HandleControlEvent`: a 1 change room, 2 add friend, 3 anonymous check, 4 dirty-word check, 5 refresh
+    /// Routing commands: a 1 change room, 2 add friend, 3 anonymous check, 4 dirty-word check, 5 refresh
     /// friends, 6 refresh the game list.
     Control,
-    /// `HandleComponentEvent((ComponentEvent*)a)` of type `b`.
-    Event,
     /// a routing notification `a` (1..21, `RoutingOpCompletion`'s code) on op `b`.
-    Notify,
+    Notify = 20,
     /// `GetUserStatusComplete((AsyncOp*)a)`.
     UserStatusDone,
     /// `QueryServerGroupsDone((AsyncOp*)a)`.
@@ -536,8 +538,6 @@ pub enum EeWonRouteLogicCall {
     /// a member: 0 the current server, 1 the chat room, 2 the pending server, 3 the game room, 4 the wait op, 5
     /// suppress idle, 6 idle, 7 have the game list, 8 want to be moderator, 9 the last server refresh.
     Field,
-    /// `HandleControlEvent(a)` (R6 WON round 32): the control's number mapped here, then `Control`.
-    ControlId = 40,
 }
 use EeWonRouteLogicCall as Call;
 
@@ -619,18 +619,31 @@ const GM_PASSWORD: isize = 6;
 const GM_CAN_JOIN: isize = 7;
 const GM_PING: isize = 8;
 const GM_SKILL: isize = 9;
+#[cfg(test)]
 const E_ACCEPT_CLIENT: isize = 1;
+#[cfg(test)]
 const E_ACCEPTED: isize = 2;
+#[cfg(test)]
 const E_FRIEND: isize = 3;
+#[cfg(test)]
 const E_FRIEND_ACTION: isize = 4;
+#[cfg(test)]
 const E_FRIEND_VALUE: isize = 5;
+#[cfg(test)]
 const E_JUMP_GROUP: isize = 6;
+#[cfg(test)]
 const E_QUICK_PLAY_TYPE: isize = 7;
+#[cfg(test)]
 const E_CA_SPEC: isize = 8;
+#[cfg(test)]
 const E_CA_CLIENT: isize = 9;
+#[cfg(test)]
 const E_CA_ACTION: isize = 10;
+#[cfg(test)]
 const E_JOIN_GROUP: isize = 11;
+#[cfg(test)]
 const E_JOIN_FRIEND: isize = 12;
+#[cfg(test)]
 const E_COMPONENT: isize = 13;
 
 // Pref
@@ -655,12 +668,25 @@ const L_LOGOUT: isize = 7;
 const L_SHOW_INTERNET: isize = 8;
 
 // the dialogs
-const D_ADD_FRIEND: isize = 1;
-const D_ADMIN: isize = 2;
-const D_BAD_USER: isize = 3;
-const D_CREATE_ROOM: isize = 4;
-const D_PASSWORD: isize = 5;
-const D_ROOM: isize = 6;
+/// The routing logic's dialogs (their numbers the host's `DialogDo` / `DialogReset` take).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteDialog {
+    AddFriend = 1,
+    #[cfg(test)]
+    AdminAction = 2,
+    #[cfg(test)]
+    BadUser = 3,
+    #[cfg(test)]
+    CreateRoom = 4,
+    Password = 5,
+}
+
+const D_ADD_FRIEND: isize = RouteDialog::AddFriend as isize;
+#[cfg(test)]
+const D_ADMIN: isize = RouteDialog::AdminAction as isize;
+#[cfg(test)]
+const D_CREATE_ROOM: isize = RouteDialog::CreateRoom as isize;
+const D_PASSWORD: isize = RouteDialog::Password as isize;
 
 // the routing op types
 const RT_BAN_CLIENT: isize = 3;
@@ -676,6 +702,28 @@ const AWAY: isize = 8;
 
 fn res(r: Res) -> isize {
     r as isize
+}
+
+#[derive(Default)]
+struct RoomRestrictions {
+    server_wide: bool,
+    revision: u64,
+    rows: Vec<crate::lanview::InternetRestriction>,
+}
+
+impl RoomRestrictions {
+    fn invalidate(&mut self) -> u64 {
+        self.revision = self.revision.wrapping_add(1);
+        self.rows.clear();
+        self.server_wide = false;
+        self.revision
+    }
+}
+
+struct PendingJoinRequest {
+    client_id: u16,
+    user_id: u32,
+    request: crate::lanview::JoinRequest,
 }
 
 /// The Internet lobby's logic.
@@ -695,7 +743,15 @@ pub struct EeWonRouteLogic {
     current: SyncCell<isize>,
     pending: SyncCell<isize>,
     chat: SyncCell<isize>,
+    prompt: std::sync::Mutex<(u64, Option<crate::lanview::InternetPrompt>)>,
+    restrictions: std::sync::Mutex<RoomRestrictions>,
+    join_requests: std::sync::Mutex<Vec<PendingJoinRequest>>,
+    game_lines: std::sync::Mutex<std::collections::VecDeque<crate::lanobj::LanChatLine>>,
+    reply_target: std::sync::Mutex<Option<crate::lanview::WhisperTarget>>,
+    chat_lines: std::sync::Mutex<std::collections::VecDeque<crate::lanview::InternetChatLine>>,
     game: SyncCell<isize>,
+    /// the logic's own shared reference (a continuation's hold on it past a wait)
+    this: std::sync::Weak<EeWonRouteLogic>,
 }
 
 /// Typed shared reference to a `RoutingLogic` object.
@@ -713,15 +769,17 @@ impl RouteLogicRef {
     /// Creates a new logic for the shell `obj`.
     #[cfg(test)]
     pub fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> Self {
-        Self(Arc::new(EeWonRouteLogic::new(obj, host)))
+        Self(Arc::new_cyclic(|this| EeWonRouteLogic::new(obj, host, this.clone())))
     }
 
     /// Creates a new logic with the model's ops answered by its Rust objects (the game's).
     pub fn new_model(obj: *mut c_void, host: EeWonRouteLogicHostFn, servers: *mut c_void, games: *mut c_void) -> Self {
-        let mut l = EeWonRouteLogic::new(obj, host);
-        l.model = true;
-        l.lists = (servers as isize, games as isize);
-        Self(Arc::new(l))
+        Self(Arc::new_cyclic(|this| {
+            let mut l = EeWonRouteLogic::new(obj, host, this.clone());
+            l.model = true;
+            l.lists = (servers as isize, games as isize);
+            l
+        }))
     }
 
     /// Gives back the references held by the logic.
@@ -745,9 +803,87 @@ impl Drop for Held<'_> {
     }
 }
 
+/// A reference or text a continuation holds across a wait (a `SmartPtr` or `GUIString` local of the original that
+/// lived past one of its waits), given back when dropped.
+struct Kept {
+    lg: RouteLogicRef,
+    p: isize,
+    free: Op,
+}
+
+impl Kept {
+    /// The held object as a WON object (the op a status wait runs).
+    fn obj(&self) -> WonObj {
+        WonObj::from_addr(self.p as usize)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if self.p != 0 {
+            self.lg.h(self.free, &[self.p]);
+        }
+    }
+}
+
+/// A routing call that answers its caller (`HostGame`, `JoinGame`) when its waits have ended: its result, if it came
+/// before the call returned, or that the call returned first (the end then tells the staging logic).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Running,
+    Done(bool),
+    Returned,
+}
+
+/// JoinGroup's run: its connection, room, password and op, held until it ends.
+struct JoinRun {
+    conn: Kept,
+    group: Kept,
+    password: Kept,
+    op: Kept,
+    id: i32,
+}
+
+impl JoinRun {
+    /// The join's end: its locals given back in the original's order, then `then`.
+    fn end(self, lg: &EeWonRouteLogic, joined: bool, then: Then) {
+        let JoinRun { conn, group, password, op, .. } = self;
+        drop(op);
+        drop(password);
+        drop(group);
+        drop(conn);
+        then(lg, joined)
+    }
+}
+
+/// Carry the selected skill through asynchronous room and ping waits. The
+/// replay host owns its event until the last pick.
+enum QuickPlay {
+    Skill(crate::lanview::QuickPlaySkill),
+    #[cfg(test)]
+    Event(isize),
+}
+
+/// A continuation that gets the routing logic and whether its flow succeeded.
+type Then = Box<dyn FnOnce(&EeWonRouteLogic, bool) + Send>;
+
+/// An admin action's facts past its dialog.
+#[derive(Clone, Copy)]
+struct AdminAction {
+    action: i32,
+    spec: i32,
+    client: isize,
+    show: bool,
+    conn: isize,
+}
+
+/// `HostGame` / `JoinGame`'s answer while its waits run (the staging logic's join pending).
+const ANSWER_PENDING: isize = 2;
+
 impl EeWonRouteLogic {
-    pub fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn) -> Self {
+    fn new(obj: *mut c_void, host: EeWonRouteLogicHostFn, this: std::sync::Weak<EeWonRouteLogic>) -> Self {
         EeWonRouteLogic {
+            this,
             obj: obj as usize,
             host,
             model: false,
@@ -761,6 +897,12 @@ impl EeWonRouteLogic {
             current: SyncCell::new(0),
             pending: SyncCell::new(0),
             chat: SyncCell::new(0),
+            prompt: Default::default(),
+            restrictions: Default::default(),
+            join_requests: Default::default(),
+            game_lines: Default::default(),
+            reply_target: Default::default(),
+            chat_lines: Default::default(),
             game: SyncCell::new(0),
         }
     }
@@ -768,10 +910,10 @@ impl EeWonRouteLogic {
     fn h(&self, op: Op, args: &[isize]) -> isize {
         let g = |i: usize| args.get(i).copied().unwrap_or(0);
         if self.model {
-            if let Some(r) = crate::lobbytext::route_op(op, self.obj as isize, g(0), g(1)) {
+            if let Some(r) = crate::lobbytext::route_op(op, g(0), g(1)) {
                 return r;
             }
-            if let Some(r) = crate::logicshell::route_op(self.obj as *mut c_void, op, g(0), g(1), g(2), g(3)) {
+            if let Some(r) = crate::logicshell::route_op(self.obj as *mut c_void, op, g(0), g(1), g(2)) {
                 return r;
             }
             if let Some(r) = crate::netops::route_op(op, g(0), g(1), g(2)) {
@@ -785,11 +927,6 @@ impl EeWonRouteLogic {
             }
             if let Some(r) = crate::persistobj::game_route_op(op, g(0), g(1)) {
                 return r;
-            }
-            if op == Op::EventNum {
-                if let Some(r) = crate::lobbyevt::route_event_num(g(0), g(1)) {
-                    return r;
-                }
             }
             if let Some((kind, values)) = conn_request(op, [g(0), g(1), g(2), g(3), g(4)], &|p| self.text_utf16(p)) {
                 ee_won_net::routecpp::request(g(0) as *mut c_void, kind, &values, std::ptr::null_mut());
@@ -929,8 +1066,141 @@ impl EeWonRouteLogic {
     fn dialog_do(&self, d: isize) -> isize {
         self.h(Op::DialogDo, &[d])
     }
+    #[cfg(test)]
     fn event_num(&self, e: isize, f: isize) -> isize {
         self.h(Op::EventNum, &[e, f])
+    }
+
+    // ---- the waits (P3-6): in the game (the model's logic) the status waits, dialogs and questions are begun or
+    // asked and the flow goes on in a continuation once they have ended; a driver's world answers the host's op at
+    // once and the continuation runs before the call returns, so its golden sees the original's ops in their order.
+    // The continuations end the original's scopes by hand: the locals it held are dropped in its order before the
+    // caller's continuation runs.
+
+    /// This logic's shared reference (a continuation's hold on it).
+    fn me(&self) -> RouteLogicRef {
+        RouteLogicRef(self.this.upgrade().expect("a routing logic lives in its RouteLogicRef"))
+    }
+    /// A held reference kept across a wait.
+    fn keep(&self, p: isize) -> Kept {
+        Kept { lg: self.me(), p, free: Op::Release }
+    }
+    /// A reference taken (`take`'s) and kept across a wait.
+    fn keep_taken(&self, p: isize) -> Kept {
+        if p != 0 {
+            self.h(Op::AddRef, &[p]);
+        }
+        self.keep(p)
+    }
+    /// A text kept across a wait.
+    fn keep_text(&self, p: isize) -> Kept {
+        Kept { lg: self.me(), p, free: Op::TextFree }
+    }
+    /// `RunWithStatus` of the WON op `waited` behind the status box of `t` and `d` in `mode` (`timeout` ms; 0 the
+    /// lobby's), begun: `then` once the box has ended.
+    fn wait_then(
+        &self,
+        waited: WonObj,
+        t: Res,
+        d: Res,
+        mode: i32,
+        timeout: u32,
+        then: impl FnOnce(&EeWonRouteLogic) + Send + 'static,
+    ) {
+        if !self.model {
+            self.run_status(waited.addr() as isize, t, d, mode as isize, timeout as isize);
+            return then(self);
+        }
+        let me = self.me();
+        crate::lobbyops::begin_with_status_timed(waited, t, d, mode, timeout, Box::new(move || then(&me)));
+    }
+    /// `LobbyDoDialog` of the routing dialog `dialog` asked: `then` gets its answer once it has ended (an
+    /// external UI's, or its own controls'); a driver's world runs its host's `DialogDo` (no inputs).
+    fn ask_then(&self, dialog: RouteDialog, then: impl FnOnce(&EeWonRouteLogic, DialogAnswer) + Send + 'static) {
+        if !self.model {
+            let accepted = self.dialog_do(dialog as isize) == DIALOG_OK;
+            return then(self, DialogAnswer { accepted, inputs: Vec::new() });
+        }
+        let me = self.me();
+        use crate::lanview::LobbyDialogKind;
+        let kind = match dialog {
+            RouteDialog::Password => LobbyDialogKind::Password,
+            RouteDialog::AddFriend => LobbyDialogKind::AddFriend,
+            #[cfg(test)]
+            RouteDialog::CreateRoom | RouteDialog::BadUser | RouteDialog::AdminAction => {
+                unreachable!("legacy replay handled above")
+            }
+        };
+        crate::lanview::ask_input(kind, move |answer| then(&me, answer));
+    }
+    /// The answered dialog's text input (the add friend's name, the password; `DialogText member` in a driver's
+    /// world, which reads the dialog), kept.
+    fn answer_text(&self, answer: &DialogAnswer, member: isize) -> Kept {
+        if !self.model {
+            return self.keep_text(self.h(Op::DialogText, &[member]));
+        }
+        self.keep_text(crate::lobbytext::gstring_of_units(&answer.units(0)))
+    }
+    /// `LobbyDoYesNoDialog(t, d)` asked: `then` gets whether it was a Yes.
+    fn yes_no_then(&self, t: Res, d: Res, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
+        if !self.model {
+            let yes = self.h(Op::YesNo, &[res(t), res(d)]) == DIALOG_OK;
+            return then(self, yes);
+        }
+        let me = self.me();
+        crate::lobbyops::begin_yes_no(res(t) | res(d) << 16, Box::new(move |yes| then(&me, yes)));
+    }
+    /// `LobbyLeaveGame(true)`: the game left, asked first; `then` gets whether it was left (false on a No).
+    fn leave_then(&self, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
+        if self.model {
+            if let Some(staging) = crate::lobbyprv::staging() {
+                let me = self.me();
+                return staging.leave_game_asked(true, move |left| then(&me, left));
+            }
+        }
+        let left = self.lobby(L_LEAVE_GAME, 1) != 0;
+        then(self, left)
+    }
+    /// `with_pending` over a flow: the pending server cleared after it, before `then`.
+    fn pending_then<T: Send + 'static>(
+        then: impl FnOnce(&EeWonRouteLogic, T) + Send + 'static,
+    ) -> impl FnOnce(&EeWonRouteLogic, T) + Send + 'static {
+        move |lg, r| {
+            lg.clear_pending();
+            then(lg, r)
+        }
+    }
+    /// A call answering its caller after its waits (`HostGame`, `JoinGame`): its result when the flow ended before
+    /// the call returned; else 2 (pending), the end then told to the staging logic (`finished`).
+    fn answer_after(
+        &self,
+        flow: impl FnOnce(&EeWonRouteLogic, Then),
+        finished: fn(&crate::stagingobj::EeWonStaging, bool),
+    ) -> isize {
+        let outcome = Arc::new(std::sync::Mutex::new(Outcome::Running));
+        let at_end = Arc::clone(&outcome);
+        flow(
+            self,
+            Box::new(move |_, ok| {
+                let mut o = at_end.lock().unwrap_or_else(|e| e.into_inner());
+                if *o == Outcome::Returned {
+                    drop(o);
+                    if let Some(staging) = crate::lobbyprv::staging() {
+                        finished(&staging, ok);
+                    }
+                } else {
+                    *o = Outcome::Done(ok);
+                }
+            }),
+        );
+        let mut o = outcome.lock().unwrap_or_else(|e| e.into_inner());
+        match *o {
+            Outcome::Done(ok) => ok as isize,
+            _ => {
+                *o = Outcome::Returned;
+                ANSWER_PENDING
+            }
+        }
     }
 
     // ---- the members
@@ -1014,6 +1284,12 @@ impl EeWonRouteLogic {
         }
         routing::default_server(&picks).map_or(0, |i| list[i])
     }
+    /// The current server and its game list are valid together only after the list refresh.
+    pub(crate) fn current_games(&self) -> Option<(isize, isize)> {
+        let server = self.current.get();
+        (server != 0 && self.have_game_list.get() && self.lists.1 != 0).then_some((server, self.lists.1))
+    }
+
     fn my_client(&self) -> isize {
         let s = self.current.get();
         if s == 0 {
@@ -1176,13 +1452,17 @@ impl EeWonRouteLogic {
         if group == 0 {
             return;
         }
-        let client = self.h(Op::ServerClient, &[server, self.rclient(r) as isize]);
+        let id = self.rclient(r);
+        let client = self.h(Op::ServerClient, &[server, id as isize]);
         if client == 0 {
             return;
         }
         let flags = self.rnum(r, EE_WON_RTF_MEMBER_FLAGS) as u8;
         self.h(Op::ServerAddClientToGroup, &[server, client, flags as isize, group]);
         let spec = self.room_spec(group, server);
+        if spec == 6 {
+            self.forget_request(id);
+        }
         if spec != 0 {
             self.ev_client(client, spec as isize, 0);
         }
@@ -1264,8 +1544,13 @@ impl EeWonRouteLogic {
         self.h(Op::EvAnnounceFriend, &[f, 4, 0]);
     }
     fn client_left_server(&self, r: isize, server: isize) {
-        let client = self.hold(self.h(Op::ServerRemoveClient, &[server, self.rclient(r) as isize]));
+        let id = self.rclient(r);
+        let client = self.hold(self.h(Op::ServerRemoveClient, &[server, id as isize]));
         if client.p != 0 {
+            if server == self.current.get() {
+                self.forget_request(id);
+                self.reply_target.lock().unwrap_or_else(|e| e.into_inner()).take_if(|p| p.id.0 == id);
+            }
             if !self.cb(client.p, C_FRIEND) {
                 return;
             }
@@ -1416,14 +1701,14 @@ impl EeWonRouteLogic {
             return;
         }
         if self.chat.get() == 0 {
-            self.assign(&self.game, 0);
+            self.set_game_room(0);
             self.leave_server();
         } else {
             let conn = self.connection();
             if conn != 0 {
                 self.conn_do(conn, 8, self.gid(self.game.get()) as isize);
             }
-            self.assign(&self.game, 0);
+            self.set_game_room(0);
         }
         self.ev_left_room(6, false, true);
     }
@@ -1435,7 +1720,7 @@ impl EeWonRouteLogic {
         let c = self.chat.get();
         if c != 0 {
             self.conn_do(conn, 8, self.gid(c) as isize);
-            self.assign(&self.chat, 0);
+            self.set_chat_room(0);
             self.ev_left_room(5, false, true);
         }
         self.set_client_flags(conn, 0, 0, 0xffff_ffff, 0xfffb_ffff);
@@ -1447,7 +1732,7 @@ impl EeWonRouteLogic {
         }
         self.lobby(L_LEAVE_GAME, 0);
         self.leave_server();
-        self.join_default_room(true);
+        self.join_default_room(true, |_, _| {});
     }
     fn leave_server(&self) {
         let c = self.current.get();
@@ -1462,11 +1747,11 @@ impl EeWonRouteLogic {
         }
         self.have_game_list.set(false);
         self.assign(&self.current, 0);
-        self.assign(&self.chat, 0);
+        self.set_chat_room(0);
         self.gldo(1, 0, 0);
         self.h(Op::EvSyncGameList, &[]);
         if self.game.get() != 0 {
-            self.assign(&self.game, 0);
+            self.set_game_room(0);
             self.lobby(L_GAME_DISCONNECTED, 1);
         }
     }
@@ -1560,7 +1845,7 @@ impl EeWonRouteLogic {
             if self.game.get() == 0 {
                 self.leave_server();
             } else {
-                self.assign(&self.chat, 0);
+                self.set_chat_room(0);
                 self.ev_left_room(5, false, false);
             }
         } else {
@@ -1578,95 +1863,113 @@ impl EeWonRouteLogic {
     // ---- joining servers and rooms
 
     /// A connect attempt's body, the pending server cleared on every exit (`PendingServerCleanup`).
-    fn with_pending<T>(&self, body: impl FnOnce() -> T) -> T {
-        let r = body();
-        self.clear_pending();
-        r
-    }
-    fn host_game(&self, game: isize) -> bool {
+    fn host_game(&self, game: isize, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
         if self.pending.get() != 0 || self.game.get() != 0 {
-            return false;
+            return then(self, false);
         }
         let mut server = self.current.get();
         if server == 0 {
             server = self.default_server();
         }
         if server == 0 {
-            return false;
+            return then(self, false);
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(server, false) {
-                return false;
+        let done = Self::pending_then(then);
+        self.connect_to_server(server, false, move |lg, connected| {
+            if !connected {
+                return done(lg, false);
             }
             let mut flags = 0;
-            if self.gmnum(game, GM_ASK_TO_JOIN) != 0 {
+            if lg.gmnum(game, GM_ASK_TO_JOIN) != 0 {
                 flags = 0x100;
             }
-            if self.gmnum(game, GM_INVITE_ONLY) != 0 {
+            if lg.gmnum(game, GM_INVITE_ONLY) != 0 {
                 flags |= 0x80;
             }
-            let mut id = 0u16;
-            let name = self.text(self.h(Op::GameText, &[game, 0]));
-            let password = self.text(self.h(Op::GameText, &[game, 1]));
-            if !self.create_group(self.pending.get(), name.p, password.p, flags, &mut id) {
-                return false;
-            }
-            drop(password);
-            drop(name);
-            self.joined_group(id, true);
-            if self.connection() == 0 {
-                return false;
-            }
-            self.h(Op::GameDo, &[game, 1, id as isize]);
-            self.snum_do(server, 2, 0);
-            let g = self.game.get();
-            if g != 0 {
-                self.h(Op::GameDo, &[game, 2, self.gnum(g, G_CLIENTS)]);
-            }
-            true
-        })
+            let name = lg.keep_text(lg.h(Op::GameText, &[game, 0]));
+            let password = lg.keep_text(lg.h(Op::GameText, &[game, 1]));
+            let (n, p) = (name.p, password.p);
+            lg.create_group(lg.pending.get(), n, p, flags, move |lg, id| {
+                drop(password);
+                drop(name);
+                let Some(id) = id else { return done(lg, false) };
+                lg.joined_group(id, true);
+                if lg.connection() == 0 {
+                    return done(lg, false);
+                }
+                lg.h(Op::GameDo, &[game, 1, id as isize]);
+                lg.snum_do(server, 2, 0);
+                let g = lg.game.get();
+                if g != 0 {
+                    lg.h(Op::GameDo, &[game, 2, lg.gnum(g, G_CLIENTS)]);
+                }
+                done(lg, true)
+            });
+        });
     }
-    fn join_game(&self, game: isize) -> bool {
+    fn join_game(&self, game: isize, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
         if self.pending.get() != 0 || self.game.get() != 0 || self.current.get() == 0 || self.gmnum(game, GM_TYPE) != 2
         {
-            return false;
+            return then(self, false);
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(self.current.get(), false) {
-                return false;
+        let done = Self::pending_then(then);
+        self.connect_to_server(self.current.get(), false, move |lg, connected| {
+            if !connected {
+                return done(lg, false);
             }
-            if !self.join_group(self.pending.get(), self.gmnum(game, GM_GROUP_ID) as u16 as i32) {
-                return false;
-            }
-            self.joined_group(self.gmnum(game, GM_GROUP_ID) as u16, true);
-            let g = self.game.get();
-            if g != 0 {
-                self.h(Op::GameDo, &[game, 2, self.gnum(g, G_CLIENTS)]);
-            }
-            true
-        })
+            lg.join_group(lg.pending.get(), lg.gmnum(game, GM_GROUP_ID) as u16 as i32, move |lg, joined| {
+                if !joined {
+                    return done(lg, false);
+                }
+                lg.joined_group(lg.gmnum(game, GM_GROUP_ID) as u16, true);
+                let g = lg.game.get();
+                if g != 0 {
+                    lg.h(Op::GameDo, &[game, 2, lg.gnum(g, G_CLIENTS)]);
+                }
+                done(lg, true)
+            });
+        });
     }
-    fn join_default_room(&self, show_status: bool) -> bool {
-        let server = self.default_server();
-        if server == 0 {
-            return false;
+    pub(crate) fn available_servers(&self) -> impl Iterator<Item = isize> + '_ {
+        (0..self.h(Op::ListNum, &[0])).map(|i| self.h(Op::ListAt, &[i])).filter(|&s| s != 0)
+    }
+
+    pub(crate) fn join_server_room(&self, server: isize) {
+        if self.pending.get() == 0 && server != self.current.get() {
+            self.join_preferred_room(server, true, |_, _| {});
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(server, show_status) {
-                return false;
+    }
+
+    fn join_default_room(&self, show_status: bool, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
+        self.join_preferred_room(self.default_server(), show_status, then);
+    }
+
+    fn join_preferred_room(
+        &self,
+        server: isize,
+        show_status: bool,
+        then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static,
+    ) {
+        if server == 0 {
+            return then(self, false);
+        }
+        let done = Self::pending_then(then);
+        self.connect_to_server(server, show_status, move |lg, connected| {
+            if !connected {
+                return done(lg, false);
             }
             let mut best = 0;
             let mut i = 0;
-            while i < self.snum(server, S_GROUP_COUNT) {
-                let g = self.h(Op::ServerGroupAt, &[server, i]);
-                if self.gnum(g, G_PUBLIC_CHAT) != 0 {
-                    if self.gnum(g, G_LAST_ROOM) != 0 {
+            while i < lg.snum(server, S_GROUP_COUNT) {
+                let g = lg.h(Op::ServerGroupAt, &[server, i]);
+                if lg.gnum(g, G_PUBLIC_CHAT) != 0 {
+                    if lg.gnum(g, G_LAST_ROOM) != 0 {
                         best = g;
                         break;
                     }
                     if best == 0
-                        || (self.gnum(g, G_NUM_CLIENTS) as i32 > self.gnum(best, G_NUM_CLIENTS) as i32
-                            && (self.gnum(g, G_NUM_CLIENTS) as i32) < 50)
+                        || (lg.gnum(g, G_NUM_CLIENTS) as i32 > lg.gnum(best, G_NUM_CLIENTS) as i32
+                            && (lg.gnum(g, G_NUM_CLIENTS) as i32) < 50)
                     {
                         best = g;
                     }
@@ -1675,14 +1978,16 @@ impl EeWonRouteLogic {
             }
             let mut id = 0;
             if best != 0 {
-                id = self.gid(best) as i32;
+                id = lg.gid(best) as i32;
             }
-            if !self.join_group(self.pending.get(), id) {
-                return false;
-            }
-            self.joined_group(id as u16, false);
-            true
-        })
+            lg.join_group(lg.pending.get(), id, move |lg, joined| {
+                if !joined {
+                    return done(lg, false);
+                }
+                lg.joined_group(id as u16, false);
+                done(lg, true)
+            });
+        });
     }
     fn refresh_game_list(&self) {
         if !self.pref(P_INTERNET_SCREEN) {
@@ -1720,9 +2025,9 @@ impl EeWonRouteLogic {
         }
         let group = self.h(Op::ServerGroup, &[current, id as isize]);
         if is_game {
-            self.assign(&self.game, group);
+            self.set_game_room(group);
         } else {
-            self.assign(&self.chat, group);
+            self.set_chat_room(group);
         }
         if group == 0 {
             return;
@@ -1765,6 +2070,58 @@ impl EeWonRouteLogic {
         }
         self.h(Op::ListFree, &[list, 1]);
     }
+    fn forget_request(&self, id: u16) {
+        self.join_requests.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.client_id != id);
+    }
+
+    pub(crate) fn request_join(&self, client: isize, player: String, comment: String) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if self.game.get() == 0 || client == 0 {
+            return;
+        }
+        let client_id = self.cid(client);
+        let user_id = self.won_id(client);
+        let request = crate::lanview::JoinRequest { key: NEXT.fetch_add(1, Ordering::Relaxed), player, comment };
+        let mut requests = self.join_requests.lock().unwrap_or_else(|e| e.into_inner());
+        requests.retain(|r| r.client_id != client_id);
+        requests.push(PendingJoinRequest { client_id, user_id, request });
+    }
+
+    pub(crate) fn join_requests(&self) -> Vec<crate::lanview::JoinRequest> {
+        self.join_requests.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|r| r.request.clone()).collect()
+    }
+
+    pub(crate) fn answer_join_request(&self, key: u64, accept: bool) {
+        let request = {
+            let mut requests = self.join_requests.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(index) = requests.iter().position(|r| r.request.key == key) else { return };
+            requests.remove(index)
+        };
+        let game = self.game.get();
+        let server = self.current.get();
+        if game == 0
+            || server == 0
+            || self.pending.get() != 0
+            || self.gnum(game, G_CAPTAIN_ID) != self.snum(server, S_MY_CLIENT_ID)
+        {
+            return;
+        }
+        let conn = self.connection();
+        let client = self.h(Op::ServerClient, &[server, request.client_id as isize]);
+        if conn == 0
+            || client == 0
+            || self.won_id(client) != request.user_id
+            || self.cb(client, C_IN_GAME)
+            || self.cb(client, C_BLOCKED)
+            || self.cb(client, C_IGNORED)
+        {
+            return;
+        }
+        self.h(Op::ConnAccept, &[conn, self.gid(game) as isize, request.client_id as isize, accept as isize]);
+    }
+
+    #[cfg(test)]
     fn accept_client(&self, event: isize) {
         let current = self.current.get();
         if current == 0 || self.game.get() == 0 {
@@ -1784,6 +2141,78 @@ impl EeWonRouteLogic {
         let accepted = self.event_num(event, E_ACCEPTED);
         self.h(Op::ConnAccept, &[conn, group, id, accepted]);
     }
+    fn friend_status(&self, f: isize) -> crate::lanview::FriendStatus {
+        use crate::lanview::FriendStatus;
+        use crate::model::{FRIEND_IN_CHAT, FRIEND_IN_GAME, FRIEND_LOCATING};
+
+        let flags = self.fnum(f, F_FLAGS) as u8;
+        if flags & FRIEND_LOCATING != 0 {
+            FriendStatus::Locating
+        } else if self.fnum(f, F_ANONYMOUS) != 0 || !self.b(Op::FriendAddressValid, &[f]) {
+            FriendStatus::Offline
+        } else if flags & FRIEND_IN_GAME != 0 {
+            FriendStatus::InGame
+        } else if flags & FRIEND_IN_CHAT != 0 {
+            FriendStatus::InChat
+        } else {
+            FriendStatus::Online
+        }
+    }
+
+    pub(crate) fn friends(&self) -> Vec<crate::lanview::InternetFriend> {
+        (0..self.h(Op::FriendCount, &[]))
+            .filter_map(|i| {
+                let f = self.h(Op::FriendAt, &[i]);
+                if f == 0 {
+                    return None;
+                }
+                let user_id = self.user_id(f);
+                if user_id == 0 {
+                    return None;
+                }
+                let status = self.friend_status(f);
+                use crate::lanview::FriendStatus;
+                use crate::modelobj::{text, ModelText};
+                let location = match status {
+                    FriendStatus::Offline | FriendStatus::Locating => String::new(),
+                    _ => text(f, ModelText::FriendLocation).to_string(),
+                };
+                Some(crate::lanview::InternetFriend {
+                    user_id,
+                    name: text(f, ModelText::FriendName).to_string(),
+                    status,
+                    location,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn selected_friend_action(&self, action: crate::lanview::InternetFriendAction) {
+        use crate::lanview::{FriendStatus, InternetFriendAction as Action};
+
+        if self.pending.get() != 0 || self.connection() == 0 {
+            return;
+        }
+        let id = match action {
+            Action::Add => return self.add_friend(),
+            Action::Refresh => return self.locate_friends(),
+            Action::Locate(id) | Action::Remove(id) | Action::JoinRoom(id) => id,
+        };
+        if id == 0 {
+            return;
+        }
+        let f = self.h(Op::FindFriend, &[id as isize]);
+        if f == 0 || self.user_id(f) != id {
+            return;
+        }
+        match action {
+            Action::Locate(_) if self.friend_status(f) != FriendStatus::Locating => self.locate_friend(f, 5),
+            Action::Remove(_) => self.remove_friend(f),
+            Action::JoinRoom(_) if self.friend_status(f) == FriendStatus::InChat => self.join_friend(f),
+            _ => {}
+        }
+    }
+
     fn remove_friend(&self, f: isize) {
         if f == 0 {
             return;
@@ -1799,6 +2228,7 @@ impl EeWonRouteLogic {
         self.ev_friend(f, 1);
         self.h(Op::RemoveFriend, &[self.user_id(f) as isize]);
     }
+    #[cfg(test)]
     fn friend_action(&self, event: isize) {
         let f = self.event_num(event, E_FRIEND);
         if f == 0 {
@@ -1810,6 +2240,7 @@ impl EeWonRouteLogic {
             spec = 5;
         }
         match action {
+            #[cfg(test)]
             5 | 4 => {
                 if action == 5 {
                     let current = self.current.get();
@@ -1853,6 +2284,7 @@ impl EeWonRouteLogic {
         }
         best.map_or(0, |(_, g)| g)
     }
+    #[cfg(test)]
     fn jump_to_room(&self, event: isize) {
         let current = self.current.get();
         if self.pending.get() != 0 || current == 0 || !self.b(Op::EventAddressIs, &[event, current]) {
@@ -1868,71 +2300,181 @@ impl EeWonRouteLogic {
                 self.h(Op::JoinGame, &[game]);
             }
         } else {
-            self.join_chat_room(self.current.get(), self.event_num(event, E_JUMP_GROUP) as u16);
+            self.join_chat_room(self.current.get(), self.event_num(event, E_JUMP_GROUP) as u16, |_, _| {});
         }
     }
+    #[cfg(test)]
     fn quick_play(&self, event: isize) {
-        if self.lobby(L_LEAVE_GAME, 1) == 0 {
+        // the event read at each pick, as the original's (held past the waits in the game)
+        self.start_quick_play(QuickPlay::Event(event));
+    }
+
+    pub(crate) fn play_skill(&self, skill: crate::lanview::QuickPlaySkill) {
+        self.start_quick_play(QuickPlay::Skill(skill));
+    }
+
+    fn start_quick_play(&self, play: QuickPlay) {
+        self.leave_then(move |lg, left| {
+            if !left {
+                return;
+            }
+            if lg.current.get() == 0 {
+                return lg.join_default_room(false, move |lg, _| lg.quick_play_joined(play));
+            }
+            lg.quick_play_joined(play);
+        });
+    }
+    /// Quick Play on a server: the game list waited for, then a game picked.
+    fn quick_play_joined(&self, play: QuickPlay) {
+        if self.current.get() == 0 {
             return;
         }
-        if self.current.get() == 0 {
-            self.join_default_room(false);
+        if self.have_game_list.get() {
+            return self.quick_play_pick(play);
         }
+        let w = self.hold(self.h(Op::AsyncOpNew, &[]));
+        self.assign(&self.wait_op, w.p);
+        drop(w);
+        let waited = WonObj::from_addr(self.wait_op.get() as usize);
+        let (t, d) = (Res::RoutingLogic_GettingGameListTitle_String, Res::RoutingLogic_GettingGameListDetails_String);
+        self.wait_then(waited, t, d, 1, 0, move |lg| {
+            lg.assign(&lg.wait_op, 0);
+            if lg.have_game_list.get() {
+                lg.quick_play_pick(play);
+            }
+        });
+    }
+    /// Quick Play's pick: the best game joined, or the pings collected and the pick again, or asked to host.
+    fn quick_play_pick(&self, play: QuickPlay) {
         if self.current.get() == 0 {
             return;
         }
-        if !self.have_game_list.get() {
-            let w = self.hold(self.h(Op::AsyncOpNew, &[]));
-            self.assign(&self.wait_op, w.p);
-            drop(w);
-            self.run_status(
-                self.wait_op.get(),
-                Res::RoutingLogic_GettingGameListTitle_String,
-                Res::RoutingLogic_GettingGameListDetails_String,
-                1,
-                0,
-            );
-            self.assign(&self.wait_op, 0);
-            if !self.have_game_list.get() {
-                return;
-            }
+        let skill = match &play {
+            QuickPlay::Skill(skill) => *skill as i32,
+            #[cfg(test)]
+            QuickPlay::Event(event) => self.event_num(*event, E_QUICK_PLAY_TYPE) as i32,
+        };
+        let game = self.select_game(skill, 1000);
+        if game != 0 {
+            self.h(Op::JoinGame, &[game]);
+            return;
         }
-        loop {
-            if self.current.get() == 0 {
-                return;
-            }
-            let game = self.select_game(self.event_num(event, E_QUICK_PLAY_TYPE) as i32, 1000);
-            if game != 0 {
-                self.h(Op::JoinGame, &[game]);
-                return;
-            }
-            if self.lobby(L_PINGS_TO_DO, 0) as i32 > 0 {
-                let w = self.hold(self.h(Op::AsyncOpNew, &[]));
-                self.run_status(
-                    w.p,
-                    Res::RoutingLogic_CollectingPingsTitle_String,
-                    Res::RoutingLogic_CollectingPingsDetails_String,
-                    2,
-                    1000,
-                );
-                if self.b(Op::OpKilled, &[w.p]) {
+        if self.lobby(L_PINGS_TO_DO, 0) as i32 > 0 {
+            let w = self.keep(self.h(Op::AsyncOpNew, &[]));
+            let (t, d) =
+                (Res::RoutingLogic_CollectingPingsTitle_String, Res::RoutingLogic_CollectingPingsDetails_String);
+            return self.wait_then(w.obj(), t, d, 2, 1000, move |lg| {
+                if lg.b(Op::OpKilled, &[w.p]) {
                     return;
                 }
-            } else {
-                let answer = self.h(
-                    Op::YesNo,
-                    &[
-                        res(Res::GameStagingLogic_NoQuickPlayGameTitle_String),
-                        res(Res::GameStagingLogic_NoQuickPlayGameDetails_String),
-                    ],
-                );
-                if answer == DIALOG_OK {
-                    self.lobby(L_HOST_GAME, 0);
+                drop(w);
+                lg.quick_play_pick(play);
+            });
+        }
+        let (t, d) =
+            (Res::GameStagingLogic_NoQuickPlayGameTitle_String, Res::GameStagingLogic_NoQuickPlayGameDetails_String);
+        self.yes_no_then(t, d, |lg, yes| {
+            if yes {
+                lg.lobby(L_HOST_GAME, 0);
+            }
+        });
+    }
+    fn add_client_friend(&self, client: isize) {
+        if self.won_id(client) == 0 || self.cb(client, C_FRIEND) || !self.can_add_friend() {
+            return;
+        }
+        self.h(Op::ClientDo, &[client, 3, 1]);
+        self.ev_client(client, 4, 2);
+        let f = self.h(Op::AddFriendOfClient, &[client]);
+        if f == 0 {
+            return;
+        }
+        let here = self.h(Op::ServerFindByWonId, &[self.current.get(), self.won_id(client) as isize]);
+        if here != 0 {
+            self.fdo(f, 3, self.current.get(), 0);
+            self.fdo(f, 2, here, 0);
+        }
+        self.ev_friend(f, 0);
+    }
+
+    fn player_menu(&self, client: isize, user_id: u32, command: crate::lanview::PlayerCommand) {
+        use crate::lanview::PlayerCommand as Command;
+        if self.pending.get() != 0 || self.won_id(client) != user_id {
+            return;
+        }
+        let me = self.my_client();
+        if me == 0 {
+            return;
+        }
+        if client == me {
+            if let Command::Away(away) = command {
+                self.suppress_idle.set(away);
+                self.set_client_flags(self.connection(), AWAY, if away { AWAY } else { 0 }, 0, 0);
+            }
+            return;
+        }
+        match command {
+            Command::Away(_) => {}
+            Command::Block(value) => {
+                self.h(Op::SetBlocked, &[client, isize::from(value)]);
+            }
+            Command::Ignore(value) => {
+                self.h(Op::SetIgnored, &[client, isize::from(value)]);
+            }
+            Command::Invite(value) => {
+                if self.cnum(me, C_GAME_ID) != self.cnum(client, C_GAME_ID) {
+                    self.invite_client(client, value, 0);
                 }
-                return;
+            }
+            Command::Friend(true) => self.add_client_friend(client),
+            Command::Friend(false) => {
+                if self.cb(client, C_FRIEND) {
+                    self.selected_friend_action(crate::lanview::InternetFriendAction::Remove(user_id));
+                }
             }
         }
     }
+
+    /// Actions from a selected row, after the UI thread resolves the current client.
+    pub(crate) fn selected_player_action(&self, client: isize, action: crate::lanview::InternetPlayerAction) {
+        if client == 0 || self.connection() == 0 {
+            return;
+        }
+        match action {
+            crate::lanview::InternetPlayerAction::Menu { user_id, command } => {
+                self.player_menu(client, user_id, command)
+            }
+            _ if self.my_client() == client => {}
+            crate::lanview::InternetPlayerAction::AddFriend => self.add_client_friend(client),
+            crate::lanview::InternetPlayerAction::Moderate(input) => {
+                use crate::lanview::ModerationKind;
+                let mine = self.my_client();
+                if mine == 0
+                    || self.pending.get() != 0
+                    || self.chat.get() == 0
+                    || !(self.cb(mine, C_MODERATOR) || self.cb(mine, C_ADMIN))
+                {
+                    return;
+                }
+                let action = match input.kind {
+                    ModerationKind::Ban => 2,
+                    ModerationKind::Kick => 7,
+                    ModerationKind::Mute => 8,
+                    ModerationKind::Unmute => 14,
+                    ModerationKind::Warn => 15,
+                };
+                self.admin_action_run(
+                    AdminAction { action, spec: 1, client, show: true, conn: self.connection() },
+                    Some(input),
+                );
+            }
+            crate::lanview::InternetPlayerAction::Ignore(value) => {
+                self.h(Op::SetIgnored, &[client, isize::from(value)]);
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn client_action(&self, event: isize) {
         let current = self.current.get();
         if current == 0 {
@@ -1950,28 +2492,13 @@ impl EeWonRouteLogic {
             return;
         }
         match self.event_num(event, E_CA_ACTION) as i32 {
+            #[cfg(test)]
             18 => self.show_client_options(client, self.event_num(event, E_CA_SPEC) as i32),
             2 | 7 | 8 | 14 | 15 => {
                 let action = self.event_num(event, E_CA_ACTION) as i32;
                 self.do_admin_action(action, self.event_num(event, E_CA_SPEC) as i32, client)
             }
-            1 => {
-                if self.won_id(client) == 0 || self.cb(client, C_FRIEND) || !self.can_add_friend() {
-                    return;
-                }
-                self.h(Op::ClientDo, &[client, 3, 1]);
-                self.ev_client(client, 4, 2);
-                let f = self.h(Op::AddFriendOfClient, &[client]);
-                if f == 0 {
-                    return;
-                }
-                let here = self.h(Op::ServerFindByWonId, &[self.current.get(), self.won_id(client) as isize]);
-                if here != 0 {
-                    self.fdo(f, 3, self.current.get(), 0);
-                    self.fdo(f, 2, here, 0);
-                }
-                self.ev_friend(f, 0);
-            }
+            1 => self.add_client_friend(client),
             9 => {
                 if !self.cb(client, C_FRIEND) {
                     return;
@@ -2045,9 +2572,354 @@ impl EeWonRouteLogic {
         self.h(Op::EvInvitationSent, &[self.game.get(), client, invite as isize, comment]);
         true
     }
+    pub(crate) fn prompt(&self) -> Option<(u64, crate::lanview::InternetPrompt)> {
+        let state = self.prompt.lock().unwrap_or_else(|e| e.into_inner());
+        state.1.clone().map(|prompt| (state.0, prompt))
+    }
+
+    fn set_prompt(&self, value: Option<crate::lanview::InternetPrompt>) {
+        let mut state = self.prompt.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = state.0.wrapping_add(1);
+        state.1 = value;
+    }
+
+    fn room_restrictions(&self) -> std::sync::MutexGuard<'_, RoomRestrictions> {
+        self.restrictions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn moderated_chat(&self) -> Option<(isize, u16)> {
+        let conn = self.connection();
+        let chat = self.chat.get();
+        let mine = self.my_client();
+        if conn == 0
+            || chat == 0
+            || self.pending.get() != 0
+            || mine == 0
+            || !(self.cb(mine, C_MODERATOR) || self.cb(mine, C_ADMIN))
+        {
+            return None;
+        }
+        let group = self.gid(chat);
+        (group != u16::MAX).then_some((conn, group))
+    }
+
+    pub(crate) fn restrictions(&self) -> Vec<crate::lanview::InternetRestriction> {
+        if self.moderated_chat().is_none() {
+            return Vec::new();
+        }
+        self.room_restrictions().rows.clone()
+    }
+
+    pub(crate) fn refresh_restrictions(&self) {
+        let revision = self.room_restrictions().invalidate();
+        self.request_restrictions(revision, false, false, true);
+    }
+
+    // Each operation owns its records until the completion callback. Serialize the two
+    // lists because the status dialog can only own one operation at a time.
+    fn request_restrictions(&self, revision: u64, muted: bool, server_wide: bool, both: bool) {
+        let Some((conn, group)) = self.moderated_chat() else { return };
+        let op = self.keep(self.h(Op::RNew, &[conn, RT_GET_BAD_USER_LIST]));
+        if op.p == 0 {
+            return;
+        }
+        self.rset(op.p, EE_WON_RTF_LIST_TYPE, if muted { 2 } else { 1 });
+        self.rset(op.p, EE_WON_RTF_GROUP_ID, if server_wide { 0xffff } else { group as isize });
+        self.rset(op.p, EE_WON_RTF_FLAGS8, 0x0f);
+        let (t, d) = (Res::RoutingLogic_GetBadUsersTitle_String, Res::RoutingLogic_GetBadUsersDetails_String);
+        self.wait_then(op.obj(), t, d, 1, 0, move |lg| {
+            if lg.status(op.p) != 0 || lg.moderated_chat() != Some((conn, group)) {
+                return;
+            }
+            let records = crate::dlgsplit::route_bad_users(ee_won_net::cppnet::route_op_rust(op.obj().ptr()));
+            if lg.accept_restrictions(revision, muted, records) && both && !muted {
+                lg.request_restrictions(revision, true, false, false);
+            }
+        });
+    }
+
+    fn accept_restrictions(&self, revision: u64, muted: bool, records: Vec<crate::dlgsplit::BadUserRec>) -> bool {
+        use crate::lanview::{InternetRestriction, RestrictionKey};
+        let mut cache = self.room_restrictions();
+        if cache.revision != revision {
+            return false;
+        }
+        let server_wide = cache.server_wide;
+        cache.rows.extend(records.into_iter().filter(|r| r.user_id != 0).map(|r| InternetRestriction {
+            key: RestrictionKey { revision, user_id: r.user_id, muted, server_wide },
+            name: String::from_utf16_lossy(&r.name),
+            reason: String::from_utf16_lossy(&r.comment),
+            remaining_mins: r.expiration.div_ceil(60),
+        }));
+        true
+    }
+
+    pub(crate) fn remove_restriction(&self, key: crate::lanview::RestrictionKey) {
+        let Some((conn, group)) = self.moderated_chat() else { return };
+        let group = {
+            let mut cache = self.room_restrictions();
+            if cache.revision != key.revision || !cache.rows.iter().any(|r| r.key == key) {
+                return;
+            }
+            cache.rows.retain(|r| r.key != key);
+            if cache.server_wide {
+                u16::MAX
+            } else {
+                group
+            }
+        };
+        let action = if key.muted { Op::ConnMuteByWonId } else { Op::ConnBanByWonId };
+        self.h(action, &[conn, group as isize, key.user_id as isize]);
+    }
+
+    fn set_game_room(&self, group: isize) {
+        if group != self.game.get() {
+            self.game_lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.join_requests.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        self.assign(&self.game, group);
+    }
+
+    pub(crate) fn game_lines(&self) -> Vec<crate::lanobj::LanChatLine> {
+        self.game_lines.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
+
+    pub(crate) fn clear_game_chat(&self, team: bool) {
+        self.game_lines.lock().unwrap_or_else(|e| e.into_inner()).retain(|line| line.team != team);
+    }
+
+    pub(crate) fn clear_room_chat(&self) {
+        self.chat_lines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn set_chat_room(&self, group: isize) {
+        if group != self.chat.get() {
+            self.clear_room_chat();
+            self.reply_target.lock().unwrap_or_else(|e| e.into_inner()).take();
+            self.room_restrictions().invalidate();
+            self.set_prompt(None);
+            self.assign(&self.chat, group);
+        }
+    }
+
+    pub(crate) fn chat_lines(&self) -> Vec<crate::lanview::InternetChatLine> {
+        self.chat_lines.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
+
+    /// RecvChat carries all four channels. Keep the staging and browser transcripts separate.
+    pub(crate) fn record_chat(
+        &self,
+        spec: isize,
+        flags: u16,
+        sender: isize,
+        target: Option<isize>,
+        text: String,
+        name: impl Fn(isize) -> String,
+    ) {
+        use crate::lanview::InternetChatChannel::*;
+        if matches!(spec, 6 | 0x16) {
+            let team = spec == 0x16;
+            let game = self.game.get();
+            if game == 0 || target.is_some() || flags & 4 != 0 || (flags & 0x100 != 0) != team {
+                return;
+            }
+            // A team line is addressed to clients instead of a group. Ignore delayed
+            // deliveries from a player who is not in this game anymore.
+            if team && (!self.cb(sender, C_IN_GAME) || self.cnum(sender, C_GAME_ID) as u16 != self.gid(game)) {
+                return;
+            }
+            self.push_game_line(crate::lanobj::LanChatLine {
+                sender: name(sender),
+                text,
+                emote: flags & 2 != 0,
+                team,
+                ..Default::default()
+            });
+            return;
+        }
+        let channel = match (spec, flags & 4 != 0, target) {
+            (5, false, None) if flags & 2 != 0 => Emote,
+            (5, false, None) => Room,
+            (4, true, Some(target)) => {
+                let me = self.my_client();
+                if me == target && me != sender {
+                    let peer = crate::lanview::WhisperTarget {
+                        id: crate::lanview::ClientId(self.cid(sender)),
+                        user_id: self.won_id(sender),
+                        name: name(sender),
+                    };
+                    if self.game_member(sender) {
+                        self.push_game_line(crate::lanobj::LanChatLine {
+                            sender: peer.name.clone(),
+                            text: text.clone(),
+                            whisper: Some(crate::lanview::GameWhisper::Incoming(peer.clone())),
+                            ..Default::default()
+                        });
+                    }
+                    if self.chat.get() != 0 {
+                        *self.reply_target.lock().unwrap_or_else(|e| e.into_inner()) = Some(peer);
+                    }
+                    IncomingWhisper
+                } else if me == sender {
+                    if self.game_member(target) {
+                        self.push_game_line(crate::lanobj::LanChatLine {
+                            sender: name(sender),
+                            text: text.clone(),
+                            whisper: Some(crate::lanview::GameWhisper::Outgoing(name(target))),
+                            ..Default::default()
+                        });
+                    }
+                    OutgoingWhisper(name(target))
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        };
+        if self.chat.get() != 0 {
+            self.push_chat(crate::lanview::InternetChatLine { sender: name(sender), channel, text });
+        }
+    }
+
+    fn game_member(&self, client: isize) -> bool {
+        let game = self.game.get();
+        game != 0 && self.cb(client, C_IN_GAME) && self.cnum(client, C_GAME_ID) as u16 == self.gid(game)
+    }
+
+    pub(crate) fn push_game_line(&self, line: crate::lanobj::LanChatLine) {
+        let mut lines = self.game_lines.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() >= 200 {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    pub(crate) fn reply_target(&self) -> Option<crate::lanview::WhisperTarget> {
+        self.reply_target.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Resolve the peer once more on the routing thread. A later whisper or a
+    /// replaced account must never redirect an already composed private line.
+    pub(crate) fn reply_to_whisper(&self, target: &crate::lanview::WhisperTarget, text: &str) {
+        if self.reply_target().as_ref() != Some(target) || self.current.get() == 0 {
+            return;
+        }
+        self.private_line(target, text, false);
+    }
+
+    pub(crate) fn send_game_whisper(&self, target: &crate::lanview::WhisperTarget, text: &str) {
+        if self.current.get() != 0 {
+            self.private_line(target, text, true);
+        }
+    }
+
+    fn private_line(&self, target: &crate::lanview::WhisperTarget, text: &str, game: bool) {
+        let client = self.h(Op::ServerClient, &[self.current.get(), target.id.0 as isize]);
+        if client == 0
+            || (game && !self.game_member(client))
+            || self.won_id(client) != target.user_id
+            || self.cb(client, C_BLOCKED)
+            || self.cb(client, C_IGNORED)
+        {
+            return;
+        }
+        self.send_chat_line(text, Some(target.id.0));
+    }
+
+    pub(crate) fn invitation_notice(&self, text: String) {
+        if self.chat.get() != 0 {
+            self.push_chat(crate::lanview::InternetChatLine {
+                sender: String::new(),
+                channel: crate::lanview::InternetChatChannel::System,
+                text,
+            });
+        }
+    }
+
+    fn push_chat(&self, line: crate::lanview::InternetChatLine) {
+        let mut lines = self.chat_lines.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() >= 200 {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    /// The game room uses the group's id. Team chat uses only teammates' client
+    /// ids, as in the text command parser. Never send an empty team to the group.
+    pub(crate) fn send_game_line(&self, text: &str, team: bool) -> bool {
+        let game = self.game.get();
+        if game == 0 || self.pending.get() != 0 || text.trim().is_empty() || text.chars().count() > 256 {
+            return false;
+        }
+        let conn = self.connection();
+        if conn == 0 {
+            return false;
+        }
+        let recipients = if team {
+            let mine = self.my_client();
+            if mine == 0 {
+                return false;
+            }
+            let ids = self.teammates(mine, self.gnum(game, G_CLIENTS));
+            if ids.is_empty() {
+                return false;
+            }
+            Some(ids)
+        } else {
+            None
+        };
+        let value = ee_won_core::text::WonText::from_utf16(&text.encode_utf16().collect::<Vec<_>>());
+        let gui = crate::lobbytext::gstring_of_units(value.units());
+        if let Some(ids) = recipients {
+            self.h(Op::ConnSendChatTo, &[conn, gui, 0x100, ids.len() as isize, ids.as_ptr() as isize]);
+        } else {
+            self.h(Op::ConnSendChat, &[conn, gui, 0, self.gid(game) as isize]);
+        }
+        crate::lobbytext::gstring_free(gui);
+        true
+    }
+
+    fn teammates(&self, mine: isize, clients: isize) -> Vec<u16> {
+        let mut ids = Vec::new();
+        let it = self.h(Op::IterNew, &[clients]);
+        while self.h(Op::IterHasMore, &[it]) != 0 {
+            let c = self.h(Op::IterNext, &[it]);
+            if self.b(Op::ClientIsTeammate, &[mine, c]) {
+                ids.push(self.cid(c));
+            }
+        }
+        self.h(Op::ListFree, &[it, 3]);
+        ids
+    }
+
+    /// Use the same single-recipient routing request as the parser's room and whisper commands.
+    pub(crate) fn send_chat_line(&self, text: &str, recipient: Option<u16>) {
+        let group = self.chat.get();
+        if (group == 0 && (recipient.is_none() || self.game.get() == 0))
+            || self.pending.get() != 0
+            || text.trim().is_empty()
+            || text.chars().count() > 256
+        {
+            return;
+        }
+        let conn = self.connection();
+        if conn == 0 {
+            return;
+        }
+        let (flags, id) = match recipient {
+            Some(id) if id >= 0x4002 && self.h(Op::ServerClient, &[self.current.get(), id as isize]) != 0 => (4, id),
+            Some(_) => return,
+            None => (0, self.gid(group)),
+        };
+        let value = ee_won_core::text::WonText::from_utf16(&text.encode_utf16().collect::<Vec<_>>());
+        let gui = crate::lobbytext::gstring_of_units(value.units());
+        self.h(Op::ConnSendChat, &[conn, gui, flags, id as isize]);
+        crate::lobbytext::gstring_free(gui);
+    }
+
     // the original's switch, a command's target checked in its case
     #[allow(clippy::collapsible_match)]
-    fn chat_input(&self, target: isize) {
+    pub(crate) fn chat_input(&self, target: isize) {
         let current = self.current.get();
         if current == 0 {
             return;
@@ -2091,18 +2963,10 @@ impl EeWonRouteLogic {
                     if mine == 0 {
                         return;
                     }
-                    let mut ids: Vec<u16> = Vec::new();
-                    let it = self.h(Op::IterNew, &[self.h(Op::ParserNum, &[parser, 4])]);
-                    while self.h(Op::IterHasMore, &[it]) != 0 {
-                        let c = self.h(Op::IterNext, &[it]);
-                        if self.b(Op::ClientIsTeammate, &[mine, c]) {
-                            ids.push(self.cid(c));
-                        }
-                    }
+                    let ids = self.teammates(mine, self.h(Op::ParserNum, &[parser, 4]));
                     let t = text();
                     self.h(Op::ConnSendChatTo, &[conn, t.p, flags | 0x100, ids.len() as isize, ids.as_ptr() as isize]);
                     drop(t);
-                    self.h(Op::ListFree, &[it, 3]);
                 } else {
                     let t = text();
                     self.h(Op::ConnSendChat, &[conn, t.p, flags, gid]);
@@ -2225,13 +3089,33 @@ impl EeWonRouteLogic {
         self.leave_server();
         self.message_box(Res::RoutingLogic_DisconnectedTitle_String, Res::RoutingLogic_DisconnectedDetails_String);
     }
+    #[cfg(test)]
     fn create_room(&self, event: isize) {
-        self.h(Op::DialogReset, &[D_CREATE_ROOM, 0]);
-        if self.dialog_do(D_CREATE_ROOM) != DIALOG_OK || self.pending.get() != 0 {
-            return;
+        #[cfg(test)]
+        if !self.model {
+            return self.replay_create_room(event);
         }
-        let name = self.text(self.h(Op::DialogText, &[1]));
-        let password = self.text(self.h(Op::DialogText, &[2]));
+        let server = self.h(Op::EventServer, &[event]);
+        if self.pending.get() == 0 && (server == 0 || server == self.current.get()) {
+            self.set_prompt(Some(crate::lanview::InternetPrompt::CreateRoom));
+        }
+    }
+
+    #[cfg(test)]
+    fn replay_create_room(&self, event: isize) {
+        self.h(Op::DialogReset, &[D_CREATE_ROOM, 0]);
+        // the event's server read after the dialog, as the original's
+        self.ask_then(RouteDialog::CreateRoom, move |lg, answer| {
+            if answer.accepted && lg.pending.get() == 0 {
+                lg.create_room_answered(event);
+            }
+        });
+    }
+    /// The create room dialog's OK: its room made on the event's server and joined.
+    #[cfg(test)]
+    fn create_room_answered(&self, event: isize) {
+        let name = self.keep_text(self.h(Op::DialogText, &[1]));
+        let password = self.keep_text(self.h(Op::DialogText, &[2]));
         if self.h(Op::TextLength, &[name.p]) == 0 {
             return;
         }
@@ -2245,40 +3129,73 @@ impl EeWonRouteLogic {
         if server == 0 {
             return;
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(server, false) {
+        self.create_chat_group(server, name, password);
+    }
+
+    /// The iced dialog has already collected both fields. Only the server can assign the new group id.
+    pub(crate) fn create_current_room(&self, name: &str, password: Option<&str>) {
+        let server = self.current.get();
+        let name = name.trim();
+        if server == 0
+            || self.pending.get() != 0
+            || name.is_empty()
+            || name.contains('\0')
+            || name.chars().count() > 32
+            || password.is_some_and(|p| p.trim().is_empty() || p.contains('\0') || p.chars().count() > 24)
+        {
+            return;
+        }
+        let field = |text: &str| {
+            let value = ee_won_core::text::WonText::from_utf16(&text.encode_utf16().collect::<Vec<_>>());
+            self.keep_text(crate::lobbytext::gstring_of_units(value.units()))
+        };
+        self.create_chat_group(server, field(name), field(password.unwrap_or_default()));
+    }
+
+    fn create_chat_group(&self, server: isize, name: Kept, password: Kept) {
+        let done = Self::pending_then(|_, ()| {});
+        self.connect_to_server(server, false, move |lg, connected| {
+            if !connected {
+                done(lg, ());
+                drop(password);
+                drop(name);
                 return;
             }
-            let mut id = 0u16;
-            if !self.create_group(self.pending.get(), name.p, password.p, 0x800, &mut id) {
-                return;
-            }
-            self.joined_group(id, false);
-            if self.h(Op::DialogNum, &[3]) != 0 {
-                self.h(Op::RoomDialogEnd, &[]);
-            }
+            let (n, p) = (name.p, password.p);
+            lg.create_group(lg.pending.get(), n, p, 0x800, move |lg, id| {
+                if let Some(id) = id {
+                    lg.joined_group(id, false);
+                }
+                done(lg, ());
+                drop(password);
+                drop(name);
+            });
         });
     }
-    fn join_chat_room(&self, server: isize, id: u16) -> bool {
+    fn join_chat_room(&self, server: isize, id: u16, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
         if server == 0 {
-            return false;
+            return then(self, false);
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(server, false) {
-                return false;
+        let done = Self::pending_then(then);
+        self.connect_to_server(server, false, move |lg, connected| {
+            if !connected {
+                return done(lg, false);
             }
-            let chat = self.chat.get();
-            if chat != 0 && server == self.current.get() && id == self.gid(chat) {
-                self.message_box(Res::RoutingLogic_AlreadyJoinedTitle_String, Res::RoutingLogic_AlreadyInRoom_String);
-                return false;
+            let chat = lg.chat.get();
+            if chat != 0 && server == lg.current.get() && id == lg.gid(chat) {
+                lg.message_box(Res::RoutingLogic_AlreadyJoinedTitle_String, Res::RoutingLogic_AlreadyInRoom_String);
+                return done(lg, false);
             }
-            if !self.join_group(self.pending.get(), id as i32) {
-                return false;
-            }
-            self.joined_group(id, false);
-            true
-        })
+            lg.join_group(lg.pending.get(), id as i32, move |lg, joined| {
+                if !joined {
+                    return done(lg, false);
+                }
+                lg.joined_group(id, false);
+                done(lg, true)
+            });
+        });
     }
+    #[cfg(test)]
     fn join_room(&self, event: isize) {
         if self.pending.get() != 0 {
             return;
@@ -2291,15 +3208,24 @@ impl EeWonRouteLogic {
         if id == 0xffff {
             id = 0;
         }
-        if self.join_chat_room(server, id as u16) && self.h(Op::DialogNum, &[3]) != 0 {
-            self.h(Op::RoomDialogEnd, &[]);
-        }
+        self.join_selected_room(server, id as u16);
     }
+
+    pub(crate) fn join_selected_room(&self, server: isize, id: u16) {
+        if self.pending.get() != 0 {
+            return;
+        }
+        self.join_chat_room(server, id, |_, _| {});
+    }
+    #[cfg(test)]
     fn join_friends_room(&self, event: isize) {
         if self.pending.get() != 0 {
             return;
         }
-        let f = self.event_num(event, E_JOIN_FRIEND);
+        self.join_friend(self.event_num(event, E_JOIN_FRIEND));
+    }
+
+    fn join_friend(&self, f: isize) {
         if f == 0 {
             return;
         }
@@ -2310,125 +3236,157 @@ impl EeWonRouteLogic {
         if server == 0 {
             return;
         }
-        self.with_pending(|| {
-            if !self.connect_to_server(server, false) {
-                return;
+        // The friends list may change while the server connection is pending.
+        let user_id = self.model.then(|| self.user_id(f));
+        let done = Self::pending_then(|_, ()| {});
+        self.connect_to_server(server, false, move |lg, connected| {
+            if !connected {
+                return done(lg, ());
             }
-            let client = self.h(Op::ServerFindByWonId, &[server, self.user_id(f) as isize]);
+            // Scripted hosts perform the lookup only after a successful connection.
+            let user_id = user_id.unwrap_or_else(|| lg.user_id(f));
+            let client = lg.h(Op::ServerFindByWonId, &[server, user_id as isize]);
             if client == 0 {
-                return;
+                return done(lg, ());
             }
             let mut id: u16 = 0;
-            if self.cb(client, C_IN_CHAT) {
-                id = self.cnum(client, C_CHAT_ID) as u16;
+            if lg.cb(client, C_IN_CHAT) {
+                id = lg.cnum(client, C_CHAT_ID) as u16;
             }
-            let chat = self.chat.get();
-            if chat != 0 && server == self.current.get() && id == self.gid(chat) {
-                self.message_box(Res::RoutingLogic_AlreadyJoinedTitle_String, Res::RoutingLogic_AlreadyInRoom_String);
-                return;
+            let chat = lg.chat.get();
+            if chat != 0 && server == lg.current.get() && id == lg.gid(chat) {
+                lg.message_box(Res::RoutingLogic_AlreadyJoinedTitle_String, Res::RoutingLogic_AlreadyInRoom_String);
+                return done(lg, ());
             }
-            if !self.join_group(server, id as i32) {
-                return;
-            }
-            self.joined_group(id, false);
+            lg.join_group(server, id as i32, move |lg, joined| {
+                if joined {
+                    lg.joined_group(id, false);
+                }
+                done(lg, ())
+            });
         });
     }
-    fn create_group(&self, server: isize, name: isize, password: isize, flags: i32, out: &mut u16) -> bool {
-        if server != 0 {
-            let conn = self.take(self.snum(server, S_CONNECTION));
-            if conn.p == 0 {
-                return false;
-            }
-            let op = self.hold(self.h(Op::RNew, &[conn.p, RT_CREATE_GROUP]));
-            self.rtext(op.p, EE_WON_RTT_PASSWORD, password);
-            self.rtext(op.p, EE_WON_RTT_NAME, name);
-            self.rset(op.p, EE_WON_RTF_GROUP_FLAGS, flags as u32 as isize);
-            self.rset(op.p, EE_WON_RTF_JOIN_FLAGS, 1);
-            self.rset(op.p, EE_WON_RTF_LEAVE_ON_CANCEL, 1);
-            self.run_status(
-                op.p,
-                Res::RoutingLogic_CreateGroupTitle_String,
-                Res::RoutingLogic_CreateGroupDetails_String,
-                1,
-                0,
-            );
-            if self.status(op.p) == 0 {
-                *out = self.rgroup(op.p);
-                return true;
-            }
-        }
-        false
-    }
-    fn ask_password(&self) -> Option<Held<'_>> {
-        self.h(Op::DialogReset, &[D_PASSWORD]);
-        if self.dialog_do(D_PASSWORD) != DIALOG_OK {
-            return None;
-        }
-        Some(self.text(self.h(Op::DialogText, &[3])))
-    }
-    fn join_group(&self, server: isize, id: i32) -> bool {
+    fn create_group(
+        &self,
+        server: isize,
+        name: isize,
+        password: isize,
+        flags: i32,
+        then: impl FnOnce(&EeWonRouteLogic, Option<u16>) + Send + 'static,
+    ) {
         if server == 0 {
-            return false;
+            return then(self, None);
         }
-        let conn = self.take(self.snum(server, S_CONNECTION));
+        let conn = self.keep_taken(self.snum(server, S_CONNECTION));
         if conn.p == 0 {
-            return false;
+            drop(conn);
+            return then(self, None);
         }
-        let group = self.take(self.h(Op::ServerGroup, &[server, id as isize]));
+        let op = self.keep(self.h(Op::RNew, &[conn.p, RT_CREATE_GROUP]));
+        self.rtext(op.p, EE_WON_RTT_PASSWORD, password);
+        self.rtext(op.p, EE_WON_RTT_NAME, name);
+        self.rset(op.p, EE_WON_RTF_GROUP_FLAGS, flags as u32 as isize);
+        self.rset(op.p, EE_WON_RTF_JOIN_FLAGS, 1);
+        self.rset(op.p, EE_WON_RTF_LEAVE_ON_CANCEL, 1);
+        let (t, d) = (Res::RoutingLogic_CreateGroupTitle_String, Res::RoutingLogic_CreateGroupDetails_String);
+        self.wait_then(op.obj(), t, d, 1, 0, move |lg| {
+            let id = (lg.status(op.p) == 0).then(|| lg.rgroup(op.p));
+            drop(op);
+            drop(conn);
+            then(lg, id)
+        });
+    }
+    fn ask_password(&self, then: impl FnOnce(&EeWonRouteLogic, Option<Kept>) + Send + 'static) {
+        self.h(Op::DialogReset, &[D_PASSWORD]);
+        self.ask_then(RouteDialog::Password, move |lg, answer| {
+            if !answer.accepted {
+                return then(lg, None);
+            }
+            let text = lg.answer_text(&answer, 3);
+            then(lg, Some(text))
+        });
+    }
+    fn join_group(&self, server: isize, id: i32, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
+        if server == 0 {
+            return then(self, false);
+        }
+        let conn = self.keep_taken(self.snum(server, S_CONNECTION));
+        if conn.p == 0 {
+            drop(conn);
+            return then(self, false);
+        }
+        let group = self.keep_taken(self.h(Op::ServerGroup, &[server, id as isize]));
         if group.p == 0 {
             self.h(Op::ErrorDialog, &[res(Res::RoutingLogic_JoinGroupTitle_String), -2520]);
-            return false;
+            drop(group);
+            drop(conn);
+            return then(self, false);
         }
-        let mut password = self.text(0);
         if self.gnum(group.p, G_PASSWORD) != 0 {
-            match self.ask_password() {
-                Some(t) => password = t,
-                None => return false,
-            }
+            return self.ask_password(move |lg, password| match password {
+                Some(password) => lg.join_group_with(conn, group, password, id, then),
+                None => {
+                    drop(group);
+                    drop(conn);
+                    then(lg, false)
+                }
+            });
         }
+        let password = self.keep_text(0);
+        self.join_group_with(conn, group, password, id, then);
+    }
+    /// JoinGroup with its password: the join op made, then run until it is joined or fails.
+    fn join_group_with(
+        &self,
+        conn: Kept,
+        group: Kept,
+        password: Kept,
+        id: i32,
+        then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static,
+    ) {
         if self.conn_do(conn.p, 5, 0) == 0 {
-            return false;
+            drop(password);
+            drop(group);
+            drop(conn);
+            return then(self, false);
         }
-        let op = self.hold(self.h(Op::RNew, &[conn.p, RT_JOIN_GROUP]));
+        let op = self.keep(self.h(Op::RNew, &[conn.p, RT_JOIN_GROUP]));
         self.rset(op.p, EE_WON_RTF_GROUP_ID, id as u16 as isize);
         self.rtext(op.p, EE_WON_RTT_PASSWORD, password.p);
-        loop {
-            if group.p != 0 && self.gnum(group.p, G_ASK_TO_JOIN) != 0 {
-                self.run_status(
-                    op.p,
-                    Res::RoutingLogic_AskingCaptainTitle_String,
-                    Res::RoutingLogic_AskingCaptainDetails_String,
-                    1,
-                    0,
-                );
-            } else {
-                self.run_status(
-                    op.p,
-                    Res::RoutingLogic_JoinGroupTitle_String,
-                    Res::RoutingLogic_JoinGroupDetails_String,
-                    1,
-                    0,
-                );
-            }
-            if self.status(op.p) == 0 {
-                break;
-            }
-            if self.conn_do(conn.p, 5, 0) == 0 {
-                return false;
-            }
-            if self.b(Op::OpKilled, &[op.p]) {
-                self.conn_do(conn.p, 9, id as u16 as isize);
-                return false;
-            }
-            if self.status(op.p) == -2524 {
-                let Some(t) = self.ask_password() else { return false };
-                self.rtext(op.p, EE_WON_RTT_PASSWORD, t.p);
-            } else {
-                return self.status(op.p) == -2504;
-            }
-        }
-        true
+        self.join_group_run(JoinRun { conn, group, password, op, id }, Box::new(then));
     }
+    /// One run of JoinGroup's op behind its status box; then joined, failed, or run again with a new password.
+    fn join_group_run(&self, run: JoinRun, then: Then) {
+        let (t, d) = if run.group.p != 0 && self.gnum(run.group.p, G_ASK_TO_JOIN) != 0 {
+            (Res::RoutingLogic_AskingCaptainTitle_String, Res::RoutingLogic_AskingCaptainDetails_String)
+        } else {
+            (Res::RoutingLogic_JoinGroupTitle_String, Res::RoutingLogic_JoinGroupDetails_String)
+        };
+        self.wait_then(run.op.obj(), t, d, 1, 0, move |lg| {
+            let (op, conn) = (run.op.p, run.conn.p);
+            if lg.status(op) == 0 {
+                return run.end(lg, true, then);
+            }
+            if lg.conn_do(conn, 5, 0) == 0 {
+                return run.end(lg, false, then);
+            }
+            if lg.b(Op::OpKilled, &[op]) {
+                lg.conn_do(conn, 9, run.id as u16 as isize);
+                return run.end(lg, false, then);
+            }
+            if lg.status(op) == -2524 {
+                return lg.ask_password(move |lg, password| {
+                    let Some(password) = password else { return run.end(lg, false, then) };
+                    lg.rtext(run.op.p, EE_WON_RTT_PASSWORD, password.p);
+                    drop(password);
+                    lg.join_group_run(run, then);
+                });
+            }
+            let joined = lg.status(op) == -2504;
+            run.end(lg, joined, then)
+        });
+    }
+    #[cfg(test)]
     fn show_client_options(&self, client: isize, spec: i32) {
         let current = self.current.get();
         if current == 0 || client == 0 {
@@ -2457,8 +3415,9 @@ impl EeWonRouteLogic {
         self.rset(op, EE_WON_RTF_BY_WON_ID, 1);
         self.rset(op, EE_WON_RTF_IS_CDKEY, 1);
     }
+    #[cfg(test)]
     fn do_admin_action(&self, action: i32, spec: i32, client: isize) {
-        let mut conn = self.connection();
+        let conn = self.connection();
         if conn == 0 {
             return;
         }
@@ -2467,16 +3426,47 @@ impl EeWonRouteLogic {
             return;
         }
         let show = self.cb(mine, C_MODERATOR) || self.cb(mine, C_ADMIN);
-        if show {
-            self.h(Op::DialogReset, &[D_ADMIN, action as isize, client]);
-            if self.dialog_do(D_ADMIN) != DIALOG_OK {
+        if !show {
+            return self.admin_action_run(AdminAction { action, spec, client, show, conn }, None);
+        }
+        #[cfg(test)]
+        if !self.model {
+            return self.replay_admin(action, spec, client);
+        }
+        use crate::lanview::{InternetPrompt, ModerationKind};
+        let kind = match action {
+            2 => ModerationKind::Ban,
+            7 => ModerationKind::Kick,
+            8 => ModerationKind::Mute,
+            14 => ModerationKind::Unmute,
+            15 => ModerationKind::Warn,
+            _ => return,
+        };
+        if self.moderated_chat().is_some() && client != mine {
+            let target = crate::lanview::internet_player(client, mine);
+            self.set_prompt(Some(InternetPrompt::Moderate { id: target.id, name: target.name, kind }));
+        }
+    }
+
+    #[cfg(test)]
+    fn replay_admin(&self, action: i32, spec: i32, client: isize) {
+        let show = true;
+        self.h(Op::DialogReset, &[D_ADMIN, action as isize, client]);
+        self.ask_then(RouteDialog::AdminAction, move |lg, answer| {
+            if !answer.accepted {
                 return;
             }
-            conn = self.connection();
+            let conn = lg.connection();
             if conn == 0 {
                 return;
             }
-        }
+            lg.admin_action_run(AdminAction { action, spec, client, show, conn }, None);
+        });
+    }
+    /// The admin action after its dialog (a moderator's) or at once: its op made, run behind its status box when
+    /// the dialog was shown.
+    fn admin_action_run(&self, a: AdminAction, input: Option<crate::lanview::Moderation>) {
+        let AdminAction { action, spec, client, show, conn } = a;
         let here = self.h(Op::ServerFindByWonId, &[self.current.get(), self.won_id(client) as isize]);
         let mut group: i32 = 0xffff;
         if spec & 2 != 0 {
@@ -2494,14 +3484,26 @@ impl EeWonRouteLogic {
         }
         let mut explanation = self.text(0);
         let seconds: u32;
-        if show {
-            if self.h(Op::DialogNum, &[1]) != 0 {
-                group = 0xffff;
-            } else if group == 0xffff && action != 15 {
+        if let Some(input) = input {
+            if here != client || group == 0xffff {
                 return;
             }
-            explanation = self.text(self.h(Op::DialogText, &[4]));
-            seconds = self.h(Op::DialogNum, &[2]) as u32;
+            let text = ee_won_core::text::WonText::from_utf16(&input.comment.encode_utf16().collect::<Vec<_>>());
+            explanation = self.text(crate::lobbytext::gstring_of_units(text.units()));
+            seconds = input.duration_mins.saturating_mul(60);
+        } else if show {
+            #[cfg(not(test))]
+            return;
+            #[cfg(test)]
+            {
+                if self.h(Op::DialogNum, &[1]) != 0 {
+                    group = 0xffff;
+                } else if group == 0xffff && action != 15 {
+                    return;
+                }
+                explanation = self.text(self.h(Op::DialogText, &[4]));
+                seconds = self.h(Op::DialogNum, &[2]) as u32;
+            }
         } else {
             if group == 0xffff {
                 return;
@@ -2515,7 +3517,7 @@ impl EeWonRouteLogic {
                     self.h(Op::KickClient, &[client, (action == 2) as isize]);
                     return;
                 }
-                let ban = self.hold(self.h(Op::RNew, &[conn, RT_BAN_CLIENT]));
+                let ban = self.keep(self.h(Op::RNew, &[conn, RT_BAN_CLIENT]));
                 if action == 2 {
                     self.rtext(ban.p, EE_WON_RTT_COMMENT, explanation.p);
                     self.rset(ban.p, EE_WON_RTF_TIME, seconds as isize);
@@ -2528,7 +3530,7 @@ impl EeWonRouteLogic {
                 ban
             }
             8 | 14 => {
-                let mute = self.hold(self.h(Op::RNew, &[conn, RT_MUTE_CLIENT]));
+                let mute = self.keep(self.h(Op::RNew, &[conn, RT_MUTE_CLIENT]));
                 self.rtext(mute.p, EE_WON_RTT_COMMENT, explanation.p);
                 self.rset(mute.p, EE_WON_RTF_TIME, seconds as isize);
                 self.rset(mute.p, EE_WON_RTF_GROUP_ID, group as u16 as isize);
@@ -2551,13 +3553,34 @@ impl EeWonRouteLogic {
             _ => return,
         };
         if show {
-            self.run_status(op.p, title, Res::RoutingLogic_ModerateDetails_String, 1, 0);
+            let waited = op.obj();
+            // the original's locals end with its wait: the explanation after the op
+            self.wait_then(waited, title, Res::RoutingLogic_ModerateDetails_String, 1, 0, move |_| drop(op));
         } else {
             self.h(Op::RunOp, &[op.p]);
         }
     }
     fn edit_bad_user_list(&self, muted: bool, server_wide: bool, spec: i32) {
-        let mut conn = self.connection();
+        #[cfg(test)]
+        if !self.model {
+            return self.replay_bad_user_list(muted, server_wide, spec);
+        }
+        if self.moderated_chat().is_none() || (!server_wide && self.group_of_spec(spec) != self.chat.get()) {
+            return;
+        }
+        let revision = {
+            let mut cache = self.room_restrictions();
+            let revision = cache.invalidate();
+            cache.server_wide = server_wide;
+            revision
+        };
+        self.set_prompt(Some(crate::lanview::InternetPrompt::Restrictions));
+        self.request_restrictions(revision, muted, server_wide, false);
+    }
+
+    #[cfg(test)]
+    fn replay_bad_user_list(&self, muted: bool, server_wide: bool, spec: i32) {
+        let conn = self.connection();
         if conn == 0 {
             return;
         }
@@ -2575,37 +3598,36 @@ impl EeWonRouteLogic {
             }
             group = self.gid(g);
         }
-        let op = self.hold(self.h(Op::RNew, &[conn, RT_GET_BAD_USER_LIST]));
+        let op = self.keep(self.h(Op::RNew, &[conn, RT_GET_BAD_USER_LIST]));
         self.rset(op.p, EE_WON_RTF_LIST_TYPE, list_type);
         self.rset(op.p, EE_WON_RTF_GROUP_ID, group as isize);
         self.rset(op.p, EE_WON_RTF_FLAGS8, 0x0f);
-        self.run_status(
-            op.p,
-            Res::RoutingLogic_GetBadUsersTitle_String,
-            Res::RoutingLogic_GetBadUsersDetails_String,
-            1,
-            0,
-        );
-        if self.status(op.p) != 0 {
-            return;
-        }
-        self.h(Op::BadUserSet, &[op.p, !moderator as isize]);
-        if self.dialog_do(D_BAD_USER) != DIALOG_OK {
-            return;
-        }
-        conn = self.connection();
-        if conn == 0 {
-            return;
-        }
-        let mut ids: Vec<u64> = Vec::new();
-        self.h(Op::BadUserIds, &[&mut ids as *mut Vec<u64> as isize]);
-        for id in ids {
-            if list_type == 1 {
-                self.h(Op::ConnBanByWonId, &[conn, group as isize, id as isize]);
-            } else if list_type == 2 {
-                self.h(Op::ConnMuteByWonId, &[conn, group as isize, id as isize]);
+        let (t, d) = (Res::RoutingLogic_GetBadUsersTitle_String, Res::RoutingLogic_GetBadUsersDetails_String);
+        self.wait_then(op.obj(), t, d, 1, 0, move |lg| {
+            if lg.status(op.p) != 0 {
+                return;
             }
-        }
+            lg.h(Op::BadUserSet, &[op.p, !moderator as isize]);
+            lg.ask_then(RouteDialog::BadUser, move |lg, answer| {
+                if !answer.accepted {
+                    return drop(op);
+                }
+                let conn = lg.connection();
+                if conn == 0 {
+                    return drop(op);
+                }
+                let mut ids: Vec<u64> = Vec::new();
+                lg.h(Op::BadUserIds, &[&mut ids as *mut Vec<u64> as isize]);
+                for id in ids {
+                    if list_type == 1 {
+                        lg.h(Op::ConnBanByWonId, &[conn, group as isize, id as isize]);
+                    } else if list_type == 2 {
+                        lg.h(Op::ConnMuteByWonId, &[conn, group as isize, id as isize]);
+                    }
+                }
+                drop(op);
+            });
+        });
     }
     fn locate_friend(&self, f: isize, spec: i32) {
         if f == 0 {
@@ -2734,100 +3756,134 @@ impl EeWonRouteLogic {
         }
         self.h(Op::BroadcastLobby, &[100056]);
     }
-    fn connect_to_server(&self, server: isize, flag: bool) -> bool {
+    fn connect_to_server(&self, server: isize, flag: bool, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
         if server == 0 {
-            return false;
+            return then(self, false);
         }
         self.assign(&self.pending, server);
         if server == self.current.get() && self.snum(server, S_CONNECTED) != 0 {
-            return true;
+            return then(self, true);
         }
-        if self.game.get() != 0 && self.lobby(L_LEAVE_GAME, 1) == 0 {
-            return false;
+        if self.game.get() != 0 {
+            return self.leave_then(move |lg, left| {
+                if !left {
+                    return then(lg, false);
+                }
+                lg.connect_new(server, flag, then);
+            });
         }
-        let conn = self.hold(self.h(Op::ConnNew, &[]));
+        self.connect_new(server, flag, then);
+    }
+    /// ConnectToServer's new connection: connected, registered and the server's rooms read, each behind its
+    /// status box.
+    fn connect_new(&self, server: isize, flag: bool, then: impl FnOnce(&EeWonRouteLogic, bool) + Send + 'static) {
+        let conn = self.keep(self.h(Op::ConnNew, &[]));
         self.snum_do(server, 8, conn.p);
         let auth = self.h(Op::AuthContext, &[]);
         if auth == 0 {
-            return false;
+            drop(conn);
+            return then(self, false);
         }
         self.conn_do(conn.p, 1, auth);
         self.conn_do(conn.p, 2, 0);
-        let connect = self.hold(self.h(Op::ConnectOpNew, &[conn.p, server]));
-        self.run_status(
-            connect.p,
-            Res::RoutingLogic_ConnectTitle_String,
-            Res::RoutingLogic_ConnectDetails_String,
-            1,
-            0,
-        );
-        if self.status(connect.p) != 0 {
-            return false;
-        }
-        let register_flags = if self.want_moderator.get() { 0x1d } else { 0x15 };
-        let register = self.hold(self.h(Op::RNew, &[conn.p, RT_REGISTER_CLIENT]));
-        self.rset(register.p, EE_WON_RTF_REGISTER_FLAGS, register_flags);
-        let reconnect = self.h(Op::ReconnectId, &[server]) as u32;
-        self.rset(register.p, EE_WON_RTF_RECONNECT_ID, reconnect as isize);
-        let mut client_flags = 0;
-        if !self.pref(P_FILTER) {
-            client_flags = 4;
-        }
-        if self.pref(P_ANONYMOUS) || flag {
-            client_flags |= 0x40;
-        }
-        self.rset(register.p, EE_WON_RTF_CLIENT_FLAGS, client_flags);
-        self.run_status(
-            register.p,
-            Res::RoutingLogic_RegisterTitle_String,
-            Res::RoutingLogic_RegisterDetails_String,
-            1,
-            0,
-        );
-        if self.status(register.p) != 0 {
-            return false;
-        }
-        let reconnect = self.rnum(register.p, EE_WON_RTF_RECONNECT_ID) as u32;
-        self.h(Op::SetReconnectId, &[server, reconnect as isize]);
-        self.h(Op::ServerSyncClients, &[server, register.p]);
-        self.snum_do(server, 7, self.rclient(register.p) as isize);
-        self.conn_do(conn.p, 3, 0);
-        if flag && !self.pref(P_ANONYMOUS) {
-            self.set_client_flags(conn.p, 0x40, 0, 0, 0);
-        }
-        let groups = self.hold(self.h(Op::RNew, &[conn.p, RT_GET_GROUP_LIST]));
-        self.rset(groups.p, EE_WON_RTF_FLAGS16, 0xff);
-        self.run_status(
-            groups.p,
-            Res::RoutingLogic_QueryGroupsTitle_String,
-            Res::RoutingLogic_QueryGroupsDetails_String,
-            1,
-            0,
-        );
-        if self.status(groups.p) != 0 {
-            return false;
-        }
-        self.h(Op::ServerSyncGroups, &[server, groups.p, 1]);
-        self.h(Op::EvServerChanged, &[server, 2]);
-        self.snum_do(server, 3, 0);
-        self.h(Op::BroadcastLobby, &[100056]);
-        true
+        let connect = self.keep(self.h(Op::ConnectOpNew, &[conn.p, server]));
+        let (t, d) = (Res::RoutingLogic_ConnectTitle_String, Res::RoutingLogic_ConnectDetails_String);
+        self.wait_then(connect.obj(), t, d, 1, 0, move |lg| {
+            if lg.status(connect.p) != 0 {
+                drop(connect);
+                drop(conn);
+                return then(lg, false);
+            }
+            let register_flags = if lg.want_moderator.get() { 0x1d } else { 0x15 };
+            let register = lg.keep(lg.h(Op::RNew, &[conn.p, RT_REGISTER_CLIENT]));
+            lg.rset(register.p, EE_WON_RTF_REGISTER_FLAGS, register_flags);
+            let reconnect = lg.h(Op::ReconnectId, &[server]) as u32;
+            lg.rset(register.p, EE_WON_RTF_RECONNECT_ID, reconnect as isize);
+            let mut client_flags = 0;
+            if !lg.pref(P_FILTER) {
+                client_flags = 4;
+            }
+            if lg.pref(P_ANONYMOUS) || flag {
+                client_flags |= 0x40;
+            }
+            lg.rset(register.p, EE_WON_RTF_CLIENT_FLAGS, client_flags);
+            let (t, d) = (Res::RoutingLogic_RegisterTitle_String, Res::RoutingLogic_RegisterDetails_String);
+            lg.wait_then(register.obj(), t, d, 1, 0, move |lg| {
+                if lg.status(register.p) != 0 {
+                    drop(register);
+                    drop(connect);
+                    drop(conn);
+                    return then(lg, false);
+                }
+                let reconnect = lg.rnum(register.p, EE_WON_RTF_RECONNECT_ID) as u32;
+                lg.h(Op::SetReconnectId, &[server, reconnect as isize]);
+                lg.h(Op::ServerSyncClients, &[server, register.p]);
+                lg.snum_do(server, 7, lg.rclient(register.p) as isize);
+                lg.conn_do(conn.p, 3, 0);
+                if flag && !lg.pref(P_ANONYMOUS) {
+                    lg.set_client_flags(conn.p, 0x40, 0, 0, 0);
+                }
+                let groups = lg.keep(lg.h(Op::RNew, &[conn.p, RT_GET_GROUP_LIST]));
+                lg.rset(groups.p, EE_WON_RTF_FLAGS16, 0xff);
+                let (t, d) = (Res::RoutingLogic_QueryGroupsTitle_String, Res::RoutingLogic_QueryGroupsDetails_String);
+                lg.wait_then(groups.obj(), t, d, 1, 0, move |lg| {
+                    let ok = lg.status(groups.p) == 0;
+                    if ok {
+                        lg.h(Op::ServerSyncGroups, &[server, groups.p, 1]);
+                        lg.h(Op::EvServerChanged, &[server, 2]);
+                        lg.snum_do(server, 3, 0);
+                        lg.h(Op::BroadcastLobby, &[100056]);
+                    }
+                    drop(groups);
+                    drop(register);
+                    drop(connect);
+                    drop(conn);
+                    then(lg, ok)
+                });
+            });
+        });
     }
     fn add_friend(&self) {
         if !self.can_add_friend() {
             return;
         }
         self.h(Op::DialogReset, &[D_ADD_FRIEND]);
-        if self.dialog_do(D_ADD_FRIEND) != DIALOG_OK {
-            return;
-        }
+        self.ask_then(RouteDialog::AddFriend, |lg, answer| {
+            if answer.accepted {
+                lg.add_friend_named(&answer);
+            }
+        });
+    }
+    /// The add friend dialog's OK: the name's user id looked up, then the friend added.
+    fn add_friend_named(&self, answer: &DialogAnswer) {
         let servers = self.h(Op::AccountServers, &[]);
         if servers == 0 {
             return;
         }
-        let name = self.text(self.h(Op::DialogText, &[5]));
-        let mut status: i32 = 0;
-        let id = self.h(Op::UserIdLookup, &[servers, name.p, &mut status as *mut i32 as isize]) as u32;
+        let name = self.answer_text(answer, 5);
+        if !self.model {
+            let mut status: i32 = 0;
+            let id = self.h(Op::UserIdLookup, &[servers, name.p, &mut status as *mut i32 as isize]) as u32;
+            return self.friend_found(&name, id, status);
+        }
+        // the lookup's op behind the add-friend status box (netlogicops' composition in a driver-less run)
+        let n = self.h(Op::TextUnits, &[name.p, 0]).max(0) as usize;
+        let mut units = vec![0u32; n];
+        if n != 0 {
+            self.h(Op::TextUnits, &[name.p, units.as_mut_ptr() as isize]);
+        }
+        let bytes = utf16le(&units);
+        let op = self.keep(self.h(Op::UserIdOpNew, &[bytes.as_ptr() as isize, bytes.len() as isize, servers]));
+        let (t, d) = (Res::AddFriendDialog_StatusTitle_String, Res::AddFriendDialog_StatusDetails_String);
+        self.wait_then(op.obj(), t, d, 1, 0, move |lg| {
+            let id = lg.h(Op::OpUserId, &[op.p]) as u32;
+            let status = lg.status(op.p);
+            drop(op);
+            lg.friend_found(&name, id, status);
+        });
+    }
+    /// The add friend lookup's end: the friend added when it was found.
+    fn friend_found(&self, name: &Kept, id: u32, status: i32) {
         if status != 0 || id == 0 {
             return;
         }
@@ -2846,7 +3902,7 @@ impl EeWonRouteLogic {
             self.ev_friend(f, 0);
         }
     }
-    fn query_server_groups_done(&self, op: isize) {
+    fn query_server_groups_done(&self, op: isize, preview: bool) {
         let servers = self.h(Op::LobbyServerList, &[]);
         if servers == 0 {
             return;
@@ -2856,6 +3912,11 @@ impl EeWonRouteLogic {
             return;
         }
         self.snum_do(server, 5, 0);
+        // An older directory preview must not overwrite the connected server's
+        // authoritative group list or one being installed by a new connection.
+        if preview && (server == self.current.get() || server == self.pending.get()) {
+            return;
+        }
         if self.status(op) != 0 {
             self.last_server_refresh.set(0);
             self.snum_do(server, 6, 0);
@@ -2863,8 +3924,18 @@ impl EeWonRouteLogic {
         self.h(Op::SyncGroupsOfQuery, &[server, op]);
         self.h(Op::EvServerChanged, &[server, 2]);
     }
+    #[cfg(test)]
     fn handle_query_server_groups(&self, event: isize) {
-        let server = self.h(Op::EventServer, &[event]);
+        self.request_server_groups(self.h(Op::EventServer, &[event]));
+    }
+
+    pub(crate) fn query_server_groups(&self, server: isize) {
+        if self.pending.get() == 0 && server != self.current.get() {
+            self.request_server_groups(server);
+        }
+    }
+
+    fn request_server_groups(&self, server: isize) {
         if server == 0 {
             return;
         }
@@ -2881,29 +3952,54 @@ impl EeWonRouteLogic {
         self.snum_do(server, 6, now as u32 as isize);
         self.h(Op::GroupQueryRun, &[server]);
     }
-    fn refresh_server_list(&self) {
-        let context = self.hold(self.h(Op::RoomDirServers, &[]));
+    fn refresh_server_list(&self, then: impl FnOnce(&EeWonRouteLogic) + Send + 'static) {
+        let context = self.keep(self.h(Op::RoomDirServers, &[]));
         let config = self.b(Op::HasConfig, &[]);
         if context.p == 0 || !config {
-            return;
+            drop(context);
+            return then(self);
         }
         let refresh = self.h(Op::Now, &[]) as i64;
         if ((refresh as u32).wrapping_sub(self.last_server_refresh.get() as u32) as i32) >= 300
             || self.h(Op::ListNum, &[1]) != 0
         {
-            let op = self.hold(self.h(Op::DirOpRun, &[context.p]));
-            if self.status(op.p) != 0 {
-                return;
-            }
-            let mut empty: isize = 0;
-            let entities = self.h(Op::DirEntities, &[op.p, &mut empty as *mut isize as isize]);
-            if empty != 0 {
-                self.h(Op::DirNotifyFailed, &[context.p, op.p]);
-            }
-            self.h(Op::DirUpdate, &[entities]);
-            self.h(Op::ListFree, &[entities, 2]);
-            self.last_server_refresh.set(refresh);
+            return self.dir_op_then(context.p, move |lg, op| {
+                if lg.status(op.p) != 0 {
+                    drop(op);
+                    drop(context);
+                    return then(lg);
+                }
+                let mut empty: isize = 0;
+                let entities = lg.h(Op::DirEntities, &[op.p, &mut empty as *mut isize as isize]);
+                if empty != 0 {
+                    lg.h(Op::DirNotifyFailed, &[context.p, op.p]);
+                }
+                lg.h(Op::DirUpdate, &[entities]);
+                lg.h(Op::ListFree, &[entities, 2]);
+                lg.last_server_refresh.set(refresh);
+                drop(op);
+                lg.ping_servers();
+                drop(context);
+                then(lg)
+            });
         }
+        self.ping_servers();
+        drop(context);
+        then(self)
+    }
+    /// The room directory's op of the context `context` run behind the getting-rooms status box: `then` gets it.
+    fn dir_op_then(&self, context: isize, then: impl FnOnce(&EeWonRouteLogic, Kept) + Send + 'static) {
+        if !self.model {
+            let op = self.keep(self.h(Op::DirOpRun, &[context]));
+            return then(self, op);
+        }
+        let dir = crate::lobbyconf::current().map(|c| c.product_directory.clone()).unwrap_or_default();
+        let op = self.keep(self.h(Op::DirOpNew, &[context, dir.as_ptr() as isize, dir.len() as isize]));
+        let (t, d) = (Res::LobbyContainer_GettingRoomsTitle_String, Res::LobbyContainer_GettingRoomsDetails_String);
+        self.wait_then(op.obj(), t, d, 1, 0, move |lg| then(lg, op));
+    }
+    /// The servers not connected and not pinged for 30 s pinged, then the server list's change told.
+    fn ping_servers(&self) {
         let now = self.h(Op::Now, &[]) as i64;
         let mut i = 0;
         while i < self.h(Op::ListNum, &[0]) {
@@ -2917,23 +4013,49 @@ impl EeWonRouteLogic {
         }
         self.h(Op::BroadcastLobby, &[100053]);
     }
-    fn enter_internet_screen(&self, join: bool) {
-        self.refresh_server_list();
-        if self.h(Op::ListNum, &[1]) != 0 {
-            self.message_box(Res::RoutingLogic_NoServersTitle_String, Res::RoutingLogic_NoServersDetails_String);
-            return;
+    /// An explicit refresh from an open room picker must not reopen it if the
+    /// user cancels before the directory answers.
+    pub(crate) fn refresh_rooms(&self) {
+        if self.pending.get() == 0 {
+            self.refresh_server_list(|_| {});
         }
-        if join {
-            if !self.join_default_room(false) {
-                if self.pref(P_CANCELLED) {
-                    self.lobby(L_LOGOUT, 0);
+    }
+
+    fn room_list_ready(&self) {
+        if self.model {
+            self.set_prompt(Some(crate::lanview::InternetPrompt::ChooseRoom));
+        }
+        #[cfg(test)]
+        if !self.model {
+            self.dialog_do(6);
+        }
+    }
+
+    fn enter_internet_screen(&self, join: bool) {
+        self.refresh_server_list(move |lg| {
+            if lg.h(Op::ListNum, &[1]) != 0 {
+                lg.message_box(Res::RoutingLogic_NoServersTitle_String, Res::RoutingLogic_NoServersDetails_String);
+                return;
+            }
+            if !join {
+                lg.room_list_ready();
+                return lg.internet_entered();
+            }
+            lg.join_default_room(false, |lg, joined| {
+                if joined {
+                    return lg.internet_entered();
+                }
+                if lg.pref(P_CANCELLED) {
+                    lg.lobby(L_LOGOUT, 0);
                     return;
                 }
-                self.dialog_do(D_ROOM);
-            }
-        } else {
-            self.dialog_do(D_ROOM);
-        }
+                lg.room_list_ready();
+                lg.internet_entered();
+            });
+        });
+    }
+    /// EnterInternetScreen's end: the Internet screen shown, the logon sound played.
+    fn internet_entered(&self) {
         self.lobby(L_SHOW_INTERNET, 0);
         if self.pref(P_LOBBY_SOUND) && !self.pref(P_LOBBY_MUSIC) {
             self.sound(Res::LobbyGlobal_SierraLogon_Sound);
@@ -2967,36 +4089,20 @@ impl EeWonRouteLogic {
             self.h(Op::AuthStopRefresh, &[auth]);
         }
         self.want_moderator.set(false);
+        self.set_prompt(None);
+        #[cfg(test)]
         self.h(Op::DialogReset, &[D_CREATE_ROOM, 1]);
         self.clear_pending();
         self.leave_server();
     }
     fn control(&self, which: isize) {
         match which {
-            1 => {
-                self.refresh_server_list();
-                self.dialog_do(D_ROOM);
-            }
+            1 => self.refresh_server_list(Self::room_list_ready),
             2 => self.add_friend(),
             3 => self.client_flag_setting(false),
             4 => self.client_flag_setting(true),
             5 => self.locate_friends(),
             6 => self.refresh_game_list(),
-            _ => {}
-        }
-    }
-    fn event(&self, event: isize, kind: isize) {
-        match kind {
-            100002 => self.accept_client(event),
-            100005 => self.client_action(event),
-            100011 => self.create_room(event),
-            100012 => self.chat_input(self.event_num(event, E_COMPONENT)),
-            100015 => self.friend_action(event),
-            100028 => self.join_room(event),
-            100026 => self.join_friends_room(event),
-            100031 => self.jump_to_room(event),
-            100042 => self.handle_query_server_groups(event),
-            100043 => self.quick_play(event),
             _ => {}
         }
     }
@@ -3036,8 +4142,12 @@ impl EeWonRouteLogic {
 
     pub fn call(&self, call: Call, a: isize, b: isize) -> isize {
         match call {
-            Call::HostGame => self.host_game(a) as isize,
-            Call::JoinGame => self.join_game(a) as isize,
+            Call::HostGame => {
+                self.answer_after(|lg, then| lg.host_game(a, then), crate::stagingobj::EeWonStaging::net_host_finished)
+            }
+            Call::JoinGame => {
+                self.answer_after(|lg, then| lg.join_game(a, then), crate::stagingobj::EeWonStaging::net_join_finished)
+            }
             Call::ClientList => self.client_list(),
             Call::MyClient => self.my_client(),
             Call::SendToCaptain => {
@@ -3096,17 +4206,6 @@ impl EeWonRouteLogic {
                 self.control(a);
                 0
             }
-            Call::ControlId => {
-                let which = crate::netlogicops::route_control_of(a);
-                if which != 0 {
-                    self.control(which);
-                }
-                0
-            }
-            Call::Event => {
-                self.event(a, b);
-                0
-            }
             Call::Notify => {
                 self.notify(a, b);
                 0
@@ -3116,7 +4215,8 @@ impl EeWonRouteLogic {
                 0
             }
             Call::GroupsDone => {
-                self.query_server_groups_done(a);
+                // Only model requests are previews. The original replay also queries active servers.
+                self.query_server_groups_done(a, self.model);
                 0
             }
             Call::ConnectionClosed => {
@@ -3141,7 +4241,9 @@ impl EeWonRouteLogic {
 
     /// The members' references given back (the destructor's), the game room's first as the original's.
     fn release_all(&self) {
-        for cell in [&self.game, &self.chat, &self.pending, &self.current, &self.wait_op] {
+        self.set_game_room(0);
+        self.set_chat_room(0);
+        for cell in [&self.pending, &self.current, &self.wait_op] {
             self.assign(cell, 0);
         }
     }

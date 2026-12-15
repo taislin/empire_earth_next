@@ -5,11 +5,12 @@ use std::sync::Mutex;
 use ee_iced::Probed;
 use iced_core::{Event, Point, Rectangle};
 
+pub(super) use super::actions::ScreenAction;
 use super::{
     campaign, campaign_editor, campaign_scenario, chat_input, chat_log, civ_builder, civ_choice, custom_campaign,
-    diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu, modal_dialog,
-    pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings, single_player, splash,
-    theme, won_dialogs, won_internet, won_staging, ScreenId, ScreenSet,
+    diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, hud_model, lan_lobby, main_menu,
+    modal_dialog, nav, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings,
+    single_player, splash, theme, won_dialogs, won_internet, won_staging, ScreenId,
 };
 
 #[cfg_attr(test, allow(dead_code))]
@@ -34,6 +35,7 @@ pub(super) enum OpenedTexts {
     CampaignScenario(Box<campaign_scenario::Snapshot>),
     CivChoice(civ_choice::Snapshot),
     ChatInput(chat_input::Snapshot),
+    DebugSound(Box<super::debug_sound::Texts>),
     Splash(splash::Snapshot),
     EditorSubscreens(Box<editor_subscreens::Snapshot>),
     CampaignEditor(Box<campaign_editor::Snapshot>),
@@ -71,6 +73,7 @@ impl OpenedTexts {
             OpenedTexts::CampaignScenario(_) => ScreenId::CampaignScenario,
             OpenedTexts::CivChoice(_) => ScreenId::CivChoice,
             OpenedTexts::ChatInput(_) => ScreenId::ChatInput,
+            OpenedTexts::DebugSound(_) => ScreenId::DebugSound,
             OpenedTexts::Splash(_) => ScreenId::Splash,
             OpenedTexts::EditorSubscreens(_) => ScreenId::EditorSubscreens,
             OpenedTexts::CampaignEditor(_) => ScreenId::CampaignEditor,
@@ -107,6 +110,7 @@ pub(super) enum ScreenMessage {
     CampaignScenario(campaign_scenario::Message),
     CivChoice(civ_choice::Message),
     ChatInput(chat_input::Message),
+    DebugSound(super::debug_sound::Message),
     Splash(splash::Message),
     EditorSubscreens(editor_subscreens::Message),
     CampaignEditor(campaign_editor::Message),
@@ -118,193 +122,48 @@ pub(super) enum ScreenMessage {
     ModalDialog(modal_dialog::Message),
 }
 
-/// Actions sent from the graphics thread back to the UI thread.
-#[cfg_attr(test, allow(dead_code))]
-#[derive(Debug, PartialEq)]
-pub(super) enum ScreenAction {
-    Event(u32),
-    SetEditText {
-        control: u32,
-        text: String,
-    },
-    Settings(settings::Action),
-    LobbyEvent {
-        control: u32,
-        event: u32,
-    },
-    LobbyCombo {
-        control: u32,
-        selection: u32,
-        event: u32,
-    },
-    LobbyCheckbox {
-        control: u32,
-        checked: bool,
-        event: u32,
-    },
-    SaveLoadEvent(u32),
-    TriggerFormControl(u32),
-    ListSelect {
-        form: u32,
-        control: u32,
-        line: u32,
-    },
-    PauseMenuEvent(u32),
-    ChatEvent(u32),
-    PostGameEvent(u32),
-    CivBuilder(civ_builder::Action),
-    Hud(hud::Action),
-    ScenarioIntroEvent(u32),
-    Diplomacy(diplomacy::Action),
-    ScenarioEditor(scenario_editor::Action),
-    CustomCampaign(custom_campaign::Action),
-    CampaignScenario(campaign_scenario::Action),
-    CivChoice(civ_choice::Action),
-    ChatInput(chat_input::Action),
-    EditorSubscreens(editor_subscreens::Action),
-    CampaignEditor(campaign_editor::Action),
-    EditorTriggers(editor_triggers::Action),
-    LanLobby(lan_lobby::Action),
-    WonInternet(won_internet::Action),
-    WonDialogs(won_dialogs::Action),
-    WonStaging(won_staging::Action),
-    ModalDialog(modal_dialog::Action),
-    /// Plays an explicit UI sound effect on the UI thread (non-blocking for the graphics thread).
-    #[allow(dead_code)]
-    PlaySound(&'static str),
-}
-
-impl ScreenAction {
-    /// Whether this dispatched action represents a UI button click that should play `mButtonDownSound`
-    /// (`sounds\button3.wav`).
-    pub(super) fn plays_click_sound(&self) -> bool {
-        matches!(
-            self,
-            ScreenAction::Event(_)
-                | ScreenAction::Hud(
-                    hud::Action::MainGameEvent(_) | hud::Action::OptionsEvent(_) | hud::Action::TriggerControl { .. },
-                )
-                | ScreenAction::Settings(settings::Action::Event(_))
-                | ScreenAction::LobbyEvent { .. }
-                | ScreenAction::SaveLoadEvent(_)
-                | ScreenAction::TriggerFormControl(_)
-                | ScreenAction::PauseMenuEvent(_)
-                | ScreenAction::ChatEvent(_)
-                | ScreenAction::PostGameEvent(_)
-                | ScreenAction::ScenarioIntroEvent(_)
-                | ScreenAction::Diplomacy(diplomacy::Action::Event(_) | diplomacy::Action::TributeClick { .. })
-                | ScreenAction::CustomCampaign(custom_campaign::Action::Event(_))
-                | ScreenAction::CampaignScenario(campaign_scenario::Action::Event(_))
-                | ScreenAction::CivChoice(civ_choice::Action::Event(_))
-                | ScreenAction::ChatInput(chat_input::Action::Event(_))
-                | ScreenAction::WonInternet(
-                    won_internet::Action::SelectRootTab(_)
-                        | won_internet::Action::OpenOptions
-                        | won_internet::Action::BackToMainMenu
-                        | won_internet::Action::Login { .. }
-                        | won_internet::Action::CreateAccount { .. }
-                        | won_internet::Action::AcceptTou
-                        | won_internet::Action::DeclineTou
-                        | won_internet::Action::CreateRoom { .. }
-                        | won_internet::Action::JoinGame { .. }
-                        | won_internet::Action::HostGame
-                        | won_internet::Action::RefreshGames
-                        | won_internet::Action::Logout
-                )
-                | ScreenAction::WonDialogs(won_dialogs::Action::DirectConnect { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanName(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanPort(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SubmitPassword(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::AddFriend(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SelectNetworkAdapter(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::AbortLaunch)
-                | ScreenAction::WonDialogs(won_dialogs::Action::LeaveGame)
-                | ScreenAction::WonDialogs(won_dialogs::Action::LoadSavedGame { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::DeleteSavedGame { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::CancelStatus)
-                | ScreenAction::WonDialogs(won_dialogs::Action::ConfirmAccepted)
-                | ScreenAction::WonDialogs(won_dialogs::Action::RetryLobby)
-                | ScreenAction::WonDialogs(won_dialogs::Action::DismissDialog)
-                | ScreenAction::WonStaging(
-                    won_staging::Action::LaunchGame
-                        | won_staging::Action::LeaveGame
-                        | won_staging::Action::SetReady(_)
-                        | won_staging::Action::KickPlayer { .. }
-                )
-                | ScreenAction::ModalDialog(modal_dialog::Action::TriggerButton(_))
-        )
-    }
-}
-
-/// Live visual metadata recorded by `EEUIFMGStatusBox` for the iced HUD (stored on [`Mailbox`],
-/// cleared on selection change and map unload).
-#[derive(Default)]
-pub(super) struct HudBoxVisuals {
-    /// Form 11 control index (`30, 31, 50, 51`) -> unit-improvement icon index (`0..50`).
-    pub(super) bar_icons: std::collections::BTreeMap<u32, usize>,
-    /// Form 11 control index (`30, 31, 50, 51`) -> bar color code (`1` blue, `2` yellow, `3` green).
-    pub(super) bar_colors: std::collections::BTreeMap<u32, u8>,
-    /// Form 11 control index (`69..=77`) -> `(normal_icon_idx, pressed_icon_idx)`.
-    pub(super) attr_icons: std::collections::BTreeMap<u32, (Option<usize>, Option<usize>)>,
-}
-
-/// Records a status bar icon index (`0..50`) from `EEUIFMGStatusBox` into the iced runtime mailbox.
-pub(crate) fn record_hud_bar_icon(control_index: u32, icon_index: usize) {
-    mailbox(|m| {
-        m.hud_box_visuals.bar_icons.insert(control_index, icon_index);
-    });
-}
-
-/// Records a status bar color code (`1` blue, `2` yellow, `3` green) from `EEUIFMGStatusBox`.
-pub(crate) fn record_hud_bar_color(control_index: u32, color_code: u8) {
-    mailbox(|m| {
-        m.hud_box_visuals.bar_colors.insert(control_index, color_code);
-    });
-}
-
-/// Records an attribute/upgrade button icon index (`69..=77`) from `EEUIFMGStatusBox`.
-pub(crate) fn record_hud_attr_icon(control_index: u32, pressed: bool, icon_index: usize) {
-    mailbox(|m| {
-        let entry = m.hud_box_visuals.attr_icons.entry(control_index).or_insert((None, None));
-        if pressed {
-            entry.1 = Some(icon_index);
-        } else {
-            entry.0 = Some(icon_index);
-        }
-    });
-}
-
-/// Clears cached `EEUIFMGStatusBox` visual metadata across selections and maps.
-pub(crate) fn clear_hud_box_visuals() {
-    mailbox(|m| {
-        m.hud_box_visuals = HudBoxVisuals::default();
-    });
-}
-
-/// Stores the latest selected-units icon bar snapshot from `EEUICUnitIconBar`.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn set_hud_icon_bar_snapshot(snapshot: hud::UnitIconBarSnapshot) {
-    mailbox(|m| {
-        m.hud_icon_bar = snapshot;
-    });
-}
-
-/// Clears the selected-units icon bar snapshot when `EEUICUnitIconBar` is freed.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn clear_hud_icon_bar_snapshot() {
-    mailbox(|m| {
-        m.hud_icon_bar = hud::UnitIconBarSnapshot::default();
-    });
-}
-
 /// What the threads hand each other.
 #[derive(Default)]
 pub(super) struct Mailbox {
     /// the iced screens up, bottom first (the UI thread's last pump): the top one gets the input
     pub(super) stack: Vec<ScreenId>,
+    /// the model-backed screens' stack (they have no toolkit form: [`nav`]), the UI thread's
+    pub(super) nav: nav::Nav,
+    /// A different instance can replace a dialog with the very same screen id.
+    pub(super) modal_changed: bool,
+    /// the model-backed screens' `SwitchToForm` / `OpenForm` waiting for the UI thread's message, in order
+    pub(super) screen_requests: std::collections::VecDeque<nav::ScreenRequest>,
+    /// Screen event codes waiting for the UI thread's next input pass.
+    pub(super) nav_events: std::collections::VecDeque<u32>,
+    /// The row selected during synchronous navigation since the last pump.
+    pub(super) activated_music: Option<ScreenId>,
+    /// Play Scenario temporarily clears this row while replacing the in-game menu.
+    pub(super) scenario_music: Option<Vec<u8>>,
+    /// the civilization builder's forms' model (the UI thread's: `with_civ_builder`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) civ_builder: crate::screens::civ_builder_model::CivBuilderForms,
+    /// the game lobby's form's model (the UI thread's, read by the fixture's poll: `with_lobby`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) lobby: crate::screens::lobby_model::LobbyControls,
+    /// the game settings form's model (the UI thread's, read by the fixture's poll: `with_settings`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) settings: crate::screens::settings_model::SettingsControls,
+    /// the campaign scenario selection screen's manager (the campaign chosen and its texts: `campaign_form_manager`),
+    /// from its first use until the UI manager goes, as the form that held it lived
+    #[cfg(not(test))]
+    pub(super) campaign_form: Option<crate::screens::form_managers::CampaignManager>,
+    /// the scenario intro screen's manager (its media, files and flags: `sci_form_manager`), the same way
+    #[cfg(not(test))]
+    pub(super) intro_form: Option<crate::screens::form_managers::SciManager>,
+    /// the civilization choice's model (the UI thread's: `with_civ_choice`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) civ_choice: crate::screens::civ_choice::CivChoice,
     /// the toolkit form under the top screen (its id; 0 for none): the fixture's `iclick` names it, as its `click`
     /// does, also for a screen that is no toolkit form of its own (the editor's sub-dialogs over the editor's form)
     pub(super) top_form: u32,
+    /// the UI thread's pump passes finished (`pump_begin`): a thread that changed the UI waits for the next ones
+    /// (`await_pump`)
+    pub(super) pumps: u64,
     /// to the top screen: input events, each at the pointer (`None`) or at a point of its own (the fixture's clicks)
     pub(super) events: Vec<(Event, Option<Point>)>,
     /// to the screens: their texts, as each (re)opened (it starts over)
@@ -324,8 +183,6 @@ pub(super) struct Mailbox {
     /// last civ builder snapshot sent from the UI thread (for change detection)
     #[cfg_attr(test, allow(dead_code))]
     pub(super) last_civ_builder: Option<civ_builder::Snapshot>,
-    /// from the civ builder screen: scrollbar offsets to sync back to toolkit list bars (`SetScrollValue`)
-    pub(super) civ_scroll_outbox: Vec<civ_builder::ScrollSync>,
     /// to the HUD screen: live HUD refreshes (resources, selection, command card, clock)
     pub(super) updated_hud: Option<Box<hud::Snapshot>>,
     /// last HUD snapshot sent from the UI thread (for change detection)
@@ -398,8 +255,6 @@ pub(super) struct Mailbox {
     pub(super) updated_modal_dialog: Option<modal_dialog::Snapshot>,
     #[cfg_attr(test, allow(dead_code))]
     pub(super) last_modal_dialog: Option<modal_dialog::Snapshot>,
-    /// from the graphics thread: the screens whose pictures did not load (the toolkit draws them again)
-    pub(super) failed: ScreenSet,
     /// from the screen: actions for the UI thread
     pub(super) outbox: Vec<ScreenAction>,
     /// from the screen: its probed widgets, as of its last frame
@@ -408,6 +263,13 @@ pub(super) struct Mailbox {
     /// fixture's `iced_drawn` line: a capture can wait for a frame that drew its screen)
     pub(super) drawn: Vec<ScreenId>,
     pub(super) drawn_frames: u64,
+    /// from the graphics thread: its last frame showed the top screen's help banner (its help delay passed; the
+    /// fixture's `iced_help` line: a capture can wait for the banner, as the toolkit's capture shows it)
+    pub(super) help_shown: bool,
+    /// from the graphics thread: the LAN lobby's game selection after its last frame, when it is the top screen:
+    /// `(a game is selected, its Join is enabled)` (the fixture's `iced_lan` line: the harness clicks Join only once
+    /// the lobby lists the selected game as joinable)
+    pub(super) lan_selection: Option<(bool, bool)>,
     /// from the top screen: a widget (a text input) held the keyboard focus after its last frame, so the keys are
     /// its, not the game's
     pub(super) text_focused: bool,
@@ -423,14 +285,19 @@ pub(super) struct Mailbox {
     pub(super) sound_cache: theme::SoundCache,
     /// Cached form 11 database loaded from `Data/db/{dbuiback.csv, dbuicontrols.csv}` on first HUD poll.
     #[cfg_attr(test, allow(dead_code))]
-    pub(super) hud_db: Option<hud::Form11Db>,
-    /// Live `EEUIFMGStatusBox` visual metadata (bar icons/colors, attribute icons), cleared on selection/map change.
-    pub(super) hud_box_visuals: HudBoxVisuals,
-    /// Live `EEUICUnitIconBar` snapshot.
-    pub(super) hud_icon_bar: hud::UnitIconBarSnapshot,
+    pub(super) hud_db: Option<std::sync::Arc<hud::Form11Db>>,
+    /// The HUD's model (the UI thread's: its open seeds it, the game's writers keep it, its close drops it).
+    pub(super) hud: hud_model::HudModel,
 }
 
 impl Mailbox {
+    /// A world form may disappear without an explicit pop on the model stack.
+    /// Resume the uncovered screen, unless its activation already selected music.
+    pub(super) fn uncovered_music(&mut self, top: Option<ScreenId>) -> Option<ScreenId> {
+        let selected = self.activated_music.take();
+        top.filter(|screen| screen.is_model_backed() && top != selected && top != self.stack.last().copied())
+    }
+
     /// A screen (re)opened with `texts`: its snapshot is the one later polls compare against, and no older refresh
     /// is pending for it.
     #[cfg_attr(test, allow(dead_code))]
@@ -514,16 +381,21 @@ impl Mailbox {
                 self.last_modal_dialog = Some(s.clone());
                 self.updated_modal_dialog = None;
             }
+            OpenedTexts::ChatInput(s) => {
+                if let Some(model) = self.nav.model_of(super::FORM_CHAT_INPUT) {
+                    model.chat_observer = Some(s.is_observer);
+                }
+            }
             OpenedTexts::MainMenu(_)
             | OpenedTexts::SinglePlayer(_)
             | OpenedTexts::Settings(_)
             | OpenedTexts::Campaign(_)
             | OpenedTexts::PauseMenu(_)
+            | OpenedTexts::DebugSound(_)
             | OpenedTexts::ChatLog(_)
             | OpenedTexts::PostGame(_)
             | OpenedTexts::GameTools(_)
-            | OpenedTexts::ScenarioIntro(_)
-            | OpenedTexts::ChatInput(_) => {}
+            | OpenedTexts::ScenarioIntro(_) => {}
         }
     }
 }

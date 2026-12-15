@@ -52,16 +52,16 @@ fn the_base_fields_and_the_class_flag() {
 
 #[test]
 fn the_get_modes_and_their_tests() {
-    assert_eq!(get_mode(kind::EARTHQUAKE, 0), EE_CALAMITY_GET_ALWAYS);
-    assert_eq!(get_mode(kind::FIRE, 0), EE_CALAMITY_GET_POSITIVE);
-    assert_eq!(get_mode(kind::TIME_WARP, 3), EE_CALAMITY_GET_NONZERO);
-    assert_eq!(get_mode(kind::TIME_WARP, 5), EE_CALAMITY_GET_ALWAYS);
-    assert_eq!(get_mode(kind::LINE_OF_SIGHT, 4), EE_CALAMITY_GET_NONE);
-    assert_eq!(get_mode(kind::AREA_EFFECT, 6), EE_CALAMITY_GET_NONE);
-    assert!(fetches(EE_CALAMITY_GET_ALWAYS, 0));
-    assert!(!fetches(EE_CALAMITY_GET_NONZERO, 0) && fetches(EE_CALAMITY_GET_NONZERO, -1));
-    assert!(!fetches(EE_CALAMITY_GET_POSITIVE, -1) && fetches(EE_CALAMITY_GET_POSITIVE, 1));
-    assert!(!fetches(EE_CALAMITY_GET_NONE, 5));
+    assert_eq!(get_mode(kind::EARTHQUAKE, 0), Fetch::Always);
+    assert_eq!(get_mode(kind::FIRE, 0), Fetch::Positive);
+    assert_eq!(get_mode(kind::TIME_WARP, 3), Fetch::Nonzero);
+    assert_eq!(get_mode(kind::TIME_WARP, 5), Fetch::Always);
+    assert_eq!(get_mode(kind::LINE_OF_SIGHT, 4), Fetch::Never);
+    assert_eq!(get_mode(kind::AREA_EFFECT, 6), Fetch::Never);
+    assert!(Fetch::Always.accepts(0));
+    assert!(!Fetch::Nonzero.accepts(0) && Fetch::Nonzero.accepts(-1));
+    assert!(!Fetch::Positive.accepts(-1) && Fetch::Positive.accepts(1));
+    assert!(!Fetch::Never.accepts(5));
 }
 
 #[test]
@@ -156,45 +156,53 @@ fn the_functors() {
     assert_eq!((f.mDamage, f.mSpreadTime, f.mRadius, f.mChance), (4, 1000, 3.5, 0.1));
 }
 
-fn steps(class_enum: i32, list: u32) -> Vec<u32> {
-    (0..).map(|i| media_step(class_enum, list, i)).take_while(|&s| s != EE_CALAMITY_STEP_END).collect()
-}
-
 #[test]
 fn the_media_steps_keep_each_class_order() {
-    assert_eq!(steps(kind::EARTHQUAKE, EE_CALAMITY_MEDIA_LOAD), [2, 1, 5]);
-    assert_eq!(steps(kind::TELEPORT, EE_CALAMITY_MEDIA_UNLOAD), [2, 1, 5, 6]);
-    assert_eq!(steps(kind::HURRICANE, EE_CALAMITY_MEDIA_LOAD), [2, 3, 5, 7, 8]);
-    assert_eq!(steps(kind::HURRICANE, EE_CALAMITY_MEDIA_DESTROY), [2, 3, 1]);
-    assert_eq!(steps(kind::METEOR_STORM, EE_CALAMITY_MEDIA_UNLOAD), [5, 7]);
-    assert_eq!(steps(kind::VOLCANO, EE_CALAMITY_MEDIA_DESTROY), [9, 1, 2, 3, 4]);
-    assert_eq!(steps(kind::FIRE, EE_CALAMITY_MEDIA_DESTROY), [10, 1, 2]);
-    assert_eq!(steps(kind::AE_MIND_CONTROL, EE_CALAMITY_MEDIA_DESTROY), [2, 1, 3, 10]);
-    assert!(steps(kind::LINE_OF_SIGHT, EE_CALAMITY_MEDIA_LOAD).is_empty());
-    assert!(steps(kind::TIME_WARP, 3).is_empty());
+    use ClassAsset::*;
+    let snapshot =
+        |kind| ClassSnapshot { kind, effects: [1, 2, 3, 4], sounds: [5, 6], unit_class: 7, ..Default::default() };
+    let assets = |kind| snapshot(kind).assets().collect::<Vec<_>>();
+    let release = |kind| snapshot(kind).releases().collect::<Vec<_>>();
+    assert_eq!(assets(kind::EARTHQUAKE), [Effect(2), Effect(1), Sound(5)]);
+    assert_eq!(assets(kind::TELEPORT), [Effect(2), Effect(1), Sound(5), Sound(6)]);
+    assert_eq!(assets(kind::HURRICANE), [Effect(2), Effect(3), Sound(5), Unit(7), Buttons(7)]);
+    assert_eq!(assets(kind::METEOR_STORM), [Sound(5), Unit(7)]);
+    assert_eq!(assets(kind::VOLCANO), [Effect(1), Effect(2), Effect(3), Effect(4), Sound(5), Unit(7), Buttons(7)]);
+    assert!(assets(kind::LINE_OF_SIGHT).is_empty());
+    assert!(release(kind::METEOR_STORM).is_empty());
+    assert_eq!(release(kind::HURRICANE), [Release::Effect(2), Release::Effect(3), Release::Effect(1)]);
+    assert_eq!(
+        release(kind::VOLCANO),
+        [Release::Sample(5), Release::Effect(1), Release::Effect(2), Release::Effect(3), Release::Effect(4)]
+    );
+    assert_eq!(release(kind::FIRE), [Release::Functor, Release::Effect(1), Release::Effect(2)]);
+    assert_eq!(
+        release(kind::AE_MIND_CONTROL),
+        [Release::Effect(2), Release::Effect(1), Release::Effect(3), Release::Functor]
+    );
 }
 
 #[test]
 fn the_sound_modes() {
-    assert_eq!(sound_mode(kind::EARTHQUAKE), EE_CALAMITY_PLAY_NODE);
-    assert_eq!(sound_mode(kind::VOLCANO), EE_CALAMITY_PLAY_NODE);
-    assert_eq!(sound_mode(kind::METEOR_STORM), EE_CALAMITY_PLAY_AT_TARGET);
-    assert_eq!(sound_mode(kind::TIME_WARP), EE_CALAMITY_PLAY_NONE);
+    assert_eq!(sound_mode(kind::EARTHQUAKE), Playback::Node);
+    assert_eq!(sound_mode(kind::VOLCANO), Playback::Node);
+    assert_eq!(sound_mode(kind::METEOR_STORM), Playback::AtTarget);
+    assert_eq!(sound_mode(kind::TIME_WARP), Playback::Silent);
 }
 
 #[test]
 fn the_runs_pass_the_sounds_each_class_passed() {
     let f = EeCalamityClassFields { mClassEnum: kind::PLAGUE as i32, mIsBlockedByImmunity: true, ..Default::default() };
     let m = media(EE_CALAMITY_MEDIA_SOUND | EE_CALAMITY_MEDIA_SECONDARY_SOUND | 1, [0; 4]);
-    let r = run(&f, &m, EE_CALAMITY_RUN_START);
+    let r = run(&f, &m, Phase::Start);
     assert_eq!((r.sounds, r.params.flags, r.runs), (0, EE_CALAMITY_BLOCKED_BY_IMMUNITY, true));
     let f = EeCalamityClassFields { mClassEnum: kind::TIME_WARP as i32, ..Default::default() };
-    let r = run(&f, &media(EE_CALAMITY_MEDIA_SOUND | 1, [0; 4]), EE_CALAMITY_RUN_STOP);
+    let r = run(&f, &media(EE_CALAMITY_MEDIA_SOUND | 1, [0; 4]), Phase::Stop);
     assert_eq!(r.sounds, EE_CALAMITY_RUN_SOUND);
     assert_eq!(r.params.flags, EE_CALAMITY_SOUND | EE_CALAMITY_EFFECT1);
     let f = EeCalamityClassFields { mClassEnum: kind::METEOR_STORM as i32, ..Default::default() };
-    assert!(!run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), EE_CALAMITY_RUN_STOP).runs);
-    assert!(run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), EE_CALAMITY_RUN_UPDATE).runs);
+    assert!(!run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), Phase::Stop).runs);
+    assert!(run(&f, &media(EE_CALAMITY_MEDIA_SOUND, [0; 4]), Phase::Update { elapsed: 0.0 }).runs);
 }
 
 #[test]
@@ -209,11 +217,11 @@ fn the_update_parameters() {
     };
     let mut m = media(1 | EE_CALAMITY_MEDIA_SOUND, [1500, 0, 0, 0]);
     m.size[1] = 2.5;
-    let r = run(&f, &m, EE_CALAMITY_RUN_UPDATE);
+    let r = run(&f, &m, Phase::Update { elapsed: 0.0 });
     assert_eq!(r.params.flags, EE_CALAMITY_SOUND | EE_CALAMITY_EFFECT1);
     assert_eq!((r.params.storm_delay, r.params.storm_damage, r.params.storm_tick_time), (1500, 5, 250));
     assert_eq!((r.params.storm_radius, r.params.lifetime, r.params.class_enum), (4.0, 60000.0, 4));
-    let r = run(&f, &m, EE_CALAMITY_RUN_START);
+    let r = run(&f, &m, Phase::Start);
     assert_eq!(r.params.start_size, 2.5);
     let f = EeCalamityClassFields {
         mClassEnum: kind::AE_EXTRA_DAMAGE as i32,
@@ -221,7 +229,7 @@ fn the_update_parameters() {
         mEffect2Time: 700,
         ..Default::default()
     };
-    let r = run(&f, &media(2, [0; 4]), EE_CALAMITY_RUN_UPDATE);
+    let r = run(&f, &media(2, [0; 4]), Phase::Update { elapsed: 0.0 });
     assert_eq!((r.params.flags, r.params.area_delay, r.params.area_time2), (EE_CALAMITY_EFFECT2, 400, 700));
     let f = EeCalamityClassFields {
         mClassEnum: kind::MORALE as i32,
@@ -229,11 +237,8 @@ fn the_update_parameters() {
         mEffectDuration: 9,
         ..Default::default()
     };
-    assert_eq!(
-        run(&f, &media(1, [0; 4]), EE_CALAMITY_RUN_START).params.flags,
-        EE_CALAMITY_EFFECT1 | EE_CALAMITY_POSITIVE
-    );
-    assert_eq!(run(&f, &media(1, [0; 4]), EE_CALAMITY_RUN_UPDATE).params.morale_delay, 9);
+    assert_eq!(run(&f, &media(1, [0; 4]), Phase::Start).params.flags, EE_CALAMITY_EFFECT1 | EE_CALAMITY_POSITIVE);
+    assert_eq!(run(&f, &media(1, [0; 4]), Phase::Update { elapsed: 0.0 }).params.morale_delay, 9);
     let f = EeCalamityClassFields {
         mClassEnum: kind::EARTHQUAKE as i32,
         mSourceSpeed: 2.5,
@@ -242,8 +247,8 @@ fn the_update_parameters() {
     };
     let mut m = media(0, [0; 4]);
     m.quake_damage_factor = 1.5;
-    assert_eq!(run(&f, &m, EE_CALAMITY_RUN_STOP).params.quake_source_speed, 2.5);
-    let r = run(&f, &m, EE_CALAMITY_RUN_UPDATE);
+    assert_eq!(run(&f, &m, Phase::Stop).params.quake_source_speed, 2.5);
+    let r = run(&f, &m, Phase::Update { elapsed: 0.0 });
     assert_eq!((r.params.quake_damage, r.params.quake_damage_factor, r.params.quake_source_speed), (3, 1.5, 0.0));
 }
 

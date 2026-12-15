@@ -16,6 +16,7 @@ pub(crate) mod ffi;
 pub mod find;
 mod import;
 mod json;
+pub mod model_info;
 pub mod surface_file;
 
 pub use ee_base::png::{png_to_picture, png_to_texture, Picture, PngFrame, PngTexture};

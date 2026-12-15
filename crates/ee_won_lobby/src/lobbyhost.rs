@@ -76,13 +76,9 @@ pub enum EeWonLobbyOp {
     StJoinOpKill,
     /// `mGame->GetJoinRequest()` sent with `this->SendToCaptain`.
     StSendJoinRequest,
-    /// `mCreateGameDialog->SetGameType(c); Reset(false); return LobbyDoDialog(dialog)`.
-    StCreateDialogRun,
-    /// `aGame = mCreateGameDialog->GetGame(); aGame->SetAddress(LobbyGetMyAddress(c)); mGame = aGame`; held.
-    StTakeDialogGame,
     /// Logout's tail: `mCreateGameDialog->Reset(true)`, `LobbyNetLogout`, `LobbyKillPings(0)`,
     /// `LobbyShowLoginScreen`, `LobbySaveGlobalPrefs(false)`, `LobbySaveUserPrefs(false)`, the logon sound stopped.
-    StLogoutTail,
+    StLogoutTail = 12,
     /// `new ClientModeratedEvent(a, c, mGame->GetName(), d >> 1, 0, d & 1, "")` broadcast.
     StClientModerated,
     // ---- a game (`a` = LobbyGame*)
@@ -132,12 +128,16 @@ pub enum EeWonLobbyOp {
     /// `LobbyPingGame(a, true)` and a `GameChangedEvent(a, 2)`.
     GamePingAndNotify,
     /// `LobbyQueryGameDetails(a)`, `SetShowDetails(true)`, a `GameChangedEvent(a, 2)`.
+    #[cfg(test)]
     GameShowDetails,
     /// `SetShowDetails(false)`, a `GameChangedEvent(a, 2)`.
+    #[cfg(test)]
     GameHideDetails,
     /// `LobbyDispatchEvent(new ChangeDirectConnectEvent(1, a))`.
+    #[cfg(test)]
     GameDirectConnect,
     /// a `GameOptionsPopup` for `a` opened as a standard popup.
+    #[cfg(test)]
     GameShowOptions,
     // ---- a client (`a` = LobbyClient*)
     ClientHasPlayer = 80,
@@ -175,10 +175,13 @@ pub enum EeWonLobbyOp {
     NetJoinGame,
     NetAdvertiseGame,
     /// `static_cast<JoinGameEvent*>(a)->mGame.get()`.
+    #[cfg(test)]
     EventJoinGame,
     /// `static_cast<GameActionEvent*>(a)->mGame.get()`.
+    #[cfg(test)]
     EventActionGame,
     /// `static_cast<GameActionEvent*>(a)->mAction`.
+    #[cfg(test)]
     EventAction,
     // ---- the lobby
     BroadcastLobbyEvent = 140,
@@ -283,39 +286,41 @@ pub enum EeWonLobbyOp {
     LanRecvChat,
     /// the staging message (the bytes from its type byte) read past the type and handed to the staging logic.
     LanStagingRead,
-    /// ChangeLanName's dialog: Reset, LobbyDoDialog.
-    LanNameDialogRun,
-    LanNameDialogLength,
-    /// `LobbySetLanName(dialog's name)`, the lobby event 0x186d2.
-    LanNameDialogSave,
-    LanBroadcastPort,
-    /// ChangeLanPort's dialog: the game port, the port `c`, Reset, LobbyDoDialog.
-    LanPortDialogRun,
-    LanPortDialogPort,
+    LanBroadcastPort = 251,
     /// `LobbySetLanBroadcastPort(c)`, the lobby event 0x186d2.
-    LanSetBroadcastPort,
+    LanSetBroadcastPort = 254,
     /// `a->mComponent`.
+    #[cfg(test)]
     EventComponent,
+    #[cfg(test)]
     EventDirectIsDelete,
+    #[cfg(test)]
     EventDirectIsAdd,
+    #[cfg(test)]
     EventDirectGame,
     /// a saved direct-connect game removed: the saved one, the list's, a `GameChangedEvent(a, 1)`.
-    LanDirectRemove,
+    LanDirectRemove = 259,
     /// HandleChangeDirectConnect's add: the dialog and the address (its DNS check), the game and its event.
     LanDirectAdd,
     /// a ClientOptionsPopup for `a` (room spec `c`).
+    #[cfg(test)]
     LanShowClientOptions,
-    EventClientActionClient,
+    #[cfg(test)]
+    EventClientActionClient = 262,
+    #[cfg(test)]
     EventClientActionRoomSpec,
+    #[cfg(test)]
     EventClientActionAction,
     /// `LobbySetClientIgnored(a, c, d)`.
-    SetClientIgnored,
+    SetClientIgnored = 265,
     /// `new SetChatInputEvent(2, a's name, c, false)` broadcast.
+    #[cfg(test)]
     LanSetChatInput,
     /// `LobbyKickClient(a, false)`.
+    #[cfg(test)]
     KickClientFromLobby,
     /// `LobbyGetChatCommandParser()`.
-    ChatParser,
+    ChatParser = 268,
     ParserRoomFlags,
     ParserTarget,
     ParserCommand,
@@ -372,7 +377,8 @@ pub enum EeWonLobbyOp {
     GameHasPassword,
     /// JoinGame's password: emptied.
     LanJoinPasswordClear,
-    /// the password dialog: Reset, LobbyDoDialog, the password kept on OK.
+    /// the password dialog: Reset, LobbyDoDialog, the password kept on OK (a test's host answers it; the game's
+    /// object asks the dialog: `lanobj.rs`'s `ask_join_password`).
     LanPasswordDialogRun,
     /// a PeerAuthOp (`c`) or ConnectOp to the game run with status: whether it succeeded.
     LanConnect,
@@ -427,12 +433,9 @@ pub enum EeWonLobbyOp {
     LanRecvReply,
     /// the socket `a`'s close and receive completions and its receive op.
     LanArmSocket,
-    /// the password dialog: Reset, LobbyDoDialog.
-    LanPasswordDialog,
-    /// the password dialog's password, taken.
-    LanPasswordTake,
+    // 420, 421: the password dialog's run and its password, gone (P3-6 step 2: the dialog is asked)
     /// `LobbyPingGame(a, false)`.
-    LanPingGame,
+    LanPingGame = 422,
     /// `LobbySetCurrentUser(NULL)`.
     LanNoCurrentUser,
     /// `LobbyGetDirectConnectCount()`.
@@ -443,18 +446,11 @@ pub enum EeWonLobbyOp {
     LanDirectNameAt,
     /// `LobbyRemoveDirectConnect(a's address)`.
     LanRemoveSavedDirect,
-    /// AddDirectConnect's dialog and address (its DNS check): 1 with the address at `*(EeWonIpAddr*)a`, 0 when
-    /// cancelled or unresolved.
-    LanDirectAsk,
-    /// AddDirectConnect's name (the address when empty) set on the game `a` and saved with the address `b`.
-    LanDirectSave,
     /// the summary read from the receive op `a`'s packet past its head into the game `b` (`ReadSummary`): its
     /// result, or Threw.
-    LanReadSummary,
+    LanReadSummary = 430,
     /// the receive op `a`'s sender address copied to `*(EeWonIpAddr*)b`.
     LanRecvFromAddr,
-    /// a ClientOptionsPopup for `a` (this player's client `b`, room spec `c`).
-    LanClientOptions,
     // R6 WONLobby round 29: the statements of the cases lobbyops.rs answers (each the host's one statement; the
     // ones marked netops are answered over the network objects' Rust in the game)
     /// `st->mJoinOp.get() != NULL`.
@@ -499,12 +495,8 @@ pub enum EeWonLobbyOp {
     NetSetGameInProgress,
     /// `LobbyPingGame(a, true)`.
     LanPingGameNotify,
-    /// `LobbyQueryGameDetails(a)`.
-    QueryGameDetails,
-    /// `g->SetShowDetails(c != 0)`.
-    GameSetShowDetails,
     /// `GetLobbyConfig()`.
-    LobbyConfigGet,
+    LobbyConfigGet = 623,
     /// `((LobbyConfig*)a)->mAllowJoinGameWithoutPing`.
     ConfigAllowJoinWithoutPing,
     /// `GetLobbyAuthContext()`.
@@ -517,10 +509,8 @@ pub enum EeWonLobbyOp {
     PlayWhisperSound,
     /// `((ChatCommandParser*)a)->SetInput(((LobbyClient*)b)->GetName())`.
     ParserSetInputName,
-    /// `LobbySetLanName(l->mLanNameDialog->InputText(0))`.
-    LanSetLanNameFromDialog,
     /// `LobbySetLanBroadcastPort(c)`.
-    LanSetBroadcastPortTo,
+    LanSetBroadcastPortTo = 631,
     /// `LobbyIsCDKeyValid()`.
     CdKeyValid,
     /// `LobbyMessageBox(title, details)` (`c` the two resource rows).
@@ -575,15 +565,9 @@ pub enum EeWonLobbyOp {
     LanArmRecvCompletion,
     /// `a->SetRepeatOp(new SocketOp(EeWonCoreSocketOp::RecvMsg))`.
     LanArmRecvOp,
-    /// `l->mDirectConnectDialog->InputText(0).length()`.
-    LanDirectInputLength,
-    /// `g->SetName(l->mDirectConnectDialog->InputText(c))`.
-    GameSetDirectName,
-    /// `LobbyAddDirectConnect(Addr(b), l->mDirectConnectDialog->InputText(c))`.
-    AddDirectConnectNamed,
     /// LanLogic::HandlePeerAuthDone's checks of the op `a` (lobbyops.rs): its socket when accepted, 0 (the socket
     /// closed, or no context).
-    LanPeerAuthDone,
+    LanPeerAuthDone = 662,
     /// `(LobbyLanSocket*)((PeerAuthServerOp*)a)->GetSocket()`.
     PeerAuthSocket,
     // ---- the statements of the cases lobbyops.rs composes (R6 WON round 32)
@@ -591,28 +575,12 @@ pub enum EeWonLobbyOp {
     LanClientAlloc = 800,
     /// `((LobbyLanClient*)a)->SetName(the UTF-16 units c, count d)`.
     LanClientSetName,
-    /// `mLanPortDialog->LCall(SetGamePort, LobbyGetLobbyPort())`.
-    LanPortSetGamePort,
-    /// `mLanPortDialog->LCall(SetPort, c)`.
-    LanPortSetPort,
-    /// `mLanPortDialog->LCall(Reset)`.
-    LanPortReset,
-    /// `LobbyDoDialog(mLanPortDialog)`.
-    LanPortDo,
     /// `new AsyncOp`: held.
-    LanTimerAlloc,
+    LanTimerAlloc = 806,
     /// `((AsyncOp*)a)->SetCompletion(the network (c 0) or discovery timer's completion)`.
     LanTimerSetCompletion,
-    /// `mCreateGameDialog->LCall(SetGameType, c)`.
-    StCreateSetType,
-    /// `mCreateGameDialog->LCall(Reset, false)`.
-    StCreateReset,
-    /// `LobbyDoDialog(mCreateGameDialog)`.
-    StCreateDo,
-    /// `mCreateGameDialog->GetGame()`: held.
-    StDialogGameHeld,
     /// `((LobbyGame*)a)->SetAddress(LobbyGetMyAddress(c))`.
-    GameSetMyAddress,
+    GameSetMyAddress = 812,
     /// `LobbyGame::CreateGame(((LobbyGame*)a)->GetGameType())`: held.
     GameCreateHeld,
     /// `((LobbyGame*)a)->CopyFrom((LobbyGame*)b)`.
@@ -664,20 +632,12 @@ pub enum EeWonLobbyOp {
     WbufSink,
     /// `((LobbyGame*)b)->ReadSummary(a ReadBuffer over the bytes c, length d)`, or Threw.
     LanGameReadSummary,
-    /// `mDirectConnectDialog->LCall(Reset)`.
-    LanDirectReset,
-    /// `LobbyDoDialog(mDirectConnectDialog)`.
-    LanDirectDo,
     /// `((LobbyConfig*)a)->mLobbyPort + LobbyTestPortOffset()`.
-    ConfigLobbyPortTest,
+    ConfigLobbyPortTest = 925,
     /// `LobbyGetLobbyPort()`.
     LobbyPort,
-    /// the direct-connect dialog's host text (`InputText(1)` as a narrow string) appended to the sink `b`.
-    LanDirectHostTake,
-    /// `NewDnsTestOp(mDirectConnectDialog->InputText(1))`: held.
-    LanDirectDnsHeld,
     /// `*(EeWonIpAddr*)a = ((RustServerOp*)b)->AddrOf(EE_WON_DNSTEST_ADDR)`.
-    DnsOpAddrAssign,
+    DnsOpAddrAssign = 929,
 }
 
 /// A Rust lobby object's way out: the host and the C++ object it belongs to.
@@ -716,7 +676,7 @@ impl Host {
     pub fn op(&self, op: EeWonLobbyOp, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> isize {
         let mut c = c;
         // the texts and the event member, in the game (every caller's: the logics' and lanown.rs's)
-        if let Some(r) = crate::lobbytext::lobby_op(op, self.logic as isize, a as isize, b as isize, c) {
+        if let Some(r) = crate::lobbytext::lobby_op(op, a as isize, b as isize) {
             return r;
         }
         if self.model {
@@ -730,15 +690,10 @@ impl Host {
             if let Some(r) = crate::persistobj::game_lobby_op(op) {
                 return r;
             }
-            if let Some(r) = crate::lobbyevt::lobby_op(op, a as isize) {
-                return r;
-            }
             if let Some(r) = crate::netops::lobby_op(op, a, b, c, d) {
                 return r;
             }
-            if let Some(r) = crate::logicshell::lobby_op(self.logic as *mut c_void, op, a, b, c, &|op, a, b, c, d| {
-                self.op(op, a, b, c, d)
-            }) {
+            if let Some(r) = crate::logicshell::lobby_op(self.logic as *mut c_void, op, a, b, c) {
                 return r;
             }
             if let Some(r) = crate::lobbyops::game_lobby_op(op, a, b, c, d, &|op, a, b, c, d| self.op(op, a, b, c, d)) {

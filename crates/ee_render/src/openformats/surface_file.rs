@@ -2,9 +2,8 @@
 //! per-format member of GESurface.cpp (the BMP writer, the JPEG and JPG2 readers and writers, the PNG reader), in the
 //! original's statements. The rows are `ee_ge`'s (`surface_px.rs`), the PNG decoder this crate's (`png.rs`).
 //!
-//! `GESurface` stays the C++ abstract class the renderer implements (`DX7Surface`); its image members are one-line
-//! forwarders. File operations go through `ee_base::fs::CppFile` (`SurfFile`), and surface queries go through
-//! `SurfTarget` (`dx7::surfobj`). The C stream's own calls (`fseek`, `ftell`, `fread`, `fwrite`, `_getw`/`_putw`) are
+//! File operations borrow an `ee_base::fs::CppFile` (`SurfFile`), and image operations borrow a
+//! live DX7 surface through `SurfTarget` (`dx7::surfobj`). The C stream's own calls (`fseek`, `ftell`, `fread`, `fwrite`, `_getw`/`_putw`) are
 //! made here, on the `FILE*` the file's `FOpen` opened.
 //!
 //! The JPEGs were libjpeg 6b's until libjpeg left the tree (2026-11-17): they are decoded by ee_base's `jpeg` (libjpeg
@@ -83,8 +82,8 @@ pub(crate) trait SurfTarget {
     fn pixel_width(&self) -> u32;
     fn pixel_height(&self) -> u32;
     fn no_alpha(&self) -> bool;
-    fn lock(&self) -> i32;
-    fn unlock(&self) -> i32;
+    fn lock(&mut self) -> i32;
+    fn unlock(&mut self) -> i32;
 }
 
 /// File operations needed by image file load/save/attributes (implemented over `ee_base::fs::CppFile`).
@@ -105,75 +104,35 @@ pub(crate) trait SurfFile {
 }
 
 #[cfg(not(test))]
-#[derive(Clone, Copy)]
-enum SurfQuery {
-    Format,
-    Depth,
-    BytesPerRow,
-    Memory,
-    PixelWidth,
-    PixelHeight,
-    NoAlpha,
-    Lock,
-    Unlock,
-}
-
-/// The surface's calls, on its Rust object (`dx7::surfobj`: a `GESurface` is a reference-counted object over its
-/// `EeDx7Surface`).
-#[cfg(not(test))]
-struct Dx7SurfTarget(*mut c_void);
-
-#[cfg(not(test))]
-impl Dx7SurfTarget {
-    fn query(&self, op: SurfQuery) -> isize {
-        use crate::dx7::surfobj::*;
-        // SAFETY: `self.0` is a live `GESurface` validated by `surf_load`/`surf_save`.
-        unsafe {
-            let s = crate::ge::cppobj::counted::<EeDx7Surface>(self.0 as usize);
-            let desc = || *ee_dx7sf_description(s);
-            match op {
-                SurfQuery::Format => desc().mPixelFormat as isize,
-                SurfQuery::Depth => desc().mPixelDepth as isize,
-                SurfQuery::BytesPerRow => ee_dx7sf_bytes_per_row(s) as isize,
-                SurfQuery::Memory => ee_dx7sf_memory(s) as isize,
-                SurfQuery::PixelWidth => desc().mWidth as isize,
-                SurfQuery::PixelHeight => desc().mHeight as isize,
-                SurfQuery::NoAlpha => desc().mNoAlpha as isize,
-                SurfQuery::Lock => ee_dx7sf_lock(s) as isize,
-                SurfQuery::Unlock => ee_dx7sf_unlock(s) as isize,
-            }
-        }
-    }
-}
-
-#[cfg(not(test))]
-impl SurfTarget for Dx7SurfTarget {
+impl SurfTarget for crate::dx7::surfobj::EeDx7Surface {
     fn format(&self) -> u32 {
-        self.query(SurfQuery::Format) as u32
+        self.desc.mPixelFormat
     }
     fn pixel_depth(&self) -> u32 {
-        self.query(SurfQuery::Depth) as u32
+        self.desc.mPixelDepth
     }
     fn bytes_per_row(&self) -> u32 {
-        self.query(SurfQuery::BytesPerRow) as u32
+        self.bytes_per_row
     }
     fn memory(&self) -> *mut u8 {
-        self.query(SurfQuery::Memory) as *mut u8
+        self.memory.cast()
     }
     fn pixel_width(&self) -> u32 {
-        self.query(SurfQuery::PixelWidth) as u32
+        self.desc.mWidth
     }
     fn pixel_height(&self) -> u32 {
-        self.query(SurfQuery::PixelHeight) as u32
+        self.desc.mHeight
     }
     fn no_alpha(&self) -> bool {
-        self.query(SurfQuery::NoAlpha) != 0
+        self.desc.mNoAlpha
     }
-    fn lock(&self) -> i32 {
-        self.query(SurfQuery::Lock) as i32
+    fn lock(&mut self) -> i32 {
+        use crate::dx7::gx::{RawGx, RawHost};
+        crate::dx7::surfobj::EeDx7Surface::lock(self, &mut RawGx, &mut RawHost)
     }
-    fn unlock(&self) -> i32 {
-        self.query(SurfQuery::Unlock) as i32
+    fn unlock(&mut self) -> i32 {
+        use crate::dx7::gx::{RawGx, RawHost};
+        crate::dx7::surfobj::EeDx7Surface::unlock(self, &mut RawGx, &mut RawHost)
     }
 }
 
@@ -226,13 +185,13 @@ impl SurfFile for ee_base::fs::CppFile {
 
 /// One image operation's surface and file.
 struct Io<'a> {
-    surface: Option<&'a dyn SurfTarget>,
+    surface: Option<&'a mut dyn SurfTarget>,
     file: &'a mut dyn SurfFile,
 }
 
 impl<'a> Io<'a> {
     fn surf(&self) -> &dyn SurfTarget {
-        self.surface.expect("surface target required for load/save")
+        self.surface.as_deref().expect("surface target required for load/save")
     }
     fn format(&self) -> u32 {
         self.surf().format()
@@ -260,11 +219,11 @@ impl<'a> Io<'a> {
     fn no_alpha(&self) -> bool {
         self.surf().no_alpha()
     }
-    fn lock(&self) -> i32 {
-        self.surf().lock()
+    fn lock(&mut self) -> i32 {
+        self.surface.as_deref_mut().expect("surface target required for load/save").lock()
     }
-    fn unlock(&self) -> i32 {
-        self.surf().unlock()
+    fn unlock(&mut self) -> i32 {
+        self.surface.as_deref_mut().expect("surface target required for load/save").unlock()
     }
     fn is_open(&self) -> bool {
         self.file.is_open()
@@ -797,7 +756,7 @@ fn load_png(io: &mut Io<'_>) -> i32 {
 
 /// `GESurface::Load(file, type)`: BMP fails (never read), JPG, JPG2, PNG; any other type fails (TGA: no longer read,
 /// D9).
-pub(crate) fn load_surface(surface: &dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
+pub(crate) fn load_surface(surface: &mut dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
     let mut io = Io { surface: Some(surface), file };
     match kind {
         K_IMAGE_FILE_JPG => load_jpg(&mut io),
@@ -808,7 +767,7 @@ pub(crate) fn load_surface(surface: &dyn SurfTarget, file: &mut dyn SurfFile, ki
 }
 
 /// `GESurface::Save(file, type)`: BMP, JPG, JPG2; any other type fails.
-pub(crate) fn save_surface(surface: &dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
+pub(crate) fn save_surface(surface: &mut dyn SurfTarget, file: &mut dyn SurfFile, kind: u8) -> i32 {
     let mut io = Io { surface: Some(surface), file };
     match kind {
         K_IMAGE_FILE_BMP => save_bmp(&mut io),
@@ -841,34 +800,30 @@ pub(crate) fn image_file_attributes(file: &mut dyn SurfFile, kind: u8, out: &mut
     }
 }
 
-/// `surface->Load(*file, kind)` (`GESurface::Load`).
-///
-/// # Safety
-/// `surface` is a live `GESurface`, `file` a live `FSFileSpec`.
+/// Load a PNG into the borrowed surface.
 #[cfg(not(test))]
-pub unsafe fn surf_load(surface: *mut c_void, file: *mut c_void, kind: u8) -> i32 {
-    load_surface(&Dx7SurfTarget(surface), &mut ee_base::fs::CppFile(file), kind)
+pub fn load_surface_png(surface: &mut crate::dx7::surfobj::EeDx7Surface, file: &mut ee_base::fs::CppFile) -> i32 {
+    load_surface(surface, file, K_IMAGE_FILE_PNG)
 }
 
-/// `surface->Save(*file, kind)` (`GESurface::Save`).
-///
-/// # Safety
-/// As [`surf_load`].
+/// Save the captured frame using the selected image format.
 #[cfg(not(test))]
-pub unsafe fn surf_save(surface: *mut c_void, file: *mut c_void, kind: u8) -> i32 {
-    save_surface(&Dx7SurfTarget(surface), &mut ee_base::fs::CppFile(file), kind)
+pub fn save_screenshot(
+    surface: &mut crate::dx7::surfobj::EeDx7Surface,
+    file: &mut ee_base::fs::CppFile,
+    jpeg: bool,
+) -> i32 {
+    save_surface(surface, file, if jpeg { K_IMAGE_FILE_JPG } else { K_IMAGE_FILE_BMP })
 }
 
-/// `GESurface::GetImageFileAttributes(*file, kind, width, height, depth)`.
-///
-/// # Safety
-/// `file` is a live `FSFileSpec`; the outputs are writable.
+/// Read a PNG cursor's dimensions without exposing partially initialized outputs.
 #[cfg(not(test))]
-pub unsafe fn surf_attributes(file: *mut c_void, kind: u8, width: *mut u32, height: *mut u32, depth: *mut u32) -> i32 {
-    let mut values = [*width, *height, *depth];
-    let result = image_file_attributes(&mut ee_base::fs::CppFile(file), kind, &mut values);
-    (*width, *height, *depth) = (values[0], values[1], values[2]);
-    result
+pub fn png_dimensions(file: &mut ee_base::fs::CppFile) -> Result<[u32; 2], i32> {
+    let mut values = [0; 3];
+    match image_file_attributes(file, K_IMAGE_FILE_PNG, &mut values) {
+        K_ERROR_OK => Ok([values[0], values[1]]),
+        error => Err(error),
+    }
 }
 
 #[cfg(test)]

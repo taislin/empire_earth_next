@@ -28,8 +28,10 @@ pub struct StatsPlayer {
 pub trait StatsHost {
     /// `gPhysics->GetRandom(lo, hi)`
     fn random(&mut self, lo: f32, hi: f32) -> f32;
-    /// `mSavedGroups`' readers: 0 `GetValue`, 1 `GetLastValue`, 2 `CountIncreases`
-    fn value(&self, slot: usize, what: u32, series: u32) -> u32;
+    /// The peak value recorded for this player and series.
+    fn max(&self, slot: usize, series: u32) -> u32;
+    fn last(&self, slot: usize, series: u32) -> u32;
+    fn count_increases(&self, slot: usize, series: u32) -> u32;
     /// `mSavedGroups.GetSeries(series).mPoints`: (time, value)
     fn points(&self, slot: usize, series: u32) -> Vec<(u32, u32)>;
     /// `mSavedGroups.CompactEpochHistory()`
@@ -39,6 +41,53 @@ pub trait StatsHost {
     /// `mResourceCaps[r]`
     fn cap(&self, slot: usize, r: usize) -> i32;
     fn set_cap(&mut self, slot: usize, r: usize, value: i32);
+}
+
+/// Working data for scoring. Top-ups must be visible to subsequent score
+/// calculations. The caller publishes the results when scoring finishes.
+#[derive(Clone, Debug, Default)]
+pub struct ScoreData {
+    pub stats: crate::units::player_stats::EeUnitsPlayerStats,
+    pub caps: [i32; 7],
+}
+
+/// All series and resource operations use the same owned working data.
+/// Random draws occur in simulation order without a live player borrow.
+pub struct Scoring<F> {
+    pub slots: Vec<ScoreData>,
+    pub time: u32,
+    pub flags: u32,
+    pub random: F,
+}
+impl<F: FnMut(f32, f32) -> f32> StatsHost for Scoring<F> {
+    fn random(&mut self, lo: f32, hi: f32) -> f32 {
+        (self.random)(lo, hi)
+    }
+    fn max(&self, slot: usize, series: u32) -> u32 {
+        self.slots[slot].stats.max(series as usize)
+    }
+    fn last(&self, slot: usize, series: u32) -> u32 {
+        self.slots[slot].stats.last(series as usize)
+    }
+    fn count_increases(&self, slot: usize, series: u32) -> u32 {
+        self.slots[slot].stats.count_increases(series as usize)
+    }
+    fn points(&self, slot: usize, series: u32) -> Vec<(u32, u32)> {
+        let s = &self.slots[slot].stats;
+        s.series.get(series as usize).map_or_else(Vec::new, |x| x.points.iter().map(|p| (p.time, p.value)).collect())
+    }
+    fn compact(&mut self, slot: usize) {
+        self.slots[slot].stats.compact_epochs();
+    }
+    fn set(&mut self, slot: usize, series: i32, value: i32) {
+        self.slots[slot].stats.set(series as usize, value as u32, self.time, self.flags);
+    }
+    fn cap(&self, slot: usize, r: usize) -> i32 {
+        self.slots[slot].caps[r]
+    }
+    fn set_cap(&mut self, slot: usize, r: usize, value: i32) {
+        self.slots[slot].caps[r] = value;
+    }
 }
 
 /// The world's part of the statistics.
@@ -119,17 +168,17 @@ fn top_up(h: &mut dyn StatsHost, w: &StatsWorld, players: &[usize], slot: usize)
         let series = series_of(r);
         let mut best: Option<usize> = None;
         for &j in players {
-            if w.players[j].human && best.is_none_or(|b| h.value(b, 0, series) < h.value(j, 0, series)) {
+            if w.players[j].human && best.is_none_or(|b| h.max(b, series) < h.max(j, series)) {
                 best = Some(j);
             }
         }
         // no human among the recorded players: there is no one to top up against
         let Some(best) = best else { continue };
-        let best_value = h.value(best, 0, series) as i32;
+        let best_value = h.max(best, series) as i32;
         let gathered = best_value.wrapping_sub(h.cap(best, r)).wrapping_add(base);
         let factor = h.random(0.5, 1.5);
         let (mut value, target): (u32, u32) = if best_value < 1 {
-            let v = h.value(slot, 0, series);
+            let v = h.max(slot, series);
             (v, v)
         } else {
             (float_to_long(best_value as f32 * factor) as u32, float_to_long(gathered as f32 * factor) as u32)
@@ -140,10 +189,10 @@ fn top_up(h: &mut dyn StatsHost, w: &StatsWorld, players: &[usize], slot: usize)
         }
         let spent_part = float_to_long(h.random(0.03, 0.06) * target as f32);
         let spent = target.wrapping_sub(spent_part as u32) as i32;
-        if h.value(slot, 0, series) < value {
+        if h.max(slot, series) < value {
             h.set(slot, series as i32, value as i32);
         } else {
-            value = h.value(slot, 0, series);
+            value = h.max(slot, series);
         }
         h.set_cap(slot, r, (base.wrapping_sub(spent) as u32).wrapping_add(value) as i32);
     }
@@ -161,7 +210,7 @@ fn score(h: &mut dyn StatsHost, w: &StatsWorld, slot: usize) -> (u32, i32, i32, 
     h.compact(slot);
     let add = |a: i32, b: u32| (a as u32).wrapping_add(b) as i32;
     for s in 0..31_u32 {
-        let value = h.value(slot, 0, s);
+        let value = h.max(slot, s);
         let points = h.points(slot, s);
         let resource = |r: usize,
                         at: usize,
@@ -197,7 +246,7 @@ fn score(h: &mut dyn StatsHost, w: &StatsWorld, slot: usize) -> (u32, i32, i32, 
             }
             13 => economy = add(economy, value.wrapping_mul(10)),
             14 => tech = add(tech, value.wrapping_mul(10)),
-            15 => tech = add(tech, h.value(slot, 2, s).wrapping_mul(100)),
+            15 => tech = add(tech, h.count_increases(slot, s).wrapping_mul(100)),
             16 => tech = add(tech, value.wrapping_mul(500)),
             18 => gathered = add(gathered, value),
             19 => tech = add(tech, value.wrapping_mul(2)),
@@ -265,9 +314,9 @@ pub fn record_statistics(h: &mut dyn StatsHost, w: &StatsWorld) -> StatsResult {
     for (index, (_, mut record)) in scored.into_iter().enumerate() {
         let slot = record.slot;
         let p = &w.players[slot];
-        let last14 = h.value(slot, 1, 14);
+        let last14 = h.last(slot, 14);
         h.set(slot, 14, last14 as i32);
-        let last13 = h.value(slot, 1, 13);
+        let last13 = h.last(slot, 13);
         h.set(slot, 13, last13 as i32);
         if w.current >= 0 && p.id == w.current as u32 {
             record.is_local = true;
@@ -282,7 +331,7 @@ pub fn record_statistics(h: &mut dyn StatsHost, w: &StatsWorld) -> StatsResult {
             if index > 0 {
                 humans += 1;
             }
-            max_time = max_time.max(h.value(slot, 0, 0x18));
+            max_time = max_time.max(h.max(slot, 0x18));
         }
         result.records.push(record);
     }

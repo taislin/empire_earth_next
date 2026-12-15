@@ -3,9 +3,9 @@
 //! (`EEUnitAction.cpp` 0x22a509..0x22d95f: `EEGetScriptToken`, `EEStripScript`, `RegisterAll` for both tables,
 //! `GetActionID`/`GetTriggerID` and the names, `EELoadScript`, `AddTrigger`, `Link`, `GetScript`, `DeleteScripts`).
 //!
-//! An action is a Rust object at a stable address (`Box`, kept until `DeleteScripts`) whose first field is its id, the
-//! one member C++ reads (`EEUnitAction::mType`: a unit's `mCommand` points at it); its triggers are read by the AI step
-//! (ai.rs) straight from here. The script file's bytes come from the C++ (the data path's archive-aware `FindFile`).
+//! Scripts own boxed actions at stable addresses until teardown. A command handle
+//! identifies an action, not a pointer to a standalone action number. The caller
+//! provides the archive-aware script source.
 //!
 //! The parser is the original's, byte for byte: the comment strip and blank folding, the quote-aware tokens, the
 //! `anyof(`/`allof(` lists re-read with `", "` after rewinding the cursor, the `true(`/`false(` names cut as
@@ -54,16 +54,31 @@ pub struct Trigger {
     pub false_action: u64,
 }
 
-/// One action: its id first (C++ reads `mType` there), then its triggers.
-#[repr(C)]
+/// The SendParatrooperPlaneOffMap instruction. The script supplies the
+/// ownership transfer because it can grant upgrades to a new owner, including
+/// for passengers. Only the departing plane's action needs this operation.
+#[derive(Clone, Copy, Debug)]
+pub struct AircraftDeparture {
+    pub distance: f32,
+    pub flight_time_ms: i64,
+    pub transfer_to_neutral: fn(u64) -> u64,
+}
+
+/// A script action and its triggers. No external layout is required.
 #[derive(Debug)]
 pub struct Action {
     pub kind: u32,
     pub triggers: Vec<Trigger>,
+    departure: Option<Box<AircraftDeparture>>,
 }
 
+impl Action {
+    pub fn new(kind: u32) -> Self {
+        Self { kind, triggers: Vec::new(), departure: None }
+    }
+}
 fn new_action(kind: i32) -> Box<Action> {
-    Box::new(Action { kind: kind as u32, triggers: Vec::new() })
+    Box::new(Action::new(kind as u32))
 }
 
 /// A script: its actions by id.
@@ -184,6 +199,9 @@ pub fn add_trigger(triggers: &mut Vec<Trigger>, t: Trigger) {
 
 /// Where the parser gets a script's text.
 pub trait ScriptSource {
+    /// Bind only a departure instruction found in the fully linked script.
+    fn departure(&self) -> AircraftDeparture;
+
     /// the bytes of `Unit AI Scripts\<name>.tai`, `None` when it is missing or does not open
     fn read(&mut self, name: &[u8]) -> Option<Vec<u8>>;
 }
@@ -197,7 +215,7 @@ fn ensure_action(script: &mut Script, id: i32) {
 }
 
 /// `EELoadScript`: the file's actions and triggers into the script (the includes first where they stand).
-pub fn load(name: &[u8], script: &mut Script, source: &mut dyn ScriptSource) {
+pub fn load(name: &[u8], script: &mut Script, source: &mut (impl ScriptSource + ?Sized)) {
     let Some(bytes) = source.read(name) else { return };
     let text = strip(&bytes);
     let mut cursor = 0usize;
@@ -315,45 +333,66 @@ pub fn link(script: &mut Script) {
     }
 }
 
-/// `EEUnitAction::GetScript`: the named script, loaded, linked and kept on first use (an idle action added when it
-/// has none). The handle is the script's address.
-pub fn get_script(name: &[u8], source: &mut dyn ScriptSource) -> u64 {
-    if let Some(handle) = crate::world::game_hooks::with_world(|w| {
-        w.scripts.by_name.get(name).map(|s| std::ptr::from_ref(s.as_ref()) as u64)
-    }) {
-        return handle;
-    }
+/// File reads, linking and departure callbacks run outside the class owner.
+pub(super) fn prepare_script(name: &[u8], source: &mut (impl ScriptSource + ?Sized)) -> Box<Script> {
     let mut script = Box::new(Script::default());
     load(name, &mut script, source);
     link(&mut script);
+    let depart = crate::unit_ids::EEUnitActionID::kActionSendParatrooperPlaneOffMap as i32;
+    if let Some(action) = script.actions.get_mut(&depart) {
+        action.departure = Some(Box::new(source.departure()));
+    }
     script.actions.entry(ACTION_IDLE).or_insert_with(|| new_action(ACTION_IDLE));
-    crate::world::game_hooks::with_world_mut(|w| {
-        if let Some(s) = w.scripts.by_name.get(name) {
-            return std::ptr::from_ref(s.as_ref()) as u64;
-        }
-        let handle = std::ptr::from_ref(script.as_ref()) as u64;
-        let key = name.to_vec();
-        for (&id, act) in &script.actions {
-            w.scripts.by_action.insert(action_addr(act), (key.clone(), id));
-        }
-        w.scripts.by_name.insert(key, script);
-        handle
-    })
+    script
 }
 
-/// `EEUnitClass::FindAction`'s lookup: the script's action of an id (0: none).
-pub fn find_action(script: u64, id: i32) -> u64 {
+impl Scripts {
+    /// A cache miss lets the caller release the world for file access. A
+    /// recursive load can register the name first, so keep its action index.
+    pub(super) fn get_or_publish(&mut self, name: &[u8], loaded: Option<Box<Script>>) -> Option<&Script> {
+        let Some(script) = loaded else {
+            return self.by_name.get(name).map(Box::as_ref);
+        };
+        let entry = self.by_name.entry(name.to_vec()).or_insert_with(|| {
+            for (&id, act) in &script.actions {
+                self.by_action.insert(action_addr(act), (name.to_vec(), id));
+            }
+            script
+        });
+        Some(entry)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn get_script(name: &[u8], source: &mut (impl ScriptSource + ?Sized)) -> u64 {
+    let publish = |loaded| {
+        crate::world::game_hooks::with_world_mut(|w| {
+            Some(std::ptr::from_ref(w.scripts.get_or_publish(name, loaded)?) as u64)
+        })
+    };
+    publish(None).unwrap_or_else(|| publish(Some(prepare_script(name, source))).unwrap())
+}
+
+/// Read the script of a class already resolved in this world.
+pub fn class_action(world: &crate::World, class: &crate::world::UnitClass, id: i32) -> u64 {
+    find_action_in(&world.scripts, class.links.mAIScript.raw() as u64, id)
+}
+
+#[cfg(test)]
+pub(super) fn find_action(script: u64, id: i32) -> u64 {
+    crate::world::game_hooks::with_world(|w| find_action_in(&w.scripts, script, id))
+}
+
+fn find_action_in(scripts: &Scripts, script: u64, id: i32) -> u64 {
     if script == 0 {
         return 0;
     }
-    crate::world::game_hooks::with_world(|w| {
-        w.scripts
-            .by_name
-            .values()
-            .find(|s| std::ptr::from_ref(s.as_ref()) as u64 == script)
-            .and_then(|s| s.actions.get(&id))
-            .map_or(0, |a| action_addr(a))
-    })
+    scripts
+        .by_name
+        .values()
+        .find(|s| std::ptr::from_ref(s.as_ref()) as u64 == script)
+        .and_then(|s| s.actions.get(&id))
+        .map_or(0, |a| action_addr(a))
 }
 
 /// The kind (`mType`) of a registered action handle (`None` for 0 or unknown), using a borrowed [`Scripts`].
@@ -364,165 +403,71 @@ pub(crate) fn action_kind_in(scripts: &Scripts, action: u64) -> Option<u32> {
     scripts.by_action.get(&action).map(|(_, id)| *id as u32)
 }
 
-/// The kind (`mType`) of a registered action handle (`None` for 0 or unknown).
-pub fn action_kind(action: u64) -> Option<u32> {
-    if action == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| action_kind_in(&w.scripts, action))
+/// The registered action, distinguishing an unknown command from action zero.
+pub fn registered_command(world: &crate::World, command: Option<crate::ids::ActionHandle>) -> Option<u32> {
+    action_kind_in(&world.scripts, crate::ids::ActionHandle::opt_u64(command))
 }
 
-/// The trigger `index` of an action as the AI step reads it.
-pub fn trigger_view(action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>)> {
-    if action == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| {
-        let (name, id) = w.scripts.by_action.get(&action)?;
-        let a = w.scripts.by_name.get(name)?.actions.get(id)?;
-        let t = a.triggers.get(index as usize)?;
-        let view = EeUnitsTrigger {
-            conditions: std::ptr::null(),
-            count: t.conditions.len() as u32,
-            all_of: u8::from(t.all_of),
-            any_of: u8::from(t.any_of),
-            true_id: i64::from(t.true_id),
-            false_id: i64::from(t.false_id),
-            true_action: t.true_action,
-            false_action: t.false_action,
-        };
-        Some((view, t.conditions.clone()))
-    })
+/// Resolve an optional unit command while its owning world is already borrowed.
+pub fn command_kind(world: &crate::World, command: Option<crate::ids::ActionHandle>) -> u32 {
+    registered_command(world, command).unwrap_or(0)
+}
+
+/// Copy the instruction while the command is registered. The transfer runs
+/// outside the world borrow and can therefore replace the unit and its command.
+pub(crate) fn departure(scripts: &Scripts, action: u64) -> Option<AircraftDeparture> {
+    let (name, id) = scripts.by_action.get(&action)?;
+    scripts.by_name.get(name)?.actions.get(id)?.departure.as_deref().copied()
+}
+
+/// Copy just one trigger. Evaluating its conditions can run arbitrary game code,
+/// so the next trigger must be looked up again after those callbacks.
+pub fn trigger_view(world: &crate::World, action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>)> {
+    let scripts = &world.scripts;
+    let (name, id) = scripts.by_action.get(&action)?;
+    let a = scripts.by_name.get(name)?.actions.get(id)?;
+    let t = a.triggers.get(index as usize)?;
+    let view = EeUnitsTrigger {
+        conditions: std::ptr::null(),
+        count: t.conditions.len() as u32,
+        all_of: u8::from(t.all_of),
+        any_of: u8::from(t.any_of),
+        true_id: i64::from(t.true_id),
+        false_id: i64::from(t.false_id),
+        true_action: t.true_action,
+        false_action: t.false_action,
+    };
+    Some((view, t.conditions.clone()))
 }
 
 /// `EEUnitAction::DeleteScripts`: every script and its actions freed.
-pub fn delete_all() {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.scripts.by_name.clear();
-        w.scripts.by_action.clear();
-    });
+pub(crate) fn delete_all(scripts: &mut Scripts) {
+    scripts.by_name.clear();
+    scripts.by_action.clear();
 }
 
-// ---- the C++ seam
-
-/// The C++ statements of the script file's read (`ee_units_cls_cond_host`'s, EEUnitAI.cpp: one statement a case;
-/// `a` a pointer, `b` a length), the round 9 replacement of the reader callback: the operations below.
-pub trait ScriptOps {
-    fn script(&mut self, op: i32, a: u64, b: i64) -> i64;
-    fn read_bytes(&mut self, buf: &mut [u8]) -> i64;
+/// One script lookup owns its file until close, including on failed opens.
+pub trait ScriptFile {
+    fn find(&mut self, path: &[u8]) -> bool;
+    fn open(&mut self) -> bool;
+    fn length(&self) -> u32;
+    fn read_bytes(&mut self, bytes: &mut [u8]);
+    fn close(&mut self);
 }
 
-/// `theName.Copy(the name's `b` bytes at `a`)` (the read's locals are the host's)
-pub const EE_UNITS_SCRIPT_H_NAME: i32 = 14100;
-/// `gDataPath->FindFile("Unit AI Scripts\\" + theName + ".tai", theFile = NULL)`
-pub const EE_UNITS_SCRIPT_H_FIND: i32 = 14101;
-/// `theFile != NULL`
-pub const EE_UNITS_SCRIPT_H_HAS_FILE: i32 = 14102;
-/// `theFile->Open(kFileAccessRead)`
-pub const EE_UNITS_SCRIPT_H_OPEN: i32 = 14103;
-/// `theFile->GetLength(theLength = 0)`
-pub const EE_UNITS_SCRIPT_H_GET_LENGTH: i32 = 14104;
-/// `theLength`
-pub const EE_UNITS_SCRIPT_H_LENGTH: i32 = 14105;
-/// `theFile->Read((char*)a, b, theCount = 0)`
-pub const EE_UNITS_SCRIPT_H_READ: i32 = 14106;
-/// `theFile->Close()`
-pub const EE_UNITS_SCRIPT_H_CLOSE: i32 = 14107;
-/// `delete theFile`
-pub const EE_UNITS_SCRIPT_H_DELETE: i32 = 14108;
-
-/// The script file's read over the host's statements (was EEUnitAction.cpp's EEReadScript): `Unit AI
-/// Scripts\<name>.tai` through the data path; `None` when it is missing or does not open.
-pub struct OpSource<'a, O: ScriptOps + ?Sized>(pub &'a mut O);
-
-impl<O: ScriptOps + ?Sized> ScriptSource for OpSource<'_, O> {
-    fn read(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let h = &mut *self.0;
-        h.script(EE_UNITS_SCRIPT_H_NAME, name.as_ptr() as usize as u64, name.len() as i64);
-        let mut bytes = None;
-        if h.script(EE_UNITS_SCRIPT_H_FIND, 0, 0) == 0
-            && h.script(EE_UNITS_SCRIPT_H_HAS_FILE, 0, 0) != 0
-            && h.script(EE_UNITS_SCRIPT_H_OPEN, 0, 0) == 0
-        {
-            h.script(EE_UNITS_SCRIPT_H_GET_LENGTH, 0, 0);
-            let length = h.script(EE_UNITS_SCRIPT_H_LENGTH, 0, 0) as u32 as usize;
-            let mut buffer = vec![0u8; length + 1];
-            h.read_bytes(&mut buffer[..length]);
-            buffer.truncate(length);
-            bytes = Some(buffer);
-        }
-        if h.script(EE_UNITS_SCRIPT_H_HAS_FILE, 0, 0) != 0 {
-            h.script(EE_UNITS_SCRIPT_H_CLOSE, 0, 0);
-            h.script(EE_UNITS_SCRIPT_H_DELETE, 0, 0);
-        }
-        bytes
-    }
-}
-
-#[cfg(not(test))]
-pub mod game {
-    use super::*;
-
-    use crate::units::cls_host::cond_host as ee_units_cls_cond_host;
-
-    /// The read's locals the C++ statements write (units round 14: were EEUnitAction.cpp's statics): the file spec
-    /// (`FSFileSpec*`), its length
-    #[derive(Default)]
-    struct Game {
-        file: u64,
-        length: u32,
-    }
-
-    impl ScriptOps for Game {
-        fn script(&mut self, op: i32, a: u64, b: i64) -> i64 {
-            let host = |op: i32, a: u64, b: u64, c: i64, d: i64| ee_units_cls_cond_host(op, a, b, c, d, None);
-            match op {
-                EE_UNITS_SCRIPT_H_FIND => {
-                    self.file = 0;
-                    host(op, &mut self.file as *mut u64 as usize as u64, 0, 0, 0)
-                }
-                EE_UNITS_SCRIPT_H_HAS_FILE => i64::from(self.file != 0),
-                EE_UNITS_SCRIPT_H_GET_LENGTH => {
-                    self.length = 0;
-                    host(op, self.file, &mut self.length as *mut _ as usize as u64, 0, 0)
-                }
-                EE_UNITS_SCRIPT_H_LENGTH => self.length as i64,
-                EE_UNITS_SCRIPT_H_NAME => host(op, a, b as u64, 0, 0),
-                _ => host(op, self.file, 0, 0, 0),
-            }
-        }
-        fn read_bytes(&mut self, buf: &mut [u8]) -> i64 {
-            let mut count: u32 = 0;
-            ee_units_cls_cond_host(
-                EE_UNITS_SCRIPT_H_READ,
-                self.file,
-                buf.as_mut_ptr() as usize as u64,
-                buf.len() as i64,
-                &mut count as *mut u32 as usize as i64,
-                None,
-            )
-        }
-    }
-
-    /// `EEUnitAction::GetScript(name)`: the script's handle (its file read through the data path).
-    pub fn ee_units_script_get(name: &[u8]) -> u64 {
-        get_script(name, &mut OpSource(&mut Game::default()))
-    }
-}
-
-/// The script's action of an id (0: none).
-pub fn ee_units_script_find(script: u64, id: i32) -> u64 {
-    find_action(script, id)
-}
-
-/// Every script freed (the game's end).
-pub fn ee_units_script_delete_all() {
-    delete_all()
-}
-
-/// The NUL-terminated name of an action id ("" unknown), static.
-pub fn ee_units_script_action_name(id: u32) -> *const std::ffi::c_char {
-    action_name(id).as_ptr().cast()
+pub fn read_script(file: &mut impl ScriptFile, name: &[u8]) -> Option<Vec<u8>> {
+    let mut path = b"Unit AI Scripts\\".to_vec();
+    path.extend_from_slice(name);
+    path.extend_from_slice(b".tai");
+    let bytes = if file.find(&path) && file.open() {
+        let mut bytes = vec![0; file.length() as usize];
+        file.read_bytes(&mut bytes);
+        Some(bytes)
+    } else {
+        None
+    };
+    file.close();
+    bytes
 }
 
 #[cfg(test)]
@@ -532,6 +477,10 @@ mod tests {
     struct Files(Vec<(&'static str, &'static str)>);
 
     impl ScriptSource for Files {
+        fn departure(&self) -> AircraftDeparture {
+            AircraftDeparture { distance: 120., flight_time_ms: 800, transfer_to_neutral: |unit| unit + 17 }
+        }
+
         fn read(&mut self, name: &[u8]) -> Option<Vec<u8>> {
             self.0.iter().find(|(n, _)| n.as_bytes() == name).map(|(_, t)| t.as_bytes().to_vec())
         }
@@ -631,15 +580,81 @@ mod tests {
     }
 
     #[test]
+    fn only_the_linked_departure_action_owns_the_transfer() {
+        let name = b"linked departure";
+        let mut files = Files(vec![("linked departure", "Idle\n{\n AlwaysTrue true(SendParatrooperPlaneOffMap)\n}\n")]);
+        let script = get_script(name, &mut files);
+        let idle = find_action(script, ACTION_IDLE);
+        let depart = find_action(script, 1023);
+        let instruction = crate::world::game_hooks::with_world(|world| {
+            assert!(departure(&world.scripts, idle).is_none());
+            assert!(departure(&world.scripts, 0).is_none());
+            assert_eq!(trigger_view(world, idle, 0).unwrap().0.true_action, depart);
+            departure(&world.scripts, depart).unwrap()
+        });
+        assert_eq!(instruction.distance, 120.);
+        assert_eq!(instruction.flight_time_ms, 800);
+        assert_eq!((instruction.transfer_to_neutral)(8), 25);
+    }
+
+    #[test]
+    fn publishing_after_a_recursive_load_keeps_the_original_indexes() {
+        let mut scripts = Scripts::default();
+        let name = b"recursive script";
+        let first = prepare_script(name, &mut Files(vec![]));
+        let second = prepare_script(name, &mut Files(vec![("recursive script", "GetNextPatrolPoint\n{\n}\n")]));
+        let registered = std::ptr::from_ref(scripts.get_or_publish(name, Some(first)).unwrap());
+        assert_eq!(std::ptr::from_ref(scripts.get_or_publish(name, Some(second)).unwrap()), registered);
+        assert_eq!(scripts.by_action.len(), 1);
+        assert_ne!(find_action_in(&scripts, registered as u64, ACTION_IDLE), 0);
+    }
+
+    #[test]
+    fn class_script_is_resolved_only_in_the_supplied_world() {
+        use crate::world::unit_class_fields::AiScriptHandle;
+        let mut owner = crate::World::new();
+        let mut class = crate::world::UnitClass::new();
+        assert_eq!(class_action(&owner, &class, ACTION_IDLE), 0);
+        let name = b"world-owned action";
+        let script = owner.scripts.get_or_publish(name, Some(prepare_script(name, &mut Files(vec![])))).unwrap();
+        class.links.mAIScript = AiScriptHandle::from_raw(std::ptr::from_ref(script) as usize);
+        let idle = action_addr(&script.actions[&ACTION_IDLE]);
+        assert_eq!(class_action(&owner, &class, ACTION_IDLE), idle);
+        assert_eq!(class_action(&crate::World::new(), &class, ACTION_IDLE), 0);
+    }
+
+    #[test]
+    fn release_drops_both_script_indexes() {
+        let mut scripts = Scripts::default();
+        let name = b"worker".to_vec();
+        let mut script = Box::new(Script::default());
+        ensure_action(&mut script, ACTION_IDLE);
+        let handle = std::ptr::from_ref(script.as_ref()) as u64;
+        let action = action_addr(&script.actions[&ACTION_IDLE]);
+        scripts.by_action.insert(action, (name.clone(), ACTION_IDLE));
+        scripts.by_name.insert(name, script);
+        assert_eq!(find_action_in(&scripts, handle, ACTION_IDLE), action);
+        delete_all(&mut scripts);
+        assert_eq!(find_action_in(&scripts, handle, ACTION_IDLE), 0);
+        assert_eq!(action_kind_in(&scripts, action), None);
+    }
+
+    #[test]
     fn the_cache_the_idle_action_and_the_lookup() {
         let mut files = Files(vec![("cached test script", "Idle\n{\n  AlwaysTrue true(Idle)\n}\n")]);
         let h = get_script(b"cached test script", &mut files);
         assert_eq!(get_script(b"cached test script", &mut Files(vec![])), h);
         let idle = find_action(h, 5000);
-        assert_eq!(action_kind(idle), Some(5000));
-        let (view, ids) = trigger_view(idle, 0).unwrap();
-        assert_eq!((view.true_action, view.any_of, ids.len()), (idle, 1, 1));
-        assert!(trigger_view(idle, 1).is_none());
+        crate::world::game_hooks::with_world(|world| {
+            assert_eq!(registered_command(world, crate::ids::ActionHandle::from_u64(idle)), Some(5000));
+            assert_eq!(registered_command(world, None), None);
+            assert_eq!(registered_command(world, crate::ids::ActionHandle::from_u64(1)), None);
+            assert_eq!(command_kind(world, crate::ids::ActionHandle::from_u64(idle)), 5000);
+            assert_eq!(command_kind(world, None), 0);
+            let (view, ids) = trigger_view(world, idle, 0).unwrap();
+            assert_eq!((view.true_action, view.any_of, ids.len()), (idle, 1, 1));
+            assert!(trigger_view(world, idle, 1).is_none());
+        });
         assert_eq!(find_action(h, 1), 0);
         // a missing file: only the idle action
         let empty = get_script(b"no such script", &mut Files(vec![]));
@@ -647,65 +662,52 @@ mod tests {
     }
 }
 
-/// The script file's read, recorded (round 9's op source).
 #[cfg(test)]
-mod op_source_tests {
+mod file_tests {
     use super::*;
 
-    struct Rec {
-        log: Vec<i32>,
-        find: i64,
-        open: i64,
-        length: i64,
+    #[derive(Default)]
+    struct File {
+        found: bool,
+        opens: bool,
+        log: Vec<&'static str>,
     }
-
-    impl ScriptOps for Rec {
-        fn script(&mut self, op: i32, _a: u64, _b: i64) -> i64 {
-            self.log.push(op);
-            match op {
-                EE_UNITS_SCRIPT_H_FIND => self.find,
-                EE_UNITS_SCRIPT_H_HAS_FILE => 1,
-                EE_UNITS_SCRIPT_H_OPEN => self.open,
-                EE_UNITS_SCRIPT_H_LENGTH => self.length,
-                _ => 0,
-            }
+    impl ScriptFile for File {
+        fn find(&mut self, path: &[u8]) -> bool {
+            assert_eq!(path, br"Unit AI Scripts\Citizen.tai");
+            self.log.push("find");
+            self.found
         }
-        fn read_bytes(&mut self, buf: &mut [u8]) -> i64 {
-            self.log.push(EE_UNITS_SCRIPT_H_READ);
-            buf.copy_from_slice(&b"abcdef"[..buf.len()]);
-            0
+        fn open(&mut self) -> bool {
+            self.log.push("open");
+            self.opens
+        }
+        fn length(&self) -> u32 {
+            4
+        }
+        fn read_bytes(&mut self, bytes: &mut [u8]) {
+            self.log.push("read");
+            bytes.copy_from_slice(b"abcd");
+        }
+        fn close(&mut self) {
+            self.log.push("close");
         }
     }
 
     #[test]
-    fn a_found_file_is_read_whole_then_closed_and_deleted() {
-        let mut r = Rec { log: vec![], find: 0, open: 0, length: 4 };
-        assert_eq!(OpSource(&mut r).read(b"Citizen").as_deref(), Some(&b"abcd"[..]));
-        assert_eq!(
-            r.log,
-            [
-                EE_UNITS_SCRIPT_H_NAME,
-                EE_UNITS_SCRIPT_H_FIND,
-                EE_UNITS_SCRIPT_H_HAS_FILE,
-                EE_UNITS_SCRIPT_H_OPEN,
-                EE_UNITS_SCRIPT_H_GET_LENGTH,
-                EE_UNITS_SCRIPT_H_LENGTH,
-                EE_UNITS_SCRIPT_H_READ,
-                EE_UNITS_SCRIPT_H_HAS_FILE,
-                EE_UNITS_SCRIPT_H_CLOSE,
-                EE_UNITS_SCRIPT_H_DELETE
-            ]
-        );
+    fn a_found_file_is_read_whole_then_closed() {
+        let mut file = File { found: true, opens: true, ..File::default() };
+        assert_eq!(read_script(&mut file, b"Citizen").as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(file.log, ["find", "open", "read", "close"]);
     }
 
     #[test]
     fn a_file_that_does_not_open_is_none_but_still_closed() {
-        let mut r = Rec { log: vec![], find: 0, open: 3, length: 4 };
-        assert_eq!(OpSource(&mut r).read(b"Citizen"), None);
-        assert!(r.log.ends_with(&[EE_UNITS_SCRIPT_H_HAS_FILE, EE_UNITS_SCRIPT_H_CLOSE, EE_UNITS_SCRIPT_H_DELETE]));
-        assert!(!r.log.contains(&EE_UNITS_SCRIPT_H_READ));
-        let mut r = Rec { log: vec![], find: 5, open: 0, length: 4 };
-        assert_eq!(OpSource(&mut r).read(b"Citizen"), None);
-        assert!(!r.log.contains(&EE_UNITS_SCRIPT_H_OPEN));
+        let mut file = File { found: true, ..File::default() };
+        assert_eq!(read_script(&mut file, b"Citizen"), None);
+        assert_eq!(file.log, ["find", "open", "close"]);
+        let mut file = File::default();
+        assert_eq!(read_script(&mut file, b"Citizen"), None);
+        assert_eq!(file.log, ["find", "close"]);
     }
 }

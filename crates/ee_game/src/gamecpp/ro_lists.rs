@@ -3,8 +3,8 @@
 //! pools (LLE/UI round 13; were ee/EERenderLists.h's `EERenderLists::sInstance` and EERenderObject.cpp's 3D lines
 //! `gU529050`, labelled unit `gU529044`, its owner's name `gU529030` and picked ids `gU4E9230`) and the lists' view
 //! ee_gfx reads (was EEROUnits.cpp's `EERenderListsView`): the fill (render_object.rs) files each render unit and
-//! object here; the view hands the maps in the multimaps' order (by texture address, equal keys in insertion order)
-//! with the pools, ghosts and lines. Only a game with a window fills and draws them (the tour; RFIL compares the
+//! object here; the view hands the maps in the multimaps' order (by texture key: the renderer's texture id, where the
+//! original ordered by texture address; equal keys in insertion order) with the pools, ghosts and lines. Only a game with a window fills and draws them (the tour; RFIL compares the
 //! fills).
 
 use std::ffi::{c_char, c_void};
@@ -14,11 +14,13 @@ use ee_render::gfx::fill::EeGfxFillObject;
 use ee_render::gfx::rfil::{
     EeGfxListGhost, EeGfxListLine, EeGfxListUnit, EeGfxRfilFrame, EeGfxRfilPair, EeGfxRfilPairs, EeGfxRfilSpan,
 };
+use ee_render::renderer::terrain_state::texture_key;
+use ee_render::renderer::textures::AnimatedTextureId;
 
 /// The maps (0..2 the units' `mUnits0..2`, 3..5 the objects' `mShadows0..2`), whether each is in its order, the
 /// selections.
 struct Lists {
-    maps: [Vec<EeGfxRfilPair>; 6],
+    maps: [EeGfxRfilPairs; 6],
     sorted: [bool; 6],
     selected_units: Vec<usize>,
     selected_objects: Vec<usize>,
@@ -26,13 +28,15 @@ struct Lists {
     selected_object: usize,
 }
 
-static LISTS: Mutex<Lists> = Mutex::new(Lists {
-    maps: [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()],
-    sorted: [true; 6],
-    selected_units: Vec::new(),
-    selected_objects: Vec::new(),
-    selected_unit: 0,
-    selected_object: 0,
+static LISTS: std::sync::LazyLock<Mutex<Lists>> = std::sync::LazyLock::new(|| {
+    Mutex::new(Lists {
+        maps: Default::default(),
+        sorted: [true; 6],
+        selected_units: Vec::new(),
+        selected_objects: Vec::new(),
+        selected_unit: 0,
+        selected_object: 0,
+    })
 });
 
 fn lists() -> std::sync::MutexGuard<'static, Lists> {
@@ -53,7 +57,11 @@ fn order(map: &mut [EeGfxRfilPair]) {
 pub fn clear() {
     let mut l = lists();
     for m in l.maps.iter_mut() {
-        m.clear();
+        if let Some(entries) = std::sync::Arc::get_mut(m) {
+            entries.clear();
+        } else {
+            *m = Default::default();
+        }
     }
     l.sorted = [true; 6];
     l.selected_objects.clear();
@@ -61,10 +69,10 @@ pub fn clear() {
 }
 
 /// A map's insert by texture.
-pub fn insert(objects: bool, k: i64, texture: usize, item: usize) {
+pub fn insert(objects: bool, k: i64, texture: Option<AnimatedTextureId>, item: usize) {
     let mut l = lists();
     let i = map_index(objects, k);
-    l.maps[i].push(EeGfxRfilPair { key: texture, value: item });
+    std::sync::Arc::make_mut(&mut l.maps[i]).push(EeGfxRfilPair { key: texture_key(texture), value: item });
     l.sorted[i] = false;
 }
 
@@ -117,8 +125,7 @@ pub struct Pools {
 static POOLS: LazyLock<Mutex<Pools>> = LazyLock::new(|| {
     Mutex::new(Pools {
         units: (0..UNIT_POOL).map(|_| EeGfxListUnit::default()).collect(),
-        // SAFETY: an object is numbers and flags, all valid as zero (the C++ static's)
-        objects: vec![unsafe { super::mem_zeroed::<EeGfxFillObject>() }; OBJECT_POOL],
+        objects: vec![EeGfxFillObject::default(); OBJECT_POOL],
         unit_count: 0,
         object_count: 0,
         ghosts: Vec::new(),
@@ -196,10 +203,10 @@ pub fn view(f: &mut EeGfxRfilFrame) {
         let l = &mut *l;
         for (i, m) in l.maps.iter_mut().enumerate() {
             if !l.sorted[i] {
-                order(m);
+                order(std::sync::Arc::make_mut(m).as_mut_slice());
                 l.sorted[i] = true;
             }
-            f.maps[i] = EeGfxRfilPairs { data: m.as_ptr(), count: m.len() };
+            f.maps[i] = m.clone();
         }
         f.selected_units = span(l.selected_units.as_ptr() as usize, l.selected_units.len());
         f.selected_objects = span(l.selected_objects.as_ptr() as usize, l.selected_objects.len());
@@ -211,6 +218,15 @@ pub fn view(f: &mut EeGfxRfilFrame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_frame_has_no_storage_or_selections() {
+        let frame = EeGfxRfilFrame::default();
+        assert!(frame.shadows.is_null() && frame.shadows_used == 0);
+        assert!(frame.maps.iter().all(|m| m.is_empty()));
+        assert!(frame.selected_unit.is_null() && frame.selected_object.is_null());
+        assert!(frame.picked_ids.data.is_null() && frame.picked_ids.count == 0);
+    }
 
     #[test]
     fn a_map_is_in_key_order_with_equal_keys_in_insertion_order() {

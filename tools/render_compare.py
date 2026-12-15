@@ -5,6 +5,7 @@
   python -I tools/render_compare.py compare RUN_A RUN_B [--out DIR] [--tolerance 8]
   python -I tools/render_compare.py ab --set core [--a-config KEY=VAL ...] [--b-config KEY=VAL ...] [--data TREE]
 
+
 `run` plays every session of a set (tools/harness/render_scenes.py SETS) through the fixture driver
 (fixture_game.py --exercise scenes, each through a harness slot: tools/harness/slot.py) into
 build/render_compare/runs/<time>-<label>/<session>/: one <shot>.bmp per shot, taken with the simulation halted at
@@ -33,6 +34,11 @@ import iced_compare  # noqa: E402  (read_bmp, write_png)
 import render_scenes  # noqa: E402
 
 
+def session_configs(session, configs):
+    """Session settings come first so a run can override them."""
+    return [*session.get('config', ()), *configs]
+
+
 def run_set(set_name, label, configs, data, extra, owner, only=(), into=None):
     """Every session of the set (or those named in `only`) played into one run folder (a new one, or `into`: an
     earlier run's, its other sessions kept) -> the folder."""
@@ -51,7 +57,7 @@ def run_set(set_name, label, configs, data, extra, owner, only=(), into=None):
                '--timeout', '1200', '--out', str(folder)]
         if data:
             cmd += ['--data', data]
-        for c in list(session.get('config', ())) + list(configs):
+        for c in session_configs(session, configs):
             cmd += ['--config', c]
         cmd += extra
         print(f'run {label} {session["name"]}: {" ".join(cmd[9:])}', flush=True)

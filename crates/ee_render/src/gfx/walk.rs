@@ -1,13 +1,11 @@
 //! The capture's world walk (`EERenderObject.cpp`): `IsUnitDrawn`'s decisions (seen or owned, scaled, the pools'
 //! room, the dead, a footprint counted once, the view tests and the free camera's exceptions) and a map object's or
 //! unit's point for the view test, the owned-food test `FillUnit` shares, the waypoint markers' tint by their
-//! carrier's id and `FillRenderLists`' music intensity. The C++ keeps the walk over the visible tiles, the render
+//! carrier's id and `FillRenderLists`' music intensity. The game owns the walk over the visible tiles, the render
 //! records and the world: it gathers a unit's facts (`EeGfxUnitFacts`) and answers the set and view tests
-//! (`EeGfxDrawnHost`).
+//! ([`DrawnHost`]).
 //!
 //! Drawn only (the renderer's thread). The C++'s `long` is 32 bits on Windows.
-
-use std::ffi::c_void;
 
 use crate::gfx::effects::EeGfxColor;
 
@@ -60,33 +58,11 @@ pub struct EeGfxUnitFacts {
     pub tile_y: i32,
 }
 
-/// The C++'s answers: `first_drawn` inserts the unit into the frame's set and says whether it was new;
-/// `complex_in_view` tests the complex unit's physical model against the view; `model_in_view` places the unit's
-/// first model at (`x`, `y`) on the ground, facing the camera, and tests it.
-pub struct EeGfxDrawnHost {
-    pub context: *mut c_void,
-    pub first_drawn: fn(context: *mut c_void) -> bool,
-    pub complex_in_view: fn(context: *mut c_void) -> bool,
-    pub model_in_view: fn(context: *mut c_void, x: f32, y: f32) -> bool,
-}
-
 /// The view questions, as Rust asks them.
 pub trait DrawnHost {
     fn first_drawn(&mut self) -> bool;
     fn complex_in_view(&mut self) -> bool;
     fn model_in_view(&mut self, x: f32, y: f32) -> bool;
-}
-
-impl DrawnHost for EeGfxDrawnHost {
-    fn first_drawn(&mut self) -> bool {
-        (self.first_drawn)(self.context)
-    }
-    fn complex_in_view(&mut self) -> bool {
-        (self.complex_in_view)(self.context)
-    }
-    fn model_in_view(&mut self, x: f32, y: f32) -> bool {
-        (self.model_in_view)(self.context, x, y)
-    }
 }
 
 /// The nature's food a unit stands for (a complex unit of the world player that is no citizen and holds food): drawn

@@ -9,7 +9,7 @@
 //! - **Deterministic saved-id index (`BTreeMap<SavedUnitId, UnitId>`):** maps serialized/network unit ids
 //!   (`player << 24 | seq`) to in-memory [`UnitId`] keys in deterministic order.
 //! - **H5 contact lists (`Vec<u64>`):** replaces the pooled doubly-linked contact list (`EeUtilList` / `NODE_POOL`)
-//!   with a per-unit `Vec<u64>` preserving prepend order, plus a snapshot [`contact_cursor`] for transitional callers.
+//!   with a per-unit `Vec<u64>` preserving prepend order.
 
 use std::collections::BTreeMap;
 
@@ -21,10 +21,77 @@ use crate::ids::{SavedUnitId, UnitId};
 use crate::records::EeAreaEffectList;
 use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
+/// Select one record from a single arena. Only the legacy saved-ID lookup
+/// may fall back to the plain-state store. A retained ID never does.
+#[derive(Clone, Copy)]
+pub enum UnitKey {
+    Handle(u64),
+    /// Published player slot and hash bucket, including staged reloads.
+    PlayerBucket(u32),
+    /// Resolve the parent and follow its generational link in the same arena.
+    ComplexOf(u64),
+    /// Resolve a passenger in the carrier's current cargo list, including holes.
+    Cargo {
+        carrier: u64,
+        index: usize,
+    },
+    /// A building image points to its source unit through the image arena.
+    Doppelganger(crate::ids::DoppelgangerId),
+    Id(UnitId),
+    SavedOrLegacy(SavedUnitId),
+}
+
+impl From<u64> for UnitKey {
+    fn from(handle: u64) -> Self {
+        Self::Handle(handle)
+    }
+}
+
+impl From<UnitId> for UnitKey {
+    fn from(id: UnitId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<SavedUnitId> for UnitKey {
+    fn from(id: SavedUnitId) -> Self {
+        Self::SavedOrLegacy(id)
+    }
+}
+
+impl UnitKey {
+    pub(crate) fn resolve(self, world: &crate::World) -> Option<(UnitId, &Unit)> {
+        let units = world.units();
+        let id = match self {
+            Self::Handle(handle) => units.id_of_handle(handle)?,
+            Self::PlayerBucket(id) => {
+                units.id_of_handle(crate::units::player_units::UnitQuery::WorldId(id).resolve(world)?)?
+            }
+            Self::ComplexOf(handle) => units.get_by_handle(handle)?.unit.mComplexUnit?,
+            Self::Cargo { carrier, index } => {
+                units.get_by_handle(carrier)?.complex.mCargo.get(index).copied().flatten()?
+            }
+            Self::Doppelganger(id) => units.id_of_handle(world.doppelganger(id)?.base.mUnit.raw() as u64)?,
+            Self::Id(id) => id,
+            Self::SavedOrLegacy(saved) => {
+                if let Some(id) = units.id_by_saved(saved) {
+                    if let Some(unit) = units.get(id) {
+                        return Some((id, unit));
+                    }
+                }
+                units.id_of_handle(world.unit_store.object_of(saved.raw())?)?
+            }
+        };
+        Some((id, units.get(id)?))
+    }
+}
+
 /// The bounding volumes of a model built in the renderer (the farm's ground) that a unit's physical model holds in
 /// place of a GE model: its centre, its radius and its box (one frame; its internal transform is the identity).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelVolumes {
+    /// The generated ground and crops used by physical intersection tests.
+    pub collision_model: CollisionModelId,
     pub center: Ge3DPoint,
     pub radius: f32,
     pub bbox: GeBoundingBox,
@@ -34,7 +101,7 @@ pub struct ModelVolumes {
 #[derive(Debug)]
 pub struct UnitPhysicalModel {
     pub location: GeTransformation,
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub collision_model: CollisionModelId,
     pub scale: f32,
     pub frame: u32,
@@ -54,7 +121,7 @@ impl UnitPhysicalModel {
     pub const fn new() -> Self {
         Self {
             location: GeTransformation::IDENTITY,
-            model: 0,
+            model: None,
             collision_model: CollisionModelId::NULL,
             scale: 1.0,
             frame: 0,
@@ -111,6 +178,9 @@ pub struct Unit {
     pub tile_node: Option<RtsUnitLink>,
     /// `EEUnit` plain and pointer fields.
     pub unit: EeUnitsUnitFields,
+    /// Renderer see-through-obstacles cache (`0x10` moved, `0x20` hidden, bits 0-1 phase); atomic so Pass 0
+    /// opacity queries can update the cache under a shared `&World` read guard without `&mut World`.
+    pub hidden_flags: std::sync::atomic::AtomicU8,
     /// `EEComplexUnit` plain and pointer fields.
     pub complex: EeUnitsComplexUnitFields,
     /// Owned waypoint list for complex units (`None` for simple units or after complex teardown).
@@ -142,6 +212,7 @@ impl Unit {
             rts: EeUnitsRtsUnitFields::default(),
             tile_node: None,
             unit: EeUnitsUnitFields::default(),
+            hidden_flags: std::sync::atomic::AtomicU8::new(0),
             complex,
             waypoints: None,
             physical_model: UnitPhysicalModel::new(),
@@ -239,7 +310,7 @@ impl Unit {
         &self.contacts
     }
 
-    /// Prepends `other` to the front of this unit's contact list (`EE_UNITS_CU_CONTACT_ADD_HEAD`).
+    /// Inserts `other` at the front of the contact list.
     pub fn add_contact_head(&mut self, other: u64) {
         self.contacts.insert(0, other);
     }
@@ -260,7 +331,12 @@ impl Unit {
         }
     }
 
-    /// Clears all contacts from this unit (`EE_UNITS_CU_CONTACTS_CLEAR`).
+    /// Detach before dereferencing peers. A callback can clear this unit again or add new contacts.
+    pub(crate) fn take_contacts(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.contacts)
+    }
+
+    /// Reset the list without callbacks when initializing a pooled unit.
     pub fn clear_contacts(&mut self) {
         self.contacts.clear();
     }
@@ -473,6 +549,13 @@ impl UnitEntry {
 /// and H6 holder-count lifetime tracking.
 #[derive(Debug, Default)]
 pub struct Units {
+    heap_complex_units: bool,
+    check_links: bool,
+    /// First unit of the x-sorted world chain.
+    pub(crate) chain_first: Option<UnitId>,
+    /// Gatherers using each resource, keyed by the RTS unit id. Like the original
+    /// world member, counts persist across arena removals and pool resets.
+    resource_users: BTreeMap<u32, u32>,
     arena: Arena<UnitId, UnitEntry>,
     by_saved_id: BTreeMap<SavedUnitId, UnitId>,
     by_addr: BTreeMap<u64, UnitId>,
@@ -482,9 +565,45 @@ pub struct Units {
 }
 
 impl Units {
+    /// The allocation and chain diagnostics belong to this arena, including across map resets.
+    pub fn configure_diagnostics(&mut self, heap_complex_units: bool, check_links: bool) {
+        self.heap_complex_units = heap_complex_units;
+        self.check_links = check_links;
+    }
+
+    pub(crate) fn checks_links(&self) -> bool {
+        cfg!(test) || self.check_links
+    }
+
+    pub(crate) fn pools_complex_units(&self) -> bool {
+        !self.heap_complex_units
+    }
+
     /// Creates an empty unit arena.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Looking up an untracked resource creates its zero count.
+    pub(crate) fn resource_users(&mut self, handle: u64) -> u32 {
+        let Some(id) = self.get_by_handle(handle).map(|u| u.rts.mUnitID) else { return 0 };
+        *self.resource_users.entry(id).or_default()
+    }
+
+    /// Follow the gatherer's generational link and update the resource in the
+    /// same arena. A release must not insert an absent key or underflow it.
+    pub(crate) fn set_gathering(&mut self, gatherer: u64, add: bool) {
+        let Some(id) =
+            self.get_by_handle(gatherer).and_then(|u| self.get(u.complex.mGatheredResource?)).map(|r| r.rts.mUnitID)
+        else {
+            return;
+        };
+        if add {
+            let n = self.resource_users.entry(id).or_default();
+            *n = n.wrapping_add(1);
+        } else if let Some(n) = self.resource_users.get_mut(&id) {
+            *n = n.saturating_sub(1);
+        }
     }
 
     /// Preallocates `count` empty LIFO slots when the arena is empty, mirroring `UMemoryPool` reuse order (H1/H3).
@@ -665,6 +784,11 @@ impl Units {
         id.and_then(|id| self.handle_of(id)).unwrap_or(0)
     }
 
+    /// The first live unit of the x-sorted placement chain.
+    pub fn first_placed(&self) -> Option<&Unit> {
+        self.get(self.chain_first?)
+    }
+
     /// Looks up a unit by transitional `u64` handle.
     #[inline]
     pub fn get_by_handle(&self, handle: u64) -> Option<&Unit> {
@@ -755,13 +879,23 @@ impl Units {
         self.arena.iter()
     }
 
-    /// Returns transitional handles of all currently allocated pooled complex units (`EE_UNITS_CU_S_LEAKED_GET`).
+    /// Returns transitional handles of all currently allocated pooled complex units.
     pub fn pooled_handles(&self) -> Vec<u64> {
         self.arena.values().filter(|e| e.pooled).map(UnitEntry::handle).collect()
     }
 
+    /// Clear references only for pool allocations, last used slot first.
+    pub fn clear_pooled_holders(&mut self) {
+        for handle in self.pooled_handles().into_iter().rev() {
+            if let Some(id) = self.id_of_handle(handle) {
+                self.set_holders(id, 0);
+            }
+        }
+    }
+
     /// Drains and returns all entries in ascending slot order, clearing the arena and indices.
     pub fn drain_all(&mut self) -> Vec<UnitEntry> {
+        self.chain_first = None;
         let ids: Vec<UnitId> = self.arena.keys().collect();
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -777,69 +911,73 @@ impl Units {
     }
 }
 
-/// Snapshot cursor for transitional `EE_UNITS_CU_CONTACTS_HEAD` / `CONTACT_NEXT` / `CONTACT_DATA` walks
-/// over `Unit::contacts: Vec<u64>` (replaces `EeUtilListNode` linked-list pointers and `NODE_POOL`).
-pub mod contact_cursor {
-    use std::cell::RefCell;
-
-    struct Node {
-        unit: u64,
-        next: u64,
-    }
-
-    thread_local! {
-        static NODES: RefCell<Vec<Node>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Snapshots `contacts` into a linked chain of non-zero 1-based cursor tokens; returns `0` when empty.
-    pub fn first_from_slice(contacts: &[u64]) -> u64 {
-        if contacts.is_empty() {
-            return 0;
-        }
-        NODES.with(|cell| {
-            let mut nodes = cell.borrow_mut();
-            if nodes.len() > 16_384 {
-                nodes.clear();
-            }
-            let base = nodes.len() + 1;
-            let len = contacts.len();
-            for (i, &u) in contacts.iter().enumerate() {
-                let next = if i + 1 < len { (base + i + 1) as u64 } else { 0 };
-                nodes.push(Node { unit: u, next });
-            }
-            base as u64
-        })
-    }
-
-    /// Snapshots the contact list of arena unit `unit_handle`; returns `0` when empty or unknown.
-    pub fn first_of(unit_handle: u64) -> u64 {
-        let contacts = crate::world::game_hooks::with_world(|w| {
-            w.units().get_by_handle(unit_handle).map(|u| u.contacts().to_vec()).unwrap_or_default()
-        });
-        first_from_slice(&contacts)
-    }
-
-    /// Returns the next cursor token (`0` at end of list).
-    pub fn next(token: u64) -> u64 {
-        if token == 0 {
-            return 0;
-        }
-        NODES.with(|cell| cell.borrow().get((token - 1) as usize).map_or(0, |n| n.next))
-    }
-
-    /// Returns the contact unit handle stored at cursor `token` (`0` if invalid).
-    pub fn data(token: u64) -> u64 {
-        if token == 0 {
-            return 0;
-        }
-        NODES.with(|cell| cell.borrow().get((token - 1) as usize).map_or(0, |n| n.unit))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ids::PlayerId;
+
+    #[test]
+    fn cargo_selection_keeps_holes_and_requires_the_passenger_generation() {
+        let mut world = crate::World::new();
+        let (id, _) = world.units_mut().insert(Box::new(Unit::new(true)), false);
+        let mut vehicle = Box::new(Unit::new(true));
+        vehicle.complex.mCargo = vec![None, Some(id)];
+        let (_, carrier) = world.units_mut().insert(vehicle, false);
+        let key = UnitKey::Cargo { carrier, index: 1 };
+        assert_eq!(key.resolve(&world).unwrap().0, id);
+        for index in [0, 2] {
+            assert!(UnitKey::Cargo { carrier, index }.resolve(&world).is_none());
+        }
+        world.units_mut().remove(id);
+        world.units_mut().insert(Box::new(Unit::new(true)), false);
+        assert!(key.resolve(&world).is_none());
+    }
+
+    #[test]
+    fn image_selection_checks_the_image_generation_and_the_source_unit() {
+        use crate::units::obj_fields::DoppelgangerObj;
+        use crate::units::player_objects::UnitPtrHandle;
+        let mut world = crate::World::new();
+        let (unit, handle) = world.units_mut().insert(Box::new(Unit::new(false)), false);
+        let mut image = DoppelgangerObj::default();
+        image.base.mUnit = UnitPtrHandle::from_raw(handle as usize);
+        let id = world.register_doppelganger(image);
+        let key = UnitKey::Doppelganger(id);
+        assert_eq!(key.resolve(&world).unwrap().0, unit);
+        let old = world.remove_doppelganger(id).unwrap();
+        let replacement = world.register_doppelganger(old);
+        assert!(key.resolve(&world).is_none());
+        world.units_mut().remove(unit);
+        assert!(UnitKey::Doppelganger(replacement).resolve(&world).is_none());
+    }
+
+    #[test]
+    fn resource_users_count_as_the_cpp_map_did() {
+        let mut units = Units::new();
+        let (one, a) = units.insert(Box::new(Unit::new(false)), false);
+        let (two, b) = units.insert(Box::new(Unit::new(false)), false);
+        let (worker, gatherer) = units.insert(Box::new(Unit::new(true)), false);
+        units.get_mut(one).unwrap().rts.mUnitID = 7;
+        units.get_mut(two).unwrap().rts.mUnitID = 8;
+        units.get_mut(worker).unwrap().complex.mGatheredResource = Some(one);
+        units.set_gathering(gatherer, false);
+        assert!(units.resource_users.is_empty(), "a release of an untracked unit adds nothing");
+        assert_eq!(units.resource_users(a), 0);
+        assert_eq!(units.resource_users.get(&7), Some(&0), "a read adds the unit at 0");
+        units.set_gathering(gatherer, false);
+        assert_eq!(units.resource_users.get(&7), Some(&0), "not below 0");
+        units.set_gathering(gatherer, true);
+        units.set_gathering(gatherer, true);
+        units.get_mut(worker).unwrap().complex.mGatheredResource = Some(two);
+        units.set_gathering(gatherer, true);
+        units.get_mut(worker).unwrap().complex.mGatheredResource = Some(one);
+        units.set_gathering(gatherer, false);
+        assert_eq!(units.resource_users(a), 1);
+        assert_eq!(units.resource_users(b), 1);
+        units.remove(one);
+        units.set_gathering(gatherer, false);
+        assert_eq!(units.resource_users.get(&7), Some(&1), "a stale link cannot release a new unit's claim");
+    }
 
     #[test]
     fn units_arena_h6_dying_holder_count_and_removal() {
@@ -918,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn contacts_and_cursor_preserve_h5_prepend_order() {
+    fn detached_contacts_preserve_h5_prepend_order() {
         let mut u = Unit::new(true);
         u.add_contact_head(100);
         u.add_contact_head(200);
@@ -927,16 +1065,14 @@ mod tests {
         assert!(u.has_contact(200));
         assert!(!u.has_contact(999));
 
-        let mut seen = Vec::new();
-        let mut tok = contact_cursor::first_from_slice(u.contacts());
-        while tok != 0 {
-            seen.push(contact_cursor::data(tok));
-            tok = contact_cursor::next(tok);
-        }
-        assert_eq!(seen, vec![300, 200, 100]);
-
         assert!(u.remove_contact(200));
         assert_eq!(u.contacts(), &[300, 100]);
+        u.add_contact_head(100);
+        let batch = u.take_contacts();
+        assert!(u.take_contacts().is_empty());
+        u.add_contact_head(400);
+        assert_eq!(batch, [100, 300, 100]);
+        assert_eq!(u.contacts(), &[400]);
         u.clear_contacts();
         assert!(u.contacts().is_empty());
     }
@@ -987,6 +1123,21 @@ mod tests {
         units.drain_all();
         let (f, _) = units.insert(Box::new(Unit::new(true)), true);
         assert_eq!(units.get(f).unwrap().complex.mInitialContactLocation, Ge3DPoint::default());
+    }
+
+    #[test]
+    fn leak_reporting_keeps_heap_units_and_clears_both_reference_counts() {
+        let mut units = Units::new();
+        let (first, first_handle) = units.insert(Box::new(Unit::new(true)), true);
+        let (heap, _) = units.insert(Box::new(Unit::new(true)), false);
+        let (last, last_handle) = units.insert(Box::new(Unit::new(true)), true);
+        units.add_holder(last);
+        assert_eq!(units.pooled_handles(), [first_handle, last_handle]);
+        units.clear_pooled_holders();
+        for (id, count) in [(first, 0), (last, 0), (heap, 1)] {
+            assert_eq!(units.holders(id), Some(count));
+            assert_eq!(units.get(id).unwrap().reference_count, count);
+        }
     }
 
     #[test]

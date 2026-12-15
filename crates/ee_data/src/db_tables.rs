@@ -1,10 +1,11 @@
 //! The database's tables of game objects (were the `static std::vector<T*>` members of EETerrainTable.cpp's classes:
 //! `EETerrainTable::sTable`, `sCliffTable`, `EEAnimal::sTable`, `EETerrainColorTable::sTable`, and
-//! `EEButtonObject::sTable`; and EEDataPreLoading.cpp's `gMediaTable` and `gSoundObjects`).
+//! `EEButtonObject::sTable`; and EEDataPreLoading.cpp's `gMediaTable`).
 
+use crate::tables::EeDataAnimalFields;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 /// A table of object pointers owned by Rust (stored as opaque addresses so `ee_data` stays 100% safe), with an index
 /// of the addresses it holds ([`EeDbPtrTable::contains`] without a scan).
@@ -89,36 +90,127 @@ impl Default for EeDbPtrTable {
 
 static TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
 static CLIFF_TERRAINS: EeDbPtrTable = EeDbPtrTable::new();
-static ANIMALS: EeDbPtrTable = EeDbPtrTable::new();
-static ANIMAL_UNIT_TYPES: RwLock<Vec<i32>> = RwLock::new(Vec::new());
+static ANIMALS: AnimalTable = AnimalTable(RwLock::new(Vec::new()));
 static TERRAIN_COLORS: EeDbPtrTable = EeDbPtrTable::new();
-static BUTTONS: EeDbPtrTable = EeDbPtrTable::new();
+static BUTTONS: ButtonTable = ButtonTable(RwLock::new(ButtonRows { rows: Vec::new(), indices: BTreeMap::new() }));
 static MEDIA: EeDbPtrTable = EeDbPtrTable::new();
-static SOUNDS: EeDbPtrTable = EeDbPtrTable::new();
 
-/// Records the `mUnitType` of animal slot `i` (used by `ee_data_animal_find`).
-pub fn set_animal_unit_type(i: usize, unit_type: i32) {
-    let mut v = ANIMAL_UNIT_TYPES.write().unwrap();
-    if v.len() <= i {
-        v.resize(i + 1, -1);
+/// Each command image owns its renderer reference and immutable database metadata.
+pub trait Button: Send + Sync {
+    fn fields(&self) -> crate::tables::EeDataButtonFields;
+    fn name(&self) -> &std::ffi::CStr;
+    fn count(&self) -> u32;
+    fn load_media(&self, load: bool) -> i32;
+}
+
+#[derive(Default)]
+struct ButtonRows {
+    rows: Vec<Option<Arc<dyn Button>>>,
+    indices: BTreeMap<usize, usize>,
+}
+
+/// Resolve identities to shared owners before calling any media services.
+#[derive(Default)]
+pub struct ButtonTable(RwLock<ButtonRows>);
+
+impl ButtonTable {
+    fn handle(row: &Arc<dyn Button>) -> usize {
+        Arc::as_ptr(row).cast::<()>() as usize
     }
-    v[i] = unit_type;
+
+    pub fn reset(&self, count: usize) {
+        let next = ButtonRows { rows: vec![None; count], indices: BTreeMap::new() };
+        let old = std::mem::replace(&mut *self.0.write().unwrap(), next);
+        // Texture destruction may itself look up another database object.
+        for row in old.rows {
+            drop(row);
+        }
+    }
+
+    pub fn set(&self, index: usize, row: impl Button + 'static) {
+        let row: Arc<dyn Button> = Arc::new(row);
+        let mut table = self.0.write().unwrap();
+        let Some(slot) = table.rows.get_mut(index) else { return };
+        let handle = Self::handle(&row);
+        let old = slot.replace(row);
+        if let Some(previous) = &old {
+            table.indices.remove(&Self::handle(previous));
+        }
+        table.indices.insert(handle, index);
+        drop(table);
+        drop(old);
+    }
+
+    pub fn at(&self, index: usize) -> usize {
+        self.0.read().unwrap().rows.get(index).and_then(Option::as_ref).map_or(0, Self::handle)
+    }
+
+    pub fn lookup(&self, handle: usize) -> Option<Arc<dyn Button>> {
+        let table = self.0.read().unwrap();
+        table.rows[*table.indices.get(&handle)?].clone()
+    }
+
+    pub fn snapshot(&self) -> Vec<Arc<dyn Button>> {
+        self.0.read().unwrap().rows.iter().flatten().cloned().collect()
+    }
 }
 
-/// Resizes the animal unit-type mirror alongside `animals().resize(n)`.
-pub fn resize_animal_unit_types(n: usize) {
-    ANIMAL_UNIT_TYPES.write().unwrap().resize(n, -1);
+/// One loaded dbanimals.dat row. The game owns the media references until unload.
+#[derive(Default)]
+pub struct Animal {
+    pub fields: EeDataAnimalFields,
+    pub media: usize,
+    pub sounds: Vec<usize>,
+    pub list: Vec<i32>,
 }
 
-/// `EEAnimal::Find`: the last animal type of a unit type, or null.
-pub fn find_animal(unit_type: i32) -> *mut c_void {
-    let ptrs = &ANIMALS.0.read().unwrap().items;
-    let types = ANIMAL_UNIT_TYPES.read().unwrap();
-    let n = ptrs.len().min(types.len());
-    (0..n)
-        .rev()
-        .find(|&i| ptrs[i] != 0 && types[i] == unit_type)
-        .map_or(std::ptr::null_mut(), |i| ptrs[i] as *mut c_void)
+/// Rows are loaded in file order. A live herd uses slot + 1 so that zero
+/// remains the absent handle, even for the first animal. Saves use mAnimalID.
+#[derive(Default)]
+pub struct AnimalTable(RwLock<Vec<Animal>>);
+
+impl AnimalTable {
+    pub fn push(&self, row: Animal) {
+        self.0.write().unwrap().push(row);
+    }
+
+    /// Release media outside the table lock, in reverse load order.
+    pub fn take(&self) -> Vec<Animal> {
+        std::mem::take(&mut *self.0.write().unwrap())
+    }
+
+    pub fn handle(&self, slot: i32) -> u64 {
+        if slot >= 0 && (slot as usize) < self.0.read().unwrap().len() {
+            slot as u64 + 1
+        } else {
+            0
+        }
+    }
+
+    pub fn fields(&self, handle: u64) -> Option<EeDataAnimalFields> {
+        let index = usize::try_from(handle.checked_sub(1)?).ok()?;
+        self.0.read().unwrap().get(index).map(|a| a.fields)
+    }
+
+    pub fn media(&self, handle: u64) -> Option<usize> {
+        let index = usize::try_from(handle.checked_sub(1)?).ok()?;
+        self.0.read().unwrap().get(index).map(|a| a.media)
+    }
+
+    fn find_id(&self, unit_type: i32) -> Option<i32> {
+        self.0
+            .read()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|row| row.fields.mUnitType == unit_type)
+            .map(|row| row.fields.mAnimalID)
+    }
+}
+
+/// `EEAnimal::Find` selects the last matching unit type, including ID zero.
+pub fn find_animal_id(unit_type: i32) -> Option<i32> {
+    ANIMALS.find_id(unit_type)
 }
 
 /// `EETerrainTable::sTable` (db\dbterrain.dat's terrains by index).
@@ -132,7 +224,7 @@ pub fn cliff_terrains() -> &'static EeDbPtrTable {
 }
 
 /// `EEAnimal::sTable` (db\dbanimals.dat's animal types).
-pub fn animals() -> &'static EeDbPtrTable {
+pub fn animals() -> &'static AnimalTable {
     &ANIMALS
 }
 
@@ -142,7 +234,7 @@ pub fn terrain_colors() -> &'static EeDbPtrTable {
 }
 
 /// `EEButtonObject::sTable` (db\dbbuttons.dat's button images by index).
-pub fn buttons() -> &'static EeDbPtrTable {
+pub fn buttons() -> &'static ButtonTable {
     &BUTTONS
 }
 
@@ -151,14 +243,75 @@ pub fn media() -> &'static EeDbPtrTable {
     &MEDIA
 }
 
-/// `gSoundObjects` (db\dbsounds.dat's sounds by index: `EESoundObject::Get`).
-pub fn sounds() -> &'static EeDbPtrTable {
-    &SOUNDS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_texture_cleanup_can_reenter_the_table() {
+        struct Image(std::sync::Weak<ButtonTable>);
+        impl Button for Image {
+            fn fields(&self) -> crate::tables::EeDataButtonFields {
+                Default::default()
+            }
+            fn name(&self) -> &std::ffi::CStr {
+                c"test"
+            }
+            fn count(&self) -> u32 {
+                0
+            }
+            fn load_media(&self, _: bool) -> i32 {
+                0
+            }
+        }
+        impl Drop for Image {
+            fn drop(&mut self) {
+                let table = self.0.upgrade().unwrap();
+                assert!(table.0.try_read().is_ok());
+            }
+        }
+
+        let table = Arc::new(ButtonTable::default());
+        let image = || Image(Arc::downgrade(&table));
+        table.reset(1);
+        table.set(1, image());
+        assert!(table.snapshot().is_empty());
+        table.set(0, image());
+        let first = table.at(0);
+        table.set(0, image());
+        assert!(table.lookup(first).is_none());
+        assert!(table.lookup(table.at(0)).is_some());
+        table.reset(0);
+        assert_eq!(table.at(0), 0);
+    }
+
+    #[test]
+    fn last_loaded_matching_animal_retains_its_record_id() {
+        let table = AnimalTable::default();
+        assert_eq!(table.handle(0), 0);
+        for (ty, id) in [(7, 10), (7, 0), (8, 40)] {
+            table.push(Animal {
+                fields: EeDataAnimalFields { mUnitType: ty, mAnimalID: id, ..Default::default() },
+                media: 19,
+                ..Default::default()
+            });
+            assert_eq!(table.find_id(ty), Some(id));
+        }
+        assert_eq!(table.find_id(7), Some(0));
+        assert_eq!(table.find_id(9), None);
+        let first = table.handle(0);
+        assert_ne!(first, 0);
+        assert_eq!(table.fields(first).unwrap().mAnimalID, 10);
+        assert_eq!(table.media(first), Some(19));
+        assert_eq!(table.handle(-1), 0);
+        assert_eq!(table.handle(3), 0);
+        assert_eq!(table.fields(0), None);
+        assert_eq!(table.fields(u64::MAX), None);
+        assert_eq!(table.take().len(), 3);
+        assert_eq!(table.fields(first), None);
+        assert_eq!(table.media(first), None);
+        assert_eq!(table.find_id(7), None);
+    }
 
     #[test]
     fn a_table_grows_sets_and_shrinks() {

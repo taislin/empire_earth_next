@@ -47,7 +47,7 @@ impl Replay {
     /// Slot `k` becomes `s` (the old one freed): its state.
     fn replace(&mut self, k: &str, s: EeUString) -> String {
         let i = idx(k);
-        if !self.slots[i].string.is_null() {
+        if !self.slots[i].string.is_empty() {
             self.slots[i].free_buffer();
         }
         self.slots[i] = s;
@@ -298,14 +298,14 @@ fn replay(golden: &str) -> (usize, usize, Option<String>) {
     let _held = crate::ustring::GOLDEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut failed, mut first) = (0, None);
     let mut count = 0;
-    let null = || EeUString { string: std::ptr::null_mut(), length: 0, capacity: 0 };
+    let null = || EeUString { string: Box::default(), length: 0, capacity: 0 };
     let mut r = Replay { slots: (0..4).map(|_| null()).collect() };
     for line in golden.lines() {
         count += 1;
         let f: Vec<&str> = line.split(' ').collect();
         if f[0] == "seq" {
             for s in r.slots.iter_mut() {
-                if !s.string.is_null() {
+                if !s.string.is_empty() {
                     s.free_buffer();
                 }
             }
@@ -319,7 +319,7 @@ fn replay(golden: &str) -> (usize, usize, Option<String>) {
         }
     }
     for s in r.slots.iter_mut() {
-        if !s.string.is_null() {
+        if !s.string.is_empty() {
             s.free_buffer();
         }
     }

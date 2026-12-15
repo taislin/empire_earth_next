@@ -1,7 +1,7 @@
 //! The screens' read view of the game (round 4 of game screens B): the values and texts the screens read from the
 //! game settings, the session, the world, the players and the campaign and intro managers, a group at a time.
 //!
-//! `EEScreens.cpp`'s host had one C++ `case` per read (`return gFreeCamera;`, `theText = gPlayerName;`). A read is
+//! The camera reads its live session flag directly. A grouped read is
 //! now answered here: the op names its group ([`group_of`]), one C++ fill (`ee_screenscpp_game_view`, or
 //! `ee_screenscpp_game_texts` for the texts) copies that group's values into a record ([`EeScreensGameView`]) or a
 //! 0-joined text block at the moment of the read, and [`value`] picks the op's answer from it. A group holds only
@@ -11,9 +11,8 @@
 //! C++ case would have dereferenced NULL).
 //!
 //! The players are read through their accessors (`GetName`, `GetColor`, `GetObserverMode`), never stored: the
-//! player lane owns their storage. The sound manager's and the conductor's ops go straight to their Rust objects
-//! (`ee_sound`), the same calls `SESoundManager`'s and `SEConductor`'s forwarders make; the chat log's reads to its
-//! Rust store; the colour ops to the toolkit's Rust controls (`ee_ui direct.rs`) with the colour table's colour.
+//! player lane owns their storage. Audio queries use `ee_audio` and chat reads use the game log.
+//! The splash screen model receives progress bar colours.
 
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the ops' `u32` stay
 #![allow(clippy::unnecessary_cast)]
@@ -30,8 +29,8 @@ use crate::screens::diplomacy::{
     EE_SCREENS_TEXT_DS_CIVILIZATION, EE_SCREENS_TEXT_DS_NAME,
 };
 use crate::screens::lobby_form::{
-    EE_SCREENS_GAME_LE_HEADER_PLAYERS, EE_SCREENS_GAME_LE_IS_CLIENT, EE_SCREENS_OP_LE_PLAYER_COLOUR,
-    EE_SCREENS_TEXT_LE_MAP_TYPE, EE_SCREENS_TEXT_LE_MISSING,
+    EE_SCREENS_GAME_LE_HEADER_PLAYERS, EE_SCREENS_GAME_LE_IS_CLIENT, EE_SCREENS_TEXT_LE_MAP_TYPE,
+    EE_SCREENS_TEXT_LE_MISSING,
 };
 use crate::screens::main_game::*;
 use crate::screens::main_game_options::{
@@ -39,6 +38,7 @@ use crate::screens::main_game_options::{
     EE_SCREENS_GAME_GO_USER_PAUSED,
 };
 use crate::screens::menus::*;
+#[cfg(test)]
 use crate::screens::post_game::{
     EE_SCREENS_GAME_PGS_PAGE, EE_SCREENS_GAME_PGS_SCREENSHOTS, EE_SCREENS_TEXT_PGS_CAMPAIGN, EE_SCREENS_TEXT_PGS_NAME,
 };
@@ -124,8 +124,10 @@ pub struct EeScreensGameView {
     /// `gDisplayRasterizers.size()`.
     pub rasterizer_count: u32,
     pub not_korean: bool,
-    /// The settings' `mLastOpenPostGameStatsPage`, `mTakeEndGameScreenshots`, `GetGrabScrollSpeed()`, `mZoomEnabled`.
+    /// Preserve the recorded settings layout for the C++ host replay.
+    #[cfg(test)]
     pub pgs_page: i32,
+    #[cfg(test)]
     pub pgs_screenshots: bool,
     pub grab_scroll_speed: f32,
     pub settings_zoom_enabled: bool,
@@ -133,6 +135,7 @@ pub struct EeScreensGameView {
     /// `gCameraMaxZoom`, `gHiddenUnitsMode`.
     pub zoom_enabled: bool,
     pub difficulty: i32,
+    #[cfg(test)]
     pub free_camera: bool,
     pub screen_active: bool,
     pub saved_main_form: bool,
@@ -187,6 +190,8 @@ pub struct EeScreensGameView {
 
 /// What the view's ops reach outside the crate.
 pub(crate) trait ViewHost {
+    /// Camera state belongs to the active manager, independent of display settings.
+    fn free_camera(&mut self) -> bool;
     /// A group's values (`ee_screenscpp_game_view`).
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView;
     /// A text group's texts, each ended by a 0 byte (`ee_screenscpp_game_texts`).
@@ -204,8 +209,6 @@ pub(crate) trait ViewHost {
     fn form_exists(&mut self, id: u32) -> bool;
     /// A lobby slot (`gWorld.GetLobbyOptions().mPlayers[index]`): its type, local flag, colour and name.
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>);
-    /// `control->SetBgColor(colour)` on the event's form's control.
-    fn set_bg_colour(&mut self, control: u32, colour: [f32; 3]);
     /// The status bar's `SetStatusBarColor(colour)` on the event's form's control.
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]);
 }
@@ -229,16 +232,14 @@ pub(crate) enum Sound {
 /// The group (and its argument) a read op is answered from; `None` for an op the view does not answer.
 pub(crate) fn group_of(op: u32) -> Option<(u32, u32)> {
     let g = match op {
+        #[cfg(test)]
+        EE_SCREENS_GAME_PGS_PAGE | EE_SCREENS_GAME_PGS_SCREENSHOTS => EE_SCREENS_VIEW_SETTINGS,
         EE_SCREENS_GAME_CURRENT_RASTERIZER
         | EE_SCREENS_GAME_RASTERIZER_COUNT
         | EE_SCREENS_GAME_NOT_KOREAN
-        | EE_SCREENS_GAME_PGS_PAGE
-        | EE_SCREENS_GAME_PGS_SCREENSHOTS
         | EE_SCREENS_GAME_CAM_GRAB_SPEED
         | EE_SCREENS_GAME_CAM_ZOOM_ENABLED
         | EE_SCREENS_GAME_DIFFICULTY
-        | EE_SCREENS_GAME_FREE_CAMERA
-        | EE_SCREENS_GAME_CAM_FREE
         | EE_SCREENS_GAME_SCREEN_ACTIVE
         | EE_SCREENS_GAME_SAVED_MAIN_FORM
         | EE_SCREENS_GAME_CAM_MAX_ZOOM
@@ -281,13 +282,14 @@ pub(crate) fn value(op: u32, a: u32, v: &EeScreensGameView) -> u32 {
         EE_SCREENS_GAME_CURRENT_RASTERIZER => v.current_rasterizer,
         EE_SCREENS_GAME_RASTERIZER_COUNT => v.rasterizer_count,
         EE_SCREENS_GAME_NOT_KOREAN => b(v.not_korean),
+        #[cfg(test)]
         EE_SCREENS_GAME_PGS_PAGE => v.pgs_page as u32,
+        #[cfg(test)]
         EE_SCREENS_GAME_PGS_SCREENSHOTS => b(v.pgs_screenshots),
         EE_SCREENS_GAME_CAM_GRAB_SPEED => v.grab_scroll_speed.to_bits(),
         // (a: the wheel's gZoomEnabled, else the settings')
         EE_SCREENS_GAME_CAM_ZOOM_ENABLED => b(if a != 0 { v.zoom_enabled } else { v.settings_zoom_enabled }),
         EE_SCREENS_GAME_DIFFICULTY => v.difficulty as u32,
-        EE_SCREENS_GAME_FREE_CAMERA | EE_SCREENS_GAME_CAM_FREE => b(v.free_camera),
         EE_SCREENS_GAME_SCREEN_ACTIVE => b(v.screen_active),
         EE_SCREENS_GAME_SAVED_MAIN_FORM => b(v.saved_main_form),
         EE_SCREENS_GAME_CAM_MAX_ZOOM => v.max_zoom.to_bits(),
@@ -331,6 +333,9 @@ pub(crate) fn value(op: u32, a: u32, v: &EeScreensGameView) -> u32 {
 /// The ops the view answers: the reads, the sound objects', the chat log's count, the form question, the loading
 /// screen's slot and the two colour ops. `None` for the others (the C++ host's).
 pub(crate) fn op<H: ViewHost + ?Sized>(h: &mut H, op: u32, a: u32, b: u32) -> Option<u32> {
+    if matches!(op, EE_SCREENS_GAME_FREE_CAMERA | EE_SCREENS_GAME_CAM_FREE) {
+        return Some(u32::from(h.free_camera()));
+    }
     if let Some((group, arg)) = group_of(op) {
         return Some(value(op, a, &h.view(group, arg)));
     }
@@ -385,11 +390,6 @@ pub(crate) fn op<H: ViewHost + ?Sized>(h: &mut H, op: u32, a: u32, b: u32) -> Op
             let (kind, local, _, _) = h.lobby_slot(a);
             (kind & 0xff) | if local { 1 << 8 } else { 0 }
         }
-        EE_SCREENS_OP_LE_PLAYER_COLOUR => {
-            let colour = h.view(EE_SCREENS_VIEW_COLOUR, b).colour;
-            h.set_bg_colour(a, colour);
-            0
-        }
         EE_SCREENS_OP_SS_BAR_PLAYER_COLOUR => {
             let (_, _, slot_colour, _) = h.lobby_slot(b);
             let colour = h.view(EE_SCREENS_VIEW_COLOUR, slot_colour).colour;
@@ -433,7 +433,9 @@ pub(crate) fn text<H: ViewHost + ?Sized>(h: &mut H, which: u32, arg: u32) -> Opt
         EE_SCREENS_TEXT_CL_PLAYER => (EE_SCREENS_VIEW_TEXTS_PLAYER, EE_SCREENS_VIEW_CURRENT, 0),
         EE_SCREENS_TEXT_DS_NAME => (EE_SCREENS_VIEW_TEXTS_PLAYER, arg, 0),
         EE_SCREENS_TEXT_DS_CIVILIZATION => (EE_SCREENS_VIEW_TEXTS_PLAYER, arg, 1),
+        #[cfg(test)]
         EE_SCREENS_TEXT_PGS_CAMPAIGN => (EE_SCREENS_VIEW_TEXTS_WORLD, 0, 0),
+        #[cfg(test)]
         EE_SCREENS_TEXT_PGS_NAME => (EE_SCREENS_VIEW_TEXTS_RECORD, arg, 0),
         EE_SCREENS_TEXT_LE_MAP_TYPE => (EE_SCREENS_VIEW_TEXTS_MAP_TYPE, arg, 0),
         EE_SCREENS_TEXT_SS_NAME => return Some(h.lobby_slot(arg).3),

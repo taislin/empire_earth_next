@@ -22,7 +22,7 @@ EXTERN_C_FN = re.compile(r'\bextern\s+"C"\s+fn\s+(\w+)\s*\(')
 ROW_RX = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|$")
 
 # Crates / subtrees slated for iced Phase 3 or legacy WON / render burn-down vs active core crates.
-LEGACY_UI_CRATES = {"ee_ui", "ee_won_gui", "ee_won_lobby", "ee_won_net", "ee_render"}
+LEGACY_UI_CRATES = {"ee_ui", "ee_won_lobby", "ee_won_net", "ee_render"}
 
 
 def is_test(p: pathlib.PurePath) -> bool:

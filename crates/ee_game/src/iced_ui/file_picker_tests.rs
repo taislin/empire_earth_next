@@ -3,48 +3,18 @@
 //! order, and pixel snapshots in `crates/ee_game/snapshots/`.
 
 use super::*;
-use crate::screens::save_load::{save_load_event_for, scenario_load_event_for, sp_load_event_for};
+use crate::iced_ui::nav::GameState;
+use crate::screens::factories::EE_SCREENS_CPP_CANCEL_LOAD;
+use crate::screens::save_load::{
+    save_load_event_for, scenario_load_event_for, sp_load_event_for, EE_SCREENS_SL_LOAD_GAME,
+    EE_SCREENS_SL_LOAD_SCENARIO,
+};
 use iced_core::{Settings, Theme};
 use iced_test::simulator::Simulator;
 
 type Cpu = iced_tiny_skia::Renderer;
 
 const SIZE: Size = Size::new(1024.0, 768.0);
-
-struct FakeSaveLoadHost {
-    files: Vec<String>,
-    selected: Option<u32>,
-    in_editor: bool,
-    screen_active: bool,
-}
-
-impl SaveLoadHost for FakeSaveLoadHost {
-    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-        match op {
-            EE_SCREENS_OP_FORM_LIST_COUNT => self.files.len() as u32,
-            EE_SCREENS_OP_FORM_LIST_SELECTED => self.selected.unwrap_or(u32::MAX),
-            EE_SCREENS_GAME_IN_EDITOR => u32::from(self.in_editor),
-            EE_SCREENS_GAME_SCREEN_ACTIVE => u32::from(self.screen_active),
-            _ => 0,
-        }
-    }
-
-    fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
-        if which == EE_SCREENS_TEXT_FORM_LIST_DATA {
-            let line = (arg & 0xffff) as usize;
-            return self.files.get(line).map(|s| s.as_bytes().to_vec()).unwrap_or_default();
-        }
-        Vec::new()
-    }
-
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-        0
-    }
-
-    fn string(&mut self, id: u32) -> Vec<u8> {
-        format!("S{id}").into_bytes()
-    }
-}
 
 fn load_game_snapshot(selected: Option<usize>) -> Snapshot {
     Snapshot {
@@ -55,8 +25,6 @@ fn load_game_snapshot(selected: Option<usize>) -> Snapshot {
         delete_label: "Delete".into(),
         files: vec!["AutoSave_01".into(), "Caesar_Conquest".into(), "QuickSave".into()],
         selected,
-        in_editor: false,
-        screen_active: true,
     }
 }
 
@@ -69,8 +37,6 @@ fn scenario_snapshot(selected: Option<usize>) -> Snapshot {
         delete_label: "Delete".into(),
         files: vec!["Battle_of_Troy".into(), "Pacific_Landing".into()],
         selected,
-        in_editor: false,
-        screen_active: false,
     }
 }
 
@@ -86,45 +52,53 @@ fn simulator(s: &FilePicker) -> Simulator<'_, Message, Theme, Cpu> {
 // ---- Level 1: logic
 
 #[test]
-fn toolkit_events_match_save_load_factories() {
-    assert_eq!(FilePickerKind::LoadGame.load_event(), sp_load_event_for(41));
-    assert_eq!(FilePickerKind::LoadGame.load_event(), sp_load_event_for(42));
-    assert_eq!(FilePickerKind::LoadGame.cancel_event(), sp_load_event_for(43));
-    assert_eq!(FilePickerKind::LoadGame.delete_event(), sp_load_event_for(44));
-
-    assert_eq!(FilePickerKind::InGameLoad.load_event(), save_load_event_for(13, true, false));
-    assert_eq!(FilePickerKind::InGameLoad.load_event(), save_load_event_for(17, true, false));
-    assert_eq!(FilePickerKind::InGameLoad.cancel_event(), save_load_event_for(15, true, false));
-    assert_eq!(FilePickerKind::InGameLoad.delete_event(), save_load_event_for(11, true, false));
-
-    assert_eq!(FilePickerKind::Scenario.load_event(), scenario_load_event_for(101));
-    assert_eq!(FilePickerKind::Scenario.load_event(), scenario_load_event_for(102));
-    assert_eq!(FilePickerKind::Scenario.cancel_event(), scenario_load_event_for(103));
-    assert_eq!(FilePickerKind::Scenario.delete_event(), scenario_load_event_for(104));
+fn the_buttons_events_are_their_factorys() {
+    let game = GameState { screen_active: true, in_editor: false };
+    let events = |kind: FilePickerKind, game| kind.buttons().map(|c| kind.control_event(c, game));
+    assert_eq!(
+        events(FilePickerKind::LoadGame, game),
+        [41, 43, 44].map(|id| Some(sp_load_event_for(id))),
+        "form 13's Load, Cancel, Delete"
+    );
+    assert_eq!(FilePickerKind::LoadGame.buttons(), [1, 2, 3]);
+    assert_eq!(
+        events(FilePickerKind::Scenario, game),
+        [101, 103, 104].map(|id| Some(scenario_load_event_for(id))),
+        "form 20's"
+    );
+    assert_eq!(FilePickerKind::Scenario.buttons(), [0, 1, 2]);
+    // form 4: Cancel opens the form the load was made for (the factory's EEUIECancel); in the editor before the game
+    // screen its Load loads a scenario
+    assert_eq!(
+        events(FilePickerKind::InGameLoad, game),
+        [
+            Some(save_load_event_for(13, true, false)),
+            Some(EE_SCREENS_CPP_CANCEL_LOAD),
+            Some(save_load_event_for(11, true, false))
+        ]
+    );
+    assert_eq!(FilePickerKind::InGameLoad.control_event(1, game), Some(EE_SCREENS_SL_LOAD_GAME));
+    let editor = GameState { screen_active: false, in_editor: true };
+    assert_eq!(FilePickerKind::InGameLoad.control_event(1, editor), Some(EE_SCREENS_SL_LOAD_SCENARIO));
+    // no event: the list, the labels
+    for control in [4, 5, 6] {
+        assert_eq!(FilePickerKind::InGameLoad.control_event(control, game), None);
+    }
 }
 
 #[test]
-fn buttons_emit_their_save_load_events() {
-    for kind in [FilePickerKind::LoadGame, FilePickerKind::Scenario] {
+fn buttons_press_their_controls() {
+    for kind in [FilePickerKind::LoadGame, FilePickerKind::InGameLoad, FilePickerKind::Scenario] {
         let mut s = screen(kind, load_game_snapshot(Some(0)));
-        assert_eq!(s.update(Message::Load), vec![Action::Event(kind.load_event())]);
-        assert_eq!(s.update(Message::Cancel), vec![Action::Event(kind.cancel_event())]);
-        assert_eq!(s.update(Message::Delete), vec![Action::Event(kind.delete_event())]);
+        let [load, cancel, delete] = kind.buttons();
+        assert_eq!(s.update(Message::Load), vec![Action::Press(load)]);
+        assert_eq!(s.update(Message::Cancel), vec![Action::Press(cancel)]);
+        assert_eq!(s.update(Message::Delete), vec![Action::Press(delete)]);
     }
-    // Form 4 (InGameLoad): Cancel triggers toolkit control 2 (`EEUIECancel`); editor mode loads scenario.
     let mut in_game = screen(FilePickerKind::InGameLoad, load_game_snapshot(Some(0)));
-    assert_eq!(in_game.update(Message::Load), vec![Action::Event(EE_SCREENS_SL_LOAD_GAME)]);
-    assert_eq!(in_game.update(Message::Cancel), vec![Action::TriggerControl(IN_GAME_LOAD_CANCEL_CONTROL)]);
-    assert_eq!(in_game.update(Message::Delete), vec![Action::Event(EE_SCREENS_SL_DELETE)]);
-
-    let mut editor_snap = load_game_snapshot(Some(0));
-    editor_snap.in_editor = true;
-    editor_snap.screen_active = false;
-    let mut in_editor = screen(FilePickerKind::InGameLoad, editor_snap);
-    assert_eq!(in_editor.update(Message::Load), vec![Action::Event(EE_SCREENS_SL_LOAD_SCENARIO)]);
     assert_eq!(
-        in_editor.update(Message::SelectFile(0)),
-        vec![Action::SelectLine { form: 4, control: 4, line: 0 }, Action::Event(EE_SCREENS_SL_LOAD_SCENARIO)]
+        in_game.update(Message::SelectFile(0)),
+        vec![Action::SelectLine { form: 4, control: 4, line: 0 }, Action::Press(1)]
     );
 }
 
@@ -141,7 +115,7 @@ fn selecting_file_updates_selection_and_second_click_loads() {
     // Second click on already-selected line 1 triggers load
     assert_eq!(
         s.update(Message::SelectFile(1)),
-        vec![Action::SelectLine { form: 13, control: 4, line: 1 }, Action::Event(EE_SCREENS_SPL_LOAD),]
+        vec![Action::SelectLine { form: 13, control: 4, line: 1 }, Action::Press(1)]
     );
 
     // Out-of-bounds index is ignored
@@ -150,14 +124,18 @@ fn selecting_file_updates_selection_and_second_click_loads() {
 }
 
 #[test]
-fn snapshot_reads_strings_files_and_selection_from_host() {
-    let mut host = FakeSaveLoadHost {
-        files: vec!["Alpha".into(), "Beta".into()],
-        selected: Some(1),
-        in_editor: false,
-        screen_active: true,
+fn snapshot_reads_strings_files_and_selection_from_model() {
+    let mut model = crate::iced_ui::nav::Model::default();
+    let read = |kind, model: &crate::iced_ui::nav::Model| {
+        let mut snap = Snapshot::localized(kind, |id| format!("S{id}"));
+        snap.read_model(kind, model);
+        snap
     };
-    let snap = Snapshot::read(&mut host, FilePickerKind::LoadGame);
+    let control = FilePickerKind::LoadGame.list_control();
+    model.list_append(control, b"Alpha");
+    model.list_append(control, b"Beta");
+    model.list_select(control, 1, false);
+    let snap = read(FilePickerKind::LoadGame, &model);
     assert_eq!(snap.title, "S7059");
     assert_eq!(snap.list_label, "S7005");
     assert_eq!(snap.load_label, "S7000");
@@ -166,18 +144,19 @@ fn snapshot_reads_strings_files_and_selection_from_host() {
     assert_eq!(snap.files, ["Alpha", "Beta"]);
     assert_eq!(snap.selected, Some(1));
 
-    let mut ig_host =
-        FakeSaveLoadHost { files: vec!["QuickSave".into()], selected: Some(0), in_editor: true, screen_active: false };
-    let ig = Snapshot::read(&mut ig_host, FilePickerKind::InGameLoad);
+    model.list_clear(control);
+    model.list_append(control, b"QuickSave");
+    model.list_select(control, 0, false);
+    let ig = read(FilePickerKind::InGameLoad, &model);
     assert_eq!(ig.title, "S7059");
     assert_eq!(ig.list_label, "S7005");
     assert_eq!(ig.files, ["QuickSave"]);
     assert_eq!(ig.selected, Some(0));
-    assert!(ig.in_editor);
-    assert!(!ig.screen_active);
+    // the lobby's load screen titles form 4 itself (its label, the model's)
+    model.set_label(FilePickerKind::InGameLoad.text_controls()[0], b"Play Scenario");
+    assert_eq!(read(FilePickerKind::InGameLoad, &model).title, "Play Scenario");
 
-    let mut empty_host = FakeSaveLoadHost { files: Vec::new(), selected: None, in_editor: false, screen_active: false };
-    let scen = Snapshot::read(&mut empty_host, FilePickerKind::Scenario);
+    let scen = read(FilePickerKind::Scenario, &model);
     assert_eq!(scen.title, "S7082");
     assert_eq!(scen.list_label, "S7081");
     assert!(scen.files.is_empty());

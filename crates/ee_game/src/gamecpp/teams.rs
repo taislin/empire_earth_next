@@ -6,54 +6,13 @@
 #![allow(clippy::missing_safety_doc)]
 #![allow(clippy::unnecessary_cast)] // c_ulong is u32 on Windows, u64 on LP64
 
-use std::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_sim::app::teams::Teams;
-use ee_sim::app::teams_ffi::{self as teams, EeAppTeamsWorld};
+use ee_sim::app::teams_ffi as teams;
 
 use super::persistent::{Pf, PF_OK};
 use super::P;
-
-/// `mPlayers[i] != NULL` (a player index past the table's 17 is absent).
-fn present(player: u32) -> bool {
-    player < 17 && super::records::g_player(player as usize) != 0
-}
-
-fn observer(player: u32) -> bool {
-    // SAFETY: live player pointer from g_player
-    super::records::pl_rts_mut(super::records::g_player(player as usize)).mObserverMode
-}
-
-fn enemy(player: u32, other: u32) -> bool {
-    super::records::saved(super::records::g_player(player as usize)).mEnemies[other as usize] != 0
-}
-
-/// The world's callbacks of the teams' changes.
-fn world() -> EeAppTeamsWorld {
-    EeAppTeamsWorld { present, observer, enemy }
-}
-
-/// EEWorld::AddAlliance: two players on one team, merging in every team allied both ways with both.
-pub fn ee_gamecpp_world_teams_ally(_w: *mut c_void, a: u32, b: u32) {
-    teams::ee_app_teams_ally(a, b, &world());
-}
-
-/// EEWorld::BreakAlliance.
-pub fn ee_gamecpp_world_teams_break(_w: *mut c_void, a: u32, b: u32) {
-    teams::ee_app_teams_break(a, b, &world());
-}
-
-/// EEWorld::RemovePlayerFromTeams.
-pub fn ee_gamecpp_world_teams_remove(_w: *mut c_void, player: u32) {
-    teams::ee_app_teams_remove(player, &world());
-}
-
-/// EEWorld::RebuildTeams: the teams from the players' mutual alliances, then Gaia at war with every player.
-pub fn ee_gamecpp_world_teams_rebuild(w: *mut c_void, players: u32) {
-    teams::ee_app_teams_rebuild(players, &world());
-    super::world::ee_gamecpp_world_gaia_stances(w);
-}
 
 // ---- the game state's teams (were `EEGameState::mTeams`: a loaded game's, handed to the world by StartGame) and the
 // saved worlds' (were `EEPWorldHelper::mTeams`, by helper: a save copies the world's, a load reads them)
@@ -91,12 +50,13 @@ pub fn state_clear() {
 }
 
 /// StartGame's teams of the state, appended to the world's in order -> their count.
-pub fn state_to_world() -> usize {
+pub fn state_to_world(owner: &crate::sim_world::WorldCell) -> usize {
     let teams = state(|t| t.clone());
-    for players in &teams {
-        teams::set_team(teams::count(), players);
+    let count = teams.len();
+    if count != 0 {
+        owner.update(std::panic::Location::caller(), |world| teams::append_in(world, teams));
     }
-    teams.len()
+    count
 }
 
 /// A new saved-world helper's (both constructors): no teams.
@@ -105,9 +65,10 @@ pub fn helper_new(h: P) {
 }
 
 /// `mTeams = inWorld.mTeams` (the save's helper).
-pub fn helper_from_world(h: P) {
-    let world = teams::all();
-    helper(h, |t| *t = world);
+pub fn helper_from_world(owner: &crate::sim_world::WorldCell, h: P) -> ee_sim::units::player_areas::AreaIds {
+    let snapshot = owner.inspect(std::panic::Location::caller(), |world| teams::snapshot_with_wonders(world, 0));
+    helper(h, |t| t.clone_from(&snapshot.teams));
+    snapshot.area_ids
 }
 
 /// Restore's `ioState.mTeams = mTeams`.
@@ -172,56 +133,30 @@ pub fn helper_save(h: P, file: Pf) -> i64 {
     r
 }
 
-// ---- the main game form's team reads (were EEUIFMainGame.cpp's shims: screens main_form_calls.rs)
-
-/// `gWorld.mTeams[team].mVictoryCondition->GetWonderCountdown(*value)`.
-///
-/// # Safety
-/// `value` is writable.
-pub unsafe fn ee_screenscpp_team_wonder_countdown(
-    team: u32,
-    value: crate::screens::game_cpp::EeScreensShimULongOut,
-) -> usize {
-    crate::civilization::ee_gamecpp_wonder_countdown(team as usize, value.0) as usize
-}
-
-/// `gWorld.GetNumTeams()`.
-pub fn ee_screenscpp_mf_num_teams() -> i64 {
-    teams::count() as i64
-}
-
-/// `gWorld.mTeams.size() > 0`.
-pub fn ee_screenscpp_mf_has_teams() -> bool {
-    teams::count() > 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_world_callbacks_are_the_ccs() {
-        let w = world();
-        // a player past the table's 17 is absent without a host call
-        assert!(!(w.present)(17));
-        assert!(!(w.present)(400));
-    }
-
-    #[test]
     fn the_helpers_keep_their_own_teams_and_hand_them_to_the_state() {
-        teams::ee_app_teams_clear();
-        teams::set_team(0, &[1u32, 2]);
+        let owner = crate::sim_world::cell();
+        owner.update(std::panic::Location::caller(), |world| {
+            teams::clear_in(world);
+            teams::append_in(world, vec![vec![1, 2]]);
+        });
         let (save, load) = (0x1000, 0x2000);
-        helper_from_world(save);
+        helper_from_world(owner, save);
         helper_new(load);
         helper(load, |t| *t = vec![vec![3], vec![4, 5]]);
         assert_eq!(helper(save, |t| t.clone()), vec![vec![1, 2]]);
         helper_to_state(load);
-        teams::ee_app_teams_clear();
-        assert_eq!(state_to_world(), 2);
-        assert_eq!(teams::all(), vec![vec![3], vec![4, 5]]);
+        assert_eq!(state_to_world(owner), 2);
+        assert_eq!(
+            owner.inspect(std::panic::Location::caller(), |world| teams::all_in(world).clone()),
+            vec![vec![1, 2], vec![3], vec![4, 5]]
+        );
         state_clear();
-        assert_eq!(state_to_world(), 0);
+        assert_eq!(state_to_world(owner), 0);
         // a reused address starts empty; old helpers are dropped past the kept count
         helper_new(save);
         assert!(helper(save, |t| t.is_empty()));
@@ -229,6 +164,6 @@ mod tests {
             helper_new(0x9000 + k);
         }
         assert_eq!(HELPERS.lock().unwrap().len(), HELPERS_KEPT);
-        teams::ee_app_teams_clear();
+        owner.update(std::panic::Location::caller(), teams::clear_in);
     }
 }

@@ -87,8 +87,12 @@ fn the_buttons_send_the_toolkit_forms_events() {
 
 #[test]
 fn texts_come_from_the_host_in_the_games_language() {
+    // the descriptions as the screen's open loaded them (the Pacific campaign's file does not load)
     let mut host = crate::screens::menus::fake::Rec::default();
-    let t = Texts::read(&mut host);
+    let menus = std::sync::Mutex::default();
+    crate::screens::menus::dispatch(&mut host, &menus, crate::screens::menus::EE_SCREENS_PC_OPEN);
+    host.calls.clear();
+    let t = Texts::read(&mut host, &menus.lock().unwrap());
     assert_eq!(t.title, "S7056");
     assert_eq!(t.description_header, "S7088");
     assert_eq!(t.labels, ["S7177", "S7178", "S7179", "S7071", "S7059", "S7063"]);

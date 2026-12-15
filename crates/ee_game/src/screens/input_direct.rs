@@ -1,24 +1,15 @@
-//! The UI thread's input and device calls answered in Rust (LLE/UI round 12): `EEUserInterface.cpp`'s one-statement
-//! shims over the mouse buttons the toolkit looked up (`UIManager::GetLMouseButton()`), the keyboard's keys
-//! (`gISKeyboard->GetEntity`), the system keyboard and mouse (`gISKeyboard`, `gISMouse`: ee_base input), the game's
-//! mouse (`gMouse`: its Rust record), the world's lock, the rasterizer and the UI manager. Each is the shim's
-//! statement; the logic over [`Cpp`](crate::screens::game_cpp::Cpp) is unchanged.
+//! Device polling and dispatch for the active world, under the game frame guard.
 
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' numbers stay)
 #![allow(clippy::unnecessary_cast)]
 
-use ee_base::input::ffi::{
-    ee_input_entity_just_double_pressed, ee_input_entity_just_pressed, ee_input_entity_just_unpressed,
-    ee_input_entity_value, ee_input_keyboard_entity, ee_input_keyboard_modifiers, ee_input_keyboard_suspend,
-    EeInputEntity,
-};
+use ee_base::input::bindings::{EntityHandle, UiKey};
+use ee_base::input::ffi::{ee_input_keyboard_modifiers, ee_input_keyboard_suspend};
+use ee_base::input::hotkey::{HotKeyEvent, ScanCode};
 use ee_base::input::system::{
     ee_input_keyboard_refresh_now, ee_input_keyboard_resume_now, ee_input_mouse_resume_window,
     ee_input_mouse_suspend_window, system_keyboard, system_mouse,
 };
-use ee_ui::direct;
-use ee_ui::lle_control::{ee_ui_key_slot, EeUiKey};
-use ee_ui::managerobj::EeUiManagerCall as M;
 
 use crate::gamecpp::globals::{get, have};
 use crate::gamecpp::msg_direct;
@@ -27,60 +18,49 @@ use crate::gamecpp::msg_direct;
 const KEY_CONTROL: u32 = 0xe0;
 const KEY_SHIFT: u32 = 0xe1;
 
-/// The toolkit's looked-up key (`*ee_ui_key_slot(key)`; NULL reads as released).
-fn ui_key(key: EeUiKey) -> *const EeInputEntity {
-    // SAFETY: the toolkit's slot, a static
-    unsafe { *ee_ui_key_slot(key) as *const EeInputEntity }
-}
-
-/// `EEKey(key)`: the keyboard's entity (NULL when the keyboard has none).
-pub(crate) fn key(code: u32) -> *const EeInputEntity {
-    let mut e: *const EeInputEntity = core::ptr::null();
-    // SAFETY: the system keyboard (NULL before ISInitialize: no entity)
-    if unsafe { ee_input_keyboard_entity(system_keyboard(), code, &mut e) } != 0 {
-        return core::ptr::null();
-    }
-    e
+/// The system keyboard entry, or an unbound handle before initialization.
+pub(crate) fn key(code: u32) -> EntityHandle {
+    EntityHandle::keyboard(ScanCode(code))
 }
 
 // ---- the mouse buttons and the keys
 
 pub(crate) fn mouse_left_just_pressed() -> bool {
-    ee_input_entity_just_pressed(ui_key(EeUiKey::LeftMouse))
+    UiKey::LeftMouse.test(HotKeyEvent::JustPressed)
 }
 pub(crate) fn mouse_left_down() -> bool {
-    ee_input_entity_value(ui_key(EeUiKey::LeftMouse)) != 0
+    UiKey::LeftMouse.value() != 0
 }
 /// `UIManager::GetLMouseButton()->JustDoublePressed()`.
 pub(crate) fn mouse_left_just_double_pressed() -> bool {
-    ee_input_entity_just_double_pressed(ui_key(EeUiKey::LeftMouse))
+    UiKey::LeftMouse.test(HotKeyEvent::DoublePressed)
 }
 pub(crate) fn mouse_left_just_unpressed() -> bool {
-    ee_input_entity_just_unpressed(ui_key(EeUiKey::LeftMouse))
+    UiKey::LeftMouse.test(HotKeyEvent::JustUnpressed)
 }
 pub(crate) fn mouse_right_just_pressed() -> bool {
-    ee_input_entity_just_pressed(ui_key(EeUiKey::RightMouse))
+    UiKey::RightMouse.test(HotKeyEvent::JustPressed)
 }
 pub(crate) fn mouse_right_down() -> bool {
-    ee_input_entity_value(ui_key(EeUiKey::RightMouse)) != 0
+    UiKey::RightMouse.value() != 0
 }
 pub(crate) fn mouse_right_just_unpressed() -> bool {
-    ee_input_entity_just_unpressed(ui_key(EeUiKey::RightMouse))
+    UiKey::RightMouse.test(HotKeyEvent::JustUnpressed)
 }
 pub(crate) fn key_shift_value() -> i32 {
-    ee_input_entity_value(key(KEY_SHIFT)) as i32
+    key(KEY_SHIFT).value()
 }
 pub(crate) fn uh_control_value() -> i32 {
-    ee_input_entity_value(key(KEY_CONTROL)) as i32
+    key(KEY_CONTROL).value()
 }
 pub(crate) fn key_exists(code: u32) -> bool {
-    !key(code as u32).is_null()
+    key(code).0 != 0
 }
 pub(crate) fn key_value(code: u32) -> bool {
-    ee_input_entity_value(key(code as u32)) != 0
+    key(code).value() != 0
 }
 pub(crate) fn key_just_pressed(code: u32) -> bool {
-    ee_input_entity_just_pressed(key(code as u32))
+    key(code).test(HotKeyEvent::JustPressed)
 }
 /// `gISKeyboard->GetModifierState()`.
 pub(crate) fn mm_modifiers() -> u32 {
@@ -134,32 +114,77 @@ pub(crate) fn mf_mouse_position(x: f32, y: f32) {
 
 // ---- the UI manager, the world's lock, the rasterizer
 
-fn ui_manager() -> direct::Cpp {
-    get!(gUIManager) as direct::Cpp
-}
-/// `gUIManager->UpdateUI(gMouse->mPosition)`.
 pub(crate) fn manager_update_ui() {
-    let p = msg_direct::mouse_position();
-    direct::manager_call_f(ui_manager(), M::UpdateUi, 0, 0, 0, &mut [p.x, p.y, 0.0, 0.0]);
+    use super::ui_helpers::WorldInput::{Keyboard, Mouse};
+    use super::world_stack;
+    use crate::frame::FrameGuard;
+    use ee_base::input::ffi::{ee_input_keyboard_should_update, ee_input_mouse_should_update};
+    use ee_base::plat_ui::rect::UiPoint;
+
+    if super::ui_objects::manager().is_some() {
+        let p = msg_direct::mouse_position();
+        // A model-owned drag has no captured toolkit control. Keep sampling it even on
+        // frames without a device notification so movement and release are delivered.
+        if crate::iced_ui::hud_model::world_capture() {
+            world_stack::request_input_update();
+        }
+        // F9 may synchronously request a frame. Keep it outside the frame lock.
+        let screenshot = !world_stack::current_form_ptr().is_null()
+            && super::ui_helpers::screenshot_shortcut(&mut super::game_cpp::Ffi);
+        // Keyboard callbacks can switch forms or open a dialog. Reacquire the frame
+        // and read the active form again before offering the pointer.
+        for pass in [Keyboard, Mouse] {
+            if screenshot && pass == Keyboard {
+                continue;
+            }
+            let _frame = FrameGuard::hold();
+            let form = world_stack::current_form_ptr();
+            let Some(world) = super::world_form::get(form) else { continue };
+            let changed = match pass {
+                Keyboard => ee_input_keyboard_should_update(system_keyboard()),
+                Mouse => ee_input_mouse_should_update(system_mouse()),
+            };
+            if !pass.due(world_stack::top_covered(), world_stack::input_requested(), changed) {
+                continue;
+            }
+            if pass == Mouse {
+                world.update_mouse_location(UiPoint { x: p.x, y: p.y });
+            }
+            match world.id() {
+                crate::iced_ui::FORM_MAIN_GAME => super::main_form_ffi::update_input(&world, pass),
+                crate::iced_ui::FORM_SCENARIO_EDITOR => super::editor_form_ffi::update_input(&world, pass),
+                _ => {}
+            }
+        }
+        world_stack::finish_input();
+        {
+            let _frame = FrameGuard::hold();
+            crate::iced_ui::dispatch_nav_events(super::cpp_events::dispatch_nav_event);
+        }
+        ee_audio::sound::menu_music::update(get!(gSoundManager) as usize);
+    }
 }
 pub(crate) fn manager_relayout_all() {
-    direct::manager_call(ui_manager(), M::RelayoutAllForms, 0, 0, 0);
+    let (width, height) = super::world_form::window_size();
+    // A covered form must also fit the window when it becomes visible again.
+    for address in super::world_stack::stacked_forms() {
+        if let Some(form) = super::world_form::get(core::ptr::with_exposed_provenance_mut(address)) {
+            form.relayout_at(width, height);
+        }
+    }
 }
-/// `gUIManager->ChangeRasterizer(gRasterizer)`.
-pub(crate) fn manager_change_rasterizer() {
-    direct::manager_call(ui_manager(), M::ChangeRasterizer, get!(gRasterizer) as isize, 0, 0);
-}
+
 pub(crate) fn world_write_lock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_WRITE_LOCK)
+    crate::gamecpp::world_write_lock(true)
 }
 pub(crate) fn world_write_unlock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_WRITE_UNLOCK)
+    crate::gamecpp::world_write_lock(false)
 }
 pub(crate) fn world_read_lock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_READ_LOCK)
+    crate::gamecpp::world_read_lock(true)
 }
 pub(crate) fn world_read_unlock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_READ_UNLOCK)
+    crate::gamecpp::world_read_lock(false)
 }
 pub(crate) fn rasterizer_screen_count() -> u32 {
     crate::gamecpp::rast::rast().screen_count() as u32

@@ -6,7 +6,7 @@
 //!
 //! The stats come in as a plain view ([`EeTechCivStats`]: the class upgrade's stats a level changes and the class's
 //! base values), read by the host before each stat and written back one stat at a time (the range through the
-//! upgrade's `SetRange`, the speed through `SetMaxVelocity`, both ee_units'). The world (the unit set, the game
+//! upgrade's `SetRange`, the speed through `SetMaxVelocity`, both ee_units'). The world (the game
 //! variant, the player's fields, the units' sight, the hit points' rescale, the power's research, media, sight pulse
 //! and camouflage, the tech tree's nodes) is the host's too ([`CivHost`]; EECivilizationManager.cpp).
 //!
@@ -14,74 +14,8 @@
 //! truncating casts (`(long)` as [`to_long`]: the x86-64 conversion, the "indefinite" value out of range), wrapping
 //! integer adds in the C++ `long`'s width.
 
-use crate::tech::civ::{self, find_attribute, find_power_rule, EeTechCivUpgrade, LEVEL_BITS, LEVEL_MASK, POWER_FIRST};
+use crate::tech::civ::{self, find_power_rule, EeTechCivPower, LevelEffect, POWER_FIRST};
 use ee_data::generated::rules_gen::*;
-
-/// The host's operations (`EeTechCivCall::op`): whether unit set `a` exists
-pub const EE_TECH_CIV_OP_SET_EXISTS: u32 = 1;
-/// `EEUnitClassCount()`
-pub const EE_TECH_CIV_OP_CLASS_COUNT: u32 = 2;
-/// `a` the set, `b` the unit type: whether the set holds it
-pub const EE_TECH_CIV_OP_SET_CONTAINS: u32 = 3;
-/// the player's upgrade of unit type `a` and its class: `value` 1 with `stats` filled, 0 without a class or upgrade
-pub const EE_TECH_CIV_OP_CLASS: u32 = 4;
-/// `gWorld.GetGameVariant()->GetFactor(a)` into `real`
-pub const EE_TECH_CIV_OP_VARIANT_FACTOR: u32 = 5;
-/// `EEUpgradeHitPoints(the player's upgrade of a, a, real, the player)`
-pub const EE_TECH_CIV_OP_HIT_POINTS: u32 = 6;
-/// the player's units of type `a`: `SightOffHere` (`b` 0) or `SightOnHere` (`b` 1)
-pub const EE_TECH_CIV_OP_SIGHT: u32 = 7;
-/// a player field (`a`: [`EE_TECH_CIV_FIELD_CONVERSION`] ..) into `real` / `value`
-pub const EE_TECH_CIV_OP_GET_FIELD: u32 = 8;
-/// a player field set from `real` / `b`
-pub const EE_TECH_CIV_OP_SET_FIELD: u32 = 9;
-/// `GetPopulationLimit(0)` into `value`
-pub const EE_TECH_CIV_OP_POPULATION_LIMIT: u32 = 10;
-/// `SuggestRecomputeAllAreaEffects()`, then `mSelectedGroup->ShowSelectionAreas()`
-pub const EE_TECH_CIV_OP_AREA_EFFECTS: u32 = 11;
-/// `GetTechTree()->Research(a, NULL)`
-pub const EE_TECH_CIV_OP_RESEARCH: u32 = 12;
-/// node `a`: `value` -1 without one, else whether it is researched
-pub const EE_TECH_CIV_OP_NODE_RESEARCHED: u32 = 13;
-/// node `a`'s `ResearchNode(NULL)` (when there is one)
-pub const EE_TECH_CIV_OP_RESEARCH_NODE: u32 = 14;
-/// `EESoundObject::Get(a)`: its media loaded and added to the player's
-pub const EE_TECH_CIV_OP_LOAD_SOUND: u32 = 15;
-/// `EEGraphicEffect::Get(a)`: likewise
-pub const EE_TECH_CIV_OP_LOAD_EFFECT: u32 = 16;
-/// `PulseSight(false, real, a)`
-pub const EE_TECH_CIV_OP_PULSE_SIGHT: u32 = 17;
-/// `mMiningLimit = a`
-pub const EE_TECH_CIV_OP_MINING_LIMIT: u32 = 18;
-/// `EnableCamouflagePower()`
-pub const EE_TECH_CIV_OP_CAMOUFLAGE: u32 = 19;
-/// node `a` allowed (`b` 1) or disallowed and obsolete (`b` 0)
-pub const EE_TECH_CIV_OP_ALLOW_TECH: u32 = 20;
-/// the stat `b` ([`EE_TECH_CIV_STAT_ATTACK`] ..) of the player's upgrade of unit type `a` written from `stats`
-pub const EE_TECH_CIV_OP_PUT: u32 = 21;
-
-/// The player fields of [`EE_TECH_CIV_OP_GET_FIELD`]: `mConversionFactor`, `mHighGroundBonus` (floats),
-/// `mShareBonus` (a long).
-pub const EE_TECH_CIV_FIELD_CONVERSION: i32 = 0;
-pub const EE_TECH_CIV_FIELD_HIGH_GROUND: i32 = 1;
-pub const EE_TECH_CIV_FIELD_SHARE_BONUS: i32 = 2;
-
-/// The stats [`EE_TECH_CIV_OP_PUT`] writes: the upgrade's `mAttack`, `mReloadTime`, `mArmor` (all six), the range
-/// (`SetRange`), `mLineOfSight`, the speed (`SetMaxVelocity`), `mFlightTime`, `mAreaEffect`, `mGatherTimes` (all
-/// seven), `mBuildTimeScale`, `mRepairRate`, `mAreaEffectScale`, `mCostScale`.
-pub const EE_TECH_CIV_STAT_ATTACK: i64 = 0;
-pub const EE_TECH_CIV_STAT_RELOAD_TIME: i64 = 1;
-pub const EE_TECH_CIV_STAT_ARMOR: i64 = 2;
-pub const EE_TECH_CIV_STAT_RANGE: i64 = 3;
-pub const EE_TECH_CIV_STAT_LINE_OF_SIGHT: i64 = 4;
-pub const EE_TECH_CIV_STAT_SPEED: i64 = 5;
-pub const EE_TECH_CIV_STAT_FLIGHT_TIME: i64 = 6;
-pub const EE_TECH_CIV_STAT_AREA_EFFECT: i64 = 7;
-pub const EE_TECH_CIV_STAT_GATHER_TIMES: i64 = 8;
-pub const EE_TECH_CIV_STAT_BUILD_TIME: i64 = 9;
-pub const EE_TECH_CIV_STAT_REPAIR_RATE: i64 = 10;
-pub const EE_TECH_CIV_STAT_AREA_EFFECT_SCALE: i64 = 11;
-pub const EE_TECH_CIV_STAT_COST: i64 = 12;
 
 /// A class upgrade's stats a level changes (`up_*`; the C++ `long`s as i64) and its class's base values (`class_*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -114,32 +48,173 @@ pub struct EeTechCivStats {
     pub class_category: i64,
 }
 
-/// One host call: `player` the player's index (`gWorld.mPlayers`); `stats` what [`EE_TECH_CIV_OP_PUT`] writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EeTechCivCall {
-    pub op: u32,
-    pub player: i32,
-    pub a: i64,
-    pub b: i64,
-    pub real: f32,
-    pub stats: EeTechCivStats,
+/// One updated attribute. A stale snapshot must never overwrite the other
+/// fields, even if media or visibility callbacks have run since the read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UpgradeChange {
+    Attack(f32),
+    ReloadTime(i64),
+    Armor([f32; 6]),
+    Range(f32),
+    LineOfSight(f32),
+    Speed(f32),
+    FlightTime(i64),
+    AreaEffect(f32),
+    GatherTimes([i64; 7]),
+    BuildTime(f32),
+    RepairRate(i64),
+    AreaEffectScale(f32),
+    Cost(f32),
 }
 
-/// The host's answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EeTechCivReply {
-    pub value: i64,
-    pub real: f32,
-    pub stats: EeTechCivStats,
+use crate::units::player::{PlayerMutation, PlayerQuery};
+use crate::units::player_units::Roster;
+
+struct ClassStats(crate::ids::ClassId);
+
+impl PlayerQuery for ClassStats {
+    type Output = Option<EeTechCivStats>;
+
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        // Check the requested slot first. For the base values, follow the
+        // upgrade's actual class link, which can differ during replacement.
+        world.class(self.0)?;
+        let handle = *world.player_by_handle(player)?.objects.upgrades.get(self.0.index())?;
+        let upgrade = world.upgrade(handle)?;
+        let cl = &world.class(upgrade.class_id()?)?.fields;
+        let up = &upgrade.fields;
+        Some(EeTechCivStats {
+            up_attack: up.mAttack,
+            up_reload_time: up.mReloadTime as i64,
+            up_armor: up.mArmor,
+            up_range: up.mRange,
+            up_line_of_sight: up.mLineOfSight,
+            up_max_velocity: up.mMaxVelocity,
+            up_flight_time: up.mFlightTime as i64,
+            up_area_effect: up.mAreaEffect,
+            up_gather_times: up.mGatherTimes.map(i64::from),
+            up_build_time_scale: up.mBuildTimeScale,
+            up_repair_rate: up.mRepairRate as i64,
+            up_area_effect_scale: up.mAreaEffectScale,
+            up_cost_scale: up.mCostScale,
+            class_attack: cl.mAttack as i64,
+            class_reload_time: cl.mReloadTime as i64,
+            class_armor: cl.mArmor.map(i64::from),
+            class_range: cl.mRange,
+            class_line_of_sight: cl.mLineOfSight,
+            class_max_velocity: cl.mMaxVelocity,
+            class_flight_time: cl.mFlightTime as i64,
+            class_area_effect: cl.mAreaEffect,
+            class_gather_times: cl.mGatherTimes.map(i64::from),
+            class_repair_rate: cl.mRepairRate as i64,
+            class_area_effect_scale: cl.mAreaEffectScale,
+            class_category: cl.mCategory as i32 as i64,
+        })
+    }
 }
 
-/// The world, as the host answers (a test host in the tests).
+/// A missing upgrade must skip the whole level, including powers.
+struct HitPointFactor(crate::ids::ClassId);
+impl PlayerQuery for HitPointFactor {
+    type Output = Option<f32>;
+
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        let id = self.0;
+        ClassStats(id).read(world, player)?;
+        Some(crate::units::player_civ::variant_factor(world, u32::from(id.raw())))
+    }
+}
+
+impl EeTechCivStats {
+    pub fn hit_point_factor(player: Roster, unit: i64) -> Option<f32> {
+        HitPointFactor(crate::ids::ClassId::new(u16::try_from(unit).ok()?)).query(player)
+    }
+
+    pub fn for_player(player: Roster, unit: i64) -> Option<Self> {
+        ClassStats(crate::ids::ClassId::new(u16::try_from(unit).ok()?)).query(player)
+    }
+}
+
+struct WriteStat {
+    player: Roster,
+    index: usize,
+    change: UpgradeChange,
+}
+
+impl PlayerMutation for WriteStat {
+    type Output = ();
+    fn apply_in(self, world: &mut crate::World) {
+        let player = self.player.resolve(world);
+        let Some(&handle) = world.player_by_handle(player).and_then(|p| p.objects.upgrades.get(self.index)) else {
+            return;
+        };
+        let Some((upgrade, table)) = world.upgrade_and_class_table_mut(handle) else {
+            return;
+        };
+        let up = &mut upgrade.fields;
+        match self.change {
+            UpgradeChange::Attack(v) => up.mAttack = v,
+            UpgradeChange::ReloadTime(v) => up.mReloadTime = v as i32,
+            UpgradeChange::Armor(v) => up.mArmor = v,
+            UpgradeChange::LineOfSight(v) => up.mLineOfSight = v,
+            UpgradeChange::FlightTime(v) => up.mFlightTime = v as i32,
+            UpgradeChange::AreaEffect(v) => up.mAreaEffect = v,
+            UpgradeChange::GatherTimes(v) => up.mGatherTimes = v.map(|x| x as i32),
+            UpgradeChange::BuildTime(v) => up.mBuildTimeScale = v,
+            UpgradeChange::RepairRate(v) => up.mRepairRate = v as i32,
+            UpgradeChange::AreaEffectScale(v) => up.mAreaEffectScale = v,
+            UpgradeChange::Cost(v) => up.mCostScale = v,
+            UpgradeChange::Range(v) => {
+                let (class, projectile) = upgrade.linked_classes(table);
+                if let Some(class) = class {
+                    crate::units::improve::ee_units_upgrade_set_range(
+                        &mut upgrade.fields,
+                        &class.fields,
+                        projectile.map(|c| &c.fields),
+                        v,
+                    );
+                }
+            }
+            UpgradeChange::Speed(v) => {
+                if let Some(class) = upgrade.class_id().and_then(|id| table.get(id)) {
+                    crate::units::stats::ee_units_upgrade_set_max_velocity(&mut upgrade.fields, &class.fields, v);
+                }
+            }
+        }
+    }
+}
+
+impl UpgradeChange {
+    /// Re-resolve the published player and slot after any intervening sight
+    /// or media work. GetUpgrade takes a signed 32-bit index.
+    pub fn write(self, player: Roster, unit: i64) {
+        WriteStat { player, index: unit as i32 as usize, change: self }.apply();
+    }
+}
+
 pub trait CivHost {
-    fn call(&mut self, call: &EeTechCivCall) -> EeTechCivReply;
-}
-
-fn ask<H: CivHost>(h: &mut H, op: u32, player: i32, a: i64, b: i64, real: f32) -> EeTechCivReply {
-    h.call(&EeTechCivCall { op, player, a, b, real, stats: EeTechCivStats::default() })
+    fn class_stats(&mut self, player: i32, unit: i64) -> Option<EeTechCivStats>;
+    fn write_stat(&mut self, player: i32, unit: i64, stat: UpgradeChange);
+    fn hit_point_factor(&mut self, player: i32, unit: i64) -> Option<f32>;
+    fn hit_points(&mut self, player: i32, unit: i64, value: f32);
+    fn sight(&mut self, player: i32, unit: i64, enabled: bool);
+    fn conversion(&mut self, player: i32) -> f32;
+    fn set_conversion(&mut self, player: i32, value: f32);
+    fn high_ground(&mut self, player: i32) -> f32;
+    fn set_high_ground(&mut self, player: i32, value: f32);
+    fn share_bonus(&mut self, player: i32) -> i32;
+    fn set_share_bonus(&mut self, player: i32, value: i32);
+    fn population_limit(&mut self, player: i32) -> i32;
+    fn area_effects(&mut self, player: i32);
+    fn research(&mut self, player: i32, tech: i64);
+    fn researched(&mut self, player: i32, tech: i64) -> Option<bool>;
+    fn research_node(&mut self, player: i32, tech: i64);
+    fn load_sound(&mut self, player: i32, id: i64);
+    fn load_effect(&mut self, player: i32, id: i64);
+    fn pulse_sight(&mut self, player: i32, unit: i64, radius: f32);
+    fn mining_limit(&mut self, player: i32, value: i32);
+    fn camouflage(&mut self, player: i32);
+    fn allow_tech(&mut self, player: i32, tech: i64, allow: bool);
 }
 
 /// `(long)value` as the x86-64 build compiles it: toward zero, the conversion's "indefinite" value (the type's
@@ -196,96 +271,49 @@ fn share_f32_at_least_one(base: f32, value: f32) -> f32 {
     }
 }
 
-/// The player's upgrade of a unit class and the class, as they are now; None without them.
-fn class_stats<H: CivHost>(h: &mut H, player: i32, unit_type: i64) -> Option<EeTechCivStats> {
-    let r = ask(h, EE_TECH_CIV_OP_CLASS, player, unit_type, 0, 0.0);
-    (r.value != 0).then_some(r.stats)
-}
-
-/// One stat written back.
-fn put<H: CivHost>(h: &mut H, player: i32, unit_type: i64, stat: i64, stats: &EeTechCivStats) {
-    h.call(&EeTechCivCall { op: EE_TECH_CIV_OP_PUT, player, a: unit_type, b: stat, real: 0.0, stats: *stats });
-}
-
-fn get_f32<H: CivHost>(h: &mut H, player: i32, field: i32) -> f32 {
-    ask(h, EE_TECH_CIV_OP_GET_FIELD, player, field as i64, 0, 0.0).real
-}
-
-fn set_f32<H: CivHost>(h: &mut H, player: i32, field: i32, value: f32) {
-    ask(h, EE_TECH_CIV_OP_SET_FIELD, player, field as i64, 0, value);
-}
-
-fn get_long<H: CivHost>(h: &mut H, player: i32, field: i32) -> i32 {
-    long(ask(h, EE_TECH_CIV_OP_GET_FIELD, player, field as i64, 0, 0.0).value)
-}
-
-fn set_long<H: CivHost>(h: &mut H, player: i32, field: i32, value: i32) {
-    ask(h, EE_TECH_CIV_OP_SET_FIELD, player, field as i64, value as i64, 0.0);
-}
-
-fn population_limit<H: CivHost>(h: &mut H, player: i32) -> i32 {
-    long(ask(h, EE_TECH_CIV_OP_POPULATION_LIMIT, player, 0, 0, 0.0).value)
-}
-
 /// `EECivilizationManager::ApplyUpgrade`: the upgrade's level for the player on every unit class of its category's
 /// unit set; false without a level value.
-pub fn apply_upgrade<H: CivHost>(h: &mut H, upgrade: EeTechCivUpgrade, player: i32) -> bool {
-    let Some((set, value)) = civ::with_tables(|t| {
-        // an unknown category: the original read past its table and found no level
-        let category = t.category(upgrade >> LEVEL_BITS)?;
-        let level = t.lookup_level(upgrade)?;
-        Some((category.mUnitSet, level.mValue))
-    }) else {
-        return false;
-    };
-    let index = upgrade & LEVEL_MASK;
-    // EEUnitSetManager::ForEach: the set's EEUnitSet::ForEach when there is one (every unit type 1.. it holds)
-    if ask(h, EE_TECH_CIV_OP_SET_EXISTS, player, set as i64, 0, 0.0).value != 0 {
-        let count = ask(h, EE_TECH_CIV_OP_CLASS_COUNT, player, 0, 0, 0.0).value;
-        for unit_type in 1..count {
-            if ask(h, EE_TECH_CIV_OP_SET_CONTAINS, player, set as i64, unit_type, 0.0).value != 0 {
-                process_upgrade(h, player, index, value, unit_type);
-            }
+impl civ::UpgradePlan {
+    pub fn apply<H: CivHost>(&self, h: &mut H, player: i32) -> bool {
+        let Some(targets) = &self.targets else {
+            return false;
+        };
+        for &unit_type in &targets.unit_types {
+            process_upgrade(h, player, self.index, targets.value, i64::from(unit_type), &targets.effect);
         }
+        true
     }
-    true
 }
 
 /// `EECBProcessUpgrade::Execute`: the level on the player's upgrade of one unit class (hit points scaled by the game
 /// variant).
-fn process_upgrade<H: CivHost>(h: &mut H, player: i32, index: u32, value: f32, unit_type: i64) {
-    if class_stats(h, player, unit_type).is_none() {
-        return;
-    }
+fn process_upgrade<H: CivHost>(h: &mut H, player: i32, index: u32, value: f32, unit_type: i64, effect: &LevelEffect) {
     let value = if index == 2 {
-        (ask(h, EE_TECH_CIV_OP_VARIANT_FACTOR, player, unit_type, 0, 0.0).real + 1.0f32) * value
+        let Some(factor) = h.hit_point_factor(player, unit_type) else { return };
+        (factor + 1.0f32) * value
     } else {
+        if h.class_stats(player, unit_type).is_none() {
+            return;
+        }
         value
     };
-    apply_upgrade_level(h, index, unit_type, value, player);
+    apply_level(h, effect, unit_type, value, player);
 }
 
 /// `ApplyUpgradeLevel`: what the level's attribute raises (civbuilder.yaml's applies) on the player's upgrade of a
 /// unit class. An attribute that applies a power applies only its power; one that raises the line of sight takes
 /// the class's units' sight off around it.
-pub fn apply_upgrade_level<H: CivHost>(h: &mut H, index: u32, unit_type: i64, value: f32, player: i32) {
-    let r = civ::rules();
-    let Some(attribute) = find_attribute(&r, index as i32) else {
-        return;
+pub(super) fn apply_level<H: CivHost>(h: &mut H, effect: &LevelEffect, unit_type: i64, value: f32, player: i32) {
+    let (changes, sight) = match effect {
+        LevelEffect::Power(Some(power)) => return grant_power(h, player, power),
+        LevelEffect::Power(None) => return,
+        LevelEffect::Stats { changes, sight } => (changes, *sight),
     };
-    let mut sight = false;
-    for apply in &attribute.applies {
-        if apply.stat == K_CIV_STAT_POWER {
-            apply_power(h, player, apply.power.wrapping_add(POWER_FIRST));
-            return;
-        }
-        sight = sight || apply.stat == K_CIV_STAT_LINE_OF_SIGHT;
-    }
     if sight {
-        ask(h, EE_TECH_CIV_OP_SIGHT, player, unit_type, 0, 0.0);
+        h.sight(player, unit_type, false);
     }
-    for apply in &attribute.applies {
-        let Some(stats) = class_stats(h, player, unit_type) else {
+    for apply in changes {
+        let Some(stats) = h.class_stats(player, unit_type) else {
             break;
         };
         let category = stats.class_category;
@@ -297,7 +325,7 @@ pub fn apply_upgrade_level<H: CivHost>(h: &mut H, index: u32, unit_type: i64, va
         apply_stat(h, apply, stats, unit_type, value, player);
     }
     if sight {
-        ask(h, EE_TECH_CIV_OP_SIGHT, player, unit_type, 1, 0.0);
+        h.sight(player, unit_type, true);
     }
 }
 
@@ -312,10 +340,10 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else if long(s.class_attack) != 0 {
                 s.up_attack += share_f32_at_least_one(long(s.class_attack) as f32, value);
             }
-            EE_TECH_CIV_STAT_ATTACK
+            UpgradeChange::Attack(s.up_attack)
         }
         K_CIV_STAT_HIT_POINTS => {
-            ask(h, EE_TECH_CIV_OP_HIT_POINTS, player, unit_type, 0, value);
+            h.hit_points(player, unit_type, value);
             return;
         }
         K_CIV_STAT_RELOAD_TIME => {
@@ -326,14 +354,14 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
                 reload.wrapping_sub(to_long(long(s.class_reload_time) as f32 * value + 0.5f32))
             };
             s.up_reload_time = reload as i64;
-            EE_TECH_CIV_STAT_RELOAD_TIME
+            UpgradeChange::ReloadTime(s.up_reload_time)
         }
         K_CIV_STAT_ARMOR => {
             // EECBUpgradeArmor for the six kinds (whatever the mode)
             for k in 0..6 {
                 s.up_armor[k] += share_at_least_one(s.class_armor[k], value) as f32;
             }
-            EE_TECH_CIV_STAT_ARMOR
+            UpgradeChange::Armor(s.up_armor)
         }
         K_CIV_STAT_RANGE => {
             s.up_range = if !share {
@@ -341,7 +369,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 s.up_range + share_f32_at_least_one(s.class_range, value)
             };
-            EE_TECH_CIV_STAT_RANGE
+            UpgradeChange::Range(s.up_range)
         }
         K_CIV_STAT_LINE_OF_SIGHT => {
             if !share {
@@ -349,7 +377,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 s.up_line_of_sight += share_f32_at_least_one(s.class_line_of_sight, value);
             }
-            EE_TECH_CIV_STAT_LINE_OF_SIGHT
+            UpgradeChange::LineOfSight(s.up_line_of_sight)
         }
         K_CIV_STAT_SPEED => {
             s.up_max_velocity = if !share {
@@ -357,7 +385,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 s.class_max_velocity * value + s.up_max_velocity
             };
-            EE_TECH_CIV_STAT_SPEED
+            UpgradeChange::Speed(s.up_max_velocity)
         }
         K_CIV_STAT_FLIGHT_TIME => {
             let flight = long(s.up_flight_time);
@@ -367,7 +395,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
                 flight.wrapping_add(share_at_least_one(s.class_flight_time, value))
             };
             s.up_flight_time = flight as i64;
-            EE_TECH_CIV_STAT_FLIGHT_TIME
+            UpgradeChange::FlightTime(s.up_flight_time)
         }
         K_CIV_STAT_AREA_EFFECT => {
             if !share {
@@ -375,7 +403,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 s.up_area_effect += s.class_area_effect * value;
             }
-            EE_TECH_CIV_STAT_AREA_EFFECT
+            UpgradeChange::AreaEffect(s.up_area_effect)
         }
         K_CIV_STAT_GATHER_TIME => {
             // a slot outside the seven: the original wrote past the array; nothing here
@@ -389,7 +417,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
                 gather.wrapping_sub(to_long(long(s.class_gather_times[slot]) as f32 * value + 0.5f32))
             };
             s.up_gather_times[slot] = gather as i64;
-            EE_TECH_CIV_STAT_GATHER_TIMES
+            UpgradeChange::GatherTimes(s.up_gather_times)
         }
         K_CIV_STAT_BUILD_TIME => {
             s.up_build_time_scale = if share {
@@ -397,12 +425,12 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 mode_f32(s.up_build_time_scale, mode, value)
             };
-            EE_TECH_CIV_STAT_BUILD_TIME
+            UpgradeChange::BuildTime(s.up_build_time_scale)
         }
         K_CIV_STAT_CONVERSION => {
-            let factor = get_f32(h, player, EE_TECH_CIV_FIELD_CONVERSION);
+            let factor = h.conversion(player);
             let factor = if share { factor * value } else { mode_f32(factor, mode, value) };
-            set_f32(h, player, EE_TECH_CIV_FIELD_CONVERSION, factor);
+            h.set_conversion(player, factor);
             return;
         }
         K_CIV_STAT_REPAIR_RATE => {
@@ -413,7 +441,7 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
                 repair.wrapping_add(share_at_least_one(s.class_repair_rate, value))
             };
             s.up_repair_rate = repair as i64;
-            EE_TECH_CIV_STAT_REPAIR_RATE
+            UpgradeChange::RepairRate(s.up_repair_rate)
         }
         K_CIV_STAT_AREA_EFFECT_SCALE => {
             if !share {
@@ -421,47 +449,45 @@ fn apply_stat<H: CivHost>(h: &mut H, apply: &CivApply, mut s: EeTechCivStats, un
             } else {
                 s.up_area_effect_scale += share_f32_at_least_one(s.class_area_effect_scale, value);
             }
-            put(h, player, unit_type, EE_TECH_CIV_STAT_AREA_EFFECT_SCALE, &s);
-            ask(h, EE_TECH_CIV_OP_AREA_EFFECTS, player, 0, 0, 0.0);
+            h.write_stat(player, unit_type, UpgradeChange::AreaEffectScale(s.up_area_effect_scale));
+            h.area_effects(player);
             return;
         }
         K_CIV_STAT_HIGH_GROUND => {
-            let bonus = get_f32(h, player, EE_TECH_CIV_FIELD_HIGH_GROUND);
+            let bonus = h.high_ground(player);
             let bonus = if share { bonus + value } else { mode_f32(bonus, mode, value) };
-            set_f32(h, player, EE_TECH_CIV_FIELD_HIGH_GROUND, bonus);
+            h.set_high_ground(player, bonus);
             return;
         }
         K_CIV_STAT_POPULATION => {
-            population_limit(h, player);
+            h.population_limit(player);
             if share {
                 // `mShareBonus += (long)(GetPopulationLimit(0) * value + 0.5f)`: the right side first
-                let add = to_long(population_limit(h, player) as f32 * value + 0.5f32);
-                let bonus = get_long(h, player, EE_TECH_CIV_FIELD_SHARE_BONUS);
-                set_long(h, player, EE_TECH_CIV_FIELD_SHARE_BONUS, bonus.wrapping_add(add));
+                let add = to_long(h.population_limit(player) as f32 * value + 0.5f32);
+                let bonus = h.share_bonus(player);
+                h.set_share_bonus(player, bonus.wrapping_add(add));
             } else {
-                let bonus = get_long(h, player, EE_TECH_CIV_FIELD_SHARE_BONUS);
-                set_long(h, player, EE_TECH_CIV_FIELD_SHARE_BONUS, mode_long(bonus, mode, value));
+                let bonus = h.share_bonus(player);
+                h.set_share_bonus(player, mode_long(bonus, mode, value));
             }
-            population_limit(h, player);
+            h.population_limit(player);
             return;
         }
         K_CIV_STAT_COST => {
             s.up_cost_scale =
                 if share { s.up_cost_scale * (1.0f32 - value) } else { mode_f32(s.up_cost_scale, mode, value) };
-            EE_TECH_CIV_STAT_COST
+            UpgradeChange::Cost(s.up_cost_scale)
         }
         _ => return,
     };
-    put(h, player, unit_type, stat, &s);
+    h.write_stat(player, unit_type, stat);
 }
 
 /// `EECivPowersManager::ApplyPower`: a bought power for a player: its technology researched, then civpowers.yaml's
 /// effects (C++ primitives the data selects and parameterises).
-pub fn apply_power<H: CivHost>(h: &mut H, player: i32, id: i32) {
-    let Some(power) = civ::with_tables(|t| t.power(id).copied()) else {
-        return;
-    };
-    ask(h, EE_TECH_CIV_OP_RESEARCH, player, power.mTechnology as i64, 0, 0.0);
+fn grant_power<H: CivHost>(h: &mut H, player: i32, power: &EeTechCivPower) {
+    let id = power.mID;
+    h.research(player, power.mTechnology as i64);
     let r = civ::rules();
     let Some(rule) = find_power_rule(&r, id.wrapping_sub(POWER_FIRST)) else {
         return;
@@ -469,32 +495,104 @@ pub fn apply_power<H: CivHost>(h: &mut H, player: i32, id: i32) {
     for e in &rule.effects {
         match e.action {
             K_POWER_RESEARCH_IF_RESEARCHED => {
-                if ask(h, EE_TECH_CIV_OP_NODE_RESEARCHED, player, e.if_tech as i64, 0, 0.0).value > 0 {
-                    ask(h, EE_TECH_CIV_OP_RESEARCH_NODE, player, e.tech as i64, 0, 0.0);
+                if h.researched(player, e.if_tech as i64) == Some(true) {
+                    h.research_node(player, e.tech as i64);
                 }
             }
             K_POWER_LOAD_SOUND => {
-                ask(h, EE_TECH_CIV_OP_LOAD_SOUND, player, e.sound as i64, 0, 0.0);
+                h.load_sound(player, e.sound as i64);
             }
             K_POWER_LOAD_EFFECT => {
-                ask(h, EE_TECH_CIV_OP_LOAD_EFFECT, player, e.effect as i64, 0, 0.0);
+                h.load_effect(player, e.effect as i64);
             }
             K_POWER_PULSE_SIGHT => {
-                ask(h, EE_TECH_CIV_OP_PULSE_SIGHT, player, e.unit_type as i64, 0, power.mAmount);
+                h.pulse_sight(player, e.unit_type as i64, power.mAmount);
             }
             K_POWER_SET_MINING_LIMIT => {
-                ask(h, EE_TECH_CIV_OP_MINING_LIMIT, player, power.mMiningLimit as i64, 0, 0.0);
+                h.mining_limit(player, power.mMiningLimit);
             }
             K_POWER_ENABLE_CAMOUFLAGE => {
-                ask(h, EE_TECH_CIV_OP_CAMOUFLAGE, player, 0, 0, 0.0);
+                h.camouflage(player);
             }
             K_POWER_DISALLOW_TECH => {
-                ask(h, EE_TECH_CIV_OP_ALLOW_TECH, player, e.tech as i64, 0, 0.0);
+                h.allow_tech(player, e.tech as i64, false);
             }
             K_POWER_ALLOW_TECH => {
-                ask(h, EE_TECH_CIV_OP_ALLOW_TECH, player, e.tech as i64, 1, 0.0);
+                h.allow_tech(player, e.tech as i64, true);
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod class_upgrade_tests {
+    use super::*;
+    use crate::ids::ClassId;
+    use crate::world::{Player, UnitClass, UnitClassUpgrade};
+
+    fn fixture() -> (crate::World, u64, u64) {
+        let mut w = crate::World::new();
+        // Slot 7's upgrade is linked to class 1, not the requested slot.
+        w.unit_classes_mut().insert(ClassId::new(7), UnitClass::new());
+        let mut class = UnitClass::new();
+        class.fields.mCategory = 5;
+        class.fields.mGatherTimes[1] = 9;
+        class.fields.mMaxVelocity = 2.0;
+        class.fields.mAcceleration = 3.0;
+        class.links.mProjectileClass = Some(ClassId::new(2));
+        w.unit_classes_mut().insert(ClassId::new(1), class);
+        let mut projectile = UnitClass::new();
+        projectile.fields.mAcceleration = 4.0;
+        w.unit_classes_mut().insert(ClassId::new(2), projectile);
+        let mut upgrade = UnitClassUpgrade::new(Some(ClassId::new(1)));
+        upgrade.fields.mAttack = 3.0;
+        upgrade.fields.mArmor[2] = 4.0;
+        let handle = w.register_upgrade(upgrade);
+        let mut player = Box::new(Player::new());
+        player.objects.upgrades = vec![0; 8];
+        player.objects.upgrades[7] = handle;
+        let player = w.register_unplaced_player(player);
+        (w, player, handle)
+    }
+
+    #[test]
+    fn a_class_reads_its_upgrade_and_the_linked_base() {
+        let (w, player, _) = fixture();
+        let stats = ClassStats(ClassId::new(7)).read(&w, player).unwrap();
+        assert_eq!((stats.up_attack, stats.class_category), (3.0, 5));
+        assert_eq!((stats.up_armor[2], stats.class_gather_times[1]), (4.0, 9));
+    }
+
+    #[test]
+    fn a_class_without_an_upgrade_or_an_unlisted_class_returns_nothing() {
+        let (mut w, player, handle) = fixture();
+        assert_eq!(ClassStats(ClassId::new(1)).read(&w, player), None);
+        w.player_by_handle_mut(player).unwrap().objects.upgrades[6] = handle;
+        assert_eq!(ClassStats(ClassId::new(6)).read(&w, player), None);
+        drop(w.remove_upgrade(handle));
+        assert_eq!(ClassStats(ClassId::new(7)).read(&w, player), None);
+    }
+
+    #[test]
+    fn a_stat_change_only_writes_the_current_upgrade() {
+        let (mut w, player, handle) = fixture();
+        let write = |change| WriteStat { player: Roster::Player(player), index: 7, change };
+        let update = write(UpgradeChange::GatherTimes([0, 0, 0, 0, 0, 0, 12]));
+        let mut replacement = UnitClassUpgrade::new(Some(ClassId::new(1)));
+        replacement.fields.mAttack = 7.;
+        let new = w.register_upgrade(replacement);
+        w.player_by_handle_mut(player).unwrap().objects.upgrades[7] = new;
+        update.apply_in(&mut w);
+        let up = &w.upgrade(new).unwrap().fields;
+        assert_eq!((up.mGatherTimes[6], up.mGatherTimes[5]), (12, 0));
+        assert_eq!(up.mAttack, 7.);
+        assert_eq!(w.upgrade(handle).unwrap().fields.mGatherTimes[6], 0);
+        write(UpgradeChange::Speed(4.0)).apply_in(&mut w);
+        write(UpgradeChange::Range(8.0)).apply_in(&mut w);
+        let up = &w.upgrade(new).unwrap().fields;
+        assert_eq!(up.mAcceleration, 6.0);
+        assert_eq!(up.mRange, 8.0);
+        assert!(up.mLaunchSpeed > 0.0);
     }
 }

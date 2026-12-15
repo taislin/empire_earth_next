@@ -1,8 +1,7 @@
-//! Forced views (TEST ONLY; the fixture's commands, on only with EE_TEST_UI): states the toolkit-vs-iced comparison
-//! (tools/iced_compare.py) needs and the harness cannot reach in a short scripted run, put up through the game's own
-//! calls so the toolkit (run A) and iced (run B) are given the same state.
+//! Forced views for the EE_TEST_UI fixture. The comparison harness opens these views
+//! through their game models without setting up a full scenario for each dialog.
 //!
-//! - `dialog <form> <kind>`: the game's message box (`EEUIFError`, `gUIManager->Display*`) of kind `kind`
+//! - `dialog <form> <kind>`: the game's message box of kind `kind`
 //!   (`EE_SCREENS_DIALOG_*`: 0 message with OK, 1 Yes/No, 2 Yes/No/Cancel, 3 the password prompt, 4 Cancel only)
 //!   over the top form, with [`DIALOG_TEXT`] and no callback: each of its buttons only closes it. The game shows each
 //!   kind itself (a save over a file, the editor's unsaved changes, a protected saved game's password, a network
@@ -59,7 +58,7 @@ impl TryFrom<u64> for ForcedDialog {
 }
 
 impl ForcedDialog {
-    /// The kind `gUIManager->Display*` takes.
+    /// The display mode for the modal request.
     fn screens_kind(self) -> u32 {
         use crate::screens::dialog as d;
         match self {
@@ -75,21 +74,16 @@ impl ForcedDialog {
 /// `dialog`: the message box `forced` over the top form.
 pub fn dialog(forced: ForcedDialog) {
     #[cfg(not(test))]
-    crate::gamecpp::server_direct::error_display(
-        crate::gamecpp::globals::get!(gUIManager).cast(),
+    crate::screens::dialog_inputs_ffi::show(
         forced.screens_kind(),
-        DIALOG_TEXT,
-        core::ptr::null_mut(),
-        None,
-        None,
+        crate::screens::dialog::request::Request::new(DIALOG_TEXT.to_vec(), [None, None]),
         true,
     );
     #[cfg(test)]
     let _ = forced.screens_kind();
 }
 
-/// The message box's ui-state line, read from the toolkit's box (its controls' visibility, as the iced screen reads
-/// it): `modal_dialog mode <message|question|yes_no_cancel|password|cancel>`.
+/// The message box's ui-state line, read from the foremost modal model: `modal_dialog mode <message|question|yes_no_cancel|password|cancel>`.
 pub fn modal_dialog_line(mode: crate::iced_ui::modal_dialog::DialogMode) -> String {
     use crate::iced_ui::modal_dialog::DialogMode;
     let name = match mode {

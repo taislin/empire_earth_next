@@ -18,7 +18,7 @@ pub type EeUtilShutdownFn = unsafe extern "C" fn(forced: bool);
 
 enum ShutdownEntry {
     Extern(EeUtilShutdownFn),
-    Safe(fn(bool)),
+    Safe(Box<dyn FnOnce(bool) + Send>),
 }
 
 #[cfg(not(test))]
@@ -75,8 +75,8 @@ pub fn ee_util_register_shutdown(function: EeUtilShutdownFn) -> i32 {
 }
 
 /// Safe Rust variant of `ee_util_register_shutdown`.
-pub fn register_shutdown_fn(function: fn(bool)) -> i32 {
-    with_list(|list| list.push(ShutdownEntry::Safe(function)));
+pub fn register_shutdown_fn(function: impl FnOnce(bool) + Send + 'static) -> i32 {
+    with_list(|list| list.push(ShutdownEntry::Safe(Box::new(function))));
     0
 }
 
@@ -142,6 +142,15 @@ mod tests {
     fn third(_: bool) {
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn shutdown_consumes_each_registered_context_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        register_shutdown_fn(move |forced| tx.send(forced).unwrap());
+        ee_util_shutdown(true, false);
+        assert_eq!(rx.recv(), Ok(true));
+        assert!(rx.recv().is_err());
     }
 
     #[test]

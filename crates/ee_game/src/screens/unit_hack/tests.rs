@@ -30,28 +30,25 @@ struct Fake {
 }
 
 impl Fake {
-    fn class_of(&self, id: i32) -> &Class {
-        &self.classes[id as usize]
+    fn hack(&self) -> UnitHack {
+        let mut classes = ee_sim::world::UnitClassTable::new();
+        for (index, row) in self.classes.iter().enumerate() {
+            if !row.exists {
+                continue;
+            }
+            let mut class = ee_sim::world::UnitClass::new();
+            class.fields.mIsEnabled = row.enabled;
+            class.fields.mIsPlayerPlaceable = row.placeable;
+            class.fields.mCategory = row.category as u32;
+            class.fields.mUnitType = row.unit_type as u32;
+            class.set_name_bytes(row.name);
+            classes.insert(ee_sim::ids::ClassId::new(index as u16), class);
+        }
+        UnitHack::new(&classes)
     }
 }
 
 impl UnitHackHost for Fake {
-    fn class_count(&mut self) -> i32 {
-        self.classes.len() as i32
-    }
-    fn class(&mut self, id: i32) -> Option<ClassFlags> {
-        let k = self.class_of(id);
-        k.exists.then_some(ClassFlags { enabled: k.enabled, placeable: k.placeable })
-    }
-    fn class_category(&mut self, id: i32) -> i32 {
-        self.class_of(id).category
-    }
-    fn class_type(&mut self, id: i32) -> i32 {
-        self.class_of(id).unit_type
-    }
-    fn class_name(&mut self, id: i32) -> Vec<u8> {
-        self.class_of(id).name.to_vec()
-    }
     fn combo_clear(&mut self) {
         self.log.push("clear".into());
     }
@@ -140,8 +137,8 @@ fn world() -> Fake {
 
 #[test]
 fn the_list_is_sorted_by_bytes_and_filtered() {
-    let mut h = world();
-    let hack = UnitHack::new(&mut h);
+    let h = world();
+    let hack = h.hack();
     let names: Vec<&[u8]> = hack.names.iter().map(|n| n.as_slice()).collect();
     assert_eq!(
         names,
@@ -162,7 +159,7 @@ fn the_list_is_sorted_by_bytes_and_filtered() {
 #[test]
 fn the_combo_box_and_the_reload() {
     let mut h = world();
-    let hack = UnitHack::new(&mut h);
+    let hack = h.hack();
     hack.fill_combo_box(&mut h);
     assert_eq!(h.log.len(), 8);
     assert_eq!(h.log[0], "clear");
@@ -179,7 +176,7 @@ fn the_combo_box_and_the_reload() {
 #[test]
 fn no_placement_in_mode_0() {
     let mut h = world();
-    let hack = UnitHack::new(&mut h);
+    let hack = h.hack();
     h.keys = [1, 1];
     hack.place_unit(&mut h, [3.5, 4.0]);
     assert_eq!(h.log, ["tile 3.5 4"]);
@@ -189,7 +186,7 @@ fn no_placement_in_mode_0() {
 #[test]
 fn placement_in_mode_1() {
     let mut h = world();
-    let mut hack = UnitHack::new(&mut h);
+    let mut hack = h.hack();
     hack.mode = 1;
     h.lists[1] = (0, 1);
     // neither key: nothing
@@ -234,7 +231,7 @@ fn placement_in_mode_1() {
 #[test]
 fn the_mouse() {
     let mut h = world();
-    let mut hack = UnitHack::new(&mut h);
+    let mut hack = h.hack();
     hack.mode = 1;
     h.keys = [1, 0];
     h.point = Some([7.0, 8.0]);

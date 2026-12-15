@@ -10,16 +10,21 @@ use iced_widget::{button, column, container, scrollable, Space, Stack};
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{self, Align, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
-use crate::screens::custom_campaign::{
-    CustomCampaignHost, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT, EE_SCREENS_OP_FORM_LIST_COUNT,
-    EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
-};
-use crate::screens::menus::{EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, EE_SCREENS_TEXT_CAMPAIGN_LOADED};
+use crate::screens::custom_campaign::{CC_DESCRIPTION, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT};
 
 /// Form ID (`dbuiforms.csv`, `choose_custom_campaign_form`).
 pub const FORM_CUSTOM_CAMPAIGN: u32 = 34;
 /// Campaign list control ID (`dbuicontrols.csv`, `choose_custom_camp_camp_list_box`).
 pub const CTL_CAMPAIGN_LIST: u32 = 2;
+
+/// The screen event of form 34's control `control` (the fixture's `click 34 n`), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    match control {
+        CTL_CANCEL => Some(EE_SCREENS_CC_CANCEL),
+        CTL_OK => Some(EE_SCREENS_CC_OK),
+        _ => None,
+    }
+}
 
 /// String IDs (`dbuicontrols.csv`).
 const IDS_TITLE: u32 = 7071;
@@ -56,10 +61,20 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Update the toolkit list selection on form 34 control 2 and dispatch `EE_SCREENS_CC_SELECT`.
+    /// Select a campaign in the model and fire its selection event when the row changes.
     SelectCampaign(u32),
     /// Dispatch a `screens::custom_campaign` event (`EE_SCREENS_CC_OK` / `EE_SCREENS_CC_CANCEL`).
     Event(u32),
+}
+
+impl Action {
+    /// Update the screen model and return the one event to run before the next action in the batch.
+    pub(super) fn apply(self, model: &mut super::nav::Model) -> Option<u32> {
+        match self {
+            Self::SelectCampaign(line) => model.list_select(CTL_CAMPAIGN_LIST, line, true),
+            Self::Event(event) => Some(event),
+        }
+    }
 }
 
 /// Snapshot of localized strings, custom campaign entries, selection, and description (read on the UI thread).
@@ -76,36 +91,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Reads labels, custom campaign list, active selection, and description from `host`.
-    pub fn read(host: &mut impl CustomCampaignHost) -> Snapshot {
-        let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
-        let title = string(IDS_TITLE);
-        let list_label = string(IDS_LIST_LABEL);
-        let description_label = string(IDS_DESCRIPTION_LABEL);
-        let ok_label = string(IDS_OK);
-        let cancel_label = string(IDS_CANCEL);
-
-        let count = host.call(EE_SCREENS_OP_FORM_LIST_COUNT, FORM_CUSTOM_CAMPAIGN, CTL_CAMPAIGN_LIST, 0);
-        let mut campaigns = Vec::with_capacity(count as usize);
-        for line in 0..count {
-            let arg = FORM_CUSTOM_CAMPAIGN << 24 | CTL_CAMPAIGN_LIST << 16 | (line & 0xffff);
-            let raw = host.text(EE_SCREENS_TEXT_FORM_LIST_DATA, arg);
-            campaigns.push(String::from_utf8_lossy(&raw).into_owned());
+    pub(super) fn localized(mut string: impl FnMut(u32) -> String) -> Self {
+        Self {
+            title: string(IDS_TITLE),
+            list_label: string(IDS_LIST_LABEL),
+            description_label: string(IDS_DESCRIPTION_LABEL),
+            ok_label: string(IDS_OK),
+            cancel_label: string(IDS_CANCEL),
+            ..Self::default()
         }
-        let selected = if count == 0 {
-            None
-        } else {
-            let sel = host.call(EE_SCREENS_OP_FORM_LIST_SELECTION, FORM_CUSTOM_CAMPAIGN, CTL_CAMPAIGN_LIST, 0) as usize;
-            Some(sel.min(campaigns.len().saturating_sub(1)))
-        };
-        let loaded = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_LOADED, 0)).into_owned();
-        let description = if loaded.is_empty() {
-            String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, 0)).into_owned()
-        } else {
-            loaded
-        };
+    }
 
-        Snapshot { title, list_label, description_label, ok_label, cancel_label, campaigns, selected, description }
+    pub(super) fn read_model(&mut self, model: &super::nav::Model) {
+        (self.campaigns, self.selected) = model.campaign_list(CTL_CAMPAIGN_LIST);
+        self.description = String::from_utf8_lossy(&model.label(CC_DESCRIPTION)).into_owned();
     }
 }
 
@@ -289,7 +288,7 @@ impl CustomCampaignDialog {
         // Description box (`choose_custom_camp_descrip_text_box`, control 1: `bgOp=0.4`)
         let dr = theme::scale_frac_rect(RECT_DESC_BOX, size);
         let box_font = self.fonts.control(font(CTL_DESCRIPTION_BOX), dr, BOX_BORDER, size.height, designed_height);
-        // `UITextLabel` with `label_type == 1` (`ee_ui::labelobj::EeUiLabel::new`) always reserves
+        // `UITextLabel` with `label_type == 1` always reserves
         // the 20 px scrollbar strip on the right (`text_rect.right = r.right - SCROLL_BAR_WIDTH - 1`).
         let inner = iced_core::Rectangle { width: dr.width - BOX_BORDER, height: dr.height - 2.0 * BOX_BORDER, ..dr };
         let desc_text: Element<'_, Message, R> = match &box_font {

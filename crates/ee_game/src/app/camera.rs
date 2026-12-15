@@ -275,18 +275,22 @@ pub fn reset_path<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H) 
 pub fn clear_unit_a<H: CameraHost + ?Sized>(h: &mut H) {
     let id = h.unit(EE_APP_CAMERA_UNIT_A);
     if id != EE_APP_CAMERA_NO_UNIT {
-        h.dereference(id);
         h.set_unit(EE_APP_CAMERA_UNIT_A, EE_APP_CAMERA_NO_UNIT);
+        h.dereference(id);
     }
 }
 
 /// `ClearUnitB`: stops facing the target unit or point, releasing the unit.
 pub fn clear_unit_b<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H) {
     let id = h.unit(EE_APP_CAMERA_UNIT_B);
+    reset_target(c);
     if id != EE_APP_CAMERA_NO_UNIT {
-        h.dereference(id);
         h.set_unit(EE_APP_CAMERA_UNIT_B, EE_APP_CAMERA_NO_UNIT);
+        h.dereference(id);
     }
+}
+
+pub(crate) fn reset_target(c: &mut EeAppCameraFields) {
     c.mIsFollowingUnitB = false;
     c.mTargetPoint.x = NO_X;
 }
@@ -530,9 +534,17 @@ pub fn move_to<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H, m: 
         }
         unit_a = h.container(unit_a);
         if on_map(h, unit_a) {
-            if m.flag_a {
-                h.reference(unit_a);
-                h.set_unit(EE_APP_CAMERA_UNIT_A, unit_a);
+            if m.flag_a && h.unit(EE_APP_CAMERA_UNIT_A) != unit_a {
+                let alive = if h.unit(EE_APP_CAMERA_UNIT_A) != EE_APP_CAMERA_NO_UNIT {
+                    clear_unit_a(h);
+                    on_map(h, unit_a)
+                } else {
+                    true
+                };
+                if alive {
+                    h.set_unit(EE_APP_CAMERA_UNIT_A, unit_a);
+                    h.reference(unit_a);
+                }
             }
             key.mFocus = h.unit_point(unit_a);
             if c.mMode == 3 || free {
@@ -556,10 +568,20 @@ pub fn move_to<H: CameraHost + ?Sized>(c: &mut EeAppCameraFields, h: &mut H, m: 
         if on_map(h, unit_b) {
             if m.flag_b {
                 if h.unit(EE_APP_CAMERA_UNIT_B) != unit_b {
-                    h.reference(unit_b);
-                    h.set_unit(EE_APP_CAMERA_UNIT_B, unit_b);
+                    let alive = if h.unit(EE_APP_CAMERA_UNIT_B) != EE_APP_CAMERA_NO_UNIT {
+                        clear_unit_b(c, h);
+                        on_map(h, unit_b)
+                    } else {
+                        true
+                    };
+                    if alive {
+                        h.set_unit(EE_APP_CAMERA_UNIT_B, unit_b);
+                        h.reference(unit_b);
+                        c.mIsFollowingUnitB = true;
+                    }
+                } else {
+                    c.mIsFollowingUnitB = true;
                 }
-                c.mIsFollowingUnitB = true;
             } else {
                 c.mIsFollowingUnitB = false;
             }

@@ -10,7 +10,6 @@
 
 use std::ffi::c_void;
 
-use ee_sim::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_TOWNS};
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
 
 use crate::app::ambient::{
@@ -187,7 +186,7 @@ impl AmbientHost for AmbientIoHost {
             if snd(s).mSound != 0 {
                 loaded = true;
                 crate::preload_media::sound_load_media(snd(s).mSound);
-                looping = Some(crate::preload_media::sound_obj(snd(s).mSound).fields.mLooping);
+                looping = Some(crate::preload_media::sound_fields(snd(s).mSound).mLooping);
             }
         }
         (loaded, looping)
@@ -299,23 +298,17 @@ fn count_unit(c: &mut EeAppAmbientCounts, u: P) {
     if owner == local || enemies[id] == 0 {
         return;
     }
-    // SAFETY: the unit's record, copied
-    let r = *crate::gamecpp::records::rts(u);
     if crate::tech_tree::objects::current_epoch(crate::tech_tree::objects::player_tree(local)) < EPOCH_ATOMIC_WW1 as i64
     {
         return;
     }
-    let towns = player_op(local as u64, EE_UNITS_LISTS_TOWNS, ListOp::Len) as i64;
-    for i in (0..towns).rev() {
-        // the town's area (an EEAIArea is its record)'s HullContains
-        let town = player_op(local as u64, EE_UNITS_LISTS_TOWNS, ListOp::At(i as usize)) as usize;
-        let area = (town) as *const ee_sim::astar::area::EeAStarAreaRecord;
-        let point = ee_sim::astar::hull::EeHullPoint::new(r.mTileX as _, r.mTileY as _);
-        // SAFETY: a live town of the player
-        if ee_sim::astar::area_ops::ee_astar_area_hull_contains(super::records::at_head_mut(area as usize, 0), point) {
-            c.mNumAirRaiders += 1;
-            break;
-        }
+    if super::records::read_unit(super::records::UnitKey::Handle(u), |world, unit| {
+        let point = ee_sim::astar::hull::EeHullPoint::new(unit.rts.mTileX, unit.rts.mTileY);
+        Some(ee_sim::units::player_lists::town_contains_in(world, local as u64, point))
+    })
+    .unwrap_or(false)
+    {
+        c.mNumAirRaiders += 1;
     }
 }
 
@@ -396,8 +389,7 @@ pub fn game_set_enabled(enabled: bool) {
 
 /// `gAmbientSoundManager.SetEnabled(gAmbientSoundEnabled)` (the preferences' check box).
 pub fn game_set_enabled_by_preference() {
-    // SAFETY: the preference's place in gGamePreferences (a bool)
-    game_set_enabled(*super::records::at_head_mut::<bool>(super::global_objects::gAmbientSoundEnabled.0 as usize, 0));
+    game_set_enabled(super::global_objects::with_pref(|p| p.mAmbientSounds));
 }
 
 /// `gAmbientSoundManager.StopSounds()`.

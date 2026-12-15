@@ -77,7 +77,6 @@ pub trait Device {
     fn set_render_state(&mut self, state: u32, value: u32) -> i32;
     fn set_stage_state(&mut self, stage: u32, state: u32, value: u32) -> i32;
     fn set_texture(&mut self, stage: u32, surface: *mut c_void) -> i32;
-    fn set_material_white(&mut self) -> i32;
 }
 
 /// `DX7RTextureStage`.
@@ -365,8 +364,8 @@ pub fn set_shading(d: &mut impl Device, in_state: u32, current: u32) -> bool {
     d.set_render_state(RS_SHADEMODE, if in_state == 1 { FOG_SHADE_GOURAUD } else { FOG_SHADE_FLAT }) == GX_OK
 }
 
-/// `SetShadingColorSource`: 0 -> lighting colours from the material; otherwise from the vertex colours (and a white
-/// material).
+/// `SetShadingColorSource`: 0 -> lighting colours from the material; otherwise from the vertex colours (the
+/// original's white material went with the device's lighting: R4 step 5).
 pub fn set_shading_color_source(d: &mut impl Device, in_source: u32, current: u32) -> bool {
     if in_source == current {
         return false;
@@ -375,7 +374,6 @@ pub fn set_shading_color_source(d: &mut impl Device, in_source: u32, current: u3
         d.set_render_state(RS_COLORVERTEX, 0);
         MCS_MATERIAL
     } else {
-        d.set_material_white();
         d.set_render_state(RS_COLORVERTEX, 1);
         MCS_COLOR1
     };
@@ -431,11 +429,6 @@ pub fn ambient_value(computed: [f32; 3]) -> u32 {
 /// `SetAmbientColor`/`SetAmbientIntensity`'s device call.
 pub fn set_ambient(d: &mut impl Device, computed: [f32; 3]) -> i32 {
     d.set_render_state(RS_AMBIENT, ambient_value(computed))
-}
-
-/// `SetDebugColor`'s value: opaque, unclamped.
-pub fn debug_color(color: [f32; 3]) -> u32 {
-    ambient_value(color)
 }
 
 /// The texture stage plain data `SetTexture` reads through `inTexture->GetStage()` and `GetFrameSurface()`.
@@ -582,10 +575,6 @@ mod tests {
             self.calls.push(('X', stage, surface as usize as u32, 0));
             0
         }
-        fn set_material_white(&mut self) -> i32 {
-            self.calls.push(('M', 0, 0, 0));
-            0
-        }
     }
 
     fn state() -> ScreenState {
@@ -720,12 +709,7 @@ mod tests {
         assert!(set_shading_color_source(&mut d, 1, 0));
         assert_eq!(
             d.calls,
-            [
-                ('M', 0, 0, 0),
-                ('R', RS_COLORVERTEX, 1, 0),
-                ('R', RS_AMBIENTMATERIALSOURCE, 1, 0),
-                ('R', RS_DIFFUSEMATERIALSOURCE, 1, 0)
-            ]
+            [('R', RS_COLORVERTEX, 1, 0), ('R', RS_AMBIENTMATERIALSOURCE, 1, 0), ('R', RS_DIFFUSEMATERIALSOURCE, 1, 0)]
         );
     }
 

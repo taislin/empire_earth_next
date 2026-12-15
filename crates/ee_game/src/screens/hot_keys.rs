@@ -59,7 +59,6 @@ pub const EE_SCREENS_GAME_HK_PLAYER_EVENT: u32 = 0x264; // PostAction(new EEAPla
 pub const EE_SCREENS_GAME_HK_SHIFT: u32 = 0x265; // -> the keyboard's Shift entity's value
 pub const EE_SCREENS_GAME_HK_SELECT_UNIT: u32 = 0x266; // (id) EEMSelectUnit
 pub const EE_SCREENS_GAME_HK_ADD_UNIT: u32 = 0x267; // (id) EEMAlwaysAddUnitToSelectedGroup
-pub const EE_SCREENS_GAME_HK_CENTER: u32 = 0x268; // (record) the camera on that record's complex unit, no following
 pub const EE_SCREENS_GAME_HK_ALARM: u32 = 0x269; // the hot key alarm sound, if loaded
 
 /// A unit of the current player's list as the hot keys see it. The unit's own fields (`unit_type`, `category`,
@@ -122,6 +121,8 @@ pub trait HotKeyHost {
     fn call(&mut self, op: u32, a: u32, b: u32, c: u32) -> u32;
     /// The current player's units (the aircraft's snapshot with the distances).
     fn units(&mut self, aircraft: bool) -> Vec<EeScreensHotKeyUnit>;
+    /// Centre on the selected record after issuing the local selection command.
+    fn center(&mut self, index: usize);
 }
 
 /// The unit selection's arguments of a code.
@@ -129,10 +130,32 @@ fn unit_selection(event: u32) -> (i32, bool, bool, bool) {
     (event as u16 as i32, event & 1 << 16 != 0, event & 1 << 17 != 0, event & 1 << 18 != 0)
 }
 
+/// The two idle-unit selectors shared by the form's event factory and the HUD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleUnit {
+    Citizen,
+    Military,
+}
+
+impl IdleUnit {
+    pub(crate) fn event(self) -> u32 {
+        const TYPE_CITIZEN: i32 = 0x20;
+        match self {
+            Self::Citizen => ee_screens_hot_key_unit_selection(TYPE_CITIZEN, true, false, false),
+            Self::Military => ee_screens_hot_key_unit_selection(0, false, true, false),
+        }
+    }
+
+    /// The HUD captures Shift on click. A later key release must not change an add into a replacement.
+    pub(crate) fn select(self, h: &mut impl HotKeyHost, shift: bool) {
+        select_units(h, self.event(), Some(shift));
+    }
+}
+
 /// `EEUIEHKUnitSelection`: the hot key's units (idle citizens, idle military, town centres and capitols, or a unit
 /// type; granaries take improved ones too); the next one by id after the selection's highest (or the lowest
 /// unselected, or the lowest) with the camera on it, or all of them; Shift adds to the selection.
-fn select_units<H: HotKeyHost + ?Sized>(h: &mut H, event: u32) {
+fn select_units<H: HotKeyHost + ?Sized>(h: &mut H, event: u32, shift: Option<bool>) {
     let (unit_type, idle_workers, idle_military, select_all) = unit_selection(event);
     h.call(EE_SCREENS_GAME_HK_UPDATE_SELECTION, 0, 0, 0);
     let special = unit_type == TYPE_TOWN_CENTER;
@@ -193,13 +216,13 @@ fn select_units<H: HotKeyHost + ?Sized>(h: &mut H, event: u32) {
     } else {
         units.iter().rev().map(|&(i, uid, _)| (i, uid)).collect()
     };
-    let add = h.call(EE_SCREENS_GAME_HK_SHIFT, 0, 0, 0) as i32 > 0;
+    let add = shift.unwrap_or_else(|| h.call(EE_SCREENS_GAME_HK_SHIFT, 0, 0, 0) as i32 > 0);
     // the original popped its selection from the back
     for (count, &(i, uid)) in selection.iter().rev().enumerate() {
         if !add && count == 0 {
             h.call(EE_SCREENS_GAME_HK_SELECT_UNIT, uid, 0, 0);
             if !select_all {
-                h.call(EE_SCREENS_GAME_HK_CENTER, i as u32, 0, 0);
+                h.center(i);
             }
         } else {
             h.call(EE_SCREENS_GAME_HK_ADD_UNIT, uid, 0, 0);
@@ -284,7 +307,7 @@ pub fn dispatch<H: HotKeyHost + ?Sized>(h: &mut H, event: u32) -> Option<i32> {
     } else if (EE_SCREENS_HK_AIRCRAFT..EE_SCREENS_HK_AIRCRAFT + AIRCRAFT_KINDS).contains(&event) {
         select_aircraft(h, event - EE_SCREENS_HK_AIRCRAFT);
     } else {
-        select_units(h, event);
+        select_units(h, event, None);
     }
     Some(0)
 }

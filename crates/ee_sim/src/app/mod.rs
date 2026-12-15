@@ -15,10 +15,14 @@ pub mod ghosts;
 pub mod map;
 #[cfg(test)]
 mod map_tests;
+pub mod minimap;
+pub mod minimap_state;
+#[cfg(test)]
+mod minimap_tests;
 pub mod options_fields;
 pub mod player_capture;
+pub mod sight_capture;
 pub mod statistics;
-pub mod statistics_ffi;
 #[cfg(test)]
 mod statistics_tests;
 pub mod storm;

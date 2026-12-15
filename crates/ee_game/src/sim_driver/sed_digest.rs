@@ -8,46 +8,16 @@
 use crate::gamecpp as gc;
 use std::ffi::c_void;
 
-use ee_sim::scenario::lists::{
-    EE_SCENARIO_LIST_AREAS as L_AREAS, EE_SCENARIO_LIST_CONDITIONS as L_CONDITIONS,
-    EE_SCENARIO_LIST_EFFECTS as L_EFFECTS, EE_SCENARIO_LIST_OBJECTS as L_OBJECTS,
-    EE_SCENARIO_LIST_PENDING as L_PENDING, EE_SCENARIO_LIST_TRIGGERS as L_TRIGGERS,
-};
-
-use ee_render::gx::cformat::format_g;
-use ee_sim::scenario::fields::{
-    EeScenarioConditionFields, EeScenarioEffectFields, EeScenarioTConditionWrapper, EeScenarioTEffectWrapper,
-};
-use ee_sim::scenario::trigger_members::{
-    ee_scenario_trigger_member, EE_SCENARIO_TRM_SET, EE_SCENARIO_TRM_SET_OPERATOR,
-};
+use ee_sim::scenario::lists::ScenarioElementKind;
 
 use super::digest::{hex, Hash};
-use super::sed_host::{self as x, h, ht, num, sel, EeSimDriverSed as O};
+use super::sed_host::{self as x, h, ht, num, EeSimDriverSed as O};
+use ee_render::gx::cformat::format_g;
+use ee_sim::scenario::fields::{EeScenarioConditionFields, EeScenarioEffectFields};
+use ee_sim::scenario::trigger_members::TriggerList;
 
-/// `EESMTrigger::SetCondition(index, not, condition)` (list 0) / `SetEffect(index, delay, effect)` (list 1).
-fn trigger_set(trigger: usize, list: i64, a: [i64; 3]) {
-    let second = if list == 0 { (a[1] != 0) as i64 } else { a[1] as i32 as u32 as i64 };
-    ee_scenario_trigger_member(
-        trigger as *mut _,
-        EE_SCENARIO_TRM_SET,
-        list,
-        a[0] as u32 as i64,
-        second,
-        a[2] as u32 as i64,
-    );
-}
-
-/// `EESMTrigger::SetConditionOperator(index, operator)` (list 0) / `SetEffectOperator(index, type)` (list 1).
-fn trigger_set_operator(trigger: usize, list: i64, a: [i64; 2]) {
-    ee_scenario_trigger_member(
-        trigger as *mut _,
-        EE_SCENARIO_TRM_SET_OPERATOR,
-        list,
-        a[0] as u32 as i64,
-        a[1] as i32 as i64,
-        0,
-    );
+fn trigger_id(trigger: usize) -> ee_sim::ids::ScenarioElementId {
+    ee_sim::ids::ScenarioElementId::from_raw(trigger as u64).expect("live trigger")
 }
 
 /// The save's chunks that differ by run though the editor writes none of them: the checksum (1, over the players),
@@ -82,6 +52,8 @@ pub fn rect_text(r: [f32; 4]) -> String {
     format!("{},{},{},{}", g(r[0]), g(r[1]), g(r[2]), g(r[3]))
 }
 
+const EDITOR_YELLOW: [f32; 3] = [254.0 / 255.0, 247.0 / 255.0, 32.0 / 255.0];
+
 /// `Colour`: "%g,%g,%g".
 pub fn colour(c: [f32; 3]) -> String {
     format!("{},{},{}", g(c[0]), g(c[1]), g(c[2]))
@@ -103,18 +75,11 @@ fn chunk_list() -> Vec<usize> {
 /// its tag, length and hash. The header (the date, the time) is not written.
 pub fn save_digest(out: &mut Vec<String>) {
     for persistent in chunk_list() {
-        let chunk = h(O::ChunkNew, 0, &[]) as usize;
-        let file = h(O::MemNew, 0, &[0x400, 1, 1000]) as usize;
-        let mut result = h(O::ChunkSavePersistent, chunk, &[persistent as i64]);
-        if result == 0 {
-            result = h(O::ChunkSaveToFile, chunk, &[file as i64]);
-        }
-        let data = x::mem_bytes(file, 0, x::mem_length(file));
-        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, result, &data)));
-        // SAFETY: the chunk list's own persistent, deleted once
-        unsafe { gc::persistent::ee_gamecpp_persistent_delete(persistent as *mut c_void) };
-        h(O::MemFree, file, &[]);
-        h(O::ChunkFree, chunk, &[]);
+        let mut chunk = gc::persist_save::Chunk::new();
+        let mut file = gc::persistent::MemFile::new(0x400, 1000);
+        let result = chunk.write_persistent(persistent, file.0);
+        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, result, file.contents())));
+        gc::persistent::delete_handle(persistent);
     }
 }
 
@@ -127,52 +92,56 @@ pub fn file_digest(name: &str, out: &mut Vec<String>) {
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
         return;
     }
-    let memory = h(O::MemNew, 0, &[1000, 1, 1]) as usize;
-    let header = gc::persist_parts::ee_gamecpp_hdr_new() as usize;
-    let result = h(O::MemLoad, memory, &[spec as i64]);
+    let mut file = gc::persistent::MemFile::new(1000, 1);
+    let memory = file.0;
+    let header = gc::persist_parts::Header::new();
+    let result = file.load(spec);
     crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
     let done = |out: &mut Vec<String>, line: &str| {
         out.push(line.into());
-        gc::persist_parts::ee_gamecpp_hdr_delete(header as *mut core::ffi::c_void);
-        h(O::MemFree, memory, &[]);
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
     };
     if result != 0
         || gc::persist_parts::ee_gamecpp_hdr_load(
-            header as *mut c_void,
+            header.0 as *mut c_void,
             core::ptr::with_exposed_provenance_mut::<c_void>(memory as usize),
         ) != 0
     {
         done(out, "  unreadable");
         return;
     }
-    let length = x::mem_length(memory);
+    let length = file.contents().len() as u32;
     for persistent in chunk_list() {
         let start = x::mem_position(memory);
-        let chunk = h(O::ChunkNew, 0, &[]) as usize;
-        let read = if (start as u32) < length { h(O::ChunkLoadFromFile, chunk, &[memory as i64]) } else { 9 };
+        let mut chunk = gc::persist_save::Chunk::new();
+        let read = if (start as u32) < length { chunk.load_from_file(memory) } else { 9 };
         let end = x::mem_position(memory);
-        let data = x::mem_bytes(memory, start as usize, end.wrapping_sub(start) as u32);
-        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, read, &data)));
-        // SAFETY: the chunk list's own persistent, deleted once
-        unsafe { gc::persistent::ee_gamecpp_persistent_delete(persistent as *mut c_void) };
-        h(O::ChunkFree, chunk, &[]);
+        let data = file.contents().get(start as usize..end as usize).unwrap_or_default();
+        out.push(format!("  chunk {}", chunk_text(gc::persistent::tag_of(persistent) as i64, read, data)));
+        gc::persistent::delete_handle(persistent as usize);
     }
     let end = x::mem_position(memory);
     done(out, &format!("  rest {}", length.wrapping_sub(end as u32)));
+}
+
+/// Preserve the position of a deleted unit in the script's selection line.
+pub fn selection_line() -> String {
+    let mut line = String::from("  selection");
+    for unit in x::selected_units() {
+        line.push_str(&format!(" {}", gc::unit_id(unit) as u32));
+    }
+    line
 }
 
 /// The world as the editor left it: the map's tiles and mesh, every player's units, the editor's selection and paint
 /// area, the save's body. Under the world's write lock (a step).
 pub fn digest(label: &str, out: &mut Vec<String>) {
     out.push(format!("digest {label}"));
-    if !super::digest::world_digest(h(O::WorldMap, 0, &[]) as usize, out) {
+    if !crate::sim_world::WorldScope::with_current(|scope| super::digest::world_digest(scope.token(), out)) {
         return;
     }
-    let e = x::editor();
-    let ids: String = (0..x::selected_count(e)).map(|i| format!(" {}", h(O::SelectedUnitId, e, &[i]) as u32)).collect();
-    out.push(format!("  selection{ids}"));
-    out.push(format!("  paint area {}", rect_text(x::brush_rect(x::brush_group()))));
+    out.push(selection_line());
+    out.push(format!("  paint area {}", rect_text(x::editor_snapshot().brush.rect)));
     save_digest(out);
 }
 
@@ -180,7 +149,7 @@ pub fn digest(label: &str, out: &mut Vec<String>) {
 
 /// The scenario manager's list in `kind` (triggers, conditions, effects, pending effects, objects, areas): its
 /// elements as packed [`ee_sim::ids::ScenarioElementId`] handles.
-pub fn sm_list(list: u32) -> Vec<usize> {
+pub fn sm_list(list: ScenarioElementKind) -> Vec<usize> {
     ee_sim::scenario::entry::manager_list(x::sm() as *mut c_void, list)
         .into_iter()
         .map(|id| id.to_raw() as usize)
@@ -202,26 +171,9 @@ fn with_object_fields<R>(o: usize, f: impl FnOnce(&mut ee_sim::scenario::fields:
     ee_sim::scenario::store::with_object_mut(id, |obj| f(&mut obj.mFields)).expect("live object")
 }
 
-fn with_trigger_fields<R>(t: usize, f: impl FnOnce(&mut ee_sim::scenario::fields::EeScenarioTriggerFields) -> R) -> R {
-    let id = ee_sim::ids::ScenarioElementId::from_raw(t as u64).expect("live trigger id");
-    ee_sim::scenario::store::with_trigger_mut(id, |tr| f(&mut tr.mFields)).expect("live trigger")
-}
-
 fn with_manager_fields<R>(m: usize, f: impl FnOnce(&mut ee_sim::scenario::manager::EeScenarioManagerFields) -> R) -> R {
     let mid = ee_sim::ids::ScenarioManagerId::from_raw(m as u64).expect("live manager id");
     ee_sim::scenario::store::with_manager_mut(mid, |mgr| f(&mut mgr.fields)).expect("live manager")
-}
-
-/// A trigger's condition entry (`EESMTConditionWrapper`, from `ScenarioStore`).
-fn condition_entry(c: usize) -> EeScenarioTConditionWrapper {
-    let id = ee_sim::ids::ScenarioCondEntryId::from_raw(c as u64).expect("live condition entry id");
-    ee_sim::scenario::store::cond_entry(id).expect("live condition entry")
-}
-
-/// A trigger's effect entry (`EESMTEffectWrapper`, from `ScenarioStore`).
-fn effect_entry(e: usize) -> EeScenarioTEffectWrapper {
-    let id = ee_sim::ids::ScenarioEffEntryId::from_raw(e as u64).expect("live effect entry id");
-    ee_sim::scenario::store::eff_entry(id).expect("live effect entry")
 }
 
 /// `gWorld.mGameOptions`.
@@ -238,23 +190,30 @@ fn effect_objects(e: usize) -> Vec<u32> {
 /// and the name lists the screens show.
 pub fn scenario_list_state(out: &mut Vec<String>) {
     let m = x::sm();
-    for (i, &t) in sm_list(L_TRIGGERS).iter().enumerate() {
-        let mut s =
-            format!("  trigger {i} {} id {} c", ht(O::TriggerName, t, 0), num(with_trigger_fields(t, |f| f.mID)));
-        for k in 0..h(O::TriggerConditionCount, t, &[]) {
-            s += &format!(" {}", num(condition_entry(h(O::TriggerConditionAt, t, &[k]) as usize).mValue));
+    ee_sim::scenario::store::current_lists(|lists| {
+        for i in 0..lists.list(ScenarioElementKind::Triggers).len() {
+            let trigger = lists.trigger(i).expect("live trigger");
+            let name = trigger.mName.bytes_vec();
+            let mut s = format!("  trigger {i} {} id {} c", String::from_utf8_lossy(&name), num(trigger.mFields.mID));
+            for k in 0..trigger.mConditions.items.len() {
+                let c = lists.trigger_condition(i, k).expect("live condition entry");
+                s += &format!(" {}", num(c.mValue));
+            }
+            s += " e";
+            for k in 0..trigger.mEffects.items.len() {
+                let e = lists.trigger_effect(i, k).expect("live effect entry");
+                s += &format!(" {}", num(e.mEffectIndex));
+            }
+            out.push(s);
         }
-        s += " e";
-        for k in 0..h(O::TriggerEffectCount, t, &[]) {
-            s += &format!(" {}", num(effect_entry(h(O::TriggerEffectAt, t, &[k]) as usize).mEffectIndex));
-        }
-        out.push(s);
-    }
-    for (i, &c) in sm_list(L_CONDITIONS).iter().enumerate() {
+    });
+    // (each name read before its element's fields are borrowed: the store takes no nested access)
+    for (i, &c) in sm_list(ScenarioElementKind::Conditions).iter().enumerate() {
+        let name = ht(O::ConditionName, c, 0);
         with_condition_fields(c, |f| {
             out.push(format!(
                 "  condition {i} {} id {} type {} object {} trigger {}",
-                ht(O::ConditionName, c, 0),
+                name,
                 num(f.mID),
                 num(f.mType),
                 num(f.mObjectIndex),
@@ -262,15 +221,16 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
             ));
         });
     }
-    let effects = sm_list(L_EFFECTS);
+    let effects = sm_list(ScenarioElementKind::Effects);
     let mut all = effects.clone();
-    all.extend(sm_list(L_PENDING));
+    all.extend(sm_list(ScenarioElementKind::Pending));
     for (i, &e) in all.iter().enumerate() {
+        let name = ht(O::EffectName, e, 0);
         let mut s = with_effect_fields(e, |f| {
             format!(
                 "{}{i} {} id {} areas {} {} {} {} objects {} {} {} {} {} trigger {} list",
                 if i < effects.len() { "  effect " } else { "  pending " },
-                ht(O::EffectName, e, 0),
+                name,
                 num(f.mID),
                 num(f.mTaskArea),
                 num(f.mTargetArea),
@@ -289,11 +249,12 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
         }
         out.push(s);
     }
-    for (i, &o) in sm_list(L_OBJECTS).iter().enumerate() {
+    for (i, &o) in sm_list(ScenarioElementKind::Objects).iter().enumerate() {
+        let name = ht(O::ObjectName, o, 0);
         with_object_fields(o, |f| {
             out.push(format!(
                 "  object {i} {} id {} area {} parent {} near {}",
-                ht(O::ObjectName, o, 0),
+                name,
                 num(f.mL64),
                 num(f.mArea),
                 num(f.mParent),
@@ -301,7 +262,7 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
             ));
         });
     }
-    for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
+    for (i, &a) in sm_list(ScenarioElementKind::Areas).iter().enumerate() {
         let id = ee_sim::ids::ScenarioElementId::from_raw(a as u64)
             .and_then(|aid| ee_sim::scenario::store::with_area(aid, |ar| ar.mFields.mID))
             .expect("live area");
@@ -339,8 +300,7 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
             mf.mShowDebugIDs = debug != 0;
             old
         });
-        // EE_SCENARIO_NAMES_TRIGGERS .. EE_SCENARIO_NAMES_USER_AREAS
-        let names: Vec<Vec<String>> = (0..9).map(x::sm_names).collect();
+        let names = ee_sim::scenario::lists::NameList::ALL.map(x::sm_names);
         with_manager_fields(m, |mf| mf.mShowDebugIDs = old);
         for (k, list) in names.iter().enumerate() {
             let mut s = format!("  {}", LABELS[k]);
@@ -369,7 +329,7 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
 
 /// Every effect's and condition's name and texts, every player's name.
 pub fn text_elements(out: &mut Vec<String>) {
-    for e in sm_list(L_EFFECTS) {
+    for e in sm_list(ScenarioElementKind::Effects) {
         out.push(format!(
             "  effect {} {} |{}|{}|{}|",
             num(with_effect_fields(e, |f| f.mID)),
@@ -379,7 +339,7 @@ pub fn text_elements(out: &mut Vec<String>) {
             ht(O::EffectNewName, e, 0)
         ));
     }
-    for c in sm_list(L_CONDITIONS) {
+    for c in sm_list(ScenarioElementKind::Conditions) {
         out.push(format!(
             "  condition {} {} |{}|",
             num(with_condition_fields(c, |f| f.mID)),
@@ -438,7 +398,7 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
             (OBJECT, 10, "Class X"),              // kSMObjectActionClassName
             (MEDIA, 3, "chat msg"),               // kSMMediaActionSendChatMessage
         ];
-        let list = sm_list(L_EFFECTS);
+        let list = sm_list(ScenarioElementKind::Effects);
         for i in 1..list.len().min(5) {
             let e = list[i];
             let (kind, action, text) = effects[i - 1];
@@ -462,7 +422,7 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
             }
         }
         let chats = ["gg", "multi\nline", "not exported", ""];
-        let list = sm_list(L_CONDITIONS);
+        let list = sm_list(ScenarioElementKind::Conditions);
         for i in 1..list.len().min(5) {
             let c = list[i];
             with_condition_fields(c, |f| f.mType = if i == 3 { 2 } else { 7 }); // kSMConditionChatMessageContains
@@ -478,12 +438,7 @@ pub fn scenario_text_step(w: &[String], out: &mut Vec<String>) {
         crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
         out.push(format!("  export {result}"));
         if x::hs(O::SpecFOpen, spec, "r") == 0 {
-            while let Some(mut line) = x::spec_gets(spec, 0x400) {
-                while matches!(line.last(), Some(b'\n' | b'\r')) {
-                    line.pop();
-                }
-                out.push(format!("  | {}", String::from_utf8_lossy(&line)));
-            }
+            append_export_lines(out, &x::spec_text(spec));
             crate::gamecpp::gameops_direct::file_close(spec, &[], &[]);
         }
         gc::h(gc::O::FxFileSpecDelete, spec, &[]);
@@ -529,20 +484,22 @@ pub fn scenario_list_step(w: &[String], out: &mut Vec<String>) {
         return;
     }
     if op == "fill" {
-        let triggers = sm_list(L_TRIGGERS);
-        let conditions = sm_list(L_CONDITIONS);
-        let effects = sm_list(L_EFFECTS);
-        let objects = sm_list(L_OBJECTS);
+        let triggers = sm_list(ScenarioElementKind::Triggers);
+        let conditions = sm_list(ScenarioElementKind::Conditions);
+        let effects = sm_list(ScenarioElementKind::Effects);
+        let objects = sm_list(ScenarioElementKind::Objects);
         let (nt, nc, ne) = (triggers.len() as u32, conditions.len() as u32, effects.len() as u32);
-        let (no, na) = (objects.len() as u32, sm_list(L_AREAS).len() as u32);
+        let (no, na) = (objects.len() as u32, sm_list(ScenarioElementKind::Areas).len() as u32);
         for (j, &t) in triggers.iter().enumerate() {
             let j = j as u32;
-            trigger_set(t, 0, [0, 0, ((j + 1) % nc) as i64]);
-            trigger_set_operator(t, 0, [0, 1]);
-            trigger_set(t, 0, [1, 1, ((j + 2) % nc) as i64]);
-            trigger_set(t, 1, [0, 0, ((j + 1) % ne) as i64]);
-            trigger_set_operator(t, 1, [0, 1]);
-            trigger_set(t, 1, [1, 5, ((j + 2) % ne) as i64]);
+            ee_sim::scenario::store::edit_trigger(trigger_id(t), |mut entries| {
+                entries.set_condition(0, false, ((j + 1) % nc) as u32);
+                entries.set_operator(TriggerList::Conditions, 0, 1);
+                entries.set_condition(1, true, ((j + 2) % nc) as u32);
+                entries.set_effect(0, 0, ((j + 1) % ne) as u32);
+                entries.set_operator(TriggerList::Effects, 0, 1);
+                entries.set_effect(1, 5, ((j + 2) % ne) as u32);
+            });
         }
         for (j, &c) in conditions.iter().enumerate() {
             let j = j as u32;
@@ -614,23 +571,20 @@ pub fn scenario_list_step(w: &[String], out: &mut Vec<String>) {
 /// The area screen: its state and centre, the brush group's highlight and paint area, every scenario area's name,
 /// text, select mode, rectangle and anchor.
 pub fn area_digest(out: &mut Vec<String>) {
-    let s = x::trigger_sub(4); // kSETriggerScreenArea
-    let mut r = [0f32; 4];
-    let mut p = [0f32; 2];
-    let mut middle = [0f32; 2];
-    let flags = x::ee_screens_sear_state(s, &mut r, &mut p);
-    let center = x::ee_screens_sear_center(s, &mut middle);
-    let b = x::brush_group();
-    let c = if center { format!("{},{}", f6(middle[0]), f6(middle[1])) } else { "none".into() };
+    let model = x::editor_snapshot();
+    let area = model.trigger_area;
+    let (flags, r, p) = (area.flags(), area.rectangle, area.point);
+    let brush = model.brush;
+    let c = area.center().map_or_else(|| "none".into(), |[x, y]| format!("{},{}", f6(x), f6(y)));
     out.push(format!(
         "  areascreen flags={flags} rect={} point={},{} center={c} highlight={} paint={}",
         rect_text(r),
         g(p[0]),
         g(p[1]),
-        h(O::BrushHighlight, b, &[]),
-        rect_text(x::brush_rect(b))
+        u8::from(brush.shown),
+        rect_text(brush.rect)
     ));
-    for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
+    for (i, &a) in sm_list(ScenarioElementKind::Areas).iter().enumerate() {
         let area_rect = ee_sim::ids::ScenarioElementId::from_raw(a as u64)
             .and_then(|id| {
                 ee_sim::scenario::store::with_area(id, |ar| {
@@ -653,94 +607,87 @@ pub fn area_digest(out: &mut Vec<String>) {
     }
 }
 
-/// One control: its display mode.
-fn control_text(name: &str, index: usize, control: usize) -> String {
-    format!("  {name}{index} mode={}", x::display_mode(control))
-}
-
-/// The condition's or effect's controls (display modes, labels, combos, sliders).
+/// A script step must describe a single state, including any transfers between effect lists.
 pub fn controls_digest(condition: bool, out: &mut Vec<String>) {
-    let (labels, sliders, checks, radios, combos, scenario, lists) = if condition {
-        let t = x::condition_controls();
-        (
-            t.labels.to_vec(),
-            vec![t.slider],
-            t.checks.to_vec(),
-            t.radios.to_vec(),
-            t.combos.to_vec(),
-            t.scenario.to_vec(),
-            vec![],
-        )
-    } else {
-        let t = x::effect_controls();
-        (
-            t.labels.to_vec(),
-            t.sliders.to_vec(),
-            t.checks.to_vec(),
-            t.radios.to_vec(),
-            t.combos.to_vec(),
-            t.scenario.to_vec(),
-            t.lists.to_vec(),
-        )
-    };
-    out.push(if condition { "  condition controls" } else { "  effect controls" }.into());
-    for (i, &l) in labels.iter().enumerate() {
-        let first = if h(O::LabelLineCount, l, &[]) > 0 { ht(O::LabelText, l, 0) } else { String::new() };
-        out.push(format!("{} '{first}'", control_text("label", i, l)));
-    }
-    for (i, &s) in sliders.iter().enumerate() {
-        out.push(format!("{} value={}", control_text("slider", i, s), h(O::SliderValue, s, &[]) as i32));
-    }
-    for (i, &c) in checks.iter().enumerate() {
-        out.push(format!("{} checked={}", control_text("check", i, c), h(O::CheckIsChecked, c, &[])));
-    }
-    for (i, &r) in radios.iter().enumerate() {
-        out.push(control_text("radio", i, r));
-    }
-    for (i, &c) in combos.iter().enumerate() {
-        out.push(format!("{} lines={}", control_text("combo", i, c), x::line_count(h(O::ComboList, c, &[]) as usize)));
-    }
-    for (i, &c) in scenario.iter().enumerate() {
-        out.push(format!(
-            "{} kind={} lines={} selection={}",
-            control_text("scenario", i, c),
-            x::shell_op(c, crate::screens::shells::EE_SCREENS_SKOP_MODE, 0, 0),
-            x::line_count(h(O::ComboList, c, &[]) as usize),
-            selection_text(sel(O::ComboSelection, c))
-        ));
-    }
-    for (i, &l) in lists.iter().enumerate() {
-        let mut s = format!("{} lines={}", control_text("list", i, l), x::line_count(l));
-        for k in 0..x::line_count(l) {
-            s += &format!("{}'{}'", if k == 0 { " " } else { ", " }, ht(O::ListData, l, k as i64));
+    trigger_controls(&x::editor_snapshot(), condition, out);
+}
+
+fn trigger_controls(model: &crate::screens::editor_form::EditorModel, condition: bool, out: &mut Vec<String>) {
+    let draft = &model.trigger_draft;
+    if condition {
+        out.push("  condition controls".into());
+        let ty = model.trigger_types.condition;
+        for (i, caption) in draft.condition_captions.items.iter().enumerate() {
+            let text = caption.text(draft.hour.value(), editor_string);
+            out.push(format!("  label{i} mode={} '{text}'", u8::from(caption.visible)));
         }
-        out.push(s);
-    }
-}
-
-/// A control's class: a shell's is the class its kind replaces.
-pub fn type_name(control: usize) -> String {
-    let shell = h(O::ShellOf, control, &[]) as usize;
-    if shell != 0 {
-        return super::sim_ops::ht(super::sim_ops::EeSimDriverSim::ShellKindName, shell, 0);
-    }
-    control_class(control)
-}
-
-/// A control's C++ class by its kind (ee_ui controlobj.rs).
-pub fn control_class(control: usize) -> String {
-    let r = ee_ui::direct::fields(control as ee_ui::direct::Cpp);
-    // SAFETY: a live control's record (or none: NULL)
-    if r.is_null() {
-        "UIControl".into()
+        out.push("  label4 mode=0 ''".into());
+        let mode = u8::from(ty == 6 && draft.condition_checks[2]);
+        out.push(format!("  slider0 mode={mode} value={}", draft.hour.value()));
+        for (i, checked) in draft.condition_checks.iter().enumerate() {
+            let mode = u8::from(ty == 6 || (ty == 4 && i < 2));
+            out.push(format!("  check{i} mode={mode} checked={}", u8::from(*checked)));
+        }
+        let mode = u8::from(ty == 2);
+        for i in 0..2 {
+            out.push(format!("  radio{i} mode={mode}"));
+        }
+        for (i, choice) in draft.choices.iter().enumerate() {
+            out.push(format!("  combo{i} mode={} lines={}", u8::from(choice.visible), choice.lines.len()));
+        }
+        let target = &draft.condition_trigger;
+        let mode = u8::from(model.trigger_types.condition == 4);
+        out.push(format!(
+            "  scenario0 mode={mode} kind=0 lines={} selection={}",
+            target.names.len(),
+            selection_text(target.selected.map(|i| i as u32))
+        ));
+        // Three reserved rows were never populated.
+        for i in 1..4 {
+            out.push(format!("  scenario{i} mode=0 kind=0 lines=0 selection=none"));
+        }
     } else {
-        gc::records::at_head_mut::<ee_ui::controlobj::EeUiControlFields>(r as usize, 0).mControlKind.class_name().into()
+        out.push("  effect controls".into());
+        for (i, caption) in draft.effect_captions.iter().enumerate() {
+            let first = String::from_utf8_lossy(&caption.text);
+            out.push(format!("  label{i} mode={} '{first}'", u8::from(caption.visible)));
+        }
+        for (i, slider) in draft.effect_sliders.iter().enumerate() {
+            out.push(format!("  slider{i} mode={} value={}", u8::from(slider.visible), slider.track.value));
+        }
+        for (i, field) in draft.effect_checks.iter().enumerate() {
+            out.push(format!(
+                "  check{i} mode={} checked={}",
+                u8::from(field.bounds.is_some()),
+                u8::from(field.checked)
+            ));
+        }
+        for (i, radio) in draft.effect_radios.iter().enumerate() {
+            out.push(format!("  radio{i} mode={}", u8::from(radio.visible)));
+        }
+        for (i, choice) in draft.effect_choices[..4].iter().enumerate() {
+            out.push(format!("  combo{i} mode={} lines={}", u8::from(choice.bounds.is_some()), choice.lines.len()));
+        }
+        let targets = &draft.effect_targets;
+        for (i, field) in targets.choices.iter().enumerate() {
+            out.push(format!(
+                "  scenario{i} mode={} kind={} lines={} selection={}",
+                u8::from(field.bounds.is_some()),
+                targets.pages[i],
+                field.lines.len(),
+                selection_text(field.selected)
+            ));
+        }
+        let group = &draft.military;
+        for i in 0..2 {
+            let lines = group.lines(i);
+            let mut s = format!("  list{i} mode={} lines={}", u8::from(group.visible), lines.len());
+            for (index, line) in lines.iter().enumerate() {
+                s += &format!("{}'{line}'", if index == 0 { " " } else { ", " });
+            }
+            out.push(s);
+        }
     }
-}
-
-/// The event `e`'s class name (its kind's: LLE/UI round 11, ee_ui eventobj.rs).
-pub fn event_class(e: usize) -> String {
-    crate::gamecpp::records::ui_event(e).mEventKind.class_name().into()
 }
 
 /// `typeid(...).name()` without Microsoft's "class " prefix.
@@ -748,151 +695,755 @@ pub fn strip_class(name: String) -> String {
     name.strip_prefix("class ").map(str::to_string).unwrap_or(name)
 }
 
-fn ge_text_text(text: usize) -> String {
-    if text == 0 {
-        return " fg=none".into();
-    }
-    let font = h(O::TextFont, text, &[]) as usize;
+pub(crate) fn brush_label(row: crate::screens::editor_brush::BrushRow) -> &'static str {
+    ee_base::util::strings::resource_string(row.string() as u16).unwrap_or_default()
+}
+
+pub(crate) fn editor_string(id: u32) -> String {
+    ee_base::util::strings::resource_string(id as u16).unwrap_or_default().to_owned()
+}
+
+/// The form query exposes logical controls in design coordinates, including the hidden slider.
+pub(crate) fn elevation_control(
+    index: u32,
+    row: crate::screens::editor_elevation::ElevationRow,
+    group: &str,
+    state: crate::screens::editor_elevation::ElevationState,
+    text: &str,
+) -> String {
+    use crate::screens::editor_elevation::{ElevationRow, ElevationTool};
+    let [x, y, w, h] = row.bounds();
+    let rect = rect_text([x, y, x + w - 1.0, y + h - 1.0]);
+    let fg = colour(EDITOR_YELLOW);
+    let label = |height: u32| format!(" fg={fg} tr=1 fh={height} '' lines=1 '{text}'");
+    let (kind, style, details) = match row {
+        ElevationRow::Radio(tool) => (
+            "UIRadioButton",
+            "0,0,0,0 b=0",
+            format!(" k={}{} btn fg=none e1=EEScreenEvent", u8::from(tool == state.tool), label(14)),
+        ),
+        ElevationRow::Slider(tool) => {
+            let (kind, event) = if tool == ElevationTool::Hills {
+                ("EEUIFSEESElevation", "")
+            } else {
+                ("UISlider", " e0=UIESliderChange")
+            };
+            (kind, "0.4,0.2,0.2,0.2 b=2", format!(" v={} max={}{event}", state.position(tool), tool.maximum()))
+        }
+        _ => ("UITextLabel", "0.4,0,0,0 b=0", label(11)),
+    };
     format!(
-        " fg={} tr={} fh={} '{}'",
-        colour(x::color(h(O::TextFgColor, text, &[]) as usize)),
-        h(O::TextIsTransparent, text, &[]),
-        if font != 0 { h(O::FontHeight, font, &[]) as u32 } else { 0 },
-        ht(O::TextText, text, 0)
+        "  c{index} {kind} id=0x{:x} ix={index} g={group} r={rect} m={} bg={style} h=0{details}",
+        row.id(),
+        u8::from(row.visible(state.tool))
     )
 }
 
-fn label_text(label: usize) -> String {
-    if label == 0 {
-        return " label=none".into();
-    }
-    let n = h(O::LabelLineCount, label, &[]) as u32;
-    let mut s = format!("{} lines={n}", ge_text_text(h(O::LabelGeText, label, &[]) as usize));
-    for k in 0..n.min(4) {
-        s += &format!("{}'{}'", if k == 0 { " " } else { "|" }, ht(O::LabelText, label, k as i64));
-    }
-    s
+/// Serialize the iced panel in the form query's native control vocabulary.
+pub(crate) fn brush_control(
+    index: u32,
+    row: crate::screens::editor_brush::BrushRow,
+    groups: &str,
+    selected: u32,
+    text: &str,
+) -> String {
+    use crate::screens::editor_brush::BrushRow;
+    let [x, y, w, h] = row.bounds();
+    let rect = rect_text([x, y, x + w - 1.0, y + h - 1.0]);
+    let fg = colour(EDITOR_YELLOW);
+    let label = format!(" fg={fg} tr=1 fh={} '' lines=1 '{}'", g(BrushRow::FONT_HEIGHT), text);
+    let (kind, details) = match row {
+        BrushRow::Header => ("UITextLabel", label),
+        BrushRow::Preset(size) => ("EEUIFSERBBrush", format!(" k={}{label} btn fg=none", u8::from(size == selected))),
+    };
+    format!(
+        "  c{index} {kind} id=0x{:x} ix={index} g={groups} r={rect} m=1 bg={},0,0,0 b=0 h=0{details}",
+        row.id(),
+        g(BrushRow::OPACITY)
+    )
 }
 
-fn list_text(list: usize) -> String {
-    if list == 0 {
-        return " list=none".into();
+fn terrain_control(
+    index: u32,
+    row: crate::screens::editor_terrain::TerrainRow,
+    group: &str,
+    mode: crate::screens::editor_terrain::TerrainPaintMode,
+) -> String {
+    use crate::screens::editor_terrain::TerrainRow;
+    let [l, t, r, b] = row.bounds();
+    let id = row.id();
+    let visible = u8::from(row.visible(mode));
+    let fg = colour(EDITOR_YELLOW);
+    let label = format!(" fg={fg} tr=1 fh=11 '' lines=1 '{}'", row.text(editor_string));
+    let (kind, style, details) = match row {
+        TerrainRow::Radio(m) => {
+            ("EEUIFSETRBPaintType", "0,0,0,0 b=0", format!(" k={}{label} btn fg=none", u8::from(m == mode)))
+        }
+        TerrainRow::TypeLabel | TerrainRow::ColourLabel => ("UITextLabel", "0.4,0,0,0 b=0", label),
+        TerrainRow::Types | TerrainRow::Colours => (
+            if row == TerrainRow::Types { "EESEUITerrainTypeLB" } else { "EESEUITerrainColorLB" },
+            "0.4,0,0,0 b=2",
+            " e3=EESEERust".into(),
+        ),
+        TerrainRow::Preview => ("UIBitmap", "0,0,0,0 b=0", String::new()),
+    };
+    format!("  c{index} {kind} id={id:#x} ix={index} g={group} r={l},{t},{r},{b} m={visible} bg={style} h=0{details}")
+}
+
+/// Preserve the script's original form vocabulary, including the elevation selection event.
+fn map_control(
+    index: u32,
+    row: crate::screens::editor_map::MapRow,
+    group: &str,
+    m: &crate::screens::editor_form::EditorModel,
+) -> String {
+    use crate::screens::editor_map::MapKind;
+    let (text, lines, selected) = row.value(&m.map, &mut editor_string);
+    let [l, t, r, b] = row.bounds();
+    let id = row.id;
+    let visible = u8::from(row.visible(&m.map, m.map_mode));
+    let help = row.help_id();
+    let fg = colour(EDITOR_YELLOW);
+    let label = format!(" fg={fg} tr=1 fh=11 '' lines=1 '{text}'");
+    let (kind, style, details) = match row.kind {
+        MapKind::Combo => {
+            let file = id == 0x75;
+            let mut list = format!(" tb=1{label} n={} sel={}", lines.len(), selection_text(selected.map(|v| v as u32)));
+            for (k, line) in lines.iter().take(6).enumerate() {
+                list += &format!("{}'{line}'", if k == 0 { " " } else { "|" });
+            }
+            if file {
+                list += " e3=EESEERust";
+            }
+            (if file { "EEUIFileComboBox" } else { "UIComboBox" }, "0,0,0,0 b=0", list)
+        }
+        MapKind::Radio => {
+            ("UIRBMap", "0,0,0,0 b=0", format!(" k={}{label} btn fg=none", u8::from(id == m.map_mode.radio_control())))
+        }
+        MapKind::Create => ("UIBMap", "1,0,0,0 b=2", format!(" fg=1,1,1 tr=1 fh=11 '{text}'")),
+        MapKind::Label if id != 0x71 => ("UITextLabel", "0.4,0,0,0 b=0", label),
+        MapKind::Label | MapKind::Edit => {
+            let (kind, bg) = if row.kind == MapKind::Label {
+                ("UITextLabel", "0.4,0,0,0 b=2")
+            } else {
+                ("UIEditBox", "1,0,0,0 b=2")
+            };
+            (kind, bg, format!(" fg=1,1,1 tr=1 fh=11 '' lines=1 '{text}'"))
+        }
+    };
+    format!(
+        "  c{index} {kind} id={id:#x} ix={index} g={group} r={l},{t},{r},{b} m={visible} bg={style} h={help}{details}"
+    )
+}
+
+/// Preserve the external script format for the iced strip, including the original event class names.
+fn toolbar_control(
+    index: u32,
+    row: crate::screens::editor_form::ToolbarRow,
+    group: &str,
+    state: &crate::screens::editor_form::EditorModel,
+) -> String {
+    use crate::screens::editor_form::*;
+    let (kind, x, y, help, details) = match row {
+        ToolbarRow::Tab(i) => {
+            let tab = EDITOR_TABS[i];
+            let checked = u8::from(state.current_tab == i);
+            ("EEUIFSEMainButton", tab.order * 44, 735, tab.help, format!(" k={checked} label=none btn fg=none"))
+        }
+        ToolbarRow::CivBuilder => (
+            "UIButton",
+            CIV_LEFT,
+            735,
+            EE_SCREENS_SEFM_IDS_CIVILIZATION_BUILDER_TOOL,
+            " fg=none e8=EEScreenEvent".into(),
+        ),
+        ToolbarRow::Button(i) => {
+            let button = TOOLBAR_BUTTONS[i];
+            let event = if matches!(button.id, TOOLBAR_QUICK_LOAD | TOOLBAR_QUICK_SAVE) {
+                "EESEERust"
+            } else {
+                "EEScreenEvent"
+            };
+            ("UIButton", button.x, button.y, button.help, format!(" fg=none e8={event}"))
+        }
+        ToolbarRow::HideUi => {
+            let checked = u8::from(!state.viewport.hide_requested);
+            (
+                "UICheckBox",
+                849,
+                718,
+                ee_base::string_ids::IDS_HIDE_UI as u32,
+                format!(" k={checked} label=none e1=EESEERust e2=EESEERust"),
+            )
+        }
+    };
+    let side = if row == ToolbarRow::HideUi { 19 } else { 31 };
+    let (r, b) = (x + side, y + side);
+    let visible = u8::from(row.visible(state));
+    let id = row.id();
+    format!("  c{index} {kind} id={id:#x} ix={index} g={group} r={x},{y},{r},{b} m={visible} bg=0,0,0,0 b=0 h={help}{details}")
+}
+
+/// The panel's 23 logical slots, including the bonus labels whose values depend on
+/// when the load thread refreshes the technology tree.
+fn unit_status_control(
+    i: u32,
+    slot: u32,
+    group: &str,
+    status: &crate::screens::editor_unit::status::UnitStatus,
+) -> String {
+    use crate::screens::editor_unit::status::{UnitStatus, ARMOR};
+    let id = 0x41a + slot;
+    let head = |kind: &str| format!("  c{i} {kind} id=0x{id:x} ix={i} g={group}");
+    let shown = u8::from(status.shown);
+    match slot {
+        0 => format!("{} r=6,619,36,649 m={shown} bg=0,0,0,0 b=0 h=0", head("EEUICPortrait")),
+        1 => format!(
+            "{} r=40,619,239,633 m={shown} bg=0,0,0,0 b=0 h=0 fg=0,0,0 tr=1 fh=14 '' lines=1 '{}'",
+            head("UITextLabel"),
+            status.name
+        ),
+        2 | 3 => {
+            let top = 656 + (slot - 2) * 37;
+            let mode = u8::from(status.bars[(slot - 2) as usize].is_some());
+            format!("{} r=6,{top},56,{} m={mode} bg=1,0,0,0 b=1 h=0 fg=none", head("EEUIFMGStatusBar"), top + 34)
+        }
+        4..=21 => {
+            let row = (slot as usize - 4) / 2;
+            let [x, y, width] = UnitStatus::row_rect(row);
+            let right = x + width + 18;
+            let bottom = y + 16;
+            let mode = u8::from(status.rows[row].is_some());
+            if slot.is_multiple_of(2) {
+                format!(
+                    "{} r={x},{y},{right},{bottom} m={mode} bg=0.14902,0,0,0 b=1 h=0 fg=none",
+                    head("EEUIFMGAttribute")
+                )
+            } else {
+                format!(
+                    "{} r={},{y},{right},{bottom} m={mode} bg=0,0,0,0 b=0 h=0 (an attribute value)",
+                    head("UITextLabel"),
+                    x + 19
+                )
+            }
+        }
+        _ => format!(
+            "{} r=156,634,240,650 m=0 bg=0,0,0,0 b=0 h=0 fg=0,0,0 tr=1 fh=14 '' lines=1 '{}'",
+            head("UITextLabel"),
+            editor_string(ARMOR)
+        ),
     }
-    let n = x::line_count(list);
-    let mut s = format!(" n={n} sel={}", selection_text(sel(O::ListSelection, list)));
-    for k in 0..n.min(6) {
-        s += &format!("{}'{}'", if k == 0 { " " } else { "|" }, ht(O::ListData, list, k as i64));
+}
+
+/// Project the model-backed Units panel into the editor replay's original control format.
+fn unit_control(i: u32, group: &str, model: &crate::screens::editor_form::EditorModel) -> Option<String> {
+    use crate::screens::editor_unit::{UnitFilter, UnitPalette, EE_SCREENS_SEUN_IDS_SORT};
+    let first = model.unit_start?;
+    let panel = first + 19;
+    if (panel..panel + crate::screens::editor_unit::status::SLOTS).contains(&i) {
+        return Some(unit_status_control(i, i - panel, group, &model.unit_status));
     }
-    s
+    let cargo = &model.cargo;
+    let mode = u8::from(cargo.shown);
+    if i == first {
+        let caption = editor_string(crate::screens::editor_unit::EE_SCREENS_SEUN_IDS_CARGO);
+        return Some(format!("  c{i} UITextLabel id=0x3f3 ix={i} g={group} r=260,613,484,628 m={mode} bg=0.4,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{caption}'"));
+    }
+    if i == first + 14 {
+        let n = cargo.labels.len();
+        let selected = selection_text(cargo.selected.map(|index| index as u32));
+        let mut line=format!("  c{i} EEUIFSELBCargoList id=0x3f2 ix={i} g={group} r=260,633,484,731 m={mode} bg=0.4,0,0,0 b=3 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' n={n} sel={selected}");
+        for (k, label) in cargo.labels.iter().take(6).enumerate() {
+            line += &format!("{}'{label}'", if k == 0 { " " } else { "|" });
+        }
+        return Some(line);
+    }
+    if i == first + 15 {
+        let caption = editor_string(ee_base::string_ids::IDS_SE_REMOVE as u32);
+        return Some(format!("  c{i} EEUIFSEBRemoveCargo id=0x3f4 ix={i} g={group} r=486,707,585,731 m={mode} bg=1,0,0,0 b=2 h=0 fg=1,1,1 tr=1 fh=16 '{caption}'"));
+    }
+    if i == first + 10 {
+        let classes = &model.unit_classes;
+        let n = classes.labels.len();
+        let selected = selection_text(classes.selected.map(|i| i as u32));
+        let mut line=format!("  c{i} EEUIFSELBUnitList id=0x3f1 ix={i} g={group} r=0,125,211,605 m=1 bg=0.4,0,0,0 b=3 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=11 '' n={n} sel={selected}");
+        for (k, label) in classes.labels.iter().take(6).enumerate() {
+            line += &format!("{}'{label}'", if k == 0 { " " } else { "|" });
+        }
+        return Some(line);
+    }
+    if let Some(filter) = UnitFilter::at(first, i) {
+        let (left, top, right) = match filter {
+            UnitFilter::World => (0, 30, 139),
+            UnitFilter::Players => (0, 51, 139),
+            UnitFilter::Sort(sort) => (145, 47 + 21 * sort as i32, 211),
+        };
+        let id = filter.id();
+        let text = editor_string(filter.string());
+        let checked = u8::from(filter.checked(model.unit_filters));
+        return Some(format!(
+            "  c{i} UIRadioButton id=0x{id:x} ix={i} g={group} r={left},{top},{right},{} m=1 bg=0.4,0,0,0 b=0 h=0 k={checked} fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{text}' btn fg=none e1=EESEERust",
+            top + 19
+        ));
+    }
+    if i.checked_sub(first)? == 3 {
+        let text = editor_string(EE_SCREENS_SEUN_IDS_SORT);
+        return Some(format!("  c{i} UITextLabel id=0x3ed ix={i} g={group} r=145,30,211,45 m=1 bg=0.4,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{text}'"));
+    }
+    if i.checked_sub(first)? == 16 {
+        return Some(format!(
+            "  c{i} EEUIFSEBRotation id=0x3f5 ix={i} g={group} r=500,633,549,682 m=1 bg=0,0,0,0 b=0 h=8516 fg=none"
+        ));
+    }
+    let palette = UnitPalette::at(first, i)?;
+    let x = 35 * palette as u32;
+    let id = 0x406 + palette as u32;
+    let checked = u8::from(model.unit_palette == palette);
+    Some(format!(
+        "  c{i} EEUIFSEBUnitType id=0x{id:x} ix={i} g={group} r={x},0,{},24 m=1 bg=0,0,0,0 b=0 h={} k={checked} label=none btn fg=none e8=EESEERust",
+        x + 34, palette.help()
+    ))
 }
 
 /// The form's controls: every control with an index in [first, last] or in the entity group `group` (-1: any): its
 /// class, id, groups, rectangle, display mode, background, border, help string, text colour and font height, texts,
 /// check state, selection and lines, slider value and range, and the trigger events by id.
 pub fn form_digest(first: u32, last: u32, group: i32, out: &mut Vec<String>) {
-    let form = x::editor();
-    let mut groups: Vec<(usize, String)> = Vec::new();
-    for gi in 0..h(O::FormGroupCount, form, &[]) {
-        let gr = h(O::FormGroup, form, &[gi]) as usize;
-        if gr == 0 {
-            continue;
-        }
-        let enabled = h(O::GroupIsEnabled, gr, &[]) != 0;
-        for e in 0..h(O::GroupEntityCount, gr, &[]) {
-            let entity = h(O::GroupEntity, gr, &[e]) as usize;
-            let list = match groups.iter_mut().find(|(c, _)| *c == entity) {
-                Some((_, l)) => l,
-                None => {
-                    groups.push((entity, String::new()));
-                    &mut groups.last_mut().unwrap().1
-                }
-            };
-            *list += &format!("{}{gi}{}", if list.is_empty() { "" } else { "," }, if enabled { "" } else { "d" });
-        }
-    }
-    let count = h(O::FormControlCount, form, &[]) as u32;
+    use crate::screens::editor_brush::BrushRow;
+    let snapshot = x::editor_snapshot();
+    use crate::screens::editor_elevation::ElevationRow;
+    use crate::screens::editor_map::MapRow;
+    use crate::screens::editor_terrain::TerrainRow;
+    let label = |group: u32| format!("{group}{}", if snapshot.group_enabled(group) { "" } else { "d" });
+    let player_groups = [4, 5, 8].map(label);
+    let toolbar_group = label(0);
+    let effect_group = label(13);
+    let unit_group = label(crate::screens::editor_unit::GROUP);
+    let terrain_group = label(TerrainRow::GROUP as u32);
+    let map_group = label(MapRow::GROUP as u32);
+    let elevation_group = label(ElevationRow::GROUP as u32);
+    let brush_groups = BrushRow::GROUPS.map(|group| label(group as u32)).join(",");
+    use crate::screens::editor_form::{ToolbarRow, TOOLBAR_ROWS};
+    // The toolbar is reserved last. Its end is the logical form length, including
+    // model-owned entries that never have native control objects.
+    let count = snapshot.toolbar_start.map_or(0, |i| i + TOOLBAR_ROWS);
     let mut i = first;
     while i <= last && i < count {
-        let c = h(O::FormControl, form, &[i as i64]) as usize;
         i += 1;
         let i = i - 1;
-        if c == 0 {
+        if snapshot.unit_command.slot == Some(i) {
+            if group <= 0 {
+                let r = snapshot.unit_command.rect;
+                let bounds = rect_text([r.left, r.top, r.right, r.bottom]);
+                let active = u8::from(snapshot.unit_command.active);
+                out.push(format!("  c{i} EEUICCommandUnits id=0x3f7 ix={i} g={toolbar_group} r={bounds} m={active} bg=0,0,0,0 b=0 h=0"));
+            }
             continue;
         }
-        let group_list = groups.iter().find(|(k, _)| *k == c).map_or_else(|| "-".to_string(), |(_, l)| l.clone());
-        if group >= 0
-            && !format!(",{group_list},").contains(&format!(",{group},"))
-            && !format!(",{group_list},").contains(&format!(",{group}d,"))
+        let selection = [
+            (snapshot.object_selection, crate::screens::editor_object::EE_SCREENS_SEOB_SELECT_UNITS),
+            (snapshot.unit_selection, 0x3f6),
+        ]
+        .into_iter()
+        .find(|(selection, _)| selection.slot == Some(i));
+        if let Some((selection, id)) = selection {
+            if group <= 0 {
+                let r = selection.rect;
+                let bounds = rect_text([r.left, r.top, r.right, r.bottom]);
+                out.push(format!(
+                    "  c{i} EEUICSelectUnits id=0x{id:x} ix={i} g={toolbar_group} r={bounds} m={} bg=0,0,0,0 b=0 h=0",
+                    u8::from(selection.active())
+                ));
+            }
+            continue;
+        }
+        if let Some(index) = snapshot
+            .trigger_draft
+            .effect_slider_start
+            .and_then(|start| i.checked_sub(start))
+            .filter(|&offset| (offset as usize) < crate::screens::editor_tscreen::sliders::COUNT)
         {
+            if group < 0 || group == 13 {
+                let id = crate::screens::editor_tscreen::sliders::FIRST + index;
+                let slider = snapshot.trigger_draft.effect_sliders[index as usize];
+                let [l, t, r, b] = slider.track.rect;
+                let help = snapshot.trigger_draft.effect_help.string_id(id).unwrap_or(0);
+                out.push(format!("  c{i} UISlider id={id:#x} ix={i} g={effect_group} r={l},{t},{r},{b} m={} bg=0.4,0,0,0 b=2 h={help} v={} max={}{}",u8::from(slider.visible),slider.track.value,slider.track.max,slider.event_name()));
+            }
             continue;
         }
-        if h(O::ControlId, c, &[]) == 9 && h(O::IsTextLabel, c, &[]) != 0 {
-            // the load text: its text (and the rectangle fitted to it) is the load thread's last, a timing
-            out.push(format!("  c{i} the load text g={group_list}"));
+        if i == crate::screens::editor_form::PLAYER_INDEX {
+            if group <= 0 {
+                let selector = snapshot.player_selector;
+                let [left, top] = selector.origin;
+                let (right, bottom) = (left + 139, top + 19);
+                let mode = u8::from(selector.visible);
+                let labels = selector.labels(editor_string);
+                let selected = selection_text(selector.selected.map(|line| line as u32));
+                let text = labels.get(selector.index()).map(String::as_str).unwrap_or_default();
+                let entries = labels.iter().take(6).map(|label| format!("'{label}'")).collect::<Vec<_>>().join("|");
+                out.push(format!(
+                    "  c{i} UIComboBox id=0x149 ix={i} g={toolbar_group} r={left},{top},{right},{bottom} m={mode} bg=0,0,0,0 b=0 h=0 tb=1 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{text}' n={} sel={selected} {entries} e3=EEScreenEvent",
+                    labels.len()
+                ));
+            }
             continue;
         }
-        let mut bg = [0f32; 3];
-        h(O::ControlBgColor, c, &[bg.as_mut_ptr() as i64]);
-        let mut line = format!(
-            "  c{i} {} id=0x{:x} ix={} g={group_list} r={} m={} bg={},{} b={} h={}",
-            type_name(c),
-            h(O::ControlId, c, &[]) as u32,
-            h(O::ControlIndex, c, &[]) as u32,
-            rect_text(x::rect(h(O::ControlRect, c, &[]) as usize)),
-            x::display_mode(c),
-            format_g(x::hd(O::ControlBgOpacity, c, 0)),
-            colour(bg),
-            h(O::ControlBorder, c, &[]) as u32,
-            h(O::ControlStringTableId, c, &[]) as u32
-        );
-        let checked = |op: O| if h(op, c, &[]) != 0 { "1" } else { "0" };
-        if h(O::IsRadio, c, &[]) != 0 {
-            line += &format!(
-                " k={}{} btn{}",
-                checked(O::RadioIsChecked),
-                label_text(h(O::RadioTextLabel, c, &[]) as usize),
-                ge_text_text(h(O::ButtonGeText, c, &[]) as usize)
-            );
-        } else if h(O::IsCheck, c, &[]) != 0 {
-            line += &format!(" k={}{}", checked(O::CheckIsChecked), label_text(h(O::CheckTextLabel, c, &[]) as usize));
-        } else if h(O::IsButton, c, &[]) != 0 {
-            line += &ge_text_text(h(O::ButtonGeText, c, &[]) as usize);
-        } else if h(O::IsCombo, c, &[]) != 0 {
-            line += &format!(
-                " tb={}{}{}",
-                h(O::ComboTextBoxType, c, &[]) as i32,
-                label_text(h(O::ComboTextLabel, c, &[]) as usize),
-                list_text(h(O::ComboList, c, &[]) as usize)
-            );
-        } else if h(O::IsList, c, &[]) != 0 {
-            line += &format!("{}{}", ge_text_text(h(O::ListGeText, c, &[]) as usize), list_text(c));
-        } else if h(O::IsEdit, c, &[]) != 0 {
-            let n = h(O::EditLineCount, c, &[]) as u32;
-            line += &format!(
-                "{} lines={n} '{}'",
-                ge_text_text(h(O::EditGeText, c, &[]) as usize),
-                if n > 0 { ht(O::EditText, c, 0) } else { String::new() }
-            );
-        } else if h(O::IsSlider, c, &[]) != 0 {
-            line += &format!(" v={} max={}", h(O::SliderValue, c, &[]) as i32, h(O::SliderMax, c, &[]) as i32);
-        } else if i > 0 && {
-            let before = h(O::FormControl, form, &[i as i64 - 1]) as usize;
-            before != 0 && type_name(before) == "EEUIFMGAttribute"
-        } {
-            // a unit attribute's value (the unit tab's panel): its bonus follows the tech tree the load thread
-            // reloads, shown on a later frame (a timing)
-            line += " (an attribute value)";
-        } else if h(O::IsTextLabel, c, &[]) != 0 {
-            line += &label_text(c);
+        if i == crate::screens::editor_form::MINIMAP_INDEX {
+            if group <= 0 {
+                use crate::screens::editor_form::{MINIMAP_BORDER, MINIMAP_ID, MINIMAP_RECT};
+                let rect = rect_text(MINIMAP_RECT);
+                let mode = u8::from(snapshot.minimap_visible);
+                out.push(format!("  c{i} EEUIMiniMap id=0x{MINIMAP_ID:x} ix={i} g={toolbar_group} r={rect} m={mode} bg=0,0,0,0 b={MINIMAP_BORDER} h=0"));
+            }
+            continue;
         }
-        // kControlTriggerRangeChanged .. kControlTriggerButtonUp
-        for t in x::TRIGGER_RANGE_CHANGED..=x::TRIGGER_BUTTON_UP {
-            let e = x::trigger_event(c, t);
-            if e != 0 {
-                line += &format!(" e{}={}", t - x::TRIGGER_RANGE_CHANGED, event_class(e));
+        if let Some(side) = snapshot.player_headings.tech_side_at(i) {
+            if group < 0 || group == 5 {
+                let list = &snapshot.tech_lists[side as usize];
+                let id = side.id();
+                let left = 245 + 300 * side as usize;
+                let n = list.ids.len();
+                let selected = selection_text(list.selected.map(|index| index as u32));
+                let mut line=format!("  c{i} EESEUITechListBox id=0x{id:x} ix={i} g={} r={left},74,{},523 m=1 bg=0.4,0,0,0 b=3 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' n={n} sel={selected}",player_groups[1],left+249);
+                for (k, label) in list.labels.iter().take(6).enumerate() {
+                    line += &format!("{}'{label}'", if k == 0 { " " } else { "|" });
+                }
+                out.push(line);
+            }
+            continue;
+        }
+        if let Some(id) = snapshot.player_headings.player_row_id(i) {
+            if let Some(player) = crate::screens::editor_players::civs::Civilization::row(id) {
+                if group < 0 || group == 4 {
+                    let row = &snapshot.player_civs[player];
+                    let y = if player == 0 { 74 } else { 130 + 26 * (player - 1) };
+                    let sel = selection_text(row.highlight);
+                    let mut line = format!("  c{i} UIComboBox id=0x{id:x} ix={i} g={} r=325,{y},499,{} m={} bg=0,0,0,0 b=0 h=0 tb=1 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{}' n={} sel={sel}",player_groups[0],y+19,u8::from(row.shown),row.label(),row.names().len());
+                    for (k, name) in row.names().take(6).enumerate() {
+                        line += &format!("{}'{name}'", if k == 0 { " " } else { "|" });
+                    }
+                    out.push(line);
+                }
+                continue;
+            }
+            if let Some(player) = crate::screens::editor_players::engine::EngineChoice::row(id) {
+                if group < 0 || group == 4 {
+                    let row = snapshot.player_engines[player];
+                    let y = 130 + 26 * (player - 1);
+                    let sel = selection_text(row.highlight);
+                    // The toolkit stored empty strings in these slots. The live UI resolves
+                    // localized and manifest labels separately from the raw selection.
+                    let mut line = format!("  c{i} UIComboBox id=0x{id:x} ix={i} g={} r=605,{y},779,{} m={} bg=0,0,0,0 b=0 h=0 tb=1 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '' n={} sel={sel}",player_groups[0],y+19,u8::from(row.shown),row.count);
+                    for k in 0..row.count.min(6) {
+                        line += if k == 0 { " ''" } else { "|''" };
+                    }
+                    out.push(line);
+                }
+                continue;
+            }
+            if let Some(field) = crate::screens::editor_players::epochs::EpochField::by_id(id) {
+                if group < 0 || group == 4 {
+                    let row = snapshot.player_epochs[field.row];
+                    let (x, y) = field.origin();
+                    let lines = field.lines(row, editor_string);
+                    let label = lines.get(field.index(row) as usize).map_or("", String::as_str);
+                    let sel = selection_text(field.highlight(row));
+                    let mut line = format!("  c{i} UIComboBox id=0x{id:x} ix={i} g={} r={x},{y},{},{} m={} bg=0,0,0,0 b=0 h=0 tb=1 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{label}' n={} sel={sel}",player_groups[0],x+174,y+19,u8::from(row.shown),lines.len());
+                    for (k, name) in lines.iter().take(6).enumerate() {
+                        line += &format!("{}'{name}'", if k == 0 { " " } else { "|" });
+                    }
+                    if field.start {
+                        line += " e3=EESEERust";
+                    }
+                    out.push(line);
+                }
+                continue;
+            }
+            if let Some(row) = crate::screens::editor_players::citizens_row(id & !1) {
+                if group < 0 || group == 4 {
+                    let settings = snapshot.player_checks[row];
+                    let mode = u8::from(settings.show_ai);
+                    let [left, y, right, bottom] = settings.citizens.rect;
+                    let value = settings.citizens.value;
+                    let group_name = &player_groups[0];
+                    if id.is_multiple_of(2) {
+                        out.push(format!("  c{i} UISlider id=0x{id:x} ix={i} g={group_name} r={left},{y},{right},{bottom} m={mode} bg=0,0,0,0 b=2 h=0 v={value} max=100 e0=UIESliderChange"));
+                    } else {
+                        out.push(format!("  c{i} UITextLabel id=0x{id:x} ix={i} g={group_name} r=690,{y},739,{bottom} m={mode} bg=0.501961,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{value}'"));
+                    }
+                }
+                continue;
+            }
+            use crate::screens::editor_players::PlayerIdentity;
+            if let Some(player) = PlayerIdentity::color_row(id) {
+                if group < 0 || group == 4 {
+                    let identity = &snapshot.player_identities[player];
+                    let y = 130 + 26 * (player - 1);
+                    out.push(format!(
+                        "  c{i} EEUIBColor id=0x{id:x} ix={i} g={} r=110,{y},134,{} m={} bg=1,{} b=3 h=0 fg=none",
+                        player_groups[0],
+                        y + 24,
+                        u8::from(identity.title_shown),
+                        colour(identity.rgb())
+                    ));
+                }
+                continue;
+            }
+            if let Some(player) = PlayerIdentity::title_row(id) {
+                if group < 0 || group == 4 {
+                    let y = 130 + (player - 1) * 26;
+                    let title = PlayerIdentity::title(player, editor_string);
+                    let mode = u8::from(snapshot.player_identities[player].title_shown);
+                    out.push(format!(
+                        "  c{i} UITextLabel id=0x13d ix={i} g={} r=5,{y},104,{} m={mode} bg=0.4,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{title}'",
+                        player_groups[0], y+23
+                    ));
+                }
+                continue;
+            }
+            if let Some(player) = PlayerIdentity::name_row(id) {
+                if group < 0 || group == 4 {
+                    let y = 130 + (player - 1) * 26;
+                    let identity = &snapshot.player_identities[player];
+                    out.push(format!(
+                        "  c{i} UIEditBox id=0x{id:x} ix={i} g={} r=145,{y},319,{} m={} bg=0.501961,0,0,0 b=2 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{}'",
+                        player_groups[0], y+19, u8::from(identity.name_shown), identity.text()
+                    ));
+                }
+                continue;
+            }
+            if let Some(field) = crate::screens::editor_players::PlayerResource::by_id(id) {
+                if group < 0 || group == 4 {
+                    let (x, y) = field.origin();
+                    let (shown, text) = field.read(&snapshot.player_resources);
+                    out.push(format!(
+                        "  c{i} UIEditBox id=0x{id:x} ix={i} g={} r={x},{y},{},{} m={} bg=0.4,0,0,0 b=2 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{text}'",
+                        player_groups[0], x+54,y+23,u8::from(shown)
+                    ));
+                }
+                continue;
+            }
+            if let Some(check) = crate::screens::editor_players::PlayerCheck::by_id(id) {
+                if group < 0 || group == 4 {
+                    let (x, y) = check.origin();
+                    let (shown, on) = check.state(&snapshot.player_checks);
+                    out.push(format!(
+                        "  c{i} UICheckBox id=0x{id:x} ix={i} g={} r={x},{y},{},{} m={} bg=0,0,0,0 b=0 h=0 k={} label=none",
+                        player_groups[0], x + 19, y + 19, u8::from(shown), u8::from(on)
+                    ));
+                }
+                continue;
             }
         }
-        out.push(line);
+        if let Some(arrow) = snapshot.player_headings.tech_arrow_at(i) {
+            if group < 0 || group == 5 {
+                let y = 240 + arrow as u32 * 31;
+                out.push(format!(
+                    "  c{i} EESEBSelect id=0x{:x} ix={i} g={} r=500,{y},539,{} m=1 bg=1,0,0,0 b=3 h=0 fg=1,1,1 tr=1 fh=16 '{}'",
+                    0x156 + arrow as u32, player_groups[1], y+24, arrow.caption()
+                ));
+            }
+            continue;
+        }
+        if let Some(id) = snapshot.game_options.control_at(i) {
+            if group < 0 || group == 8 {
+                let mut options = snapshot.game_options;
+                let group_name = &player_groups[2];
+                if let Some(slider) = options.slider(id) {
+                    let [left, y, right, bottom] = slider.rect;
+                    let event = if id == crate::screens::editor_players::options::UNIT_LIMIT {
+                        "EESEERust"
+                    } else {
+                        "UIESliderChange"
+                    };
+                    out.push(format!("  c{i} UISlider id=0x{id:x} ix={i} g={group_name} r={left},{y},{right},{bottom} m=1 bg=0.4,0,0,0 b=2 h=0 v={} max={} e0={event}",slider.value,slider.max));
+                } else if let Some(label) = options.label(id, snapshot.player_counts.count(), editor_string) {
+                    let (kind, [left, top, right, bottom], checked) = match id {
+                        0x15f => ("UITextLabel", [600, 100, 774, 113], String::new()),
+                        0x16a => ("UITextLabel", [725, 114, 774, 127], String::new()),
+                        0x161 => ("UITextLabel", [600, 134, 724, 147], String::new()),
+                        0x162 => ("UITextLabel", [725, 134, 774, 147], String::new()),
+                        0x163 => ("UITextLabel", [600, 152, 774, 165], String::new()),
+                        0x165 => ("UITextLabel", [725, 166, 774, 179], String::new()),
+                        _ => {
+                            let index =
+                                crate::screens::editor_players::options::CHECKS.iter().position(|&k| k == id).unwrap();
+                            let y = 190 + 24 * index;
+                            ("UICheckBox", [600, y, 774, y + 19], format!(" k={}", u8::from(options.checks[index])))
+                        }
+                    };
+                    out.push(format!("  c{i} {kind} id=0x{id:x} ix={i} g={group_name} r={left},{top},{right},{bottom} m=1 bg=0.4,0,0,0 b=0 h=0{checked} fg=0.996078,0.968627,0.12549 tr=1 fh=14 '' lines=1 '{label}'"));
+                }
+            }
+            continue;
+        }
+        if let Some(id) = snapshot.diplomacy.label_at(i) {
+            if group < 0 || group == 8 {
+                if let Some((label, shown, [left, top, right, bottom])) =
+                    snapshot.diplomacy.label(id, snapshot.player_counts.count())
+                {
+                    out.push(format!(
+                        "  c{i} UITextLabel id=0x{id:x} ix={i} g={} r={left},{top},{right},{bottom} m={} bg=0.4,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{label}'",
+                        player_groups[2], u8::from(shown)
+                    ));
+                }
+            }
+            continue;
+        }
+        if let Some(control) = snapshot.diplomacy.control_at(i) {
+            if group < 0 || group == 8 {
+                if let (Some((row, col)), Some(pair)) = (
+                    crate::screens::editor_players::DiplomacyGrid::position(control),
+                    snapshot.diplomacy.stance(control),
+                ) {
+                    let x = 274 + (col - 1) * 25;
+                    let y = 125 + (row - 1) * 25;
+                    out.push(format!(
+                        "  c{i} EESEUIBDiplomacy id=0x{control:x} ix={i} g={} r={x},{y},{},{} m={} bg=0,0,0,0 b=0 h={} fg=none",
+                        player_groups[2], x+22, y+22, u8::from(col<=snapshot.player_counts.count()), pair.help()
+                    ));
+                }
+            }
+            continue;
+        }
+        if snapshot.player_headings.is_display_epochs(i) {
+            if group < 0 || group == 5 {
+                out.push(format!(
+                    "  c{i} UICheckBox id=0x15e ix={i} g={} r=5,370,154,389 m=1 bg=0.4,0,0,0 b=0 h=0 k={} fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{}' e1=EEScreenEvent e2=EEScreenEvent",
+                    player_groups[1], u8::from(snapshot.display_epochs),
+                    editor_string(crate::screens::editor_players::EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS)
+                ));
+            }
+            continue;
+        }
+        if snapshot.player_headings.is_max_players(i) {
+            if group < 0 || group == 4 {
+                let counts = snapshot.player_counts;
+                let labels =
+                    counts.labels(&editor_string(crate::screens::editor_players::EE_SCREENS_SEPL_IDS_SE_PLAYERS));
+                let selected = counts.selection().map_or_else(|| "none".to_owned(), |i| i.to_string());
+                let visible = labels.iter().take(6).cloned().collect::<Vec<_>>().join("'|'");
+                out.push(format!(
+                    "  c{i} EESECBMaxPlayer id=0x15c ix={i} g={} r=5,47,129,66 m=1 bg=0,0,0,0 b=0 h=0 tb=1 fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{}' n={} sel={selected} '{visible}'",
+                    player_groups[0], labels[counts.selection().unwrap_or(0)], labels.len()
+                ));
+            }
+            continue;
+        }
+        if snapshot.player_headings.is_set_all(i) {
+            if group < 0 || group == 4 {
+                out.push(format!(
+                    "  c{i} EESEPSSetPlayers id=0x144 ix={i} g={} r=5,91,104,115 m=1 bg=1,0,0,0 b=3 h=0 fg=1,1,1 tr=1 fh=16 '{}'",
+                    player_groups[0], editor_string(20522)
+                ));
+            }
+            continue;
+        }
+        if let Some(filter) = snapshot.player_headings.tech_filter_at(i) {
+            if group < 0 || group == 5 {
+                let y = 220 + filter as u32 * 25;
+                out.push(format!(
+                    "  c{i} EESERBUnitTypes id=0x{:x} ix={i} g={} r=5,{y},144,{} m=1 bg=0,0,0,0 b=0 h=0 k={} fg=0.996078,0.968627,0.12549 tr=1 fh=16 '' lines=1 '{}' btn fg=none",
+                    0x14a + filter as u32, player_groups[1], y+23, u8::from(filter == snapshot.tech_filter), editor_string(filter.string())
+                ));
+            }
+            continue;
+        }
+        if let Some(page) = snapshot.player_headings.tab_at(i) {
+            if group < 0 || matches!(group, 4 | 5 | 8) {
+                let x = page as u32 * 150;
+                out.push(format!(
+                    "  c{i} EESETab id=0x{:x} ix={i} g={} r={x},0,{},24 m=1 bg=1,0,0,0 b=3 h=0 k={} label=none btn fg=1,1,1 tr=1 fh=16 '{}'",
+                    page.id(), player_groups.join(","), x+149, u8::from(page == snapshot.player_page), editor_string(page.string())
+                ));
+            }
+            continue;
+        }
+        if let Some(heading) = snapshot.player_headings.at(i) {
+            if group < 0 || group == heading.group {
+                let [left, top, right, bottom] = heading.rect;
+                let groups = &player_groups[if heading.group == 8 { 2 } else { heading.group as usize - 4 }];
+                out.push(format!(
+                    "  c{i} UITextLabel id=0x{:x} ix={i} g={groups} r={left},{top},{right},{bottom} m={} bg=0.4,0,0,0 b=0 h=0 fg=0.996078,0.968627,0.12549 tr=1 fh={} '' lines=1 '{}'",
+                    heading.id, u8::from(heading.shown), heading.font_height, editor_string(heading.string)
+                ));
+            }
+            continue;
+        }
+        if i == crate::screens::editor_form::HELP_INDEX {
+            if group <= 0 {
+                let help = &snapshot.help;
+                let rect = rect_text(help.rect.map(|v| v as f32));
+                let mode = u8::from(help.visible);
+                let lines = help.lines.len();
+                let mut label = format!("  c{i} UITextLabel id=0x10 ix={i} g={toolbar_group} r={rect} m={mode} bg=1,1,1,1 b=0 h=0 fg=0,0,0 tr=1 fh=14 '' lines={lines}");
+                for (k, text) in help.lines.iter().take(4).enumerate() {
+                    label += &format!("{}'{text}'", if k == 0 { " " } else { "|" });
+                }
+                out.push(label);
+            }
+            continue;
+        }
+        // The status content and fitted bounds are load-thread timing dependent in a full form dump.
+        if i == crate::screens::editor_form::STATUS_INDEX {
+            if group <= 0 {
+                out.push(format!("  c{i} the load text g={toolbar_group}"));
+            }
+            continue;
+        }
+        if let Some(row) = snapshot.toolbar_start.and_then(|start| ToolbarRow::at(start, i)) {
+            if group <= 0 {
+                out.push(toolbar_control(i, row, &toolbar_group, &snapshot));
+            }
+            continue;
+        }
+        if let Some(row) = unit_control(i, &unit_group, &snapshot) {
+            if group < 0 || group as u32 == crate::screens::editor_unit::GROUP {
+                out.push(row);
+            }
+            continue;
+        }
+        let canvas = if snapshot.elevation_start == Some(i + 1) {
+            Some((ElevationRow::GROUP, &elevation_group, "EEUIFSEPaintElevation", 0xa1))
+        } else if snapshot.terrain_start.map(|first| first + 6) == Some(i) {
+            Some((TerrainRow::GROUP, &terrain_group, "EEUIFSETerrainPaint", 0xcd))
+        } else {
+            None
+        };
+        if let Some((page, groups, name, id)) = canvas {
+            if group < 0 || group == page {
+                let [l, t, r, b] = crate::screens::editor_paint::bounds();
+                out.push(format!(
+                    "  c{i} {name} id=0x{id:x} ix={i} g={groups} r={l},{t},{r},{b} m=1 bg=0,0,0,0 b=0 h=0"
+                ));
+            }
+            continue;
+        }
+        if let Some(row) = snapshot.terrain_start.and_then(|first| TerrainRow::at(first, i)) {
+            if group < 0 || group == TerrainRow::GROUP {
+                out.push(terrain_control(i, row, &terrain_group, snapshot.terrain.mode));
+            }
+            continue;
+        }
+        if let Some(row) = snapshot.map_start.and_then(|first| MapRow::at(first, i)) {
+            if group < 0 || group == MapRow::GROUP {
+                out.push(map_control(i, row, &map_group, &snapshot));
+            }
+            continue;
+        }
+        if let Some(row) = snapshot.elevation_start.and_then(|first| ElevationRow::at(first, i)) {
+            if group < 0 || group == ElevationRow::GROUP {
+                let text = row.text(snapshot.elevation, editor_string);
+                out.push(elevation_control(i, row, &elevation_group, snapshot.elevation, &text));
+            }
+            continue;
+        }
+        if let Some(row) = snapshot.brush_start.and_then(|first| BrushRow::at(first, i)) {
+            if group < 0 || BrushRow::GROUPS.contains(&group) {
+                out.push(brush_control(i, row, &brush_groups, snapshot.brush.size, brush_label(row)));
+            }
+        }
     }
 }
 
@@ -912,6 +1463,11 @@ pub fn players_digest(out: &mut Vec<String>) {
             });
         let caps: Vec<String> = (2..7).map(|i| (h(O::PlayerResourceCap, q, &[i]) as i32).to_string()).collect();
         let enemies: String = (0..n).map(|j| (h(O::PlayerEnemy, q, &[j as i64]) as i32).to_string()).collect();
+        let (upgrades, points, shared_los) = ee_sim::units::player::with_player(q as u64, |player| {
+            let civ = &player.civilization;
+            (civ.mPurchasedUpgrades.mCount, civ.mAvailablePoints, player.saved.mSharedLOS)
+        })
+        .unwrap_or_default();
         let mut line = format!(
             "  player {p} '{}' colour={} civ='{}' epochs={},{},{} caps={} los={} upgrades={} points={} enemies={enemies}",
             ht(O::PlayerName, q, 0),
@@ -921,9 +1477,9 @@ pub fn players_digest(out: &mut Vec<String>) {
             start_epoch,
             end_epoch,
             caps.join(","),
-            (gc::map::shared_los(q) as i64),
-            crate::civilization::fields(ee_sim::units::player_objects::civilization_of(q as u64) as usize).mPurchasedUpgrades.mCount as u64,
-            format_g(crate::civilization::fields(ee_sim::units::player_objects::civilization_of(q as u64) as usize).mAvailablePoints as f64)
+            i64::from(shared_los),
+            upgrades,
+            format_g(points as f64)
         );
         if p > 0 {
             line += &format!(
@@ -979,11 +1535,7 @@ pub fn players_digest(out: &mut Vec<String>) {
 /// EEDataPreLoading::WaitForMessageQueue (its 0x40a sets mMessageQueueDone); the digests that read what it loads
 /// (epochs, tech trees, the load text) run after it, so they do not depend on its timing.
 pub fn sync_load_thread() {
-    let thread = x::slot(43); // kSlotLoadThread
-    if h(O::LoadThreadPostDone, thread, &[]) == 0 {
-        h(O::LoadThreadWaitDone, thread, &[]);
-        h(O::LoadThreadClearDone, thread, &[]);
-    }
+    x::sync_load_thread();
 }
 
 /// The terrain tab: its terrains' and colour types' table ids in order, the selected terrain, the type list (each
@@ -1004,100 +1556,111 @@ pub fn terrain_digest(out: &mut Vec<String>) {
         s += &format!(" {}", get(EE_SCREENS_SETN_GET_COLOR_ID, k));
     }
     out.push(s);
-    let types = x::control_by_id(0xcc); // kSETerrainTerrainType
-    let n = h(O::TerrainTypeCount, types, &[]) as u32;
-    let mut s = format!("  types n={n} sel={}:", selection_text(sel(O::TerrainTypeSelection, types)));
-    for k in 0..n {
-        s += &format!(
-            " '{}'{}{}",
-            ht(O::TerrainTypeName, types, k as i64),
-            if h(O::TerrainTypeTexture, types, &[k as i64]) != 0 { "t" } else { "-" },
-            h(O::TerrainTypeColorSet, types, &[k as i64]) as i32
-        );
+    let Some(tab) = x::terrain_tab() else { return };
+    let m = x::editor_snapshot();
+    let state = m.terrain;
+    let mut s = format!("  types n={} sel={}:", tab.entries.len(), selection_text(state.kind));
+    for (k, (name, _)) in tab.entries.iter().enumerate() {
+        let texture = m.terrain_active && tab.previews.get(k).is_some_and(Option::is_some);
+        s += &format!(" '{name}'{}{}", if texture { "t" } else { "-" }, tab.sets[k]);
     }
     out.push(s);
-    let colors = x::control_by_id(0xcf); // kSETerrainTerrainColorType
-    let n = h(O::TerrainColorCount, colors, &[]) as u32;
-    let mut s = format!("  colorsets n={n} sel={}:", selection_text(sel(O::TerrainColorSelection, colors)));
-    for k in 0..n {
-        let size = h(O::TerrainColorSetSize, colors, &[k as i64]) as u64;
-        s += &format!(" {size}");
-        if size != 0 {
-            s += &format!("/{}", colour(x::color(h(O::TerrainColorSetFirst, colors, &[k as i64]) as usize)));
+    let mut s = format!("  colorsets n={} sel={}:", tab.ramps.len(), selection_text(state.colour));
+    for ramp in &tab.ramps {
+        s += &format!(" {}", ramp.len());
+        if let Some(first) = ramp.first() {
+            s += &format!("/{}", colour(*first));
         }
     }
     out.push(s);
-    let bitmap = h(O::BitmapGeBitmap, x::control_by_id(0xc9), &[]) as usize; // kSETerrainBitmap
-    let mut corners = [[0f32; 3]; 4];
-    h(O::GeBitmapCorners, bitmap, &[corners.as_mut_ptr() as i64]);
+    let corners = m.terrain_preview.as_ref().map_or([[1.; 3]; 4], |p| p.corners);
     let mut s = format!(
         "  preview texture={} corners {} {} {} {} modes",
-        if h(O::GeBitmapTexture, bitmap, &[]) != 0 { "1" } else { "0" },
+        u8::from(m.terrain_preview.is_some()),
         colour(corners[0]),
         colour(corners[1]),
         colour(corners[2]),
         colour(corners[3])
     );
-    for id in [0xcb, 0xcc, 0xce, 0xcf, 0xc9] {
-        s += &format!(" {}", x::display_mode(x::control_by_id(id)));
+    for row in
+        [TerrainRow::TypeLabel, TerrainRow::Types, TerrainRow::ColourLabel, TerrainRow::Colours, TerrainRow::Preview]
+    {
+        s += &format!(" {}", u8::from(row.visible(state.mode)));
     }
     s += &format!(
         " radios {}{}",
-        h(O::RadioIsChecked, x::control_by_id(0xc8), &[]),
-        h(O::RadioIsChecked, x::control_by_id(0xca), &[])
+        u8::from(state.mode == TerrainPaintMode::Terrain),
+        u8::from(state.mode == TerrainPaintMode::Bulldozer)
     );
-    let centered =
-        x::shell_op(x::control_by_id(205), crate::screens::shells_paint::EE_SCREENS_SKOP_PAINT_CENTERED, 0, 0);
-    s += &format!(" centered={}", if centered != 0 { "1" } else { "0" });
-    let b = x::brush_group();
-    out.push(format!(
-        "{s} brush size={} shown={} centered={} rect={}",
-        h(O::BrushSize, b, &[]) as u32,
-        h(O::BrushHighlight, b, &[]),
-        h(O::BrushCentered, b, &[]),
-        rect_text(x::brush_rect(b))
-    ));
+    s += &format!(" centered={}", u8::from(x::editor_snapshot().terrain_centered));
+    let brush = x::editor_snapshot().brush;
+    out.push(format!("{s} {}", brush_text(brush)));
+}
+
+pub(crate) fn brush_text(brush: crate::screens::editor_form::EditorBrush) -> String {
+    format!(
+        "brush size={} shown={} centered={} rect={}",
+        brush.size,
+        u8::from(brush.shown),
+        u8::from(brush.centered),
+        rect_text(brush.rect)
+    )
 }
 
 /// The player tab's two tech lists: each one's techs (ids, in order), lines, selection and the lines CopyData marks.
 pub fn tech_digest(out: &mut Vec<String>) {
-    use crate::screens::shells_tech::*;
-    for id in [0x154i64, 0x155] {
-        // kSERBUnitTypesTechList, kSERBUnitTypesOtherTechList
-        let l = x::control_by_id(id);
-        h(O::ListCopyData, l, &[]);
-        let count = x::shell_op(l, EE_SCREENS_SKOP_TECH_COUNT, 0, 0) as i32;
+    use crate::screens::editor_players::tech::Side;
+    let model = x::editor_snapshot();
+    for side in Side::ALL {
+        let id = side.id();
+        let list = &model.tech_lists[side as usize];
         let mut s = format!(
-            "  techs {id} n={count} lines={} sel={} marked",
-            x::line_count(l),
-            selection_text(sel(O::ListSelection, l))
+            "  techs {id} n={} lines={} sel={} marked",
+            list.ids.len(),
+            list.labels.len(),
+            selection_text(list.selected.map(|i| i as u32))
         );
-        for d in 0..x::shell_op(l, EE_SCREENS_SKOP_TECH_MARKED_COUNT, 0, 0) as i32 {
-            s += &format!(" {}", x::shell_op(l, EE_SCREENS_SKOP_TECH_MARKED_AT, d as i64, 0));
+        #[cfg(not(test))]
+        for row in crate::screens::editor_players::tech::live::marks(list, side, model.player_selector.index() as u32) {
+            s += &format!(" {row}");
         }
         s += " ids";
-        for k in 0..count {
-            s += &format!(" {}", x::shell_op(l, EE_SCREENS_SKOP_TECH_AT, k as i64, 0));
+        for t in list.ids.iter() {
+            s += &format!(" {t}");
         }
         out.push(s);
         let mut s = "  lines".to_string();
-        for k in 0..x::line_count(l) {
-            s += &format!("{}'{}'", if k == 0 { " " } else { "|" }, ht(O::ListData, l, k as i64));
+        for (k, label) in list.labels.iter().enumerate() {
+            s += &format!("{}'{label}'", if k == 0 { " " } else { "|" });
         }
         out.push(s);
     }
+}
+
+/// Stable prefix shared with the model replay of the editor script.
+pub(crate) fn form_header(state: &crate::screens::editor_form::EditorModel, units: &str) -> String {
+    format!(
+        "  form tab={} eg={} on={} cargo={} sel=[{units}] b={}{} sw={} sus={} hid={} exit={}",
+        state.current_tab as i32,
+        state.entity_group as i32,
+        u8::from(state.entity_group_enabled),
+        state.cargo_units as i32,
+        u8::from(state.b2b1),
+        u8::from(state.b2b2),
+        u8::from(state.switching),
+        u8::from(state.suspended),
+        u8::from(state.ui_hidden),
+        u8::from(state.exit_after_save),
+    )
 }
 
 /// The editor form's own state: its tab and control group, the selection and its cargo count, its flags, the mini
 /// map's, help label's and load text's display modes (the load text's text after the load thread is idle), the
 /// brush highlight, the saved view and panel rectangles, the edge scroll's edges.
 pub fn form_state(out: &mut Vec<String>) {
-    use crate::screens::editor_form::*;
     sync_load_thread();
-    let e = x::editor();
     let mut units = String::new();
-    for i in 0..x::selected_count(e) {
-        let u = h(O::SelectedUnit, e, &[i]) as usize;
+    for (i, u) in x::selected_units().enumerate() {
         units += if i == 0 { "" } else { "," };
         if u == 0 {
             units += "null";
@@ -1107,40 +1670,26 @@ pub fn form_state(out: &mut Vec<String>) {
             units += if gc::records::un_rts_mut(u).mIsEditorSelected { "" } else { "!" };
         }
     }
-    let s = |slot: u32| x::slot(slot);
-    let r = |slot: u32| -> [f32; 4] { [0, 1, 2, 3].map(|k| f32::from_bits(s(slot + k) as u32)) };
-    let load_text = s(EE_SCREENS_SEFM_LOAD_TEXT);
-    let b01 = |v: usize| if v != 0 { 1 } else { 0 };
+    let state = x::editor_snapshot();
     let mut line = format!(
-        "  form tab={} eg={} on={} cargo={} sel=[{units}] b={}{} sw={} sus={} hid={} exit={} mini={} help={} load={} \
-         hl={} view={} panel={} edges={}",
-        s(EE_SCREENS_SEFM_CURRENT_TAB) as i32,
-        s(EE_SCREENS_SEFM_ENTITY_GROUP) as i32,
-        b01(s(EE_SCREENS_SEFM_ENTITY_GROUP_ENABLED)),
-        s(EE_SCREENS_SEFM_NUM_CARGO_UNITS) as i32,
-        b01(s(EE_SCREENS_SEFM_B2B1)),
-        b01(s(EE_SCREENS_SEFM_B2B2)),
-        b01(s(EE_SCREENS_SEFM_SWITCHING)),
-        b01(s(EE_SCREENS_SEFM_SUSPENDED)),
-        b01(s(52)), // kSlotUIHidden: GetIsUIHidden
-        b01(s(EE_SCREENS_SEFM_EXIT_AFTER_SAVE)),
-        x::display_mode(s(EE_SCREENS_SEFM_MINI_MAP)),
-        x::display_mode(s(EE_SCREENS_SEFM_HELP_LABEL)),
-        x::display_mode(load_text),
-        h(O::BrushHighlight, x::brush_group(), &[]),
-        rect_text(r(EE_SCREENS_SEFM_SAVED_VIEW)),
-        rect_text(r(EE_SCREENS_SEFM_PANEL)),
-        rect_text(x::rect(h(O::EdgeScrollEdges, s(1), &[]) as usize)) // kSlotEdgeScroll
+        "{} mini={} help={} load={} hl={} view={} panel={} edges={}",
+        form_header(&state, &units),
+        u8::from(state.minimap_visible),
+        u8::from(state.help.visible),
+        u8::from(state.status.visible),
+        u8::from(state.brush.shown),
+        rect_text(state.saved_view),
+        rect_text(state.panel),
+        rect_text(x::scroll_edges())
     );
-    if x::display_mode(load_text) == 1 {
-        // kDisplayModeShown
-        line += &label_text(load_text);
+    if state.status.visible {
+        let text = &state.status.text;
+        line += &format!(" fg=0.996078,0.968627,0.12549 tr=1 fh=11 '{text}' lines=1 '{text}'");
     }
     out.push(line);
     let mut groups = "  groups".to_string();
-    for gi in 0..h(O::FormGroupCount, e, &[]) {
-        let gr = h(O::FormGroup, e, &[gi]) as usize;
-        groups += if gr != 0 && h(O::GroupIsEnabled, gr, &[]) != 0 { " 1" } else { " 0" };
+    for group in 0..crate::screens::editor_form::EDITOR_GROUP_COUNT {
+        groups += if state.group_enabled(group) { " 1" } else { " 0" };
     }
     out.push(groups);
 }
@@ -1150,9 +1699,9 @@ pub fn form_state(out: &mut Vec<String>) {
 /// naming the class; an effect of no type; an object in an effect's list, one a parent, an area an object's and one
 /// an effect's), then the save's result and ScenarioTriggers.txt's lines.
 pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
-    let triggers = sm_list(L_TRIGGERS);
-    let effects = sm_list(L_EFFECTS);
-    let conditions = sm_list(L_CONDITIONS);
+    let triggers = sm_list(ScenarioElementKind::Triggers);
+    let effects = sm_list(ScenarioElementKind::Effects);
+    let conditions = sm_list(ScenarioElementKind::Conditions);
     if setup && triggers.len() >= 2 && effects.len() >= 3 && conditions.len() >= 2 {
         let t = triggers[0];
         h(O::TriggerSetIsOn, t, &[0]);
@@ -1160,12 +1709,14 @@ pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
         h(O::TriggerSetConditionDuration, t, &[7]);
         x::hs(O::TriggerSetName, t, "Report One");
         x::hs(O::TriggerSetText, t, "A described trigger");
-        trigger_set(t, 0, [0, 1, 1]);
-        trigger_set_operator(t, 0, [0, 2]); // kSMTriggerOperatorOr
-        trigger_set(t, 0, [1, 0, conditions.len() as i64 + 3]);
-        trigger_set(t, 1, [0, 4, 1]);
-        trigger_set_operator(t, 1, [0, 1]); // kSMTriggerOperatorAnd
-        trigger_set(t, 1, [1, 0, effects.len() as i64 + 2]);
+        ee_sim::scenario::store::edit_trigger(trigger_id(t), |mut entries| {
+            entries.set_condition(0, true, 1);
+            entries.set_operator(TriggerList::Conditions, 0, 2);
+            entries.set_condition(1, false, conditions.len() as u32 + 3);
+            entries.set_effect(0, 4, 1);
+            entries.set_operator(TriggerList::Effects, 0, 1);
+            entries.set_effect(1, 0, effects.len() as u32 + 2);
+        });
         with_effect_fields(effects[1], |f| {
             f.mType = 1; // kSMEffectObject
             f.mObjectAction = 10; // kSMObjectActionClassName
@@ -1173,9 +1724,9 @@ pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
         with_effect_fields(effects[2], |f| f.mType = 0); // kSMEffectNone
         let u = triggers[1];
         h(O::TriggerSetIsLooping, u, &[1]);
-        trigger_set(u, 1, [0, 0, 2]);
-        let objects = sm_list(L_OBJECTS);
-        if objects.len() >= 4 && sm_list(L_AREAS).len() >= 4 {
+        ee_sim::scenario::store::edit_trigger(trigger_id(u), |mut entries| entries.set_effect(0, 0, 2));
+        let objects = sm_list(ScenarioElementKind::Objects);
+        if objects.len() >= 4 && sm_list(ScenarioElementKind::Areas).len() >= 4 {
             h(O::EffectPushObject, effects[1], &[1]);
             with_object_fields(objects[3], |f| f.mParent = 2);
             with_object_fields(objects[1], |f| f.mArea = 2);
@@ -1184,7 +1735,7 @@ pub fn trigger_report(setup: bool, out: &mut Vec<String>) {
     }
     out.push(format!(
         "  result {}",
-        x::form_call(x::editor(), crate::screens::editor_form::EE_SCREENS_SEFM_SAVE_TRIGGERS, 0, 0, None)
+        x::form_call(crate::screens::editor_form::EE_SCREENS_SEFM_SAVE_TRIGGERS, 0, 0, None)
     ));
     let game_path = ht(O::StartupPath, 0, 0) + "ScenarioTriggers.txt";
     #[cfg(unix)]
@@ -1221,7 +1772,7 @@ fn sub_selection(k: u32) -> (i32, bool) {
     let mut selection = 0i32;
     let mut has = false;
     // SAFETY: the trigger tab's Rust object
-    x::ee_screens_sets_sub(x::trigger_tab(), k, Some(&mut selection), Some(&mut has));
+    x::ee_screens_sets_sub(x::trigger_tab(), k, &mut selection, &mut has);
     (selection, has)
 }
 
@@ -1229,33 +1780,36 @@ fn sub_selection(k: u32) -> (i32, bool) {
 /// condition, operator) and effects (delay, effect, operator).
 pub fn trigger_digest(out: &mut Vec<String>) {
     let (selection, has) = sub_selection(0); // kSETriggerScreenTrigger
-    let t = h(O::SmGetTrigger, x::sm(), &[selection as i64]) as usize;
     out.push(format!("  trigger selection={selection} has={}", has as i32));
-    if t == 0 {
-        out.push("  trigger none".into());
-        return;
-    }
-    let mut conditions = String::new();
-    for i in 0..h(O::TriggerGetConditionCount, t, &[]) {
-        let c = condition_entry(h(O::TriggerGetConditionAt, t, &[i]) as usize);
-        conditions += &format!(
-            "{}{}{}/{}",
-            if i == 0 { "" } else { "," },
-            if c.mIsNot { "!" } else { "" },
-            c.mValue,
-            c.mOperator
-        );
-    }
-    let mut effects = String::new();
-    for i in 0..h(O::TriggerGetEffectCount, t, &[]) {
-        let e = effect_entry(h(O::TriggerGetEffectAt, t, &[i]) as usize);
-        effects += &format!("{}{}:{}/{}", if i == 0 { "" } else { "," }, e.mDelay, e.mEffectIndex, e.mOperator);
-    }
-    with_trigger_fields(t, |f| {
+    ee_sim::scenario::store::current_lists(|lists| {
+        let index = selection as u32 as usize;
+        let Some(trigger) = lists.trigger(index) else {
+            out.push("  trigger none".into());
+            return;
+        };
+        let mut conditions = String::new();
+        for i in 0..trigger.mConditions.items.len() {
+            let c = lists.trigger_condition(index, i).expect("live condition entry");
+            conditions += &format!(
+                "{}{}{}/{}",
+                if i == 0 { "" } else { "," },
+                if c.mIsNot { "!" } else { "" },
+                c.mValue,
+                c.mOperator
+            );
+        }
+        let mut effects = String::new();
+        for i in 0..trigger.mEffects.items.len() {
+            let e = lists.trigger_effect(index, i).expect("live effect entry");
+            effects += &format!("{}{}:{}/{}", if i == 0 { "" } else { "," }, e.mDelay, e.mEffectIndex, e.mOperator);
+        }
+        let name = String::from_utf8_lossy(&trigger.mName.bytes_vec()).into_owned();
+        let text = String::from_utf8_lossy(&trigger.mText.bytes_vec()).into_owned();
+        let f = &trigger.mFields;
         out.push(format!(
             "  trigger '{}' text='{}' on={} duration={} looping={} cinematic={} conditions={conditions} effects={effects}",
-            ht(O::TriggerName, t, 0),
-            ht(O::TriggerText, t, 0),
+            name,
+            text,
             f.mIsOn as i32,
             f.mConditionDuration,
             f.mIsLooping as i32,
@@ -1275,11 +1829,12 @@ pub fn object_digest(out: &mut Vec<String>) {
     }
     let units: Vec<String> =
         (0..h(O::ObjectUnitCount, o, &[])).map(|i| (h(O::ObjectUnitAt, o, &[i]) as u32).to_string()).collect();
+    let name = ht(O::ObjectName, o, 0);
     with_object_fields(o, |f| {
         out.push(format!(
             "  object '{}' map={} units={} count={},{} dynamic={} owner={} family={} class={} parent={} \
              checks={},{},{},{},{},{} area={} near={},{} attribute={},{},{},{} visible={} state={} selected={}",
-            ht(O::ObjectName, o, 0),
+            name,
             f.mIsSelectOnMap as i32,
             units.join(","),
             f.mMinCount,
@@ -1309,18 +1864,111 @@ pub fn object_digest(out: &mut Vec<String>) {
     });
 }
 
+/// The condition has trailing alignment padding. Emit only the sixteen numeric fields and six flags.
+fn condition_numbers(f: &EeScenarioConditionFields) -> String {
+    let words = [
+        f.mType,
+        f.mOperator,
+        f.mDifficulty,
+        f.mDiplomacy,
+        f.mAttribute,
+        f.mOtherAttribute,
+        f.mTechnology as u32,
+        f.mAmount,
+        f.mObjectIndex,
+        f.mPlayer,
+        f.mOtherPlayer,
+        f.mMinTime,
+        f.mMaxTime,
+        f.mHour,
+        f.mTrigger,
+        f.mID,
+    ];
+    let flags = [
+        f.mIsTriggerOn,
+        f.mHasTriggerFired,
+        f.mUsesDifficulty,
+        f.mUsesElapsedTime,
+        f.mUsesHour,
+        f.mUsesPlayerAttribute,
+    ];
+    let mut text = word_list(&words);
+    text.push_str(" b");
+    for flag in flags {
+        text.push(if flag { '1' } else { '0' });
+    }
+    text
+}
+
+/// The effect digest includes twelve flags, packed four per little-endian word.
+fn effect_numbers(f: &EeScenarioEffectFields) -> String {
+    let [flags0, flags1, flags2] = [
+        [f.mIsOn, f.mUsesTargetArea, f.mIsAttack, f.mUsesFavorites],
+        [f.mIsAddTarget, f.mB18D, f.mIsClearText, f.mUsesLocationArea],
+        [f.mUsesPercent, f.mIsAddTechnology, f.mUsesPlaceArea, f.mB193],
+    ]
+    .map(|group| u32::from_le_bytes(group.map(u8::from)));
+    word_list(&[
+        f.mPlayerAttribute,
+        f.mDiplomacy,
+        f.mULD0,
+        f.mMessagePlayer,
+        f.mNewOwner,
+        f.mPlayer,
+        f.mDiplomacyPlayer,
+        f.mAIAction,
+        f.mAIAttribute,
+        f.mAIToggle,
+        f.mMediaAction,
+        f.mULF4,
+        f.mPlayerAction,
+        f.mTriggerState,
+        f.mType,
+        f.mObjectAction,
+        f.mAttributeMode,
+        f.mTechnology as u32,
+        f.mFloatValue.to_bits(),
+        f.mIntValue1 as u32,
+        f.mIntValue2 as u32,
+        f.mAttributePlayer as u32,
+        f.mTargetArea,
+        f.mTargetObject,
+        f.mPlacedEffect,
+        f.mPlaceArea,
+        f.mPlaceObject,
+        f.mDaylightHour,
+        f.mCycleTime,
+        f.mGameAction,
+        f.mDuration,
+        f.mTextObject,
+        f.mAttribute,
+        f.mAttributeAmount,
+        f.mAttributeUnitType,
+        f.mAttributeUnit,
+        f.mObject,
+        f.mStance,
+        f.mTaskAction,
+        f.mTaskArea,
+        f.mTaskObject,
+        f.mCivPoints,
+        f.mPlayerAttributeMode,
+        f.mPlayerAttributeAmount,
+        f.mLocationArea,
+        f.mLocationObject,
+        f.mTrigger,
+        f.mID,
+        flags0,
+        flags1,
+        flags2,
+    ])
+}
+
 /// Every condition: its numbers (EeScenarioConditionFields' words, then its six flags) and texts.
 pub fn condition_state(out: &mut Vec<String>) {
-    for (i, &c) in sm_list(L_CONDITIONS).iter().enumerate() {
+    for (i, &c) in sm_list(ScenarioElementKind::Conditions).iter().enumerate() {
         let f = with_condition_fields(c, |f| *f);
-        let words = std::mem::offset_of!(EeScenarioConditionFields, mIsTriggerOn);
-        let bytes = super::combat_sweep::bytes(&f);
         let mut s = format!("  condition {} '{}' n", num(i as u32), ht(O::ConditionName, c, 0));
-        s += &word_list(&bytes[..words]);
-        s += " b";
-        for &b in &bytes[words..words + 6] {
-            s += if b != 0 { "1" } else { "0" };
-        }
+        s += &condition_numbers(&f);
         s += &format!(" text '{}' chat '{}'", ht(O::ConditionText, c, 0), ht(O::ConditionChatText, c, 0));
         out.push(s);
     }
@@ -1328,11 +1976,10 @@ pub fn condition_state(out: &mut Vec<String>) {
 
 /// Every effect: its numbers (EeScenarioEffectFields' words), texts and objects.
 pub fn effect_state(out: &mut Vec<String>) {
-    for (i, &e) in sm_list(L_EFFECTS).iter().enumerate() {
+    for (i, &e) in sm_list(ScenarioElementKind::Effects).iter().enumerate() {
         let f = with_effect_fields(e, |f| *f);
-        let bytes = super::combat_sweep::bytes(&f);
         let mut s = format!("  effect {} '{}' n", num(i as u32), ht(O::EffectName, e, 0));
-        s += &word_list(bytes);
+        s += &effect_numbers(&f);
         s += &format!(
             " new '{}' msg '{}' file '{}' desc '{}' text '{}' objects",
             ht(O::EffectNewName, e, 0),
@@ -1348,9 +1995,9 @@ pub fn effect_state(out: &mut Vec<String>) {
     }
 }
 
-/// " %lx" per whole 32-bit word of `bytes`.
-pub fn word_list(bytes: &[u8]) -> String {
-    bytes.as_chunks::<4>().0.iter().map(|w| format!(" {:x}", u32::from_le_bytes(*w))).collect()
+/// " %lx" per 32-bit word.
+fn word_list(words: &[u32]) -> String {
+    words.iter().map(|word| format!(" {word:x}")).collect()
 }
 
 /// The first `limit` bytes of `text`, cut back to a whole UTF-8 character.
@@ -1362,9 +2009,106 @@ pub fn head_of(text: &[u8], limit: usize) -> &[u8] {
     &text[..n]
 }
 
+/// Preserve the original 1024-byte fgets buffer. A newline counts toward
+/// the 1023-byte payload, even when it occupies a separate read.
+fn append_export_lines(out: &mut Vec<String>, text: &[u8]) {
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        for chunk in line.chunks(1023) {
+            let chunk = chunk.split(|&b| b == 0).next().unwrap_or_default();
+            let end = chunk.iter().rposition(|&b| !matches!(b, b'\n' | b'\r')).map_or(0, |i| i + 1);
+            out.push(format!("  | {}", String::from_utf8_lossy(&chunk[..end])));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_numbers_preserve_signed_words_float_bits_and_flag_packing() {
+        let c = EeScenarioConditionFields {
+            mTechnology: -1,
+            mID: 42,
+            mIsTriggerOn: true,
+            mUsesPlayerAttribute: true,
+            ..Default::default()
+        };
+        assert_eq!(condition_numbers(&c), " 0 0 0 0 0 0 ffffffff 0 0 0 0 0 0 0 0 2a b100001");
+        let e = EeScenarioEffectFields {
+            mFloatValue: -0.0,
+            mIntValue1: -2,
+            mID: 42,
+            mIsOn: true,
+            mUsesFavorites: true,
+            mB18D: true,
+            mB193: true,
+            ..Default::default()
+        };
+        let text = effect_numbers(&e);
+        let words: Vec<_> = text.split_whitespace().collect();
+        assert_eq!(words.len(), 51);
+        assert_eq!(&words[18..20], ["80000000", "fffffffe"]);
+        assert_eq!(&words[47..], ["2a", "1000001", "100", "1000000"]);
+    }
+
+    #[test]
+    fn export_lines_preserve_fgets_boundaries_and_c_string_termination() {
+        let mut out = Vec::new();
+        append_export_lines(&mut out, b"");
+        assert!(out.is_empty());
+        append_export_lines(&mut out, b"one\r\n\nfoo\0ignored\nlast");
+        assert_eq!(out, ["  | one", "  | ", "  | foo", "  | last"]);
+        for n in [1022, 1023] {
+            out.clear();
+            let text = "x".repeat(n);
+            append_export_lines(&mut out, format!("{text}\n").as_bytes());
+            assert_eq!(out[0], format!("  | {text}"));
+            if n == 1023 {
+                assert_eq!(out[1..], ["  | "]);
+            } else {
+                assert_eq!(out.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn effect_list_dump_tracks_visible_transfers_and_preserves_unresolved_targets() {
+        let mut model = crate::screens::editor_form::EditorModel::default();
+        let group = &mut model.trigger_draft.military;
+        group.load(vec![vec![], b"Base".to_vec(), b"Tower".to_vec(), b"Camp".to_vec()], vec![2, 99]);
+        let dump = |model: &crate::screens::editor_form::EditorModel| {
+            let mut out = Vec::new();
+            trigger_controls(model, false, &mut out);
+            out.into_iter().filter(|line| line.starts_with("  list")).collect::<Vec<_>>()
+        };
+        assert_eq!(dump(&model), ["  list0 mode=0 lines=2 'Base', 'Camp'", "  list1 mode=0 lines=1 'Tower'"]);
+        model.trigger_draft.military.visible = true;
+        model.trigger_draft.military.move_line(0, 1);
+        assert_eq!(dump(&model), ["  list0 mode=1 lines=1 'Base'", "  list1 mode=1 lines=2 'Tower', 'Camp'"]);
+        assert_eq!(model.trigger_draft.military.added, [2, 3, 99]);
+        model.trigger_draft.military.move_line(1, 0);
+        assert_eq!(dump(&model), ["  list0 mode=1 lines=2 'Base', 'Tower'", "  list1 mode=1 lines=1 'Camp'"]);
+    }
+
+    #[test]
+    fn unit_controls_reflect_the_active_editor_filters() {
+        use crate::screens::editor_unit::{UnitFilter, UnitPalette};
+        let mut m = crate::screens::editor_form::EditorModel { unit_start: Some(55), ..Default::default() };
+        assert!(unit_control(56, "6d", &m).unwrap().contains("g=6d r=0,30,139,49 m=1 bg=0.4,0,0,0 b=0 h=0 k=0"));
+        UnitFilter::World.select(&mut m.unit_filters);
+        UnitFilter::SORTS[1].select(&mut m.unit_filters);
+        m.unit_palette = UnitPalette::Naval;
+        for (slot, checked) in [(56, 1), (57, 0), (59, 0), (61, 1), (66, 0), (67, 1), (68, 0)] {
+            assert!(unit_control(slot, "6", &m).unwrap().contains(&format!(" k={checked} ")));
+        }
+        assert!(unit_control(65, "6", &m).unwrap().contains("EEUIFSELBUnitList id=0x3f1"));
+        assert!(unit_control(71, "6", &m).unwrap().contains("EEUIFSEBRotation id=0x3f5"));
+        assert!(unit_control(74, "6d", &m).unwrap().contains("EEUICPortrait id=0x41a ix=74 g=6d r=6,619,36,649 m=0"));
+        assert!(unit_control(95, "6", &m).unwrap().contains("r=175,714,222,730 m=0"));
+        assert!(unit_control(96, "6", &m).unwrap().contains("id=0x430"));
+        assert_eq!(unit_control(97, "6", &m), None);
+    }
 
     #[test]
     fn chunk_lines() {
@@ -1381,7 +2125,7 @@ mod tests {
         assert_eq!(f6(1.5), "1.500000");
         assert_eq!(strip_class("class UIButton".into()), "UIButton");
         assert_eq!(strip_class("UIButton".into()), "UIButton");
-        assert_eq!(word_list(&[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 9]), " 1 ffffffff");
+        assert_eq!(word_list(&[1, u32::MAX]), " 1 ffffffff");
     }
 
     #[test]

@@ -1,35 +1,16 @@
-//! The rasterizer table the Rust draws call and the units' opacity host in Rust (game core lane, round 11; were
-//! EERenderObject.cpp's `gEERustRaster` and its lambdas, EEEffect.cpp's batch draw, EEROUnits.cpp's bar draw, and `EEGetUnitOpacity` with its
-//! `EEOpacityHost`). Each C++ call is a case of EERenderObject.cpp's `EECore9OpA` (the bar's EEROUnits.cpp's, the
-//! batch's EEEffectHost.cpp's); the C++ that hands the table to ee_gfx asks [`ee_gamecpp_ro_raster`]. Only a game with
-//! a window draws (the tour).
+//! Raster callbacks for draw list replay. The table connects the game viewport and lighting state
+//! to the model, effect and world overlay recorders.
 
-use std::ffi::c_void;
-
-use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
+use ee_base::math::types::{GeRectangle, GeTransformation};
 use ee_render::gfx::effects::EeGfxColor;
-use ee_render::gfx::fill::EeGfxOpacityHost;
-use ee_render::gfx::lighting::EeGfxLighting;
-use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxTexture};
+use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster};
 
-use super::render_object::{
-    ee_gamecpp_ro_depth_range, ee_gamecpp_ro_draw_text, ee_gamecpp_ro_fog_factor, ee_gamecpp_ro_lighting,
-    ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
-};
-use super::ro_units::{ee_gamecpp_ru_bar_set, ee_gamecpp_ru_label, ee_gamecpp_ru_screen_lines};
-use super::P;
+use super::{rast, ro_models};
 
-fn lighting(kind: EeGfxLighting) {
-    ee_gamecpp_ro_lighting(kind as u32);
-}
-fn fog_factor(location: *const Ge3DPoint, fog: u32) -> f32 {
-    ee_gamecpp_ro_fog_factor(*super::records::ref_of(location), fog)
-}
-fn model_draw(model: EeGfxModel, opacity: f32) -> i32 {
-    if !super::ro_models::record(model, opacity) {
-        super::ro_models::draw_model(model, opacity, super::rast::screen_index(), super::orthographic());
+fn model_draw(model: EeGfxModel, opacity: f32) {
+    if !ro_models::record(model, opacity) {
+        ro_models::draw_model(model, opacity, super::orthographic());
     }
-    0
 }
 fn camera() -> GeTransformation {
     super::ro_views::snapshot().camera
@@ -37,97 +18,92 @@ fn camera() -> GeTransformation {
 fn camera_yaw() -> f32 {
     super::ro_views::snapshot().camera_yaw
 }
-fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
-    let (sx, sy) = ee_gamecpp_ro_screen_point(*super::records::ref_of(point));
-    *super::records::ref_mut(x) = sx;
-    *super::records::ref_mut(y) = sy;
+/// The main viewport as the frame set it and the orthographic view (what `GetScreenPoint` projects through).
+fn frame_view() -> (ee_render::geval::viewport::GeViewport, bool) {
+    (rast::frame_viewport(), super::orthographic())
 }
-fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
-    ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue)
+fn depth_range(near: f32, far: f32) {
+    let viewport = crate::sim_world::shared().camera.frame.set_depth_range(near, far);
+    rast::rast().set_viewport(&viewport);
+    rast::scene_viewport(&viewport);
 }
-fn draw_sky(_model: EeGfxModel, _sorted: bool) -> i32 {
-    0
+
+/// Goal text uses Tahoma 10 and the scene viewport.
+fn draw_text(x: f32, y: f32, text: &[u8], color: EeGfxColor) {
+    let rect = rast::scene(|s| s.view_rectangle);
+    ro_models::record_label(text, x, y, [color.red, color.green, color.blue], 3, &[rect]);
 }
-fn texture_32bit() -> bool {
-    super::screen_flag(6, false)
-}
-fn bar_set(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor) {
-    ee_gamecpp_ru_bar_set(which, rect, colors);
-}
-fn bar_draw(which: u32) -> i32 {
-    if let Some(slot) = ee_render::renderer::world2d::BarSlot::from_index(which) {
-        super::ro_models::bar_draw(slot);
-    }
-    0
-}
-fn screen_lines(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32 {
-    ee_gamecpp_ru_screen_lines(super::slice_from_raw(lines, count as usize), start_u, end_u)
-}
+
+/// The raster table's `label`: a transparent centred text in the labels' font (`font` 0 the default, 1 Tahoma 12,
+/// 2 Tahoma 16) and `color` at (`x`, `y`), drawn clipped by the targets ee_gfx gives for its height: the main game
+/// form's `view` and `strip`, or the scenario editor's `view`.
 #[allow(clippy::too_many_arguments)]
 fn label(
-    text: *const u8,
+    text: &[u8],
     x: f32,
     y: f32,
     color: EeGfxColor,
     font: u32,
-    view: *const GeRectangle,
-    strip: *const GeRectangle,
+    view: &GeRectangle,
+    strip: &GeRectangle,
     bottom: f32,
 ) {
-    ee_gamecpp_ru_label(text, x, y, color, font, view, strip, bottom)
+    let free_camera = crate::sim_world::shared().camera.free();
+    let est_height = match font {
+        1 => 12.0,
+        2 => 16.0,
+        _ => 10.0,
+    };
+    let rects = [*view, *strip];
+    let clips = label_clips(&rects, y, est_height, bottom, free_camera);
+    ro_models::record_label(text, x, y, [color.red, color.green, color.blue], font as u8, clips);
+}
+
+/// A label crossing the boundary is drawn once in each clip, in view then strip order.
+fn label_clips(rects: &[GeRectangle; 2], y: f32, height: f32, bottom: f32, free_camera: bool) -> &[GeRectangle] {
+    match ee_render::gfx::units::label_targets(y, height, bottom, free_camera) {
+        1 | 4 => &rects[..1],
+        2 => &rects[1..],
+        3 => rects,
+        _ => &[],
+    }
+}
+
+fn texture_32bit() -> bool {
+    let screen = super::global_objects::with_pref(|p| p.mScreenID as u32);
+    super::screen_supports_32(super::ColorTarget::Texture, screen)
 }
 fn camera_inverse() -> GeTransformation {
-    super::records::at_head_mut::<ee_render::ge::viewport::GeViewport>(super::rast::frame_viewport() as P, 0)
-        .camera_inverse
+    rast::frame_viewport().camera_inverse
 }
 fn camera_pitch() -> f32 {
     super::ro_views::snapshot().camera_pitch
 }
-/// `gRasterizer->Draw(polygons, count / 2, vertices, count, texture, ...)`: the flushed batch recorded into the
-/// effects' pass.
-fn batch_draw(
-    batch: ee_render::renderer::effects::EffectBatchKind,
-    vertices: &[ee_render::renderer::effects::EffectVertex],
-    texture: EeGfxTexture,
-) -> i32 {
-    super::ro_models::record_batch(batch, vertices, texture);
-    0
-}
-fn screen() -> u32 {
-    super::rast::screen_index() as u32
-}
-fn rasterizer(base: *mut *mut c_void) -> *mut c_void {
-    let (ge, dx7) = super::rast::rasterizer_objects();
-    // SAFETY: the caller's out pointer
-    *super::records::at_head_mut::<*mut c_void>(base as usize, 0) = ge.cast();
-    dx7.cast()
+fn can_modulate_alpha() -> bool {
+    rast::rast().can_modulate_alpha()
 }
 
 /// The rasterizer as the Rust draws call it, on the current screen (was `gEERustRaster`).
 static RASTER: EeGfxRaster = EeGfxRaster {
-    lighting,
-    fog_factor,
+    lighting: super::render_object::apply_lighting,
     model_draw,
     camera,
-    depth_range: ee_gamecpp_ro_depth_range,
+    depth_range,
     camera_yaw,
-    screen_point,
+    frame_view,
     draw_text,
-    load_texture: super::ro_models::load_texture,
-    screen_line: ee_gamecpp_ro_screen_line,
-    rear_clipping: ee_gamecpp_ro_rear_clipping,
-    draw_sky,
+    load_texture: ro_models::load_texture,
+    screen_line: super::gfxops_direct::draw_screen_line,
     texture_32bit,
-    bar_set,
-    bar_draw,
-    screen_lines,
+    bar_set: ro_models::bar_set,
+    bar_draw: ro_models::bar_draw,
+    screen_lines: ro_models::record_placement_lines,
     label,
     camera_inverse,
     camera_pitch,
-    batch_draw,
-    screen,
-    ge_texture: super::ro_models::ge_texture,
-    rasterizer,
+    batch_draw: ro_models::record_batch,
+    can_modulate_alpha,
+    lighting_inputs: super::render_object::lighting_inputs,
 };
 
 /// The raster table (the C++ hands it to ee_gfx's plane models and ground shadows).
@@ -135,57 +111,56 @@ pub fn ee_gamecpp_ro_raster() -> &'static EeGfxRaster {
     &RASTER
 }
 
-// ---- the units' opacity (ee_gfx fill.rs EeGfxOpacityHost; was EERenderObject.cpp's EEOpacity*)
-
-fn opacity_own(_: *mut c_void, complex: u64, translucent: bool, opacity: &mut f32) -> bool {
-    crate::gamecpp::sim_calls::ck_translucent(complex as usize, opacity, translucent)
-}
-fn opacity_land_building(_: *mut c_void, class: u64) -> bool {
-    crate::gamecpp::gameops_direct::uc_is_land_building(class as P, &[], &[]) != 0
-}
-/// `unit->GetModel()->mModels[index]`.
-fn unit_model_part(unit: u64, index: u32) -> usize {
-    let object = crate::gamecpp::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
-    ee_render::gfx::effect_reads::Gobj(object).model(index as usize)
-}
-fn opacity_model_center(_: *mut c_void, unit: u64, index: u32) -> Ge3DPoint {
-    ee_render::gfx::effect_reads::model_center(unit_model_part(unit, index))
-}
-fn opacity_model_radius(_: *mut c_void, unit: u64, index: u32, frame: u32) -> f32 {
-    ee_render::gfx::effect_reads::model_radius(unit_model_part(unit, index), frame as usize)
-}
-fn opacity_physical_scale(_: *mut c_void, complex: u64) -> f32 {
-    super::physical_scale(complex as P)
-}
-fn opacity_physical_frame(_: *mut c_void, complex: u64) -> u32 {
-    super::physical_frame(complex as P)
-}
-fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
-    super::rast::world_terrain().mesh_z(x, y)
-}
-
-/// EERenderObject::GetUnitOpacity: a unit's opacity this frame (see-through modes, its own fade, buildings fading in
-/// front of the near clipping plane); whether it is drawn translucent.
-pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool {
-    let host = EeGfxOpacityHost {
-        context: std::ptr::null_mut(),
-        own: opacity_own,
-        land_building: opacity_land_building,
-        model_center: opacity_model_center,
-        model_radius: opacity_model_radius,
-        physical_scale: opacity_physical_scale,
-        physical_frame: opacity_physical_frame,
-        mesh_z: opacity_mesh_z,
-    };
-    let viewport = super::rast::game_viewport();
-    let cinematic = super::records::g_fields().mInCinematic;
-    let orthographic = super::global_objects::with_pref(|p| p.mB5D6);
-    super::gfxops_direct::fill_unit_opacity(unit as u64, show_hidden, cinematic, orthographic, viewport, &host, opacity)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_clip_against_the_view_strip_or_both() {
+        let view = GeRectangle::default();
+        let strip = GeRectangle { top: 100.0, ..view };
+        let rects = [view, strip];
+        assert_eq!(label_clips(&rects, 87.0, 12.0, 100.0, false), &[view]);
+        assert_eq!(label_clips(&rects, 88.0, 12.0, 100.0, false), &rects);
+        assert_eq!(label_clips(&rects, 112.0, 12.0, 100.0, false), &rects);
+        assert_eq!(label_clips(&rects, 113.0, 12.0, 100.0, false), &[strip]);
+        assert_eq!(label_clips(&rects, 113.0, 12.0, 100.0, true), &[view]);
+    }
+
+    #[test]
+    fn replay_preserves_bar_updates_line_batches_and_text_boundaries() {
+        use ee_render::gfx::raster::EeGfxScreenLine;
+        use ee_render::renderer::world2d::BarSlot;
+
+        let table = EeGfxRaster {
+            bar_set: |slot, rect, colors| {
+                assert_eq!(slot, BarSlot::Back);
+                assert_eq!(rect, None);
+                assert_eq!(colors, Some([EeGfxColor::default(); 4]));
+            },
+            bar_draw: |slot| assert_eq!(slot, BarSlot::Fill),
+            screen_lines: |lines, start, end| {
+                assert_eq!(lines.len(), 2);
+                assert_eq!((start, end), (0.25, 0.75));
+            },
+            draw_text: |_, _, text, _| assert_eq!(text, b"goal"),
+            label: |text, _, _, _, _, view, strip, _| {
+                assert_eq!(text, b"unit");
+                assert_eq!((view.top, strip.top), (0.0, 20.0));
+            },
+            ..RASTER
+        };
+        table.drawn(false, |list| {
+            let color = EeGfxColor::default();
+            list.bar_set(BarSlot::Back, None, Some(&[color; 4]));
+            list.bar_draw(BarSlot::Fill);
+            list.screen_lines(&[EeGfxScreenLine::default(); 2], 0.25, 0.75);
+            list.draw_text(0.0, 0.0, "goal\0tail", color);
+            let view = GeRectangle::default();
+            let strip = GeRectangle { top: 20.0, ..view };
+            list.label(b"unit\0tail", 0.0, 0.0, color, 0, &view, &strip, 0.0);
+        });
+    }
 
     #[test]
     fn the_table_is_one_static() {

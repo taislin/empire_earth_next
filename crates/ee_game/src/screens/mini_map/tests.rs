@@ -4,12 +4,20 @@ use super::*;
 struct Log<F: FnMut(u32, i64, i64, i64) -> i64> {
     ops: Vec<u32>,
     answer: F,
+    mouse: EeScreensMiniMapMouse,
 }
 
 impl<F: FnMut(u32, i64, i64, i64) -> i64> UiHost for Log<F> {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         self.ops.push(op);
         (self.answer)(op, a, b, c)
+    }
+}
+
+impl<F: FnMut(u32, i64, i64, i64) -> i64> MouseHost for Log<F> {
+    fn read_mouse(&mut self) -> EeScreensMiniMapMouse {
+        self.op(EE_SCREENS_MM_OP_READ_MOUSE, 0, 0, 0);
+        self.mouse
     }
 }
 
@@ -63,18 +71,14 @@ fn update_extent_and_flare_release() {
     assert_eq!(u.extent, 0.5);
     let mut h = Log {
         ops: Vec::new(),
-        answer: |op, _, _, c| match op {
+        mouse: EeScreensMiniMapMouse {
+            mouse: [5.0, 5.0],
+            rect: [0.0, 0.0, 10.0, 10.0],
+            pixel_to_map: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        },
+        answer: |op, _, _, _| match op {
             EE_SCREENS_MM_OP_HAS_CAPTURE | EE_SCREENS_MM_OP_TILE_EXISTS => 1,
             EE_SCREENS_MM_OP_POINTER => FLARE_POINTER,
-            EE_SCREENS_MM_OP_READ_MOUSE => {
-                let m = unsafe { &mut *(c as *mut EeScreensMiniMapMouse) };
-                *m = EeScreensMiniMapMouse {
-                    mouse: [5.0, 5.0],
-                    rect: [0.0, 0.0, 10.0, 10.0],
-                    pixel_to_map: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-                };
-                0
-            }
             _ => 0,
         },
     };
@@ -89,12 +93,86 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-/// A record of type T from its bytes.
-fn from_bytes<T: Copy + Default>(b: &[u8]) -> T {
-    assert_eq!(b.len(), core::mem::size_of::<T>());
-    let mut v = T::default();
-    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), &mut v as *mut T as *mut u8, b.len()) };
-    v
+/// Decode the recorded little-endian fields independently of Rust's in-memory layout.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn take<const N: usize>(&mut self) -> [u8; N] {
+        let (head, tail) = self.0.split_at(N);
+        self.0 = tail;
+        head.try_into().unwrap()
+    }
+
+    fn floats<const N: usize>(&mut self) -> [f32; N] {
+        core::array::from_fn(|_| f32::from_le_bytes(self.take()))
+    }
+}
+
+trait Recorded {
+    fn read(b: &mut Bytes<'_>) -> Self;
+}
+
+fn from_bytes<T: Recorded>(bytes: &[u8]) -> T {
+    let mut b = Bytes(bytes);
+    let value = T::read(&mut b);
+    assert!(b.0.is_empty(), "unexpected trailing minimap bytes");
+    value
+}
+
+impl Recorded for EeScreensMiniMapCopy {
+    fn read(b: &mut Bytes<'_>) -> Self {
+        Self {
+            rect: b.floats(),
+            window_width: u32::from_le_bytes(b.take()),
+            window_height: u32::from_le_bytes(b.take()),
+            corners: core::array::from_fn(|_| b.floats()),
+            origin: b.floats(),
+            flare_point: b.floats(),
+            map_to_pixel: b.floats(),
+            flare_texture_height: u32::from_le_bytes(b.take()),
+            flare_texture_width: u32::from_le_bytes(b.take()),
+            flare_location: b.floats(),
+            flare_width: f32::from_le_bytes(b.take()),
+            flare_on: u8::from_le_bytes(b.take()),
+            free_camera: u8::from_le_bytes(b.take()),
+            show_flare: u8::from_le_bytes(b.take()),
+            flare_blink: u8::from_le_bytes(b.take()),
+            flare_color: u8::from_le_bytes(b.take()),
+            redraw_all: u8::from_le_bytes(b.take()),
+            set_flare: u8::from_le_bytes(b.take()),
+            reserved: u8::from_le_bytes(b.take()),
+            map_scale: b.floats(),
+            world_scale: b.floats(),
+            flare_new_location: b.floats(),
+            flare_scale: b.floats(),
+            lines: core::array::from_fn(|_| core::array::from_fn(|_| b.floats())),
+        }
+    }
+}
+
+impl Recorded for EeScreensMiniMapDraw {
+    fn read(b: &mut Bytes<'_>) -> Self {
+        Self { steps: b.take(), count: u32::from_le_bytes(b.take()), clip: b.floats() }
+    }
+}
+
+impl Recorded for EeScreensMiniMapUpdate {
+    fn read(b: &mut Bytes<'_>) -> Self {
+        Self {
+            width: i32::from_le_bytes(b.take()),
+            height: i32::from_le_bytes(b.take()),
+            size: i32::from_le_bytes(b.take()),
+            map_to_pixel: b.floats(),
+            extent: f32::from_le_bytes(b.take()),
+            bounds: b.floats(),
+        }
+    }
+}
+
+impl Recorded for EeScreensMiniMapMouse {
+    fn read(b: &mut Bytes<'_>) -> Self {
+        Self { mouse: b.floats(), rect: b.floats(), pixel_to_map: b.floats() }
+    }
 }
 
 /// The left release and drag's recorded host ops: `(op, a, b, answer, the mouse record's bytes)`.
@@ -104,14 +182,18 @@ struct Replay {
     line: usize,
 }
 
+impl MouseHost for Replay {
+    fn read_mouse(&mut self) -> EeScreensMiniMapMouse {
+        self.op(EE_SCREENS_MM_OP_READ_MOUSE, 0, 0, 0);
+        from_bytes(&self.ops[self.at - 1].4)
+    }
+}
+
 impl UiHost for Replay {
-    fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+    fn op(&mut self, op: u32, a: i64, b: i64, _c: i64) -> i64 {
         let (line, at) = (self.line, self.at);
         let want = self.ops.get(at).unwrap_or_else(|| panic!("line {line}: extra op {op}"));
         assert_eq!((op, a, b), (want.0, want.1, want.2), "line {line}: op {at}");
-        if op == EE_SCREENS_MM_OP_READ_MOUSE {
-            unsafe { *(c as *mut EeScreensMiniMapMouse) = from_bytes(&want.4) };
-        }
         self.at += 1;
         want.3
     }
@@ -162,4 +244,32 @@ fn golden_mini_map() {
         count += 1;
     }
     assert_eq!(count, 1000);
+}
+
+#[test]
+fn iced_camera_outline_closes_in_order_for_game_and_editor_on_a_wide_window() {
+    let corners = [[32.0, 0.0], [32.0, 64.0], [96.0, 0.0], [96.0, 64.0]];
+    let expected = [[0.25, 0.0, 0.75, 0.0], [0.75, 0.0, 0.75, 0.5], [0.75, 0.5, 0.25, 0.5], [0.25, 0.5, 0.25, 0.0]];
+    for (width, height) in [(256.0, 192.0), (192.0, 192.0), (0.0, 0.0)] {
+        let edges = camera_outline(corners, 1600, 900, width, height);
+        for (actual, target) in edges.into_iter().flatten().zip(expected.into_iter().flatten()) {
+            assert!((actual - target).abs() < 1e-6, "{width}x{height} {edges:?}");
+        }
+    }
+}
+
+#[test]
+fn signal_uses_the_map_projection_only_while_visible() {
+    let mut map = ee_sim::app::minimap_state::EeRtsMiniMapFields::default();
+    map.layers.map_to_pixel.m[0] = [1.0, -1.0, 0.0, 64.0];
+    map.layers.map_to_pixel.m[1] = [0.5, 0.5, 0.0, 2.0];
+    map.mU1216C.x = 16.0;
+    map.mU1216C.y = 4.0;
+    let mut signal = |on, free| {
+        map.mB12185 = on;
+        signal_point(&map, free)
+    };
+    assert_eq!(signal(true, false), Some([76.0, 12.0]));
+    assert_eq!(signal(false, false), None);
+    assert_eq!(signal(true, true), None);
 }

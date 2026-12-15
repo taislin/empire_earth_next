@@ -5,81 +5,72 @@
 // only those.
 #![cfg_attr(not(windows), allow(clippy::unnecessary_cast, clippy::useless_conversion))]
 
+mod account_data;
+pub(crate) mod account_validation;
 #[cfg(test)]
 mod chat_golden;
-pub(crate) mod chatctl;
-pub(crate) mod chatlink;
 pub(crate) mod chatobj;
-mod ctlgame;
-pub(crate) mod dialogs;
 pub(crate) mod dirread;
 pub(crate) mod dlglogic;
-pub(crate) mod eecolor;
 pub mod eegame;
 pub mod eeglue;
 pub mod eeresource;
 pub mod eesound;
 pub(crate) mod eexfer;
-pub mod evmap;
 pub(crate) mod flow;
 pub(crate) mod gamelogic;
 pub mod gameprv;
 pub mod gluesplit;
 pub(crate) mod hostops;
-pub(crate) mod imgtext;
 pub(crate) mod lan;
 pub(crate) mod lanlogic;
 pub(crate) mod lanobj;
 pub(crate) mod lanown;
 pub mod lanview;
-pub mod lobbyalloc;
-pub(crate) mod lobbycfgrd;
+mod lobby_data;
+mod lobby_options;
 pub(crate) mod lobbyconf;
-pub(crate) mod lobbyctl;
-pub(crate) mod lobbydlg;
-pub(crate) mod lobbyevt;
 pub(crate) mod lobbyhost;
 pub(crate) mod lobbymap;
 pub(crate) mod lobbyops;
-pub(crate) mod lobbypopup;
 pub mod lobbyprv;
+pub(crate) mod lobbyqueue;
 pub mod lobbyrun;
-pub(crate) mod lobbyscreens;
 pub mod lobbystrings;
 pub mod lobbytext;
 pub(crate) mod logics;
 pub(crate) mod model;
 pub(crate) mod modelbuf;
 pub mod modelobj;
-pub(crate) mod netctl;
 pub(crate) mod netdisp;
 pub(crate) mod netlogicops;
 pub(crate) mod netops;
 pub(crate) mod persist;
 pub(crate) mod persistobj;
+mod player_colors;
 pub(crate) mod prefsobj;
 /// The records C++ classes derive from or embed (include/rust/won_lobby/records.h, declaring no function).
 pub mod records;
 pub mod resource;
-pub(crate) mod rootscreen;
 pub(crate) mod routelogic;
 pub(crate) mod routing;
-pub(crate) mod rows;
-pub(crate) mod scrolltext;
-pub mod srvlistctl;
+pub mod server_filter;
 pub(crate) mod staging;
 pub(crate) mod stagingobj;
 pub mod statusstr;
-pub(crate) mod widgets;
-pub mod wonfront;
-pub mod wonnet;
+mod text_handle;
 // R6 WON round 34 (the dialog lane)
 pub use ee_won_net::cfgval; // (ee_won_net's since R6 WON lobby and network round 46)
 pub(crate) mod dlgsplit;
 pub(crate) mod eesplit;
-pub(crate) mod errscreen;
-pub(crate) mod lobbyids;
 pub(crate) mod logicmgr;
-pub(crate) mod logicsplit;
 // R6 WON lobby and network round 36 (the logic fork)
 pub(crate) mod logicshell;
+
+/// Bind the lobby runtime before the first network object is created.
+/// Model dispatch needs the game marker even without component layouts.
+pub fn init_runtime() {
+    ee_won_net::rc::ee_won_rc_set_free(Some(text_handle::free));
+    ee_won_core::game::set_game();
+    ee_won_net::cfgobject::set_game_base();
+}

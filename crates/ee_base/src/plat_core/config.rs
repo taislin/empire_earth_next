@@ -11,13 +11,11 @@
 //! `parse` and `render` are pure and carry the format; `Store` is the tree and its file, and takes the file's path,
 //! so tests use their own files; the exported functions at the end use one shared `Store` under a lock.
 
-use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
-use crate::plat_core::c_text::bytes;
 use crate::yaml::{self, Tree};
 
 // ---- the tree
@@ -568,7 +566,7 @@ impl Store {
     }
 }
 
-// ---- the C interface: one store, loaded on first use
+// ---- one store, loaded on first use
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
@@ -578,70 +576,38 @@ fn with_store<T>(work: impl FnOnce(&mut Store) -> T) -> T {
     work(store)
 }
 
-/// Copies a value into the caller's buffer: 0 when it does not fit, 1 otherwise.
-fn copy_value(value: &[u8], out: &mut [u8]) -> c_int {
-    if value.len() + 1 > out.len() {
-        return 0;
-    }
-    out[..value.len()].copy_from_slice(value);
-    out[value.len()] = 0;
-    1
-}
-
 /// A value as the game reads it: the text up to a NUL inside it, the way a C string stops.
 fn as_c_text(value: &[u8]) -> &[u8] {
     value.split(|&c| c == 0).next().unwrap_or(&[])
 }
 
-pub unsafe fn PlatConfigGetString(block: *const c_char, key: *const c_char, out: *mut c_char, size: u32) -> c_int {
-    if key.is_null() || out.is_null() || size == 0 {
-        return 0;
-    }
-    match with_store(|store| store.get(bytes(block), bytes(key))) {
-        Some(value) => {
-            let buf = std::slice::from_raw_parts_mut(out.cast::<u8>(), size as usize);
-            copy_value(&value, buf)
-        }
-        None => 0,
-    }
+/// Look up the bytes copied into a settings string buffer. Capacity includes the terminator.
+pub fn get_string(block: &[u8], key: &[u8], capacity: usize) -> Option<Vec<u8>> {
+    with_store(|store| store.get(block, key)).filter(|value| value.len() < capacity)
 }
 
-pub unsafe fn PlatConfigGetInt(block: *const c_char, key: *const c_char, out: *mut i32) -> c_int {
-    if out.is_null() || key.is_null() {
-        return 0;
-    }
-    let Some(value) = with_store(|store| store.get(bytes(block), bytes(key))) else {
-        return 0;
-    };
-    // the C++ read it through a 64-byte buffer: a longer value is no integer
-    if value.len() + 1 > 64 {
-        return 0;
-    }
-    match parse_int(as_c_text(&value)) {
-        Some(number) => {
-            *out = number;
-            1
-        }
-        None => 0,
-    }
+/// Integer preferences historically went through a 64-byte string buffer.
+pub fn get_int(block: &[u8], key: &[u8]) -> Option<i32> {
+    let value = get_string(block, key, 64)?;
+    parse_int(as_c_text(&value))
 }
 
-pub unsafe fn PlatConfigSetString(block: *const c_char, key: *const c_char, value: *const c_char) -> c_int {
-    with_store(|store| store.set(bytes(block), bytes(key), bytes(value).to_vec(), false)) as c_int
+pub fn set_string(block: &[u8], key: &[u8], value: &[u8]) -> bool {
+    with_store(|store| store.set(block, key, as_c_text(value).to_vec(), false))
 }
 
-pub unsafe fn PlatConfigSetInt(block: *const c_char, key: *const c_char, value: i32) -> c_int {
-    with_store(|store| store.set(bytes(block), bytes(key), value.to_string().into_bytes(), true)) as c_int
+pub fn set_int(block: &[u8], key: &[u8], value: i32) -> bool {
+    with_store(|store| store.set(block, key, value.to_string().into_bytes(), true))
 }
 
-pub unsafe fn PlatConfigSetBool(block: *const c_char, key: *const c_char, value: c_int) -> c_int {
-    let text = if value != 0 { &b"true"[..] } else { &b"false"[..] };
-    with_store(|store| store.set(bytes(block), bytes(key), text.to_vec(), true)) as c_int
+pub fn set_bool(block: &[u8], key: &[u8], value: bool) -> bool {
+    let text = if value { &b"true"[..] } else { &b"false"[..] };
+    with_store(|store| store.set(block, key, text.to_vec(), true))
 }
 
-pub unsafe fn PlatConfigDelete(block: *const c_char, key: *const c_char) -> c_int {
-    let key = (!key.is_null()).then(|| bytes(key));
-    with_store(|store| store.delete(bytes(block), key)) as c_int
+/// Remove one value, or its entire block if no key is supplied.
+pub fn delete(block: &[u8], key: Option<&[u8]>) -> bool {
+    with_store(|store| store.delete(block, key))
 }
 
 #[cfg(test)]

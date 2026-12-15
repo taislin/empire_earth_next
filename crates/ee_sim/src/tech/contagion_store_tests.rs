@@ -3,6 +3,27 @@ use crate::tech::contagion::EE_CONTAGION_SKIPS_SPREAD;
 use crate::tech::contagion_save::ContagionNumber;
 use std::collections::BTreeMap;
 
+#[test]
+fn unit_snapshot_distinguishes_a_part_from_its_complex_owner() {
+    let mut world = crate::World::new();
+    let pid = crate::ids::PlayerId::new(1).unwrap();
+    world.set_player(pid, Box::new(crate::world::Player::new()));
+    let (id, owner) = world.units_mut().insert(Box::new(crate::world::Unit::new(true)), false);
+    let mut part = Box::new(crate::world::Unit::new(false));
+    part.rts.mUnitID = 27;
+    part.rts.mPlayer = Some(pid);
+    part.unit.mHitPoints = 1;
+    part.unit.mComplexUnit = Some(id);
+    let (part_id, unit) = world.units_mut().insert(part, false);
+    let snapshot = unit_in(&world, unit);
+    assert_eq!(snapshot, ContagionUnit { alive: true, complex: owner, id: 27, player: world.player_handle(pid) });
+    world.units_mut().get_mut(part_id).unwrap().unit.mHitPoints = 0;
+    assert!(!unit_in(&world, unit).alive);
+    world.units_mut().remove(part_id);
+    assert_eq!(unit_in(&world, unit), ContagionUnit::default());
+    assert!(snapshot.alive);
+}
+
 /// A fake world: units by handle, a log of the world calls, a byte file.
 #[derive(Default)]
 struct World {
@@ -12,12 +33,10 @@ struct World {
     log: Vec<String>,
     near: Vec<u64>,
     immune: Vec<u64>,
-    random: f32,
     distance: f32,
     file: Vec<u8>,
     at: usize,
     text: String,
-    active: Vec<u64>,
 }
 
 impl World {
@@ -60,10 +79,7 @@ impl ContagionWorld for World {
     fn immune(&mut self, unit: u64) -> bool {
         self.immune.contains(&unit)
     }
-    fn random(&mut self) -> f32 {
-        self.random
-    }
-    fn distance_squared(&mut self, _unit: u64, _other: u64) -> f32 {
+    fn held_distance_squared(&mut self, _unit: u64, _other: u64) -> f32 {
         self.distance
     }
     fn unit_by_id(&mut self, id: u32) -> u64 {
@@ -71,9 +87,6 @@ impl ContagionWorld for World {
     }
     fn calamity_checksum(&mut self, calamity: u64) -> i32 {
         calamity as i32 * 1000
-    }
-    fn calamity_index(&mut self, calamity: u64) -> Option<u32> {
-        self.active.iter().position(|&c| c == calamity).map(|i| i as u32)
     }
     fn calamity_functor(&mut self, calamity: u64) -> u64 {
         calamity + 100
@@ -203,13 +216,12 @@ fn the_dump_writes_the_helpers_their_units_and_calamities() {
 #[test]
 fn save_load_and_restore_round_trip_the_helpers_on_their_calamities() {
     let mut w = world();
-    w.active = vec![30, 40];
     let mut m = EeContagionManager::default();
     m.create(&mut w, 50, 40, 1);
     m.helper_mut(1).unwrap().add_unit(&mut w, 2, false);
     m.helper_mut(1).unwrap().fields.mTimeSinceLastUpdate = 2.5;
     m.create(&mut w, 50, 30, 0);
-    assert_eq!(m.save(&mut w, 0, true), 0);
+    assert_eq!(m.save(&mut w, 0, true, &[30, 40]), 0);
     let words: Vec<u32> = w.file.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
     assert_eq!(words[..7], [2, 1, 2, 0x11, 0x22, 1, 0], "count, the calamity index, the unit ids, the id, ...");
 
@@ -235,7 +247,7 @@ fn a_save_fails_on_a_calamity_that_is_not_active() {
     let mut w = world();
     let mut m = EeContagionManager::default();
     m.create(&mut w, 50, 40, 0);
-    assert_eq!(m.save(&mut w, 0, false), 9);
+    assert_eq!(m.save(&mut w, 0, false, &[]), 9);
 }
 
 #[test]
@@ -262,7 +274,10 @@ fn an_update_applies_the_living_drops_the_dead_and_spreads_to_enemies_in_range()
     w.units.get_mut(&2).unwrap().alive = false;
     w.log.clear();
     let skip = EeContagionParams { spread_time: 1000, flags: EE_CONTAGION_SKIPS_SPREAD, ..Default::default() };
-    h.update(&mut w, &skip, 10.0);
+    let random = ee_base::random::RandomStream::default();
+    random.set_seed(42);
+    h.update(&mut w, &skip, 10.0, &random);
+    assert_eq!(random.seed(), 42);
     assert_eq!(w.log, ["event 10 0 0", "update 10", "event 5 17 0", "apply 1 10", "event 6 34 0", "cure 2"]);
     assert_eq!(h.units, vec![1]);
     assert_eq!((h.fields.mTimeSinceLastSpread, h.fields.mTimeSinceLastUpdate), (10.0, 10.0));
@@ -271,8 +286,26 @@ fn an_update_applies_the_living_drops_the_dead_and_spreads_to_enemies_in_range()
     w.log.clear();
     w.near = vec![4, 0];
     let spread = EeContagionParams { spread_time: 0, chance: 1000.0, radius: 2.0, flags: 0 };
-    h.update(&mut w, &spread, 10.0);
+    h.update(&mut w, &spread, 10.0, &random);
+    let mut expected = ee_base::random::EeURandom { seed: 42, ..Default::default() };
+    expected.generate();
+    assert_eq!(random.seed(), expected.seed);
     assert_eq!(h.units, vec![1, 4]);
     assert!(w.log.contains(&"event 4 68 1".to_string()) && w.log.contains(&"infect 4".to_string()));
     assert_eq!(h.fields.mTimeSinceLastUpdate, 0.0);
+}
+
+#[test]
+fn held_distance_uses_the_complex_link_and_handles_missing_units() {
+    let mut world = crate::World::new();
+    let [source, held, near] = [99., 3., 7.].map(|x| {
+        let mut u = Box::new(crate::world::unit::Unit::new(true));
+        u.physical_model.location.m[0][3] = x;
+        world.units_mut().insert(u, true)
+    });
+    world.units_mut().get_mut(source.0).unwrap().unit.mComplexUnit = Some(held.0);
+    assert_eq!(held_distance_in(&world, source.1, near.1), 16.);
+    assert_eq!(held_distance_in(&world, source.1, 0), 9.);
+    world.units_mut().remove(held.0);
+    assert_eq!(held_distance_in(&world, source.1, near.1), 49.);
 }

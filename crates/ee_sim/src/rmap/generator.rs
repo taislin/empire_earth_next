@@ -457,7 +457,7 @@ pub fn aoi_land(map: &mut Map) {
     }
     #[cfg(not(test))]
     if layout >= 7 {
-        crate::rmap::object::debug_out(&format!(
+        ee_base::error::debug_out_str(&format!(
             "Age of AI planets: space {} bodies {} moons {} starts {} + {} left/right\n",
             map.s.is_space_map,
             blobs.len(),
@@ -1409,7 +1409,7 @@ pub fn aoi_planet_seas(map: &mut Map) -> usize {
     }
     #[cfg(not(test))]
     if seas > 0 {
-        crate::rmap::object::debug_out(&format!("Age of AI planet seas: {} bodies\n", seas));
+        ee_base::error::debug_out_str(&format!("Age of AI planet seas: {} bodies\n", seas));
     }
     seas
 }

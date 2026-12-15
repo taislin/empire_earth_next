@@ -334,6 +334,14 @@ pub(crate) fn surface_lock(surface: *mut c_void, rect: Option<Rect>, flags: u32)
     })
 }
 
+/// Read the CPU storage while the caller has a live GX surface lock.
+pub(crate) fn with_surface_bytes<R>(surface: *mut c_void, read: impl FnOnce(&[u8]) -> Option<R>) -> Option<R> {
+    if surface.is_null() {
+        return None;
+    }
+    with(|gx| read(gx.s(id(surface)).memory.as_deref()?))
+}
+
 pub(crate) fn surface_unlock(surface: *mut c_void) -> GxResult {
     with(|gx| gx.unlock(id(surface)))
 }
@@ -344,26 +352,6 @@ pub(crate) fn surface_set_color_key(surface: *mut c_void, color: Option<u32>) ->
 
 pub(crate) fn surface_render_scale(surface: *mut c_void) -> f32 {
     with(|gx| gx.s(id(surface)).scale)
-}
-
-pub(crate) unsafe fn gx_surface_draw_text(
-    surface: *mut c_void,
-    bounds: *const RECT,
-    draw: TextCallback,
-    context: *mut c_void,
-) -> GxResult {
-    let guard = lock();
-    let job = guard.gx.borrow_mut().draw_text_begin(id(surface), *bounds);
-    let mut pending = match job {
-        TextJob::Done(result) => return result,
-        TextJob::Pending(pending) => pending,
-    };
-    let (left, top) = (pending.bounds.left, pending.bounds.top);
-    let target = pending.font_target();
-    // the state borrow is released: the callback may call other GX functions
-    let drawn = draw(&target, left as i32, top as i32, context);
-    let result = guard.gx.borrow_mut().draw_text_finish(pending, drawn);
-    result
 }
 
 pub(crate) fn vb_release(buffer: *mut c_void) -> u32 {
@@ -417,8 +405,13 @@ pub(crate) fn device_release(device: *mut c_void) -> u32 {
     count as u32
 }
 
+/// `BeginScene`; the renderer told whether the scene draws the 3D world (the null 3D device's key scenes).
 pub(crate) fn device_begin_scene() -> GxResult {
-    with(device::begin_scene)
+    let guard = lock();
+    let mut gx = guard.gx.borrow_mut();
+    let result = device::begin_scene(&mut gx);
+    guard.renderer.borrow_mut().set_world_drawn(gx.draw_scene);
+    result
 }
 
 pub(crate) fn device_set_render_target(device: *mut c_void, target: *mut c_void) -> GxResult {
@@ -474,48 +467,6 @@ pub(crate) fn device_set_texture(device: *mut c_void, stage: u32, texture: *mut 
     let dev = devices[slot_idx(device)].as_mut().expect("live Device");
     let texture = if texture.is_null() { None } else { Some(id(texture)) };
     device::set_texture(&mut gx, dev, stage, texture)
-}
-
-pub(crate) fn device_set_material(device: *mut c_void, material: GxMaterial) -> GxResult {
-    let guard = lock();
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.material = material;
-    object.uniform_dirty = true;
-    GX_OK
-}
-
-pub(crate) fn device_set_light(device: *mut c_void, index: u32, light: GxLight) -> GxResult {
-    let guard = lock();
-    if index >= 8 {
-        return GXERR_INVALIDPARAMS;
-    }
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.lights[index as usize] = light;
-    object.uniform_dirty = true;
-    GX_OK
-}
-
-pub(crate) fn device_get_light(device: *mut c_void, index: u32) -> Option<GxLight> {
-    let guard = lock();
-    if index >= 8 {
-        return None;
-    }
-    let devices = guard.devices.borrow();
-    Some(devices[slot_idx(device)].as_ref().expect("live Device").lights[index as usize])
-}
-
-pub(crate) fn device_light_enable(device: *mut c_void, index: u32, enable: bool) -> GxResult {
-    let guard = lock();
-    if index >= 8 {
-        return GXERR_INVALIDPARAMS;
-    }
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.light_on[index as usize] = enable;
-    object.uniform_dirty = true;
-    GX_OK
 }
 
 pub(crate) fn device_draw(
@@ -642,24 +593,16 @@ pub fn test_set_present_hook(hook: Option<extern "C" fn(*mut c_void, *mut c_void
 }
 
 /// TEST ONLY: a read-back of a frame as 32-bit BGRA rows.
-pub unsafe fn test_read_frame(
-    frame: *mut c_void,
-    out_pixels: *mut c_void,
-    capacity: u32,
-    out_width: *mut u32,
-    out_height: *mut u32,
-) -> i32 {
-    let guard = lock();
-    let mut gx = guard.gx.borrow_mut();
-    let identifier = id(frame);
-    let (width, height) = (gx.s(identifier).width, gx.s(identifier).height);
-    *out_width = width as u32;
-    *out_height = height as u32;
-    let out = if out_pixels.is_null() {
-        None
-    } else {
-        Some(std::slice::from_raw_parts_mut(out_pixels as *mut u8, width as usize * height as usize * 4))
-    };
-    let (result, _, _) = gx.test_read_frame(identifier, out, capacity as u32);
-    result as i32
+pub fn test_read_frame(frame: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
+    with(|gx| {
+        let surface = id(frame);
+        let (width, height) = (gx.s(surface).width, gx.s(surface).height);
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return None;
+        }
+        let size = width.checked_mul(height)?.checked_mul(4)?;
+        let mut pixels = vec![0; size as usize];
+        let (result, _, _) = gx.test_read_frame(surface, Some(&mut pixels), size);
+        (result == 0).then_some((width, height, pixels))
+    })
 }

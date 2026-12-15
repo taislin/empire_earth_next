@@ -565,6 +565,21 @@
       ]
     },
     {
+      "id": "debug_sound_panel",
+      "screen": "debug_sound",
+      "form_id": 22,
+      "view": "Developer Sound Panel",
+      "fixture_reach": "CPU simulation of all ten sliders and the OK button",
+      "milestone": null,
+      "exercise": null,
+      "golden": "debug_sound_panel",
+      "simulator_test": "debug_sound_tests::pixels_and_layout_of_adjusted_sounds",
+      "exclusion_reason": "The retail UI has no opener for this developer panel.",
+      "code": [
+        "screen:DebugSound"
+      ]
+    },
+    {
       "id": "diplomacy_dialog",
       "screen": "diplomacy",
       "form_id": 27,
@@ -928,6 +943,21 @@
       ]
     },
     {
+      "id": "editor_players_epoch_list",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players Tab, an End Epoch List Open",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> the Human row's End Epoch combo box opened by a click (the iced drop-down, else the toolkit's list), then closed",
+      "milestone": "editor-players-epoch-list",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_epoch_list",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_open_combo_boxes",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
+      ]
+    },
+    {
       "id": "editor_players_page2",
       "screen": "editor_subscreens",
       "form_id": null,
@@ -958,6 +988,21 @@
       ]
     },
     {
+      "id": "editor_players_ai_edited",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players > AI Settings, the All Players Active Box Checked and Its Citizen Slider Paged",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> AI Settings -> the All Players row's Active box clicked and its citizen percentage track clicked six times (the iced widgets, else the toolkit's controls)",
+      "milestone": "editor-players-ai-edited",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_ai_checked",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
+      ]
+    },
+    {
       "id": "editor_players_options",
       "screen": "editor_subscreens",
       "form_id": null,
@@ -970,6 +1015,36 @@
       "exclusion_reason": null,
       "code": [
         "players_page:GameOptions"
+      ]
+    },
+    {
+      "id": "editor_players_options_edited",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players > Game Options, Teams Locked and Use Carbon Resource Checked",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> Options -> the Teams Locked and Use Carbon Resource boxes clicked (the iced widgets, else the toolkit's controls)",
+      "milestone": "editor-players-options-edited",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_options_grid",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
+      ]
+    },
+    {
+      "id": "editor_players_options_pair",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players > Game Options, the 1-2 Diplomacy Pair Clicked and Its Help Label",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> Options -> the 1-2 diplomacy pair clicked (the iced widget, else the toolkit's button), the pointer resting on it",
+      "milestone": "editor-players-options-pair",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_options_pair_help",
+      "simulator_test": "editor_subscreens_tests::a_diplomacy_button_draws_its_sprite_once_clicked",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
       ]
     },
     {
@@ -1088,6 +1163,51 @@
       ]
     },
     {
+      "id": "won_internet_login_help",
+      "screen": "won_internet",
+      "form_id": 31,
+      "view": "WON Internet — Login Help",
+      "fixture_reach": "lan_game.py --internet-smoke, login screen → Help (host-internet-login-help)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_login_help_1024x768",
+      "simulator_test": "won_internet_tests::login_help_opens_the_local_page_without_requesting_terms",
+      "exclusion_reason": "The frozen original login capture shows announcements. No original Login Help page was captured before the legacy renderer was removed.",
+      "code": [
+        "won_sub_view:LoginHelp"
+      ]
+    },
+    {
+      "id": "won_internet_lost_username",
+      "screen": "won_internet",
+      "form_id": 31,
+      "view": "WON Internet — Lost Username",
+      "fixture_reach": "lan_game.py --internet-smoke, login screen → Lost Username (host-internet-lost-username)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_login_lost_username_1024x768",
+      "simulator_test": "won_internet_tests::login_help_forms_route_only_valid_input_for_the_visible_panel",
+      "exclusion_reason": "The frozen original login capture shows the sign-in form. No original Lost Username panel was captured before the legacy renderer was removed.",
+      "code": [
+        "won_sub_view:AccountHelp"
+      ]
+    },
+    {
+      "id": "won_internet_lost_password",
+      "screen": "won_internet",
+      "form_id": 31,
+      "view": "WON Internet — Lost Password",
+      "fixture_reach": "lan_game.py --internet-smoke, login screen → Lost Password (host-internet-lost-password)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_login_lost_password_1024x768",
+      "simulator_test": "won_internet_tests::login_help_forms_route_only_valid_input_for_the_visible_panel",
+      "exclusion_reason": "The frozen original login capture shows the sign-in form. No original Lost Password panel was captured before the legacy renderer was removed.",
+      "code": [
+        "won_sub_view:AccountHelp"
+      ]
+    },
+    {
       "id": "won_internet_create_account",
       "screen": "won_internet",
       "form_id": 36,
@@ -1148,6 +1268,66 @@
       ]
     },
     {
+      "id": "won_internet_quick_play_novice",
+      "screen": "won_internet",
+      "form_id": 32,
+      "view": "WON Internet — Quick Play (Novice)",
+      "fixture_reach": "lan_game.py --internet-smoke, Internet lobby → Quick Play → Novice (host-internet-quick-play-novice)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_internet_quick_play_800x600",
+      "simulator_test": "won_internet_tests::quick_play_preference_keyboard_and_pixels",
+      "exclusion_reason": "The frozen original Internet lobby capture shows Lobby & Rooms. No original Quick Play tab was captured before the legacy renderer was removed.",
+      "code": [
+        "won_sub_view:InternetLobby"
+      ]
+    },
+    {
+      "id": "won_internet_quick_play_expert",
+      "screen": "won_internet",
+      "form_id": 32,
+      "view": "WON Internet — Quick Play (Expert)",
+      "fixture_reach": "lan_game.py --internet-smoke, Internet lobby → Quick Play → Expert (host-internet-quick-play-expert)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_internet_quick_play_expert_1024x768",
+      "simulator_test": "won_internet_tests::quick_play_preference_keyboard_and_pixels",
+      "exclusion_reason": "The frozen original Internet lobby capture shows Lobby & Rooms. No original Quick Play tab was captured before the legacy renderer was removed.",
+      "code": [
+        "won_sub_view:InternetLobby"
+      ]
+    },
+    {
+      "id": "won_internet_news",
+      "screen": "won_internet",
+      "form_id": 32,
+      "view": "WON Internet — News",
+      "fixture_reach": "lan_game.py --internet-smoke, Internet lobby → News (host-internet-news)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_internet_news_1024x768",
+      "simulator_test": "won_internet_tests::news_and_help_route_and_search_independently",
+      "exclusion_reason": "The frozen original Internet lobby capture shows Lobby & Rooms. No original Internet News tab was captured before the legacy renderer was removed.",
+      "code": [
+        "won_browser_page:News"
+      ]
+    },
+    {
+      "id": "won_internet_help",
+      "screen": "won_internet",
+      "form_id": 32,
+      "view": "WON Internet — Help",
+      "fixture_reach": "lan_game.py --internet-smoke, Internet lobby → Help (host-internet-help)",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_internet_help_1024x768",
+      "simulator_test": "won_internet_tests::news_and_help_route_and_search_independently",
+      "exclusion_reason": "The frozen original Internet lobby capture shows Lobby & Rooms. No original Internet Help tab was captured before the legacy renderer was removed.",
+      "code": [
+        "won_browser_page:Help"
+      ]
+    },
+    {
       "id": "lan_lobby_browser_host",
       "screen": "lan_lobby",
       "form_id": 30,
@@ -1162,7 +1342,7 @@
         }
       ],
       "golden": "lan_lobby_browser",
-      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_the_forms_and_the_game_room",
+      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_and_forms",
       "exclusion_reason": null,
       "code": [
         "screen:LanLobby",
@@ -1194,7 +1374,7 @@
       "milestone": "host-create-dialog",
       "exercise": "won",
       "golden": "lan_lobby_create_modal",
-      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_the_forms_and_the_game_room",
+      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_and_forms",
       "exclusion_reason": null,
       "code": [
         "lan_view:CreateModal"
@@ -1209,7 +1389,7 @@
       "milestone": "joiner-lan-password",
       "exercise": "won",
       "golden": "lan_lobby_password",
-      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_the_forms_and_the_game_room",
+      "simulator_test": "lan_lobby_tests::pixels_of_the_browser_and_forms",
       "exclusion_reason": null,
       "code": [
         "lan_view:PasswordPrompt"
@@ -1228,6 +1408,21 @@
       "exclusion_reason": null,
       "code": [
         "won_root_tab:DirectConnect"
+      ]
+    },
+    {
+      "id": "won_dialog_create_game",
+      "screen": "won_dialogs",
+      "form_id": null,
+      "view": "WON Internet Host Game dialog",
+      "fixture_reach": "From the Internet lobby, press won_game_host and accept any firewall warning to open the staging host form.",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_dialog_create_game",
+      "simulator_test": "won_dialogs_tests::pixels_message_boxes_and_prompts_golden_hashes",
+      "exclusion_reason": "The frozen WON run has no Internet Host Game capture. Its host-create-dialog shows the LAN browser's name and password form, which submits a preset and bypasses the staging dialog in stagingobj::host_certified. The original renderer for the Internet access and skill controls has been removed, so forcing the current dialog cannot produce the matching original frame for a parity comparison.",
+      "code": [
+        "won_dialog:CreateGame"
       ]
     },
     {
@@ -1375,6 +1570,21 @@
       ]
     },
     {
+      "id": "won_dialog_startup_error",
+      "screen": "won_dialogs",
+      "form_id": null,
+      "view": "WON Dialog — Lobby Initialization Error",
+      "fixture_reach": "Start the lobby without its configuration. The fallback dialog must work before lobby assets load.",
+      "milestone": null,
+      "exercise": null,
+      "golden": "won_dialog_startup_error_800x600",
+      "simulator_test": "won_dialogs_tests::initialization_error_is_dismissible_even_without_lobby_assets",
+      "exclusion_reason": "The fallback renders before the lobby initializes. The original lobby fixture requires successful initialization and captures only in-lobby errors.",
+      "code": [
+        "won_dialog:StartupError"
+      ]
+    },
+    {
       "id": "won_dialog_error",
       "screen": "won_dialogs",
       "form_id": null,
@@ -1417,7 +1627,6 @@
       "exclusion_reason": null,
       "code": [
         "screen:WonStaging",
-        "lan_view:Staging",
         "staging_tab:GameOptions"
       ]
     },
@@ -1593,22 +1802,17 @@
     {
       "form_id": 21,
       "id": "won_net_stat_screen",
-      "reason": "Unreachable legacy EE1 pre-Sierra-WON-GUI form: StatsOpen/StatsCancel live in ee_won_lobby::wonfront (unreachable in AoC; gWonNet is always null per wonnet.rs) and zero callers in the binary push Form 21"
-    },
-    {
-      "form_id": 22,
-      "id": "ds_debug_sound_screen",
-      "reason": "Developer DirectSound debug dialog; unreachable in retail UI"
+      "reason": "Retired WON statistics form. The StatsOpen and StatsCancel handlers remain only in the legacy replay tests."
     },
     {
       "form_id": 37,
       "id": "update_sierra_account_form",
-      "reason": "Unreachable legacy EE1 pre-Sierra-WON-GUI form: only pushed by ar_click_update_account() in ee_won_lobby::wonfront (line 916) which requires ArOpenScreen and non-null gWonNet, never constructed in AoC (wonnet.rs; set!(gWonNet) only writes null_mut())"
+      "reason": "Retired WON account form. The Internet lobby now edits accounts through its own session."
     },
     {
       "form_id": 38,
       "id": "select_server_form",
-      "reason": "Unreachable legacy EE1 pre-Sierra-WON-GUI form: only pushed by ui_calls::open_select_server() (line 123) on UI message 0x441 (ui_thread.rs:480), which nothing in the binary posts, requires Form 30 visible, and reads gWonNet->mServers (always null in AoC)"
+      "reason": "Retired WON server picker. No game code posts the old 0x441 request and the UI thread ignores it."
     },
     {
       "form_id": 39,

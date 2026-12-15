@@ -236,12 +236,13 @@ fn covers_by_kind_in_the_originals_order() {
 fn the_world_steps_by_kind() {
     use EeAreaEffectOp::*;
     let t = template(1);
-    let mut h = Host::default();
-    applied_to(&mut h, &effect(8));
-    removed_from(&mut h, &effect(8));
-    applied_to(&mut h, &effect(1));
-    removed_from(&mut h, &effect(5));
-    assert_eq!(h.ops(), [TargetCloak, TargetUncloak]);
+    assert!(affects_cloak(&effect(8)));
+    assert!(!affects_cloak(&effect(1)));
+    assert!(!affects_cloak(&effect(5)));
+    assert!(camouflage_active(true, 0x8000_0000, false));
+    assert!(!camouflage_active(true, 0x8000_0001, false));
+    assert!(!camouflage_active(false, 0, false));
+    assert!(camouflage_active(false, 1, true));
     // healing: level 3 per second of 2000 ms = 6, capped at the maximum, at least 1
     let mut h = Host::default().answer(TargetHitPoints, true, 50, 0.0).answer(TargetMaxHitPoints, true, 100, 0.0);
     tick(&mut h, &effect(1), &t, 2000.0);
@@ -270,33 +271,42 @@ fn the_building_count() {
     t.mRadius = 3.0;
     let mut e = effect(5);
     // the tile's middle: the rectangle one larger to the right and the bottom
-    let mut h = Host::default().answer(OwnerScale, true, 0, 1.0).answer(CountBuildings, true, 12, 0.0);
-    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.5, y: 30.5 });
-    let c = h.log[1];
-    assert_eq!((c.a, c.b, c.c, c.d, c.e), (17, 27, 23, 33, 1));
+    let mut h = Host::default().answer(OwnerScale, true, 0, 1.0);
+    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.5, y: 30.5 }, |area| {
+        assert_eq!(area.rect, (17, 27, 23, 33));
+        assert!(area.includes((16, 26), 2));
+        assert!(area.includes((23, 33), 1));
+        assert!(!area.includes((16, 26), 1));
+        assert!(!area.includes((24, 33), 2));
+        12
+    });
     assert_eq!((e.mCount, e.mDirty), (8, false), "capped at the maximum");
     // not flagged: nothing counted (the radius still read)
     let mut h = Host::default();
-    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.5, y: 30.5 });
+    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.5, y: 30.5 }, |_| panic!());
     assert_eq!(h.ops(), [OwnerScale]);
     mark_dirty(&mut e);
     assert!(e.mDirty);
     // the tile's corner, a circle: the range squared from the tile
     t.mShape = 2;
-    let mut h = Host::default().answer(OwnerScale, true, 0, 1.5).answer(CountBuildings, true, 3, 0.0);
-    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.0, y: 30.9 });
-    let c = h.log[2];
-    assert_eq!((c.a, c.b, c.c, c.d, c.e, c.f, c.g, c.x), (16, 26, 23, 33, 2, 20, 30, 20.25));
+    let mut h = Host::default().answer(OwnerScale, true, 0, 1.5);
+    recount(&mut h, &mut e, &t, Ge2DPoint { x: 20.0, y: 30.9 }, |area| {
+        assert_eq!(area.rect, (16, 26, 23, 33));
+        assert_eq!(area.circle, Some((20, 30, 20.25)));
+        assert!(area.includes((16, 28), 1));
+        assert!(!area.includes((16, 27), 3));
+        3
+    });
     assert_eq!(e.mCount, 3);
     // a negative cap counts none
     let mut n = effect(5);
     n.mMax = -1;
-    let mut h = Host::default().answer(CountBuildings, true, 3, 0.0);
-    recount(&mut h, &mut n, &template(5), Ge2DPoint { x: 1.0, y: 1.0 });
+    let mut h = Host::default();
+    recount(&mut h, &mut n, &template(5), Ge2DPoint { x: 1.0, y: 1.0 }, |_| 3);
     assert_eq!(n.mCount, 0);
     let mut h = Host::default();
     let mut other = effect(2);
-    recount(&mut h, &mut other, &t, Ge2DPoint { x: 1.0, y: 1.0 });
+    recount(&mut h, &mut other, &t, Ge2DPoint { x: 1.0, y: 1.0 }, |_| panic!());
     mark_dirty(&mut other);
     assert!(h.log.is_empty() && !other.mDirty);
 }
@@ -310,4 +320,22 @@ fn the_checksum_sums_the_bits_as_long() {
     assert_eq!(checksum(&e, Ge2DPoint { x: 1.5, y: -2.0 }, 7), x.wrapping_add(y).wrapping_add(9));
     assert_eq!(scale(&mut Host::default()), 1.0);
     assert_eq!(radius(&mut Host::default().answer(EeAreaEffectOp::OwnerScale, true, 0, 2.5), &template(1)), 10.0);
+}
+
+#[test]
+fn clearing_generated_effects_leaves_incoming_effects_in_order() {
+    use UnitEffectList::{Affecting, Generated};
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<EeAreaEffectList>();
+    assert_send_sync::<EeAreaEffectManagerFields>();
+    let mut unit = crate::world::unit_fields::EeUnitsComplexUnitFields::default();
+    let first = AreaEffectHandle::from_raw(41).unwrap();
+    let second = AreaEffectHandle::from_raw(51).unwrap();
+    Generated.get_mut(&mut unit).items.push(first);
+    Affecting.get_mut(&mut unit).items.extend([second, first]);
+    Generated.get_mut(&mut unit).clear();
+    assert!(unit.mAreaEffects.is_empty());
+    assert_eq!(Affecting.get(&unit).items(), [second, first]);
+    assert_eq!(unit.mAffectingAreaEffects.items(), [second, first]);
+    assert_eq!(AreaEffectHandle::from_raw(0), None);
 }

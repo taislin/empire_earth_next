@@ -1,63 +1,52 @@
-//! `extern "C"` for the main game form's main panel group (`main_group.rs`). The host is Rust over the
-//! group's C++ shims (`main_group_calls.rs`; `User Interface Thread/EEUIFMGMainGroup.cpp`).
-
-use core::ffi::c_void;
+//! A panel borrows its caller's read token across nested command and timer updates.
+//! The group key is resolved on each operation so reentrant actions may replace the group.
 
 use crate::screens::main_group::{self, GroupHost};
 
-struct Host(*mut c_void);
-
-impl Host {
-    /// `EE_SCREENS_MGR_OP_FORMS`: the group's form (0) or the manager's main game form (1).
-    fn form(&self, which: i64) -> *mut c_void {
-        use crate::screens::main_group::EE_SCREENS_MGR_OP_FORMS;
-        Self::host(self.0, EE_SCREENS_MGR_OP_FORMS, which, 0, 0) as *mut c_void
-    }
+pub(super) struct Panel<'a> {
+    pub(super) group: usize,
+    pub(super) scope: &'a crate::sim_world::WorldScope,
 }
 
-impl Host {
-    /// The group's host ops in Rust over the C++ shims (main_group_calls.rs).
-    fn host(group: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        crate::screens::main_group_calls::call(&mut crate::screens::game_cpp::Ffi, group as usize, op, a, b, c)
-    }
-}
-
-impl GroupHost for Host {
+impl GroupHost for Panel<'_> {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        if let Some(rec) = crate::screens::main_form_fields::group_record(self.0) {
-            // SAFETY: the live group's record; no call out while the reference lives
-            if let Some(r) = crate::screens::main_form_fields::group_op(unsafe { &mut *rec }, op, a, b) {
-                return r;
-            }
+        let Some((owner, value)) = super::main_form_fields::with_group(self.group, |group| {
+            (group.owner, super::main_form_fields::group_op(&mut group.fields, op, a, b))
+        }) else {
+            return 0;
+        };
+        if let Some(value) = value {
+            return value;
         }
-        if op == crate::screens::main_group::EE_SCREENS_MGR_OP_UI_STATE {
-            if let Some(rec) = crate::screens::main_form_fields::record(self.form(0)) {
-                // SAFETY: the group's live form's record (its mOwner, an EEUIFMainGame)
-                return unsafe { (*rec).mUIState } as i64;
-            }
+        if op == main_group::EE_SCREENS_MGR_OP_UI_STATE {
+            return super::main_form_fields::with_fields(owner, |fields| i64::from(fields.mUIState)).unwrap_or(0);
         }
-        if let Some(r) = crate::screens::hud_views::main_group(op, a, b, c) {
+        if let Some(r) = crate::screens::hud_views::main_group(self.scope, op, a, b, c) {
             return r;
         }
-        if let Some(r) = crate::screens::hud_views::main_group_toolkit(|| self.form(0), || self.form(1), op, a, b) {
+        if op == main_group::EE_SCREENS_MGR_OP_REMOVE_HOT_KEYS {
+            super::ui14a_direct::Shortcuts(owner as *mut _).clear(a as usize);
+            return 0;
+        }
+        if let Some(r) = crate::screens::hud_views::main_group_visibility(op, a, b) {
             return r;
         }
-        if let Some(r) = crate::screens::hud_direct::main_group(|| self.form(0), op, a, b) {
+        if let Some(r) = crate::screens::hud_direct::main_group(op, a, b) {
             return r;
         }
-        Self::host(self.0, op, a, b, c)
+        if op == main_group::EE_SCREENS_MGR_OP_SHOW_COMMANDS {
+            super::main_group_calls::show_commands(&mut super::game_cpp::Ffi, self.group, a as usize, self);
+            return 0;
+        }
+        super::main_group_calls::call(&mut super::game_cpp::Ffi, self.group, op, a, b, c)
     }
 }
 
-/// `EEUIFMGMainGroup`'s member `which` (`EE_SCREENS_MGR_DO_*`) on the group with the unit `unit` (an `EEUnit*`) and
-/// `b` (a command button's button | its control << 32): `GetSelectedUnit`'s unit, `WantsRefresh`'s answer, else 0.
-pub fn ee_screens_main_group_member(group: *mut c_void, which: u32, unit: *mut c_void, b: i64) -> i64 {
-    main_group::member(&mut Host(group), which, unit as i64, b)
-}
-
-/// The main group's shown unit (`ee_screens_main_group_member(group, EE_SCREENS_MGR_DO_SELECTED_UNIT, NULL, 0)`, an
-/// `EEUnit*`) for Rust callers.
-pub(crate) fn selected_unit(group: *mut c_void) -> *mut c_void {
-    ee_screens_main_group_member(group, main_group::EE_SCREENS_MGR_DO_SELECTED_UNIT, core::ptr::null_mut(), 0)
-        as *mut c_void
+/// A network message refreshes the shown unit and its buttons together.
+pub(crate) fn show_selected_commands(group: usize) {
+    crate::sim_world::WorldScope::with_current(|scope| {
+        let mut panel = Panel { group, scope };
+        let unit = main_group::selected_unit(&mut panel) as usize;
+        super::main_group_calls::show_commands(&mut super::game_cpp::Ffi, group, unit, &mut panel);
+    });
 }

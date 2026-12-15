@@ -10,10 +10,7 @@
 //! Determinism: the goals are created, cloned and queued in the original's order (each `Clone` makes a goal id).
 
 use crate::units::group::{unit_type, world_unit};
-use crate::units::host::{
-    EeGoalSpec, GoalHandle, Host, HostRef, EE_GOAL_CTOR_ATTACK_UNIT, EE_GOAL_CTOR_BUILD_REPAIR, EE_GOAL_CTOR_GATHER,
-    EE_GOAL_CTOR_LOCATION_2D, EE_GOAL_CTOR_LOCATION_XY, EE_GOAL_CTOR_PATROL_ROUTE, EE_UNIT_ID_NONE,
-};
+use crate::units::host::{EeGoalSpec, GoalHandle, Host, HostRef, EE_UNIT_ID_NONE};
 use crate::units::store::EeUnitRecord;
 
 /// `kUnitTypeAirport`, `kUnitTypeNavyYard`, `kUnitTypeFarm`, `kUnitTypePathPoint` (ee/EEUnitClassIDs.h)
@@ -46,8 +43,7 @@ const COMMAND_TARGET: i32 = 0xba;
 
 /// The location goal both bodies make: `new EEUGLocation(GE2DPoint(x, y), true, true, false, 0.0f, false, 0)`.
 fn location_goal(host: &mut impl Host, x: f32, y: f32) -> Option<GoalHandle> {
-    let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_LOCATION_2D);
-    spec.point = [x, y, 0.0];
+    let spec = EeGoalSpec::Move { point: [x, y], b1c: true };
     host.goal_new(&spec)
 }
 
@@ -57,8 +53,7 @@ fn at_war(host: &mut impl Host, target: &EeUnitRecord, player: u64) -> bool {
     if target.player == player {
         return false;
     }
-    let Some(me) = host.player_record(player) else { return false };
-    host.player_record(target.player).and_then(|p| p.enemies.get(me.id as usize).copied()).unwrap_or(0) != 0
+    host.hostile_to(target.player, player)
 }
 
 /// The attack goal's copy for one airport (`EEAttackUnitCast(theGoal->Clone())`) and the goal a queue takes: the
@@ -120,10 +115,7 @@ pub fn set_airport_command(
                         Some(id) => id,
                         None => host.unit_complex_id(target.id),
                     };
-                    let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_ATTACK_UNIT);
-                    spec.unit_a = attacker;
-                    spec.unit_b = target.id;
-                    spec.flag_a = 1;
+                    let spec = EeGoalSpec::AttackUnit { attacker, target: target.id, convert: false, b1c: true };
                     goal = host.goal_new(&spec);
                     attack = true;
                 }
@@ -224,9 +216,7 @@ fn rally_goal(
                 host.unit(complex).is_some_and(|c| c.built != 0)
             } && target.player == building.player))
     {
-        let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_GATHER);
-        spec.unit_a = target.id;
-        spec.flag_a = 1;
+        let spec = EeGoalSpec::Gather { resource: target.id, dropoff: EE_UNIT_ID_NONE, b1c: true };
         rally.goal = host.goal_new(&spec);
         rally.has_goal = true;
         rally.command = COMMAND_TARGET;
@@ -243,16 +233,12 @@ fn rally_goal(
         if !at_war(host, target, building.player) {
             return location(host, rally);
         }
-        let visible = host.unit_seen_by(target.id, owner) || host.unit_ghost_seen(target.id);
-        if visible
-            && host.unit_class_targetable(target.id)
+        let seen = host.unit_seen_by(target.id, owner);
+        if host.rally_targetable(target.id, seen)
             && ((building.category != CATEGORY_AIRPLANE && building.category != CATEGORY_PLANET_SPACESHIP)
                 || host.unit_can_attack_class(building.id, target.id))
         {
-            let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_ATTACK_UNIT);
-            spec.unit_a = building.id;
-            spec.unit_b = target.id;
-            spec.flag_a = 1;
+            let spec = EeGoalSpec::AttackUnit { attacker: building.id, target: target.id, convert: false, b1c: true };
             rally.goal = host.goal_new(&spec);
             rally.has_goal = true;
             rally.command = COMMAND_ATTACK;
@@ -262,19 +248,14 @@ fn rally_goal(
         return location(host, rally);
     }
     let goal = if target.unit_type == UNIT_TYPE_FARM
-        || (target.land_building != 0 && target.hit_points < host.unit_max_hit_points(target.id))
+        || (target.land_building != 0 && target.hit_points < i64::from(host.unit_max_hit_points(target.id)))
     {
-        let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_BUILD_REPAIR);
-        spec.unit_a = target.id;
-        spec.flag_a = 1;
+        let spec = EeGoalSpec::Build { target: target.id, b1c: true };
         host.goal_new(&spec)
     } else if target.unit_type == UNIT_TYPE_PATH_POINT {
         let complex = host.unit_complex_id(target.id);
         let route = host.unit_patrol_group(complex);
-        let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_PATROL_ROUTE);
-        spec.unit_a = complex;
-        spec.object = route.0;
-        spec.flag_a = 1;
+        let spec = EeGoalSpec::PatrolRoute { route, target: complex, b1c: true };
         host.goal_new(&spec)
     } else if host.unit_garrison_capacity(target.id) > 0 && host.unit_has_tile_node(target.id) && target.hit_points > 0
     {
@@ -503,8 +484,7 @@ pub fn stop_active_group(host: &mut impl Host, selection: HostRef) {
         host.unit_clear_goal_queue(unit, 0);
         host.unit_clear_goals(unit);
         if record.command == ACTION_FLY || !airborne(record.command) {
-            let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_LOCATION_XY);
-            spec.point = [record.tile_x as f32, record.tile_y as f32, 0.0];
+            let spec = EeGoalSpec::Move { point: [record.tile_x as f32, record.tile_y as f32], b1c: false };
             if let Some(goal) = host.goal_new(&spec) {
                 host.unit_set_goal(unit, goal);
             }
@@ -851,8 +831,8 @@ mod tests {
                 ClearBuildTargets(flying),
                 ClearQueue(flying, 0),
                 ClearGoals(flying),
-                GoalNew(EE_GOAL_CTOR_LOCATION_XY, 0),
-                Spec(EE_GOAL_CTOR_LOCATION_XY, EE_UNIT_ID_NONE, EE_UNIT_ID_NONE, [seven, nine, 0], 0, 0),
+                GoalNew(10, 0),
+                Spec(10, EE_UNIT_ID_NONE, EE_UNIT_ID_NONE, [seven, nine, 0], 0, 0),
                 UnitSetGoal(flying, 1),
                 StartAction(flying, ACTION_PREPARE_TO_MOVE),
                 ClearBuildTargets(landing),

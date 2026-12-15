@@ -1,21 +1,26 @@
-//! The rasterizer as Rust draws call it: one C++ table (`EeGfxRaster`, filled once in `EERenderObject.cpp` over
-//! `gRasterizer` and the current screen `gScreenIndex`) of the `GERasterizer` state and draw calls the effects' and
-//! render objects' draw passes make, the capture's lighting set-ups and fog factor, and a model's draw by handle
-//! (`GEModel*`). Rust code draws through the `Raster` trait: the table in the game, a log in the tests.
+//! The rasterizer as Rust draws reach it: the game's table (`EeGfxRaster`, ee_game's `ro_raster.rs`) of what a draw
+//! list's replay hands on (the capture's lighting set-ups, a model's draw, the depth range, the screen-space texts,
+//! lines and bars, a flushed effect batch) and what a list answers (the camera, the screen, the lighting inputs, the
+//! texture loads). Rust code draws into a [`DrawList`] and replays it into the table (`DrawList::replay`); the tests
+//! log it (`DrawList::log_lines` into a `LogRaster`, the tests' answers).
 //!
 //! Drawn only (the renderer's thread).
 
 use std::ffi::c_void;
 
-use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeRectangle, GeTransformation};
+use ee_base::math::types::{Ge2DPoint, GeRectangle, GeTransformation};
 
-use crate::gfx::effects::{EeGfxColor, EeGfxEffectQuad};
-use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
+use crate::gfx::draw_list::{DrawList, FogAnswer, Resources, SceneReads, ScreenAnswer};
+use crate::gfx::effects::EeGfxColor;
+use crate::gfx::lighting::{EeGfxLighting, EeGfxLightingInputs};
+#[cfg(test)]
 use crate::gfx::raster_direct;
+use crate::gfx::raster_direct::scene;
 use crate::renderer::built_models::BuiltModelId;
 pub use crate::renderer::built_models::ModelCounts;
-use crate::renderer::textures::MaterialTexture;
+use crate::renderer::textures::{AnimatedTextureId, MaterialTexture};
+use crate::renderer::world2d::BarSlot;
+use ee_sim::geom::model_handle::ModelHandle;
 pub use ee_sim::world::unit::ModelVolumes;
 
 /// `kZBufferTestOnly`, `kZBufferTestAndWrite` (rust/render/gestate.h).
@@ -36,30 +41,33 @@ pub const EE_GFX_SPRITE_GLOW: u32 = 0;
 pub const EE_GFX_SPRITE_GROUND: u32 = 1;
 pub const EE_GFX_SPRITE_BLENDED: u32 = 2;
 
-/// A model to draw: one of the Graphics Engine's (`GEModel*` of the model manager, opaque to Rust: the units' loaded
-/// models, the volcano's; null for none) or one built in Rust (the procedural models: R4.5b step 3,
-/// `renderer::built_models`).
+/// A model to draw: none, a loaded one (a node of the model cache: the units' and effects' models, R4.5b step 6) or
+/// one built in Rust (the procedural models: R4.5b step 3, `renderer::built_models`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeGfxModel {
-    Ge(EeGfxGeModel),
+    None,
+    Loaded(ModelHandle),
     Built(BuiltModelId),
 }
 
-/// A model of the Graphics Engine's model manager (`GEModel*`; null for none), opaque to Rust.
-pub type EeGfxGeModel = *mut c_void;
-
 impl EeGfxModel {
     /// No model.
-    pub const NULL: EeGfxModel = EeGfxModel::Ge(std::ptr::null_mut());
+    pub const NULL: EeGfxModel = EeGfxModel::None;
 
-    /// The GE model at `address` as a record keeps it (a graphic object's models, an orbital's, the volcano's).
-    pub fn ge_at(address: usize) -> EeGfxModel {
-        EeGfxModel::Ge(address as EeGfxGeModel)
+    /// The loaded model a record keeps (a graphic object's models, an orbital's, a turret's), none for none.
+    pub fn loaded(model: Option<ModelHandle>) -> EeGfxModel {
+        model.map_or(EeGfxModel::None, EeGfxModel::Loaded)
     }
 
-    /// Whether this is no model (a null GE model).
+    /// Whether this is no model.
     pub fn is_null(self) -> bool {
-        matches!(self, EeGfxModel::Ge(p) if p.is_null())
+        self == EeGfxModel::None
+    }
+
+    /// The tests' stand-in for a loaded model (`n` its index, the log's number).
+    #[cfg(test)]
+    pub fn test_loaded(n: u32) -> EeGfxModel {
+        EeGfxModel::Loaded(ModelHandle::new(n, std::num::NonZeroU32::MIN))
     }
 }
 
@@ -91,7 +99,7 @@ impl BuiltSlot {
     pub(crate) fn set(&self, model: EeGfxModel) {
         *self.slot() = match model {
             EeGfxModel::Built(id) => Some(id),
-            EeGfxModel::Ge(_) => None,
+            EeGfxModel::None | EeGfxModel::Loaded(_) => None,
         };
     }
 
@@ -115,6 +123,12 @@ impl EeGfxTexture {
     /// The renderer's texture `texture` (none: no texture).
     pub fn new(texture: Option<MaterialTexture>) -> EeGfxTexture {
         EeGfxTexture(texture)
+    }
+
+    /// A loaded texture (a graphic object's: none, or the renderer's animated texture) at the frame it shows when
+    /// drawn.
+    pub fn loaded(texture: Option<AnimatedTextureId>) -> EeGfxTexture {
+        EeGfxTexture(texture.map(MaterialTexture::current))
     }
 
     /// What a material holding this texture samples (None: untextured).
@@ -141,11 +155,6 @@ impl EeGfxTexture {
     }
 }
 
-/// A texture of the Graphics Engine's texture manager (`GETexture*`, null for none) as a graphic object's media hold
-/// it (`mTextures`), opaque to Rust: a draw takes the renderer's texture it is (`EeGfxRaster::ge_texture`) until the
-/// graphic objects' media hold renderer textures.
-pub type EeGfxGeTexture = *mut c_void;
-
 /// A graphic object (`EEGraphicObject*`: its tag store's colour groups, `group_color`), opaque to Rust.
 pub type EeGfxObject = *mut c_void;
 
@@ -155,6 +164,8 @@ pub(crate) const STAGE_OP_MODULATE: u32 = 2;
 pub(crate) const MIP_FILTER_POINT: u32 = 1;
 /// `kAddressingClamp`.
 pub(crate) const ADDRESSING_CLAMP: u32 = 0;
+/// `kAddressingWrap` (the graphic objects' textures).
+pub(crate) const ADDRESSING_WRAP: u32 = 2;
 
 /// A texture's load (`GETextureDescription`: not 3D-renderable, no transparency) and the stage settings made on it
 /// after (`SetStageAlphaMode`, `SetStageColorMode`, `SetStageMinFilterMode`, `SetStageMagFilterMode`,
@@ -169,6 +180,8 @@ pub struct EeGfxTextureLoad {
     pub frame_format: u32,
     /// `mSurfaceVolatility`
     pub volatility: u32,
+    /// `mUseTexturePack`: the texture pack's file when the pack is on and has it (`texture_files`)
+    pub use_pack: bool,
     /// `mHasAlpha`, `mCreateMIPMaps`
     pub has_alpha: bool,
     pub mip_maps: bool,
@@ -190,6 +203,7 @@ impl EeGfxTextureLoad {
             mip_levels_to_drop: 0,
             frame_format: 0,
             volatility: 1,
+            use_pack: true,
             has_alpha: true,
             mip_maps: true,
             alpha_mode: STAGE_OP_MODULATE,
@@ -207,10 +221,8 @@ impl EeGfxTextureLoad {
 pub struct EeGfxRaster {
     /// one of the capture's lighting set-ups (`SetWhiteLighting` ...)
     pub lighting: fn(kind: EeGfxLighting),
-    /// `GetFogFactor` (it reads the fog's attributes and turns the fog off when it is on)
-    pub fog_factor: fn(location: *const Ge3DPoint, fog: u32) -> f32,
     /// `Draw(model, screen, opacity, gOrthographicView)`
-    pub model_draw: fn(model: EeGfxModel, opacity: f32) -> i32,
+    pub model_draw: fn(model: EeGfxModel, opacity: f32),
     /// the render snapshot's camera transformation (`gRenderSnapshot.mCamera`)
     pub camera: fn() -> GeTransformation,
     /// the main viewport's depth range, then the viewport set on the rasterizer (`gU4E8F08`)
@@ -218,11 +230,11 @@ pub struct EeGfxRaster {
     /// the camera's yaw (`gRenderSnapshot.mCameraYaw`)
     pub camera_yaw: fn() -> f32,
     /// `GetScreenPoint`: the world point's place on the screen (the camera, then the main viewport)
-    pub screen_point: fn(point: *const Ge3DPoint, x: *mut f32, y: *mut f32),
-    /// a `GEText` in Tahoma 10, transparent and centred at (`x`, `y`) in `color`, its text the NUL-terminated UTF-8
+    pub frame_view: fn() -> (crate::geval::viewport::GeViewport, bool),
+    /// a `GEText` in Tahoma 10, transparent and centred at (`x`, `y`) in `color`, its text the UTF-8
     /// `text`, drawn by `DrawClippedText` clipped to the viewport's view rectangle on the main game form (the scenario
     /// editor's under a free camera)
-    pub draw_text: fn(x: f32, y: f32, text: *const u8, color: EeGfxColor),
+    pub draw_text: fn(x: f32, y: f32, text: &[u8], color: EeGfxColor),
     /// the renderer's texture `name` (a game texture name) loaded as `load` asks, sampled with its stage (the
     /// texture manager's `LoadTexture(name, description)` and stage settings, made by the renderer: R4.5b step 5);
     /// none when its file is not found
@@ -231,32 +243,25 @@ pub struct EeGfxRaster {
     /// (`SetOpacityPerVertex`), drawn (`Draw(&line, 1, screen)`); the draw's result
     pub screen_line: fn(x0: f32, y0: f32, x1: f32, y1: f32, opacity0: f32, opacity1: f32) -> i32,
 
-    /// the main viewport's rear clipping distance set to `distance` (`gU4E8F08.SetRearClippingDistance`; not set on the
-    /// rasterizer); the old one
-    pub rear_clipping: fn(distance: f32) -> f32,
-    /// `DrawSky(model, screen, 1.0f, sorted)`
-    pub draw_sky: fn(model: EeGfxModel, sorted: bool) -> i32,
     /// the screen's `Get32BitTextureSupport`
     pub texture_32bit: fn() -> bool,
-    /// the bar rhombus `which` (0 the fill, 1 its back): its rectangle (null: kept) and four vertex colours
-    /// (`SetColorPerVertex`; null: kept)
-    pub bar_set: fn(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor),
-    /// the bar rhombus `which` drawn (`Draw(rhombus, screen)`)
-    pub bar_draw: fn(which: u32) -> i32,
-    /// `count` (at most 64) screen lines in the line texture from u `start_u` to `end_u`, drawn as one batch
-    pub screen_lines: fn(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32,
+    /// Update the bar rectangle and vertex colours independently. Omitted values stay unchanged.
+    pub bar_set: fn(slot: BarSlot, rect: Option<GeRectangle>, colors: Option<[EeGfxColor; 4]>),
+    pub bar_draw: fn(slot: BarSlot),
+    /// One batch of at most 64 lines in the line texture from u `start_u` to `end_u`.
+    pub screen_lines: fn(lines: &[EeGfxScreenLine], start_u: f32, end_u: f32),
     /// a unit's label (`EEROUnits::DrawLabels`, 0x516692): a transparent centred `GEText` in the labels' font (`font`:
-    /// 0 the default, 1 Tahoma 12, 2 Tahoma 16) and `color`, its text the NUL-terminated UTF-8 `text`, at (`x`, `y`),
+    /// 0 the default, 1 Tahoma 12, 2 Tahoma 16) and `color`, its text the UTF-8 `text`, at (`x`, `y`),
     /// drawn clipped by the targets `label_targets` gives for its height (none under the free camera): the main game
     /// form's `view` and `strip`, or the scenario editor's `view`
     pub label: fn(
-        text: *const u8,
+        text: &[u8],
         x: f32,
         y: f32,
         color: EeGfxColor,
         font: u32,
-        view: *const GeRectangle,
-        strip: *const GeRectangle,
+        view: &GeRectangle,
+        strip: &GeRectangle,
         bottom: f32,
     ),
     /// the main viewport's camera inverse (`gU4E8F08.GetCameraInverse()`), the render snapshot's camera pitch
@@ -268,24 +273,12 @@ pub struct EeGfxRaster {
         kind: crate::renderer::effects::EffectBatchKind,
         vertices: &[crate::renderer::effects::EffectVertex],
         texture: EeGfxTexture,
-    ) -> i32,
-    /// `gScreenIndex` (the screen the rasterizer's state is set for: raster_direct.rs)
-    pub screen: fn() -> u32,
-    /// the renderer's texture a GE texture (`GETexture*`, a graphic object's) is: its animated texture, at a fixed
-    /// frame or the one it shows when drawn (none: untextured)
-    /// (unsafe: `texture` is null or a live texture of the texture manager's, or a frame of one)
-    pub ge_texture: unsafe fn(texture: EeGfxGeTexture) -> EeGfxTexture,
-    /// `gRasterizer`'s Rust objects: the DX7 rasterizer's (returned) and its base's (`*base`) (raster_direct.rs makes
-    /// the state calls on them)
-    pub rasterizer: fn(base: *mut *mut c_void) -> *mut c_void,
-}
-
-impl EeGfxRaster {
-    fn rast(&self) -> raster_direct::Rast {
-        let mut ge = std::ptr::null_mut();
-        let dx7 = (self.rasterizer)(&mut ge);
-        raster_direct::Rast { dx7: dx7 as _, ge: ge as _, screen: (self.screen)() }
-    }
+    ),
+    /// the card's `GetCanModulateTextureAlpha` on the current screen (a capability, not a render state: the 3D
+    /// scene's draw state is the renderer's, raster_direct.rs `scene`)
+    pub can_modulate_alpha: fn() -> bool,
+    /// what the lighting set-ups read now (`lighting::lighting`'s inputs: a draw list's answers follow them)
+    pub lighting_inputs: fn() -> EeGfxLightingInputs,
 }
 
 /// The rasterizer's fog (`GERFogAttributes`).
@@ -307,468 +300,51 @@ pub struct EeGfxScreenLine {
     pub end: Ge2DPoint,
 }
 
-/// The rasterizer as the draws call it.
-pub trait Raster {
-    fn set_alpha_ref(&mut self, value: f32);
-    fn get_fog(&mut self) -> u32;
-    fn set_fog(&mut self, state: u32);
-    fn get_ambient(&mut self) -> EeGfxColor;
-    fn set_ambient(&mut self, color: EeGfxColor);
-    fn set_zbuffer(&mut self, mode: u32);
-    fn set_blending(&mut self, source: u32, destination: u32);
-    fn set_shading_source(&mut self, source: u32);
-    fn set_alpha_testing(&mut self, state: u32);
-    fn lighting(&mut self, kind: EeGfxLighting);
-    fn fog_factor(&mut self, location: &Ge3DPoint, fog: u32) -> f32;
-    fn model_opacity(&mut self, model: EeGfxModel, opacity: f32);
-    fn model_transform(&mut self, model: EeGfxModel, transformation: &GeTransformation);
-    fn model_scale(&mut self, model: EeGfxModel, scale: f32);
-    fn model_prepare(&mut self, model: EeGfxModel);
-    fn model_draw(&mut self, model: EeGfxModel, opacity: f32) -> i32;
-    fn model_texture(&mut self, model: EeGfxModel, texture: EeGfxTexture);
-    fn model_scroll_v(&mut self, model: EeGfxModel, delta: f32);
-    fn model_restore_v(&mut self, model: EeGfxModel);
-    fn model_color(&mut self, model: EeGfxModel, color: EeGfxColor);
-    fn model_own_texture(&mut self, model: EeGfxModel, texture: EeGfxTexture);
-    fn camera(&mut self) -> GeTransformation;
-    fn standing_plane(&mut self) -> EeGfxModel;
-    fn depth_range(&mut self, near: f32, far: f32);
-    fn set_zcompare(&mut self, mode: u32);
-    fn model_material_opacity(&mut self, model: EeGfxModel, opacity: f32);
-    fn model_transform_scaled(&mut self, model: EeGfxModel, transformation: &GeTransformation, x: f32, y: f32, z: f32);
-    fn model_frame(&mut self, model: EeGfxModel, frame: u32);
-    fn model_pre_transform(&mut self, model: EeGfxModel, transformation: &GeTransformation);
-    fn model_scroll_u(&mut self, model: EeGfxModel, delta: f32);
-    fn model_restore_u(&mut self, model: EeGfxModel);
-    fn get_culling(&mut self) -> u32;
-    fn set_culling(&mut self, mode: u32);
-    fn model_shift_v(&mut self, model: EeGfxModel, delta: f32);
-    #[allow(clippy::too_many_arguments)]
-    fn ground_quad(
-        &mut self,
-        center: &Ge3DPoint,
-        color: EeGfxColor,
-        yaw: f32,
-        size: f32,
-        heights: &[f32; 4],
-        brightness: f32,
-        alpha_ref: f32,
-    );
-    #[allow(clippy::too_many_arguments)]
-    fn ground_strip(
-        &mut self,
-        from: &Ge3DPoint,
-        to: &Ge3DPoint,
-        width: f32,
-        color: EeGfxColor,
-        offset: (f32, f32),
-        size: (f32, f32),
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    );
-    fn texture_frame(&mut self, texture: EeGfxTexture, frame: u32);
-    fn camera_yaw(&mut self) -> f32;
-    fn get_zbuffer(&mut self) -> u32;
-    fn get_zcompare(&mut self) -> u32;
-    fn model_tween(&mut self, model: EeGfxModel, next: u32, fraction: f32);
-    fn screen_point(&mut self, point: &Ge3DPoint) -> (f32, f32);
-    /// `text` without a NUL
-    fn draw_text(&mut self, x: f32, y: f32, text: &str, color: EeGfxColor);
-    fn model_stretch(&mut self, model: EeGfxModel, length: f32, width: f32, scroll: f32);
-    fn model_unstretch(&mut self, model: EeGfxModel);
-    fn vertex_count(&mut self, model: EeGfxModel) -> u32;
-    fn vertex_point(&mut self, model: EeGfxModel, index: u32) -> Ge3DPoint;
-    fn set_vertex_point(&mut self, model: EeGfxModel, index: u32, point: &Ge3DPoint);
-    fn model_bounds(&mut self, model: EeGfxModel);
-    fn model_normals(&mut self, model: EeGfxModel);
-    #[allow(clippy::too_many_arguments)]
-    fn sprite(
-        &mut self,
-        kind: u32,
-        position: &Ge3DPoint,
-        color: EeGfxColor,
-        rotation: f32,
-        size: f32,
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    );
-    fn get_alpha_ref(&mut self) -> f32;
-    fn get_blending(&mut self) -> (u32, u32);
-    fn create_model(&mut self, polygons: u32, vertices: u32, sub_models: u32, name: &str, flags: u32) -> EeGfxModel;
-    fn create_sub_model(&mut self, polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel;
-    fn model_reference(&mut self, model: EeGfxModel);
-    fn model_dereference(&mut self, model: EeGfxModel);
-    fn sub_model(&mut self, model: EeGfxModel, index: u32) -> EeGfxModel;
-    fn store_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]);
-    fn material_ranges(&mut self, model: EeGfxModel, polygons: u32, vertices: u32);
-    fn bounding_radius(&mut self, model: EeGfxModel) -> f32;
-    /// A built model's centre, radius and box (what its unit's physical model keeps of the farm's ground); None for
-    /// a GE model or none
-    fn bounding_volumes(&mut self, model: EeGfxModel) -> Option<ModelVolumes>;
-    fn copy_vertices(&mut self, from: EeGfxModel, to: EeGfxModel, normals: bool);
-    fn texture_wrap(&mut self, texture: EeGfxTexture);
-    fn load_texture(&mut self, name: &str, load: &EeGfxTextureLoad) -> EeGfxTexture;
-    fn screen_line(&mut self, from: (f32, f32), to: (f32, f32), opacity0: f32, opacity1: f32) -> i32;
-
-    fn get_alpha_testing(&mut self) -> u32;
-    fn rear_clipping(&mut self, distance: f32) -> f32;
-    fn draw_sky(&mut self, model: EeGfxModel, sorted: bool) -> i32;
-    fn texture_32bit(&mut self) -> bool;
-    fn can_modulate_alpha(&mut self) -> bool;
-    fn set_ambient_intensity(&mut self, value: f32);
-    fn get_fog_attributes(&mut self) -> EeGfxFogAttributes;
-    fn set_fog_type(&mut self, kind: u32);
-    fn set_fog_color(&mut self, color: EeGfxColor);
-    fn set_fog_range(&mut self, start: f32, end: f32);
-    fn frame_textures(&mut self, model: EeGfxModel, texture: EeGfxTexture);
-    fn group_color(&mut self, object: EeGfxObject, color: EeGfxColor, part: u32);
-    fn sub_model_offset(&mut self, model: EeGfxModel, scale: f32) -> GeTransformation;
-    fn bar_set(&mut self, which: u32, rect: Option<&GeRectangle>, colors: Option<&[EeGfxColor; 4]>);
-    fn bar_draw(&mut self, which: u32) -> i32;
-    fn screen_lines(&mut self, lines: &[EeGfxScreenLine], start_u: f32, end_u: f32) -> i32;
-    /// `text` without a NUL
-    #[allow(clippy::too_many_arguments)]
-    fn label(
-        &mut self,
-        text: &[u8],
-        x: f32,
-        y: f32,
-        color: EeGfxColor,
-        font: u32,
-        view: &GeRectangle,
-        strip: &GeRectangle,
-        bottom: f32,
-    );
-    fn camera_inverse(&mut self) -> GeTransformation;
-    fn camera_pitch(&mut self) -> f32;
-    fn batch_quad(&mut self, which: u32, quad: &EeGfxEffectQuad, index: u32);
-    fn batch_draw(&mut self, which: u32, count: u32, texture: EeGfxTexture) -> i32;
-}
-
-impl Raster for &EeGfxRaster {
-    fn set_alpha_ref(&mut self, value: f32) {
-        self.rast().set_alpha_ref(value)
-    }
-    fn get_fog(&mut self) -> u32 {
-        self.rast().fog()
-    }
-    fn set_fog(&mut self, state: u32) {
-        self.rast().set_fog(state)
-    }
-    fn get_ambient(&mut self) -> EeGfxColor {
-        self.rast().ambient()
-    }
-    fn set_ambient(&mut self, color: EeGfxColor) {
-        self.rast().set_ambient(color)
-    }
-    fn set_zbuffer(&mut self, mode: u32) {
-        self.rast().set_zbuffer(mode)
-    }
-    fn set_blending(&mut self, source: u32, destination: u32) {
-        self.rast().set_blending(source, destination)
-    }
-    fn set_shading_source(&mut self, source: u32) {
-        self.rast().set_shading_source(source)
-    }
-    fn set_alpha_testing(&mut self, state: u32) {
-        self.rast().set_alpha_testing(state)
-    }
-    fn lighting(&mut self, kind: EeGfxLighting) {
-        (self.lighting)(kind)
-    }
-    fn fog_factor(&mut self, location: &Ge3DPoint, fog: u32) -> f32 {
-        (self.fog_factor)(location, fog)
-    }
-    fn model_opacity(&mut self, model: EeGfxModel, opacity: f32) {
-        raster_direct::opacity(model, opacity)
-    }
-    fn model_transform(&mut self, model: EeGfxModel, transformation: &GeTransformation) {
-        raster_direct::transform(model, transformation)
-    }
-    fn model_scale(&mut self, model: EeGfxModel, scale: f32) {
-        raster_direct::scale(model, scale)
-    }
-    fn model_prepare(&mut self, _model: EeGfxModel) {
-        // `PrepareTransforms`: the draw composes the transforms from its draw state (R4.5b step 1)
-    }
-    fn model_draw(&mut self, model: EeGfxModel, opacity: f32) -> i32 {
-        (self.model_draw)(model, opacity)
-    }
-    fn model_texture(&mut self, model: EeGfxModel, texture: EeGfxTexture) {
-        raster_direct::material_texture(model, texture)
-    }
-    fn model_scroll_v(&mut self, model: EeGfxModel, delta: f32) {
-        raster_direct::scroll_v(model, delta)
-    }
-    fn model_restore_v(&mut self, model: EeGfxModel) {
-        raster_direct::restore_v(model)
-    }
-    fn model_color(&mut self, model: EeGfxModel, color: EeGfxColor) {
-        raster_direct::color(model, color)
-    }
-    fn model_own_texture(&mut self, model: EeGfxModel, texture: EeGfxTexture) {
-        raster_direct::own_texture(model, texture)
-    }
-    fn camera(&mut self) -> GeTransformation {
-        (self.camera)()
-    }
-    fn standing_plane(&mut self) -> EeGfxModel {
-        crate::gfx::effect_batch::plane_model(true)
-    }
-    fn depth_range(&mut self, near: f32, far: f32) {
-        (self.depth_range)(near, far)
-    }
-    fn set_zcompare(&mut self, mode: u32) {
-        self.rast().set_zcompare(mode)
-    }
-    fn model_material_opacity(&mut self, model: EeGfxModel, opacity: f32) {
-        raster_direct::material_opacity(model, opacity)
-    }
-    fn model_transform_scaled(&mut self, model: EeGfxModel, transformation: &GeTransformation, x: f32, y: f32, z: f32) {
-        raster_direct::transform_scaled(model, transformation, x, y, z)
-    }
-    fn model_frame(&mut self, model: EeGfxModel, frame: u32) {
-        raster_direct::frame(model, frame)
-    }
-    fn model_pre_transform(&mut self, model: EeGfxModel, transformation: &GeTransformation) {
-        raster_direct::pre_transform(model, transformation)
-    }
-    fn model_scroll_u(&mut self, model: EeGfxModel, delta: f32) {
-        raster_direct::scroll_u(model, delta)
-    }
-    fn model_restore_u(&mut self, model: EeGfxModel) {
-        raster_direct::restore_u(model)
-    }
-    fn get_culling(&mut self) -> u32 {
-        self.rast().culling()
-    }
-    fn set_culling(&mut self, mode: u32) {
-        self.rast().set_culling(mode)
-    }
-    fn model_shift_v(&mut self, model: EeGfxModel, delta: f32) {
-        raster_direct::shift_v(model, delta)
-    }
-    fn ground_quad(
-        &mut self,
-        center: &Ge3DPoint,
-        color: EeGfxColor,
-        yaw: f32,
-        size: f32,
-        heights: &[f32; 4],
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        crate::gfx::effect_batch::ground_quad(self, center, color, yaw, size, heights, brightness, alpha_ref)
-    }
-    fn ground_strip(
-        &mut self,
-        from: &Ge3DPoint,
-        to: &Ge3DPoint,
-        width: f32,
-        color: EeGfxColor,
-        offset: (f32, f32),
-        size: (f32, f32),
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        crate::gfx::effect_batch::ground_strip(self, from, to, width, color, offset, size, alpha, brightness, alpha_ref)
-    }
-    fn texture_frame(&mut self, texture: EeGfxTexture, frame: u32) {
-        raster_direct::texture_frame(texture, frame)
-    }
-    fn camera_yaw(&mut self) -> f32 {
-        (self.camera_yaw)()
-    }
-    fn get_zbuffer(&mut self) -> u32 {
-        self.rast().zbuffer()
-    }
-    fn get_zcompare(&mut self) -> u32 {
-        self.rast().zcompare()
-    }
-    fn model_tween(&mut self, model: EeGfxModel, next: u32, fraction: f32) {
-        raster_direct::tween(model, next, fraction)
-    }
-    fn screen_point(&mut self, point: &Ge3DPoint) -> (f32, f32) {
-        let (mut x, mut y) = (0.0, 0.0);
-        (self.screen_point)(point, &mut x, &mut y);
-        (x, y)
-    }
-    fn draw_text(&mut self, x: f32, y: f32, text: &str, color: EeGfxColor) {
-        let mut bytes = Vec::with_capacity(text.len() + 1);
-        bytes.extend_from_slice(text.as_bytes());
-        bytes.push(0);
-        (self.draw_text)(x, y, bytes.as_ptr(), color)
-    }
-    fn model_stretch(&mut self, model: EeGfxModel, length: f32, width: f32, scroll: f32) {
-        raster_direct::stretch(model, length, width, scroll)
-    }
-    fn model_unstretch(&mut self, model: EeGfxModel) {
-        raster_direct::unstretch(model)
-    }
-    fn vertex_count(&mut self, model: EeGfxModel) -> u32 {
-        raster_direct::vertex_count(model)
-    }
-    fn vertex_point(&mut self, model: EeGfxModel, index: u32) -> Ge3DPoint {
-        raster_direct::vertex_point(model, index)
-    }
-    fn set_vertex_point(&mut self, model: EeGfxModel, index: u32, point: &Ge3DPoint) {
-        raster_direct::set_vertex_point(model, index, point)
-    }
-    fn model_bounds(&mut self, model: EeGfxModel) {
-        raster_direct::bounds(model)
-    }
-    fn model_normals(&mut self, model: EeGfxModel) {
-        raster_direct::normals(model)
-    }
-    fn sprite(
-        &mut self,
-        kind: u32,
-        position: &Ge3DPoint,
-        color: EeGfxColor,
-        rotation: f32,
-        size: f32,
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        crate::gfx::effect_batch::sprite(self, kind, position, color, rotation, size, alpha, brightness, alpha_ref)
-    }
-    fn get_alpha_ref(&mut self) -> f32 {
-        self.rast().alpha_ref()
-    }
-    fn get_blending(&mut self) -> (u32, u32) {
-        self.rast().blending()
-    }
-    fn create_model(&mut self, polygons: u32, vertices: u32, sub_models: u32, name: &str, flags: u32) -> EeGfxModel {
-        raster_direct::create_model(ModelCounts { polygons, vertices, sub_models }, name, flags)
-    }
-    fn create_sub_model(&mut self, polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
-        raster_direct::create_sub_model(polygons, vertices, parent)
-    }
-    fn model_reference(&mut self, model: EeGfxModel) {
-        raster_direct::reference(model)
-    }
-    fn model_dereference(&mut self, model: EeGfxModel) {
-        raster_direct::dereference(model)
-    }
-    fn sub_model(&mut self, model: EeGfxModel, index: u32) -> EeGfxModel {
-        raster_direct::sub_model(model, index)
-    }
-    fn store_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
-        raster_direct::store_mesh(model, vertices, triangles)
-    }
-    fn material_ranges(&mut self, model: EeGfxModel, polygons: u32, vertices: u32) {
-        raster_direct::material_ranges(model, polygons, vertices)
-    }
-    fn bounding_radius(&mut self, model: EeGfxModel) -> f32 {
-        raster_direct::bounding_radius(model)
-    }
-    fn bounding_volumes(&mut self, model: EeGfxModel) -> Option<ModelVolumes> {
-        raster_direct::bounding_volumes(model)
-    }
-    fn copy_vertices(&mut self, from: EeGfxModel, to: EeGfxModel, normals: bool) {
-        raster_direct::copy_vertices(from, to, normals)
-    }
-    fn texture_wrap(&mut self, texture: EeGfxTexture) {
-        raster_direct::texture_wrap(texture)
-    }
-    fn load_texture(&mut self, name: &str, load: &EeGfxTextureLoad) -> EeGfxTexture {
-        (self.load_texture)(name, load)
-    }
-    fn screen_line(&mut self, from: (f32, f32), to: (f32, f32), opacity0: f32, opacity1: f32) -> i32 {
-        (self.screen_line)(from.0, from.1, to.0, to.1, opacity0, opacity1)
+impl EeGfxRaster {
+    /// What a draw list answers, taken now.
+    pub fn scene_reads(&self) -> SceneReads {
+        SceneReads {
+            state: scene(|s| s.clone()),
+            camera: (self.camera)(),
+            camera_inverse: (self.camera_inverse)(),
+            camera_yaw: (self.camera_yaw)(),
+            camera_pitch: (self.camera_pitch)(),
+            standing_plane: crate::gfx::effect_batch::plane_model(true),
+            lighting: (self.lighting_inputs)(),
+            fog: FogAnswer::Computed,
+            screen: {
+                let (viewport, orthographic) = (self.frame_view)();
+                ScreenAnswer::Viewport { viewport: Box::new(viewport), orthographic }
+            },
+            can_modulate_alpha: (self.can_modulate_alpha)(),
+        }
     }
 
-    fn get_alpha_testing(&mut self) -> u32 {
-        self.rast().alpha_testing()
+    /// How a draw list builds models and loads textures.
+    pub fn resources(&self) -> Resources {
+        Resources::Live { load_texture: self.load_texture, texture_32bit: self.texture_32bit }
     }
-    fn rear_clipping(&mut self, distance: f32) -> f32 {
-        (self.rear_clipping)(distance)
+
+    /// A list for a draw (`draws`: answering the reads taken now) or for an operation that draws nothing (a step, a
+    /// load, a build: no reads).
+    pub fn list(&self, draws: bool) -> DrawList {
+        if draws {
+            DrawList::new(self.resources(), self.scene_reads())
+        } else {
+            DrawList::unread(self.resources())
+        }
     }
-    fn draw_sky(&mut self, model: EeGfxModel, sorted: bool) -> i32 {
-        (self.draw_sky)(model, sorted)
-    }
-    fn texture_32bit(&mut self) -> bool {
-        (self.texture_32bit)()
-    }
-    fn can_modulate_alpha(&mut self) -> bool {
-        self.rast().can_modulate_alpha()
-    }
-    fn set_ambient_intensity(&mut self, value: f32) {
-        self.rast().set_ambient_intensity(value)
-    }
-    fn get_fog_attributes(&mut self) -> EeGfxFogAttributes {
-        self.rast().fog_attributes()
-    }
-    fn set_fog_type(&mut self, kind: u32) {
-        self.rast().set_fog_type(kind)
-    }
-    fn set_fog_color(&mut self, color: EeGfxColor) {
-        self.rast().set_fog_color(color)
-    }
-    fn set_fog_range(&mut self, start: f32, end: f32) {
-        self.rast().set_fog_range(start, end)
-    }
-    fn frame_textures(&mut self, model: EeGfxModel, texture: EeGfxTexture) {
-        raster_direct::frame_textures(model, texture)
-    }
-    fn group_color(&mut self, object: EeGfxObject, color: EeGfxColor, part: u32) {
-        raster_direct::group_color(object, color, part)
-    }
-    fn sub_model_offset(&mut self, model: EeGfxModel, scale: f32) -> GeTransformation {
-        raster_direct::sub_model_offset(model, scale)
-    }
-    fn bar_set(&mut self, which: u32, rect: Option<&GeRectangle>, colors: Option<&[EeGfxColor; 4]>) {
-        let r = rect.map_or(std::ptr::null(), |r| r as *const GeRectangle);
-        let c = colors.map_or(std::ptr::null(), |c| c.as_ptr());
-        (self.bar_set)(which, r, c)
-    }
-    fn bar_draw(&mut self, which: u32) -> i32 {
-        (self.bar_draw)(which)
-    }
-    fn screen_lines(&mut self, lines: &[EeGfxScreenLine], start_u: f32, end_u: f32) -> i32 {
-        (self.screen_lines)(lines.as_ptr(), lines.len() as u32, start_u, end_u)
-    }
-    fn label(
-        &mut self,
-        text: &[u8],
-        x: f32,
-        y: f32,
-        color: EeGfxColor,
-        font: u32,
-        view: &GeRectangle,
-        strip: &GeRectangle,
-        bottom: f32,
-    ) {
-        let mut bytes = Vec::with_capacity(text.len() + 1);
-        bytes.extend_from_slice(text);
-        bytes.push(0);
-        (self.label)(bytes.as_ptr(), x, y, color, font, view, strip, bottom)
-    }
-    fn camera_inverse(&mut self) -> GeTransformation {
-        (self.camera_inverse)()
-    }
-    fn camera_pitch(&mut self) -> f32 {
-        (self.camera_pitch)()
-    }
-    fn batch_quad(&mut self, which: u32, quad: &EeGfxEffectQuad, index: u32) {
-        let kind = crate::renderer::effects::EffectBatchKind::from_batch(
-            which == crate::gfx::effect_batch::EE_GFX_BATCH_CAMERA,
-        );
-        crate::gfx::effect_batch::store_quad(kind, quad, index)
-    }
-    fn batch_draw(&mut self, which: u32, count: u32, texture: EeGfxTexture) -> i32 {
-        let kind = crate::renderer::effects::EffectBatchKind::from_batch(
-            which == crate::gfx::effect_batch::EE_GFX_BATCH_CAMERA,
-        );
-        crate::gfx::effect_batch::with_vertices(kind, count, |vertices| (self.batch_draw)(kind, vertices, texture))
+
+    /// `f`'s list (made as [`EeGfxRaster::list`] makes it) replayed into the table; `f`'s result.
+    pub fn drawn<T>(&self, draws: bool, f: impl FnOnce(&mut DrawList) -> T) -> T {
+        let mut list = self.list(draws);
+        let result = f(&mut list);
+        list.replay(self);
+        result
     }
 }
 
-/// A rasterizer that logs every call (the tests').
+/// The tests' rasterizer: its answers to a draw list's reads and the log of every item (`DrawList::log_lines`).
 #[cfg(test)]
 #[derive(Default)]
 pub struct LogRaster {
@@ -779,19 +355,17 @@ pub struct LogRaster {
     pub camera: GeTransformation,
     pub culling: u32,
     /// vertex array 0's points
-    pub vertices: Vec<Ge3DPoint>,
+    pub vertices: Vec<ee_base::math::types::Ge3DPoint>,
     /// the alpha reference `get_alpha_ref` answers
     pub alpha_ref: f32,
-    /// the models made (`create_model`, `create_sub_model`), built in Rust, and in the order made
-    pub built: crate::renderer::built_models::BuiltModels,
+    /// the models made (`create_model`, `create_sub_model`) in the order made; they are built in the test thread's
+    /// table (`raster_direct`), which the draw lists share
     pub made: Vec<EeGfxModel>,
     /// what `get_alpha_testing`, `texture_32bit`, `can_modulate_alpha`, `get_fog_attributes` answer
     pub alpha_testing: u32,
     pub texture_32bit: bool,
     pub can_modulate: bool,
     pub fog_attributes: EeGfxFogAttributes,
-    /// the rear clipping distance `rear_clipping` sets
-    pub rear: f32,
 }
 
 #[cfg(test)]
@@ -799,8 +373,8 @@ impl LogRaster {
     /// The model behind a handle `create_model` or `create_sub_model` gave.
     pub fn model(&self, model: EeGfxModel) -> crate::renderer::built_models::BuiltView {
         match model {
-            EeGfxModel::Built(id) => self.built.view(id).expect("a live built model"),
-            EeGfxModel::Ge(_) => panic!("not a built model"),
+            EeGfxModel::Built(id) => raster_direct::built_view(id).expect("a live built model"),
+            EeGfxModel::None | EeGfxModel::Loaded(_) => panic!("not a built model"),
         }
     }
     /// The names of the models made, in the order made.
@@ -813,378 +387,72 @@ impl LogRaster {
     }
 }
 
-/// A model's number in the log: a built one's slot + 1 (the order made, while none went), a GE one's address.
+/// A model's number in the log: a built one's slot + 1 (the order made, while none went), a loaded one's index (0 for
+/// none).
 #[cfg(test)]
-pub fn log_id(model: EeGfxModel) -> usize {
+pub(crate) fn log_id(model: EeGfxModel) -> usize {
     match model {
         EeGfxModel::Built(id) => id.index() as usize + 1,
-        EeGfxModel::Ge(p) => p as usize,
+        EeGfxModel::Loaded(h) => h.index() as usize,
+        EeGfxModel::None => 0,
     }
 }
 
 #[cfg(test)]
-impl Raster for LogRaster {
-    fn set_alpha_ref(&mut self, value: f32) {
-        self.calls.push(format!("alpharef {value}"));
-    }
-    fn get_fog(&mut self) -> u32 {
-        self.fog
-    }
-    fn set_fog(&mut self, state: u32) {
-        self.calls.push(format!("fog {state}"));
-    }
-    fn get_ambient(&mut self) -> EeGfxColor {
-        self.ambient
-    }
-    fn set_ambient(&mut self, c: EeGfxColor) {
-        self.calls.push(format!("ambient {} {} {}", c.red, c.green, c.blue));
-    }
-    fn set_zbuffer(&mut self, mode: u32) {
-        self.calls.push(format!("zbuffer {mode}"));
-    }
-    fn set_blending(&mut self, source: u32, destination: u32) {
-        self.calls.push(format!("blend {source} {destination}"));
-    }
-    fn set_shading_source(&mut self, source: u32) {
-        self.calls.push(format!("shading {source}"));
-    }
-    fn set_alpha_testing(&mut self, state: u32) {
-        self.calls.push(format!("alphatest {state}"));
-    }
-    fn lighting(&mut self, kind: EeGfxLighting) {
-        self.calls.push(format!("lighting {kind:?}"));
-    }
-    fn fog_factor(&mut self, l: &Ge3DPoint, fog: u32) -> f32 {
-        self.calls.push(format!("fogfactor {} {} {} {fog}", l.x, l.y, l.z));
-        self.fog_value
-    }
-    fn model_opacity(&mut self, _model: EeGfxModel, opacity: f32) {
-        self.calls.push(format!("opacity {opacity}"));
-    }
-    fn model_transform(&mut self, _model: EeGfxModel, t: &GeTransformation) {
-        self.calls.push(format!("transform {} {} {}", t.m[0][3], t.m[1][3], t.m[2][3]));
-    }
-    fn model_scale(&mut self, _model: EeGfxModel, scale: f32) {
-        self.calls.push(format!("scale {scale}"));
-    }
-    fn model_prepare(&mut self, _model: EeGfxModel) {
-        self.calls.push("prepare".into());
-    }
-    fn model_draw(&mut self, _model: EeGfxModel, opacity: f32) -> i32 {
-        self.calls.push(format!("draw {opacity}"));
-        0
-    }
-    fn model_texture(&mut self, _model: EeGfxModel, _texture: EeGfxTexture) {
-        self.calls.push("texture".into());
-    }
-    fn model_scroll_v(&mut self, _model: EeGfxModel, delta: f32) {
-        self.calls.push(format!("scroll {delta}"));
-    }
-    fn model_restore_v(&mut self, _model: EeGfxModel) {
-        self.calls.push("restore".into());
-    }
-    fn model_color(&mut self, _model: EeGfxModel, c: EeGfxColor) {
-        self.calls.push(format!("color {} {} {}", c.red, c.green, c.blue));
-    }
-    fn model_own_texture(&mut self, _model: EeGfxModel, _texture: EeGfxTexture) {
-        self.calls.push("own texture".into());
-    }
-    fn camera(&mut self) -> GeTransformation {
-        self.camera
-    }
-    fn standing_plane(&mut self) -> EeGfxModel {
-        EeGfxModel::NULL
-    }
-    fn depth_range(&mut self, near: f32, far: f32) {
-        self.calls.push(format!("depth {near} {far}"));
-    }
-    fn set_zcompare(&mut self, mode: u32) {
-        self.calls.push(format!("zcompare {mode}"));
-    }
-    fn model_material_opacity(&mut self, _model: EeGfxModel, opacity: f32) {
-        self.calls.push(format!("material opacity {opacity}"));
-    }
-    fn model_transform_scaled(&mut self, _model: EeGfxModel, t: &GeTransformation, x: f32, y: f32, z: f32) {
-        self.calls.push(format!("transform {} {} {} scaled {x} {y} {z}", t.m[0][3], t.m[1][3], t.m[2][3]));
-    }
-    fn model_frame(&mut self, _model: EeGfxModel, frame: u32) {
-        self.calls.push(format!("frame {frame}"));
-    }
-    fn model_pre_transform(&mut self, _model: EeGfxModel, t: &GeTransformation) {
-        self.calls.push(format!("pre {}", t.m[0][0]));
-    }
-    fn model_scroll_u(&mut self, _model: EeGfxModel, delta: f32) {
-        self.calls.push(format!("scroll u {delta}"));
-    }
-    fn model_restore_u(&mut self, _model: EeGfxModel) {
-        self.calls.push("restore u".into());
-    }
-    fn get_culling(&mut self) -> u32 {
-        self.culling
-    }
-    fn set_culling(&mut self, mode: u32) {
-        self.calls.push(format!("culling {mode}"));
-    }
-    fn model_shift_v(&mut self, _model: EeGfxModel, delta: f32) {
-        self.calls.push(format!("shift v {delta}"));
-    }
-    fn ground_quad(
-        &mut self,
-        c: &Ge3DPoint,
-        k: EeGfxColor,
-        yaw: f32,
-        size: f32,
-        heights: &[f32; 4],
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        self.calls.push(format!(
-            "quad {} {} {} color {} {} {} yaw {yaw} size {size} heights {heights:?} {brightness} {alpha_ref}",
-            c.x, c.y, c.z, k.red, k.green, k.blue
-        ));
-    }
-    fn ground_strip(
-        &mut self,
-        a: &Ge3DPoint,
-        b: &Ge3DPoint,
-        width: f32,
-        k: EeGfxColor,
-        offset: (f32, f32),
-        size: (f32, f32),
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        self.calls.push(format!(
-            "strip {} {} {} to {} {} {} width {width} color {} {} {} offset {offset:?} size {size:?} {alpha} {brightness} {alpha_ref}",
-            a.x, a.y, a.z, b.x, b.y, b.z, k.red, k.green, k.blue
-        ));
-    }
-    fn texture_frame(&mut self, _texture: EeGfxTexture, frame: u32) {
-        self.calls.push(format!("frame {frame}"));
-    }
-    fn camera_yaw(&mut self) -> f32 {
-        0.25
-    }
-    fn get_zbuffer(&mut self) -> u32 {
-        0
-    }
-    fn get_zcompare(&mut self) -> u32 {
-        0
-    }
-    fn model_tween(&mut self, _model: EeGfxModel, next: u32, fraction: f32) {
-        self.calls.push(format!("tween {next} {fraction}"));
-    }
-    fn screen_point(&mut self, p: &Ge3DPoint) -> (f32, f32) {
-        self.calls.push(format!("screen {} {} {}", p.x, p.y, p.z));
-        (p.x * 10.0, p.y * 10.0)
-    }
-    fn draw_text(&mut self, x: f32, y: f32, text: &str, k: EeGfxColor) {
-        self.calls.push(format!("text {x} {y} {text} color {} {} {}", k.red, k.green, k.blue));
-    }
-    fn model_stretch(&mut self, _model: EeGfxModel, length: f32, width: f32, scroll: f32) {
-        self.calls.push(format!("stretch {length} {width} {scroll}"));
-    }
-    fn model_unstretch(&mut self, _model: EeGfxModel) {
-        self.calls.push("unstretch".into());
-    }
-    // a made model's own points; `vertices` for any other (a GE) model
-    fn vertex_count(&mut self, model: EeGfxModel) -> u32 {
-        match model {
-            EeGfxModel::Built(id) => self.built.vertex_count(id),
-            EeGfxModel::Ge(_) => self.vertices.len() as u32,
+impl LogRaster {
+    /// The log's fixed answers as a draw list's (they do not follow the list's changes here either: a getter after a
+    /// change answers the list's tracked value, which a pin would show).
+    pub fn scene_reads(&self) -> SceneReads {
+        let mut state = crate::renderer::scene_state::SceneState::default();
+        state.fog_state = self.fog;
+        state.set_ambient_color([self.ambient.red, self.ambient.green, self.ambient.blue]);
+        state.culling = self.culling;
+        state.alpha_ref = self.alpha_ref;
+        state.alpha_testing = self.alpha_testing;
+        state.blending = (7, 8);
+        state.z_buffer = 0;
+        state.z_compare = 0;
+        let f = self.fog_attributes;
+        state.fog = crate::renderer::scene_state::FogAttributes {
+            kind: f.kind,
+            color: [f.color.red, f.color.green, f.color.blue],
+            start: f.start,
+            end: f.end,
+            scale: f.scale,
+        };
+        SceneReads {
+            state,
+            camera: self.camera,
+            camera_inverse: GeTransformation::IDENTITY,
+            camera_yaw: 0.25,
+            camera_pitch: 0.0,
+            standing_plane: EeGfxModel::NULL,
+            lighting: EeGfxLightingInputs::default(),
+            fog: FogAnswer::Fixed(self.fog_value),
+            screen: ScreenAnswer::Scaled(10.0),
+            can_modulate_alpha: self.can_modulate,
         }
-    }
-    fn vertex_point(&mut self, model: EeGfxModel, index: u32) -> Ge3DPoint {
-        match model {
-            EeGfxModel::Built(id) => self.built.vertex_point(id, index),
-            EeGfxModel::Ge(_) => self.vertices[index as usize],
-        }
-    }
-    fn set_vertex_point(&mut self, model: EeGfxModel, index: u32, p: &Ge3DPoint) {
-        match model {
-            EeGfxModel::Built(id) => self.built.set_vertex_point(id, index, p),
-            EeGfxModel::Ge(_) => self.vertices[index as usize] = *p,
-        }
-        self.calls.push(format!("point {index} {} {} {}", p.x, p.y, p.z));
-    }
-    fn model_bounds(&mut self, _model: EeGfxModel) {
-        self.calls.push("bounds".into());
-    }
-    fn model_normals(&mut self, _model: EeGfxModel) {
-        self.calls.push("normals".into());
-    }
-    fn sprite(
-        &mut self,
-        kind: u32,
-        p: &Ge3DPoint,
-        k: EeGfxColor,
-        rotation: f32,
-        size: f32,
-        alpha: f32,
-        brightness: f32,
-        alpha_ref: f32,
-    ) {
-        self.calls.push(format!(
-            "sprite {kind} {} {} {} color {} {} {} rotation {rotation} size {size} {alpha} {brightness} {alpha_ref}",
-            p.x, p.y, p.z, k.red, k.green, k.blue
-        ));
-    }
-    fn get_alpha_ref(&mut self) -> f32 {
-        self.alpha_ref
-    }
-    fn get_blending(&mut self) -> (u32, u32) {
-        (7, 8)
-    }
-    fn create_model(&mut self, polygons: u32, vertices: u32, sub_models: u32, name: &str, flags: u32) -> EeGfxModel {
-        self.calls.push(format!("create {name} {polygons} {vertices} {sub_models} {flags}"));
-        let counts = ModelCounts { polygons, vertices, sub_models };
-        let model = EeGfxModel::Built(self.built.create(counts, name, flags == 1));
-        self.made.push(model);
-        model
-    }
-    fn create_sub_model(&mut self, polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
-        self.calls.push(format!("create sub {polygons} {vertices} of {}", log_id(parent)));
-        let EeGfxModel::Built(parent) = parent else { return EeGfxModel::NULL };
-        let model = self.built.create_sub(polygons, vertices, parent).map_or(EeGfxModel::NULL, EeGfxModel::Built);
-        self.made.push(model);
-        model
-    }
-    fn model_reference(&mut self, model: EeGfxModel) {
-        self.calls.push(format!("reference {}", log_id(model)));
-    }
-    fn model_dereference(&mut self, model: EeGfxModel) {
-        self.calls.push(format!("dereference {}", log_id(model)));
-    }
-    fn sub_model(&mut self, model: EeGfxModel, index: u32) -> EeGfxModel {
-        match model {
-            EeGfxModel::Built(id) => self.built.sub_model(id, index).map_or(EeGfxModel::NULL, EeGfxModel::Built),
-            EeGfxModel::Ge(_) => EeGfxModel::NULL,
-        }
-    }
-    fn store_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
-        self.calls.push(format!("store {} {} {}", log_id(model), vertices.len(), triangles.len()));
-        if let EeGfxModel::Built(id) = model {
-            self.built.store_mesh(id, vertices, triangles);
-        }
-    }
-    fn material_ranges(&mut self, model: EeGfxModel, polygons: u32, vertices: u32) {
-        self.calls.push(format!("ranges {} {polygons} {vertices}", log_id(model)));
-    }
-    fn bounding_radius(&mut self, model: EeGfxModel) -> f32 {
-        self.calls.push(format!("radius {}", log_id(model)));
-        2.0
-    }
-    fn bounding_volumes(&mut self, model: EeGfxModel) -> Option<ModelVolumes> {
-        match model {
-            EeGfxModel::Built(id) => self.built.bounding_volumes(id),
-            EeGfxModel::Ge(_) => None,
-        }
-    }
-    fn copy_vertices(&mut self, from: EeGfxModel, to: EeGfxModel, normals: bool) {
-        self.calls.push(format!("copy {} {} {normals}", log_id(from), log_id(to)));
-        if let (EeGfxModel::Built(from), EeGfxModel::Built(to)) = (from, to) {
-            self.built.copy_vertices(from, to, normals);
-        }
-    }
-    fn texture_wrap(&mut self, _texture: EeGfxTexture) {
-        self.calls.push("wrap".into());
-    }
-    fn load_texture(&mut self, name: &str, load: &EeGfxTextureLoad) -> EeGfxTexture {
-        self.calls.push(format!(
-            "texture {name} {} {} {} {} {}",
-            load.pixel_depth, load.has_alpha, load.min_filter, load.mip_filter, load.addressing
-        ));
-        EeGfxTexture::for_test(0x7700)
-    }
-    fn screen_line(&mut self, from: (f32, f32), to: (f32, f32), opacity0: f32, opacity1: f32) -> i32 {
-        self.calls.push(format!("line {} {} {} {} {opacity0} {opacity1}", from.0, from.1, to.0, to.1));
-        0
     }
 
-    fn get_alpha_testing(&mut self) -> u32 {
-        self.alpha_testing
+    /// How the tests' lists build models (the shared table, logged only) and load textures.
+    pub fn resources(&self) -> Resources {
+        Resources::Log { texture_32bit: self.texture_32bit, vertices: self.vertices.clone() }
     }
-    fn rear_clipping(&mut self, distance: f32) -> f32 {
-        self.calls.push(format!("rear {distance}"));
-        std::mem::replace(&mut self.rear, distance)
-    }
-    fn draw_sky(&mut self, model: EeGfxModel, sorted: bool) -> i32 {
-        self.calls.push(format!("sky {} {sorted}", log_id(model)));
-        0
-    }
-    fn texture_32bit(&mut self) -> bool {
-        self.texture_32bit
-    }
-    fn can_modulate_alpha(&mut self) -> bool {
-        self.can_modulate
-    }
-    fn set_ambient_intensity(&mut self, value: f32) {
-        self.calls.push(format!("ambient intensity {value}"));
-    }
-    fn get_fog_attributes(&mut self) -> EeGfxFogAttributes {
-        self.fog_attributes
-    }
-    fn set_fog_type(&mut self, kind: u32) {
-        self.calls.push(format!("fog type {kind}"));
-    }
-    fn set_fog_color(&mut self, c: EeGfxColor) {
-        self.calls.push(format!("fog color {} {} {}", c.red, c.green, c.blue));
-    }
-    fn set_fog_range(&mut self, start: f32, end: f32) {
-        self.calls.push(format!("fog range {start} {end}"));
-    }
-    fn frame_textures(&mut self, model: EeGfxModel, texture: EeGfxTexture) {
-        self.calls.push(format!("frame textures {} {}", log_id(model), texture.log_value()));
-    }
-    fn group_color(&mut self, object: EeGfxObject, c: EeGfxColor, part: u32) {
-        self.calls.push(format!("group {} {} {} {} {part}", object as usize, c.red, c.green, c.blue));
-    }
-    fn sub_model_offset(&mut self, model: EeGfxModel, scale: f32) -> GeTransformation {
-        self.calls.push(format!("offset {} {scale}", log_id(model)));
-        GeTransformation::IDENTITY
-    }
-    fn bar_set(&mut self, which: u32, rect: Option<&GeRectangle>, colors: Option<&[EeGfxColor; 4]>) {
-        if let Some(r) = rect {
-            self.calls.push(format!("bar {which} rect {} {} {} {}", r.left, r.top, r.right, r.bottom));
-        }
-        if let Some(c) = colors {
-            self.calls.push(format!("bar {which} colors {} {} {}", c[0].green, c[1].green, c[2].green));
+
+    /// A list on the log's answers (`draws`: with reads), as the table's `list`.
+    pub fn list(&self, draws: bool) -> DrawList {
+        if draws {
+            DrawList::new(self.resources(), self.scene_reads())
+        } else {
+            DrawList::unread(self.resources())
         }
     }
-    fn bar_draw(&mut self, which: u32) -> i32 {
-        self.calls.push(format!("bar {which} draw"));
-        0
-    }
-    fn screen_lines(&mut self, lines: &[EeGfxScreenLine], start_u: f32, end_u: f32) -> i32 {
-        self.calls.push(format!("lines {} {start_u} {end_u}", lines.len()));
-        0
-    }
-    fn label(
-        &mut self,
-        text: &[u8],
-        x: f32,
-        y: f32,
-        c: EeGfxColor,
-        font: u32,
-        _view: &GeRectangle,
-        _strip: &GeRectangle,
-        bottom: f32,
-    ) {
-        let t = String::from_utf8_lossy(text);
-        self.calls.push(format!("label {t} {x} {y} {} {font} {bottom}", c.red));
-    }
-    fn camera_inverse(&mut self) -> GeTransformation {
-        GeTransformation::IDENTITY
-    }
-    fn camera_pitch(&mut self) -> f32 {
-        0.0
-    }
-    fn batch_quad(&mut self, which: u32, _quad: &EeGfxEffectQuad, index: u32) {
-        self.calls.push(format!("batch quad {which} {index}"));
-    }
-    fn batch_draw(&mut self, which: u32, count: u32, texture: EeGfxTexture) -> i32 {
-        self.calls.push(format!("batch draw {which} {count} {}", texture.log_value()));
-        0
+
+    /// `f`'s list logged (`DrawList::log_lines`); `f`'s result. The tests' `EeGfxRaster::drawn`.
+    pub fn drawn<T>(&mut self, draws: bool, f: impl FnOnce(&mut DrawList) -> T) -> T {
+        let mut list = self.list(draws);
+        let result = f(&mut list);
+        list.log_lines(self);
+        result
     }
 }

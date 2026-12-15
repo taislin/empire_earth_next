@@ -80,6 +80,13 @@ impl TechNodeData {
 /// Every tech tree, node, epoch and node data of the game.
 #[derive(Debug, Default)]
 pub struct TechStore {
+    /// One immutable version for each open builder operation. Database reloads
+    /// detach the old catalog only when a reader still holds it.
+    pub(crate) civ: std::sync::Arc<super::civ::CivTables>,
+    /// Database records referenced by researched-event IDs. These outlive
+    /// individual trees, save loads and World::clear just like the epoch catalog.
+    pub(crate) events: crate::scenario::event::EvTable,
+    pub(super) epochs: tech_ids::EpochCatalog,
     trees: Arena<TechTreeId, EeTechTreeFields>,
     global_tree: Option<TechTreeId>,
     nodes: Arena<TechNodeId, TechNode>,
@@ -87,6 +94,14 @@ pub struct TechStore {
 }
 
 impl TechStore {
+    pub fn civ_tables(&self) -> &std::sync::Arc<super::civ::CivTables> {
+        &self.civ
+    }
+
+    pub(crate) fn civ_mut(&mut self) -> &mut super::civ::CivTables {
+        std::sync::Arc::make_mut(&mut self.civ)
+    }
+
     /// A new tech tree (`EETechTree`).
     pub fn new_tree(&mut self) -> TechTreeId {
         self.trees.insert(EeTechTreeFields::default())
@@ -94,6 +109,10 @@ impl TechStore {
     /// Frees a tech tree.
     pub fn remove_tree(&mut self, id: TechTreeId) -> Option<EeTechTreeFields> {
         self.trees.remove(id)
+    }
+    /// The database's global tech tree, when already allocated.
+    pub fn existing_global_tree(&self) -> Option<TechTreeId> {
+        self.global_tree
     }
     /// The database's global tech tree (`gTechTree`), allocated on first access.
     pub fn global_tree(&mut self) -> TechTreeId {
@@ -112,6 +131,35 @@ impl TechStore {
     pub fn tree_fields_mut(&mut self, id: TechTreeId) -> &mut EeTechTreeFields {
         self.trees.get_mut(id).expect("live tech tree")
     }
+    /// GetNodeIDs enumerates the lookup keys in epoch order, never the epoch nodes.
+    pub fn node_keys(&self, tree: TechTreeId, epoch: Option<i32>) -> impl Iterator<Item = i32> + '_ {
+        self.tree_fields(tree)
+            .epochs()
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| epoch.is_none_or(|index| usize::try_from(index) == Ok(*i)))
+            .filter_map(move |(_, &node)| self.lists(node))
+            .flat_map(|lists| lists.nodes.keys().copied())
+    }
+
+    /// Lua lists technologies from the requested epoch back to the first.
+    /// Reverse only the epochs, preserving each epoch's ascending node keys.
+    pub fn node_keys_through(&self, tree: TechTreeId, last: i32) -> impl Iterator<Item = i32> + '_ {
+        let count = usize::try_from(last).map_or(0, |i| i + 1);
+        self.tree_fields(tree)
+            .epochs()
+            .iter()
+            .take(count)
+            .rev()
+            .filter_map(|id| self.lists(*id))
+            .flat_map(|lists| lists.nodes.keys().copied())
+    }
+
+    /// Resolve a technology using this store's epoch catalogue.
+    pub fn tree_get(&self, tree: TechTreeId, id: i32) -> Option<TechNodeId> {
+        self.tree_get_in_epoch(tree, id, self.epochs.epoch_of(id))
+    }
+
     /// `EETechTree::Get` for a tree in this store: the node (or epoch) of `node_id` in `epoch`, or `None`.
     pub fn tree_get_in_epoch(&self, tree: TechTreeId, node_id: i32, epoch: i32) -> Option<TechNodeId> {
         let e = self.trees.get(tree)?.epoch(epoch as i64)?;
@@ -150,6 +198,10 @@ impl TechStore {
     pub fn lists_mut(&mut self, id: TechNodeId) -> Option<&mut EpochLists> {
         self.nodes.get_mut(id)?.lists.as_mut()
     }
+    /// The epoch's nodes, in their map's order (none for a node).
+    pub fn epoch_nodes(&self, epoch: TechNodeId) -> Vec<TechNodeId> {
+        self.lists(epoch).map_or_else(Vec::new, |l| l.nodes.values().copied().collect())
+    }
     /// A new node data record (`new RTSTechTreeNodeData()`: zeroed, no unit classes).
     pub fn new_data(&mut self) -> TechDataId {
         self.data.insert(TechNodeData::default())
@@ -168,6 +220,18 @@ impl TechStore {
     pub fn node_data(&self, id: TechNodeId) -> Option<&TechNodeData> {
         self.data.get(self.nodes.get(id)?.fields.mData?)
     }
+    /// Resolve both the event and its effect against this node's database.
+    /// A missing slot can use a fallback, while an invalid key remains invalid.
+    pub(crate) fn research_step(
+        &self,
+        node: TechNodeId,
+        index: Option<usize>,
+        missing_key: Option<u32>,
+    ) -> (usize, Option<crate::scenario::event::EventStep>) {
+        let data = self.node_data(node).expect("a loaded tech node's data");
+        self.events.event_step(data.fields.mResearchedEvent, index, missing_key)
+    }
+
     pub fn node_data_mut(&mut self, id: TechNodeId) -> Option<&mut TechNodeData> {
         let d = self.nodes.get(id)?.fields.mData?;
         self.data.get_mut(d)
@@ -188,10 +252,11 @@ impl TechStore {
     }
 }
 
-/// Runs `f` on the world's tech store (no host call or other world access inside `f`).
+/// Read the technology tables and their owning world together. Use the borrowed
+/// world for dependent lookups and defer callbacks until after this read.
 #[track_caller]
-pub fn with<R>(f: impl FnOnce(&TechStore) -> R) -> R {
-    crate::world::game_hooks::with_world(|w| f(w.tech()))
+pub fn with<R>(f: impl FnOnce(&TechStore, &crate::World) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| f(w.tech(), w))
 }
 
 /// Runs `f` on the world's tech store, mutably (no host call or other world access inside `f`).
@@ -201,30 +266,28 @@ pub fn with_mut<R>(f: impl FnOnce(&mut TechStore) -> R) -> R {
 }
 
 /// A new tech tree in the world's tech store.
+#[cfg(test)]
 #[track_caller]
 pub fn new_tree() -> TechTreeId {
     with_mut(TechStore::new_tree)
 }
 
 /// Frees a tech tree in the world's tech store.
+#[cfg(test)]
 #[track_caller]
 pub fn remove_tree(id: TechTreeId) -> Option<EeTechTreeFields> {
     with_mut(|s| s.remove_tree(id))
 }
 
-/// The database's global tech tree (`gTechTree`), allocated on first access.
-#[track_caller]
-pub fn global_tree() -> TechTreeId {
-    with_mut(TechStore::global_tree)
-}
-
 /// Reads a live tech tree's fields.
+#[cfg(test)]
 #[track_caller]
 pub fn with_tree<R>(id: TechTreeId, f: impl FnOnce(&EeTechTreeFields) -> R) -> R {
-    with(|s| f(s.tree_fields(id)))
+    with(|s, _| f(s.tree_fields(id)))
 }
 
 /// Mutates a live tech tree's fields.
+#[cfg(test)]
 #[track_caller]
 pub fn with_tree_mut<R>(id: TechTreeId, f: impl FnOnce(&mut EeTechTreeFields) -> R) -> R {
     with_mut(|s| f(s.tree_fields_mut(id)))
@@ -233,46 +296,19 @@ pub fn with_tree_mut<R>(id: TechTreeId, f: impl FnOnce(&mut EeTechTreeFields) ->
 /// `EETechTree::Get` on a tree in the world's tech store.
 #[track_caller]
 pub fn tree_get(tree: TechTreeId, id: i32) -> Option<TechNodeId> {
-    crate::world::game_hooks::with_world(|w| {
-        let epoch = tech_ids::epoch_of_in(&w.tech_node_epochs, id);
-        w.tech().tree_get_in_epoch(tree, id, epoch)
-    })
+    with(|s, _| s.tree_get(tree, id))
 }
 
 /// A copy of the node's plain members.
 #[track_caller]
 pub fn fields(id: TechNodeId) -> EeTechNodeFields {
-    with(|s| *s.fields(id))
+    with(|s, _| *s.fields(id))
 }
 
 /// A copy of the node's data's plain members (None: no data).
 #[track_caller]
 pub fn data_fields(id: TechNodeId) -> Option<EeTechNodeDataFields> {
-    with(|s| s.node_data(id).map(|d| d.fields))
-}
-
-/// Changes the node's plain members.
-#[track_caller]
-pub fn update<R>(id: TechNodeId, f: impl FnOnce(&mut EeTechNodeFields) -> R) -> R {
-    with_mut(|s| f(s.fields_mut(id)))
-}
-
-/// Whether the node is an epoch.
-#[track_caller]
-pub fn is_epoch(id: TechNodeId) -> bool {
-    with(|s| s.node(id).is_some_and(TechNode::is_epoch))
-}
-
-/// The epoch's nodes, in their map's order (none for a node).
-#[track_caller]
-pub fn epoch_nodes(epoch: TechNodeId) -> Vec<TechNodeId> {
-    with(|s| s.lists(epoch).map_or_else(Vec::new, |l| l.nodes.values().copied().collect()))
-}
-
-/// The epoch's node ids, in their map's order (none for a node).
-#[track_caller]
-pub fn epoch_node_ids(epoch: TechNodeId) -> Vec<i32> {
-    with(|s| s.lists(epoch).map_or_else(Vec::new, |l| l.nodes.keys().copied().collect()))
+    with(|s, _| s.node_data(id).map(|d| d.fields))
 }
 
 /// A node with these members and data in the world's store (the tests' fixtures).
@@ -293,6 +329,62 @@ pub(crate) fn test_node(fields: EeTechNodeFields, data: Option<EeTechNodeDataFie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn research_uses_the_node_owner_and_only_falls_back_for_missing_slots() {
+        use crate::scenario::event::{EeScenarioEvEffect, EeScenarioEvent, EvTable};
+        let mut store = TechStore::default();
+        let node = store.new_node(false);
+        let data = store.new_data();
+        store.fields_mut(node).mData = Some(data);
+        store.data_mut(data).unwrap().fields.mResearchedEvent = 1;
+        store.events = EvTable::from_records(
+            vec![EeScenarioEvent::default(), EeScenarioEvent { mID: 1, mNumEffects: 3, effects: vec![0, -1] }],
+            vec![EeScenarioEvEffect { mNewUnitClass: 42, ..Default::default() }],
+        );
+        assert_eq!(store.research_step(node, None, None).0, 3);
+        let effect = |i, fallback| {
+            store.research_step(node, Some(i), fallback).1.and_then(|s| s.effect).map(|e| e.mNewUnitClass)
+        };
+        assert_eq!(effect(0, None), Some(42));
+        assert_eq!(effect(1, Some(0)), None);
+        assert_eq!(effect(2, None), None);
+        assert_eq!(effect(2, Some(0)), Some(42));
+    }
+
+    #[test]
+    fn tech_lists_reverse_epochs_only_and_retain_repeated_keys() {
+        let mut store = TechStore::default();
+        let tree = store.new_tree();
+        for keys in [[20, 10], [40, 20]] {
+            let epoch = store.new_node(true);
+            store.tree_fields_mut(tree).epochs_mut().push(epoch);
+            for key in keys {
+                let node = store.new_node(false);
+                store.lists_mut(epoch).unwrap().nodes.insert(key, node);
+            }
+        }
+        let through = |last| store.node_keys_through(tree, last).collect::<Vec<_>>();
+        assert!(through(-1).is_empty());
+        assert_eq!(through(0), [10, 20]);
+        assert_eq!(through(i32::MAX), [20, 40, 10, 20]);
+        assert_eq!(store.node_keys(tree, None).collect::<Vec<_>>(), [10, 20, 20, 40]);
+    }
+
+    #[test]
+    fn lookup_uses_the_supplied_store_and_tree() {
+        let mut store = TechStore::default();
+        let tree = store.new_tree();
+        let other = store.new_tree();
+        let epoch = store.new_node(true);
+        let data = store.new_data();
+        store.data_mut(data).unwrap().fields.mID = 0;
+        store.fields_mut(epoch).mData = Some(data);
+        store.tree_fields_mut(tree).epochs_mut().push(epoch);
+        assert_eq!(store.tree_get(tree, 0), Some(epoch));
+        assert_eq!(store.tree_get(other, 0), None);
+        assert_eq!(store.tree_get(tree, -1), None);
+    }
 
     #[test]
     fn nodes_epochs_and_data_are_made_and_freed() {

@@ -1,47 +1,17 @@
-//! The lobby logics' one C++ shell (R6 WON lobby and network round 36). AccountLogic, DialogLogic, InitLogic,
-//! RoutingLogic, StagingLogic and LanLogic were six C++ classes, each a `LobbyLogic` (or `NetLogic`) whose virtuals
-//! forwarded to its Rust object (logics.rs, dlglogic.rs, routelogic.rs, stagingobj.rs, lanobj.rs) and which held the
-//! C++ objects its host reaches. They are one C++ class now, `RustLogic` (ee/wonapi/WONLobbyLogic.h): the kind, the
-//! kind's Rust object, and counted slots for the dialogs and the other objects. This module is what the six classes'
-//! virtuals, InitComponent bodies, control maps and completions were:
-//!
-//! - [`route`]: a virtual of a kind as the call on the kind's Rust object the class's method made (`Route`);
-//! - [`dialogs`]: the dialogs a kind's InitComponent looked up (`SafeGetDialog`), in the original's order, into the
-//!   shell's dialog slots; a missing one throws in the C++ hook, which answers `EE_WON_LOBBY_THROWN`: the lookups
-//!   stop and the C++ entry rethrows;
-//! - [`done_route`]: a completion (`LogicCompletion<T>` with a member, `RoutingOpCompletion` with its code) as the
-//!   call it made, after `LogicCompletion`'s test (the logic not killed, a tracked op its tracked one);
-//!   `RoutingOpCompletion` made none (routelogic.rs tests the logic and the op itself).
-//!
-//! PingLogic (logics.rs's Ping kind) joined the shell in R6 WON round 39: its class, its two forwarding virtuals and
-//! its two `LogicCompletion<PingLogic>`s are the Ping kind's routes.
-//!
-//! The shell holds no Rust state: a call is routed from its arguments alone, and the kind's object is entered through
-//! its own entry point, so a re-entering call is what it was.
-//!
-//! Reach: every LAN game runs each kind's InitComponent, control and component events, timer reset and kill hook, the
-//! LAN logic's NetLogic calls and completions and the dialog logic's status completion. The routing kind's NetLogic
-//! calls and the Internet completions are reached by nothing (golden: won_shell36_test over the classes as they
-//! were).
+//! Dispatch lobby lifecycle, network operations and completions to their owning logic.
+//! A tracked completion runs only while its logic is live and still tracks the operation.
 
 use crate::dlglogic::{ee_won_dlglogic_call, ee_won_dlglogic_free, EeWonDlgLogic, EeWonDlgLogicCall as Dc};
 use crate::lanobj::{EeWonLanCall as Nc, LanRef};
-use crate::lobbydlg::EeWonLobbyDlgKind;
-use crate::lobbydlg::EeWonLobbyDlgKind as Dk;
-use crate::lobbyids::{
-    ID_AddLANName, ID_ChangeLANBroadcast, ID_HostGame, ID_LeaveGame, ID_Logout, ID_RefreshGameList, ID_ShowLanScreen,
-    ID_StartGame,
-};
-use crate::lobbyprv::EE_WON_LOBBY_THROWN;
 use crate::logics::{EeWonLogicCall as Lc, LogicRef};
 use crate::routelogic::{EeWonRouteLogicCall as Rc, RouteLogicRef};
-use crate::stagingobj::{ee_won_staging_call, ee_won_staging_free, EeWonStaging, EeWonStagingCall as Sc};
+use crate::stagingobj::{ee_won_staging_free, EeWonStaging};
 use ee_won_net::cppnet as net;
 use ee_won_net::opobj::{
     ee_won_logic_completion_runs, ee_won_op_tracker_add, ee_won_op_tracker_at, ee_won_op_tracker_kill_all,
     ee_won_op_tracker_len, EeWonOpTracker, EeWonRemoveTrackedFn,
 };
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::c_void;
 
 /// Which logic a shell is (its Rust object's type).
 #[repr(u32)]
@@ -63,20 +33,15 @@ pub enum EeWonLogicShellKind {
     Ping,
 }
 
-/// The shell's virtuals: LobbyLogic's five, then NetLogic's fourteen. Arguments: the virtual's own, in order; a
+/// The shell's virtuals: LobbyLogic's three, then NetLogic's fourteen. Arguments: the virtual's own, in order; a
 /// message call's are the buffer, the client, the buffer's bytes and their length.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonLogicShellV {
     KillHook = 1,
-    /// `a` the ComponentConfig.
     InitComponent,
     Reset,
-    /// `a` the control id.
-    HandleControlEvent,
-    /// `a` the event, `b` its type.
-    HandleComponentEvent,
-    HostGame,
+    HostGame = 6,
     JoinGame,
     GetMyClient,
     SendToCaptain,
@@ -131,36 +96,12 @@ pub enum Route {
     Answer(isize),
     /// `ee_won_logic_call(rust, call, a, b, 0)`.
     Logic(Lc, isize, isize),
-    /// `ee_won_dlglogic_call(rust, call, a, 0, 0, 0, 0)`.
+    /// `ee_won_dlglogic_call(rust, call, a)`.
     Dlg(Dc, isize),
     /// `ee_won_routelogic_call(rust, call, a, b)`.
     Routing(Rc, isize, isize),
-    /// `ee_won_staging_call(rust, call, a, b, c, d)`.
-    Staging(Sc, isize, isize, isize, isize),
     /// `ee_won_lan_call(rust, call, a, b, c, d)`.
     Lan(Nc, isize, isize, isize, isize),
-}
-
-/// StagingLogic::HandleControlEvent's map: the host, leave, logout and start/ready buttons.
-pub(crate) fn staging_control(id: isize) -> isize {
-    match id as i32 {
-        x if x == ID_HostGame => 1,
-        x if x == ID_LeaveGame => 2,
-        x if x == ID_Logout => 3,
-        x if x == ID_StartGame => 4,
-        _ => 0,
-    }
-}
-
-/// LanLogic::HandleControlEvent's map: the LAN name, LAN port, refresh game list and show LAN screen commands.
-pub(crate) fn lan_control(id: isize) -> isize {
-    match id as i32 {
-        x if x == ID_AddLANName => 1,
-        x if x == ID_ChangeLANBroadcast => 2,
-        x if x == ID_RefreshGameList => 3,
-        x if x == ID_ShowLanScreen => 4,
-        _ => 0,
-    }
 }
 
 /// The virtual `v` of a `kind` logic as the class's method made it (`Answer(0)`: the base's empty virtual, or a
@@ -169,17 +110,11 @@ pub fn route(kind: EeWonLogicShellKind, v: EeWonLogicShellV, a: isize, b: isize,
     use EeWonLogicShellKind as K;
     use EeWonLogicShellV as V;
     match (kind, v) {
-        (K::Account, V::HandleControlEvent) => Route::Logic(Lc::AcctControlId, a, 0),
-        (K::Account, V::HandleComponentEvent) => Route::Logic(Lc::AcctEvent, a, b),
         (K::Init, V::KillHook) => Route::Logic(Lc::InitKillHook, 0, 0),
-        (K::Init, V::HandleControlEvent) => Route::Logic(Lc::InitControlId, a, 0),
-        (K::Init, V::HandleComponentEvent) => Route::Logic(Lc::InitEvent, b, 0),
         (K::Dialog, V::KillHook) => Route::Dlg(Dc::KillHook, 0),
         (K::Dialog, V::InitComponent) => Route::Dlg(Dc::Init, a),
         (K::Dialog, V::Reset) => Route::Dlg(Dc::Reset, 0),
         (K::Routing, V::Reset) => Route::Routing(Rc::Reset, 0, 0),
-        (K::Routing, V::HandleControlEvent) => Route::Routing(Rc::ControlId, a, 0),
-        (K::Routing, V::HandleComponentEvent) => Route::Routing(Rc::Event, a, b),
         (K::Routing, V::HostGame) => Route::Routing(Rc::HostGame, a, 0),
         (K::Routing, V::JoinGame) => Route::Routing(Rc::JoinGame, a, 0),
         (K::Routing, V::GetMyClient) => Route::Routing(Rc::MyClient, 0, 0),
@@ -194,16 +129,6 @@ pub fn route(kind: EeWonLogicShellKind, v: EeWonLogicShellV, a: isize, b: isize,
         (K::Routing, V::Suspend) => Route::Routing(Rc::Suspend, 0, 0),
         (K::Routing, V::Resume) => Route::Routing(Rc::Resume, 0, 0),
         (K::Routing, V::Logout) => Route::Routing(Rc::Logout, 0, 0),
-        (K::Staging, V::HandleControlEvent) => match staging_control(a) {
-            0 => Route::Answer(0),
-            which => Route::Staging(Sc::Control, 0, 0, which, 0),
-        },
-        (K::Staging, V::HandleComponentEvent) => Route::Staging(Sc::ComponentEvent, a, 0, b, 0),
-        (K::Lan, V::HandleControlEvent) => match lan_control(a) {
-            0 => Route::Answer(0),
-            which => Route::Lan(Nc::Control, 0, 0, which, 0),
-        },
-        (K::Lan, V::HandleComponentEvent) => Route::Lan(Nc::ComponentEvent, a, 0, b, 0),
         (K::Lan, V::HostGame) => Route::Lan(Nc::HostGame, a, 0, 0, 0),
         (K::Lan, V::JoinGame) => Route::Lan(Nc::JoinGame, a, 0, 0, 0),
         (K::Lan, V::GetMyClient) => Route::Lan(Nc::MyClient, 0, 0, 0, 0),
@@ -217,7 +142,6 @@ pub fn route(kind: EeWonLogicShellKind, v: EeWonLogicShellV, a: isize, b: isize,
         (K::Lan, V::Resume) => Route::Answer(1),
         (K::Lan, V::Logout) => Route::Lan(Nc::Logout, 0, 0, 0, 0),
         (K::Ping, V::InitComponent) => Route::Logic(Lc::PingInit, 0, 0),
-        (K::Ping, V::HandleComponentEvent) => Route::Logic(Lc::PingEvent, a, b),
         _ => Route::Answer(0),
     }
 }
@@ -259,72 +183,6 @@ pub(crate) fn done_route(
     Some((r, true))
 }
 
-/// A dialog a kind's InitComponent looks up: the shell's dialog slot, the dialog's kind, its name in the lobby
-/// layout, and the file and line the original's SafeGetComponent reported for a missing one.
-#[derive(Debug, PartialEq, Eq)]
-pub struct DialogRow {
-    pub slot: i32,
-    pub kind: Dk,
-    pub name: &'static CStr,
-    pub file: &'static CStr,
-    pub line: i32,
-}
-
-const fn row(slot: i32, kind: Dk, name: &'static CStr, file: &'static CStr, line: i32) -> DialogRow {
-    DialogRow { slot, kind, name, file, line }
-}
-
-const ACCOUNT_FILE: &CStr = c"C:\\EEX\\Empire Earth\\WONAPI\\WONLobby\\AccountLogic.cpp";
-const INIT_FILE: &CStr = c"C:\\EEX\\Empire Earth\\WONAPI\\WONLobby\\InitLogic.cpp";
-const ROUTING_FILE: &CStr = c"C:\\EEX\\Empire Earth\\WONAPI\\WONLobby\\RoutingLogic.cpp";
-
-static ACCOUNT_DIALOGS: [DialogRow; 2] =
-    [row(0, Dk::Credits, c"CreditsDialog", ACCOUNT_FILE, 43), row(1, Dk::Tou, c"TOUDialog", ACCOUNT_FILE, 44)];
-static INIT_DIALOGS: [DialogRow; 1] = [row(0, Dk::ChooseAdapter, c"ChooseNetworkAdapterDialog", INIT_FILE, 49)];
-static ROUTING_DIALOGS: [DialogRow; 6] = [
-    row(0, Dk::AddFriend, c"AddFriendDialog", ROUTING_FILE, 125),
-    row(1, Dk::AdminAction, c"AdminActionDialog", ROUTING_FILE, 126),
-    row(2, Dk::BadUser, c"BadUserDialog", ROUTING_FILE, 127),
-    row(3, Dk::CreateRoom, c"CreateRoomDialog", ROUTING_FILE, 128),
-    // the slots in the members' order: the room dialog (0x84) before the password dialog (0x88)
-    row(5, Dk::Password, c"PasswordDialog", ROUTING_FILE, 129),
-    row(4, Dk::Room, c"RoomDialog", ROUTING_FILE, 130),
-];
-static STAGING_DIALOGS: [DialogRow; 1] = [row(0, Dk::CreateGame, c"CreateGameDialog", c"StagingLogic.cpp", 41)];
-static LAN_DIALOGS: [DialogRow; 4] = [
-    row(0, Dk::DirectConnect, c"DirectConnectDialog", c"LanLogic.cpp", 105),
-    row(1, Dk::LanName, c"LanNameDialog", c"LanLogic.cpp", 106),
-    row(2, Dk::LanPort, c"LanPortDialog", c"LanLogic.cpp", 107),
-    row(3, Dk::Password, c"PasswordDialog", c"LanLogic.cpp", 108),
-];
-
-/// The dialogs `kind`'s InitComponent looks up, in the original's order (DialogLogic's two are its Rust object's:
-/// dlglogic.rs `Init`).
-pub fn dialogs(kind: EeWonLogicShellKind) -> &'static [DialogRow] {
-    match kind {
-        EeWonLogicShellKind::Account => &ACCOUNT_DIALOGS,
-        EeWonLogicShellKind::Init => &INIT_DIALOGS,
-        EeWonLogicShellKind::Routing => &ROUTING_DIALOGS,
-        EeWonLogicShellKind::Staging => &STAGING_DIALOGS,
-        EeWonLogicShellKind::Lan => &LAN_DIALOGS,
-        EeWonLogicShellKind::Dialog | EeWonLogicShellKind::Ping => &[],
-    }
-}
-
-/// The C++ hook of a dialog lookup: `SafeGetDialog(config, logic->mDialog[slot], kind, name, file, line)` under
-/// WonGuard (`EE_WON_LOBBY_THROWN` when it threw).
-pub type EeWonLogicShellFindFn = Option<
-    fn(
-        logic: *mut c_void,
-        config: *mut c_void,
-        slot: i32,
-        kind: EeWonLobbyDlgKind,
-        name: *const c_char,
-        file: *const c_char,
-        line: i32,
-    ) -> isize,
->;
-
 /// A logic shell's Rust object (typed `Arc` ref for converted families, raw pointer for unconverted ones).
 #[derive(Clone)]
 pub enum LogicObj {
@@ -356,16 +214,12 @@ unsafe fn run(rust: Option<&LogicObj>, r: Route) -> isize {
         },
         Route::Dlg(call, a) => {
             let p = rust.map_or(std::ptr::null_mut(), LogicObj::raw);
-            ee_won_dlglogic_call(p as *const EeWonDlgLogic, call, a, 0, 0, 0, 0)
+            ee_won_dlglogic_call(p as *const EeWonDlgLogic, call, a)
         }
         Route::Routing(call, a, b) => match rust {
             Some(LogicObj::Routing(r)) => r.call(call, a, b),
             _ => 0,
         },
-        Route::Staging(call, a, b, c, d) => {
-            let p = rust.map_or(std::ptr::null_mut(), LogicObj::raw);
-            ee_won_staging_call(p as *const EeWonStaging, call, a as *mut c_void, b as *mut c_void, c, d)
-        }
         Route::Lan(call, a, b, c, d) => match rust {
             Some(LogicObj::Lan(lan)) => lan.call(call, a as *mut c_void, b as *mut c_void, c, d),
             _ => 0,
@@ -373,13 +227,10 @@ unsafe fn run(rust: Option<&LogicObj>, r: Route) -> isize {
     }
 }
 
-/// A virtual of the shell `logic` (a `RustLogic`) of `kind` over its Rust object. InitComponent first looks the
-/// kind's dialogs up through `find` (`EE_WON_LOBBY_THROWN` from one stops and is the answer: the C++ rethrows).
+/// Forward the virtual call to the matching network logic.
 ///
 /// # Safety
-/// `rust` is the live Rust object of `kind`; `logic` and `find` are the shell and its hook; the arguments are the
-/// virtual's.
-#[allow(clippy::too_many_arguments)]
+/// The object must be live and match the logic kind.
 pub(crate) unsafe fn ee_won_logicshell_virtual(
     kind: EeWonLogicShellKind,
     rust: Option<&LogicObj>,
@@ -388,20 +239,7 @@ pub(crate) unsafe fn ee_won_logicshell_virtual(
     b: isize,
     c: isize,
     d: isize,
-    logic: *mut c_void,
-    find: EeWonLogicShellFindFn,
 ) -> isize {
-    if v == EeWonLogicShellV::InitComponent {
-        if let Some(find) = find {
-            for r in dialogs(kind) {
-                if find(logic, a as *mut c_void, r.slot, r.kind, r.name.as_ptr(), r.file.as_ptr(), r.line)
-                    == EE_WON_LOBBY_THROWN
-                {
-                    return EE_WON_LOBBY_THROWN;
-                }
-            }
-        }
-    }
     let r = route(kind, v, a, b, c, d);
     // SAFETY: the contract
     let answer = unsafe { run(rust, r) };
@@ -446,21 +284,20 @@ pub(crate) unsafe fn ee_won_logicshell_done(
 }
 
 /// A Rust-made `RustLogic` shell (`EeWonRcKind::Boxed`, R6 WON round 56): owns the op tracker, killed flag,
-/// kind, 3 counted slots, InitLogic's cross-promotion link, 6 counted dialog slots, and the kind's Rust object.
+/// kind, 3 counted slots, InitLogic's cross-promotion link, and the kind's Rust object.
 pub struct MadeLogic {
     tracker: *mut EeWonOpTracker,
     killed: std::cell::Cell<bool>,
     kind: EeWonLogicShellKind,
     slots: [std::cell::Cell<*mut c_void>; 3],
     text: std::cell::RefCell<Vec<u8>>,
-    dialogs: [std::cell::Cell<*mut c_void>; 6],
-    rust: ee_won_gui::handles::StateCell<Option<LogicObj>>,
+    rust: ee_won_core::handles::StateCell<Option<LogicObj>>,
 }
 
 /// Whether `logic` is a Rust-made `MadeLogic` (`RcBoxed` with null vtable).
 pub(crate) fn is_made(logic: *const c_void) -> bool {
     // SAFETY: `logic` is a live `RefCount*` in the game; its first word is null iff Rust-made
-    !logic.is_null() && ee_won_gui::compobj::is_game() && unsafe { *(logic as *const usize) } == 0
+    !logic.is_null() && ee_won_core::game::is_game() && unsafe { *(logic as *const usize) } == 0
 }
 
 fn made_of(logic: *const c_void) -> &'static MadeLogic {
@@ -485,7 +322,7 @@ fn assign_rc(cell: &std::cell::Cell<*mut c_void>, obj: *mut c_void) {
 unsafe fn free_made_logic(data: *mut c_void) {
     // SAFETY: `data` came from `made_new`
     let m = unsafe { Box::from_raw(data as *mut MadeLogic) };
-    // Destruction order matches C++ `RustLogic`: free `mRust` first, then `mDialog[5..0]`, then `mSlot[2..0]`, then `mTracker`
+    // Destruction order matches C++ `RustLogic`: free `mRust` first, then `mSlot[2..0]`, then `mTracker`
     let r = m.rust.borrow_mut().take();
     if let Some(r) = r {
         match r {
@@ -494,12 +331,6 @@ unsafe fn free_made_logic(data: *mut c_void) {
             LogicObj::Logic(l) => l.free(),
             LogicObj::Routing(r) => r.free(),
             LogicObj::Lan(lan) => drop(lan),
-        }
-    }
-    for i in (0..6).rev() {
-        let d = m.dialogs[i].replace(std::ptr::null_mut());
-        if !d.is_null() {
-            crate::hostops::rc(false, d as isize);
         }
     }
     for i in (0..3).rev() {
@@ -526,8 +357,7 @@ pub(crate) fn ee_won_logicshell_made_new(kind: EeWonLogicShellKind, make: EeWonL
                 kind,
                 slots: [const { std::cell::Cell::new(std::ptr::null_mut()) }; 3],
                 text: std::cell::RefCell::new(Vec::new()),
-                dialogs: [const { std::cell::Cell::new(std::ptr::null_mut()) }; 6],
-                rust: ee_won_gui::handles::StateCell::new(None),
+                rust: ee_won_core::handles::StateCell::new(None),
             }))
             .cast()
         },
@@ -545,32 +375,6 @@ unsafe extern "C" fn made_untrack(logic: *mut c_void, op: *mut c_void) -> bool {
     unsafe { ee_won_net::opobj::ee_won_op_tracker_remove(made_of(logic).tracker, op) }
 }
 
-fn made_find_dialog(
-    logic: *mut c_void,
-    config: *mut c_void,
-    slot: i32,
-    kind: EeWonLobbyDlgKind,
-    name: *const c_char,
-    file: *const c_char,
-    line: i32,
-) -> isize {
-    // SAFETY: static C string literals from `dialogs()`
-    let (name_c, file_c) = unsafe { (CStr::from_ptr(name), CStr::from_ptr(file)) };
-    let d = ee_won_gui::compcfg::game_child_component(config as isize, name_c.to_bytes());
-    let r = crate::lobbydlg::ee_won_lobbydlg_of(d);
-    if r.is_none_or(|dlg| dlg.kind() != kind) {
-        ee_won_gui::compcfg::raise_missing(name_c.to_bytes(), file_c, line);
-        return EE_WON_LOBBY_THROWN;
-    }
-    assign_rc(&made_of(logic).dialogs[slot as usize], d);
-    0
-}
-
-/// `logic->mDialog[slot].get()` for a Rust-made `MadeLogic`.
-pub(crate) fn dialog_at(logic: *const c_void, slot: usize) -> *mut c_void {
-    made_of(logic).dialogs[slot].get()
-}
-
 /// Runs `RustLogic::Kill()` on a Rust-made `MadeLogic`.
 pub(crate) fn made_kill(logic: *mut c_void) {
     let m = made_of(logic);
@@ -585,7 +389,7 @@ pub(crate) fn made_virtual(logic: *mut c_void, v: EeWonLogicShellV, a: isize, b:
     let m = made_of(logic);
     let obj = m.rust.borrow().clone();
     // SAFETY: `logic` and `obj` are live
-    unsafe { ee_won_logicshell_virtual(m.kind, obj.as_ref(), v, a, b, c, d, logic, Some(made_find_dialog)) }
+    unsafe { ee_won_logicshell_virtual(m.kind, obj.as_ref(), v, a, b, c, d) }
 }
 
 /// C++ helpers for a Rust-made `RustLogic`.
@@ -634,10 +438,6 @@ pub(crate) fn ee_won_logicshell_made_set_slot(logic: *mut c_void, slot: i32, obj
     assign_rc(&made_of(logic).slots[slot as usize], obj);
 }
 
-pub(crate) fn ee_won_logicshell_made_dialog(logic: *const c_void, slot: i32) -> *mut c_void {
-    made_of(logic).dialogs[slot as usize].get()
-}
-
 pub(crate) fn ee_won_logicshell_made_killed(logic: *const c_void) -> bool {
     made_of(logic).killed.get()
 }
@@ -655,17 +455,8 @@ pub(crate) unsafe fn ee_won_logicshell_made_set_text(logic: *mut c_void, data: *
     }
 }
 
-/// Returns the promotion-link buffer pointer and writes its length into `out_len`.
-///
-/// # Safety
-/// `logic` must be a live Rust-made `RustLogic`; `out_len` must be null or writable.
-pub(crate) unsafe fn ee_won_logicshell_made_text(logic: *const c_void, out_len: *mut usize) -> *const u8 {
-    let t = made_of(logic).text.borrow();
-    if !out_len.is_null() {
-        // SAFETY: caller's out pointer
-        unsafe { *out_len = t.len() };
-    }
-    t.as_ptr()
+pub(crate) fn promotion_link(logic: *const c_void) -> String {
+    String::from_utf8_lossy(&made_of(logic).text.borrow()).into_owned()
 }
 
 /// A new completion of `logic` (null unbound): `ShellCompletion(logic, done, code)` with its `mCheckTracker` set
@@ -711,19 +502,17 @@ impl Drop for HeldCpp {
     }
 }
 
-/// `LobbyCompletion<T>` (`LobbyCompletionBase` and its `LobbyCompletionEvent`, WONLobbyPrv.cpp's until R6 WON round
-/// 52): a Rust-made completion holding the C++ object `held` whose call runs `run(held, op)` on the window thread,
-/// at once there or posted as a window event holding the op (ee_won_gui gamewin.rs run_on_window_thread); no
-/// reference taken yet.
+/// Hold the operation and the target logic through delivery on this lobby's UI thread.
 pub(crate) fn lobby_completion(
     held: *mut c_void,
     run: impl Fn(*mut c_void, *mut c_void) + Send + Sync + 'static,
 ) -> *mut c_void {
+    let deliver = crate::lobbyqueue::completion_target();
     let body = std::sync::Arc::new((HeldCpp::new(held), run));
     ee_won_net::opobj::EeWonCompletion::make_with(Some(ee_won_net::opobj::ee_won_completion_new_rc), move |op| {
         let body = body.clone();
         let op = HeldCpp::new(op);
-        ee_won_gui::gamewin::run_on_window_thread(Box::new(move || {
+        deliver(Box::new(move || {
             (body.1)(body.0 .0 as *mut c_void, op.0 as *mut c_void);
             drop(op);
             drop(body);
@@ -778,56 +567,6 @@ fn init_list(which: isize) -> Option<*mut c_void> {
     })
 }
 
-/// `logic->mDialog[slot]`: its Rust object and its C++ `Component*` (None unbound or without the dialog).
-fn dialog(logic: *mut c_void, slot: i32) -> Option<(crate::lobbydlg::LobbyDlgRef, isize)> {
-    if !is_made(logic) {
-        return None;
-    }
-    let cpp = made_of(logic).dialogs[slot as usize].get();
-    let d = crate::lobbydlg::ee_won_lobbydlg_of(cpp)?;
-    Some((d, cpp as isize))
-}
-
-/// `logic->mDialog[slot]->LCall(call, a, b)`.
-fn dlg_lcall(
-    logic: *mut c_void,
-    slot: i32,
-    call: crate::lobbydlg::EeWonLobbyDlgCall,
-    a: isize,
-    b: isize,
-) -> Option<isize> {
-    let (d, _) = dialog(logic, slot)?;
-    Some(d.call(call, a, b, 0))
-}
-
-/// `LobbyDoDialog(logic->mDialog[slot].get())` (-1 without a lobby).
-fn dlg_do(logic: *mut c_void, slot: i32) -> Option<isize> {
-    let (_, cpp) = dialog(logic, slot)?;
-    let r = crate::lobbyprv::dlg_call(crate::dlglogic::EeWonDlgLogicCall::DoDialog, cpp, 0, 0);
-    Some(r.map_or(-1, |r| r as i32 as isize))
-}
-
-/// `logic->mDialog[slot]->LCall(Reset, a)`, then `LobbyDoDialog` of it.
-fn dlg_reset_do(logic: *mut c_void, slot: i32, a: isize) -> Option<isize> {
-    dlg_lcall(logic, slot, crate::lobbydlg::EeWonLobbyDlgCall::Reset, a, 0)?;
-    dlg_do(logic, slot)
-}
-
-/// The dialog slots (WONLobbyLogic.h's, WONLobbyLan.h's and WONLobbyStaging.h's enums).
-const ROUTING_ADD_FRIEND: i32 = 0;
-const ROUTING_ADMIN_ACTION: i32 = 1;
-const ROUTING_BAD_USER: i32 = 2;
-const ROUTING_CREATE_ROOM: i32 = 3;
-const ROUTING_ROOM: i32 = 4;
-const ROUTING_PASSWORD: i32 = 5;
-const ACCOUNT_CREDITS: i32 = 0;
-const ACCOUNT_TOU: i32 = 1;
-const INIT_ADAPTER: i32 = 0;
-const LAN_DIRECT_CONNECT: i32 = 0;
-const LAN_NAME: i32 = 1;
-const LAN_PORT: i32 = 2;
-const LAN_PASSWORD: i32 = 3;
-const STAGING_CREATE_GAME: i32 = 0;
 /// The staging kind's slots (`kStagingGame`, `kStagingMyClient`, `kStagingJoinOp`: WONLobbyStaging.h).
 const STAGING_GAME: i32 = 0;
 const STAGING_MY_CLIENT: i32 = 1;
@@ -864,12 +603,10 @@ pub(crate) fn route_op(
     a: isize,
     b: isize,
     c: isize,
-    d: isize,
 ) -> Option<isize> {
     use crate::dlglogic::EeWonDlgLogicCall as DC;
     use crate::lobbyprv::{dlg_call, logic_call, staging_call, Logic};
     use crate::logics::EeWonLogicCall as LC;
-    use crate::resource::string_slot as res;
     use crate::routelogic::EeWonRouteLogicOp as R;
     use crate::stagingobj::EeWonStagingCall as SC;
     use EeWonLogicShellDone as D;
@@ -880,19 +617,12 @@ pub(crate) fn route_op(
     // the lobby's dialog and ping logics (LobbyServiceSupport.cpp's forwards until R6 WON lobby and network round
     // 41; the texts resource rows)
     match op {
-        R::RunWithStatus => return crate::lobbyprv::run_with_status(a, b, c, d & 0xff, (d >> 8) as u32 as isize),
-        R::BadUserIds => {
-            let mut ids = Vec::<u32>::new();
-            dlg_lcall(logic, 2, crate::lobbydlg::EeWonLobbyDlgCall::GetIds, &mut ids as *mut Vec<u32> as isize, 0);
-            for id in ids {
-                // SAFETY: `a` is the `Vec<u32>` pointer passed by `routelogic.rs`
-                unsafe { crate::routelogic::ee_won_routelogic_push(a as *mut c_void, u64::from(id)) };
-            }
+        R::UserCanceledLast => return dlg_call(DC::Field, 0).map(|r| (r != 0) as isize),
+        // a box shown, not waited for (P3-6: each comes last before its flow's end)
+        R::MessageBox => {
+            crate::lobbyops::begin_message_box_res(a as usize, b as usize);
             return Some(0);
         }
-        R::UserCanceledLast => return dlg_call(DC::Field, 0, 0, 0).map(|r| (r != 0) as isize),
-        R::MessageBox => return dlg_call(DC::ShowError, res(a as usize), res(b as usize), 0).map(|_| 0),
-        R::YesNo => return dlg_call(DC::ShowOkCancel, res(a as usize), res(b as usize), 1).map(|r| r as i32 as isize),
         // `LobbyKillPings(NULL)`, `LobbyGetNumPingsToDo()`, `LobbyPingGame(a, false)`
         R::Lobby if a == 1 => return logic_call(Logic::Ping, LC::PingKill, 0, 0, 0).map(|_| 0),
         R::Lobby if a == 6 => return logic_call(Logic::Ping, LC::PingNumToDo, 0, 0, 0).map(|r| r as i32 as isize),
@@ -921,39 +651,6 @@ pub(crate) fn route_op(
             net::ref_add(p);
             return Some(p as isize);
         }
-        // the routing logic's dialogs (`DialogDo` a: 1 add friend, 2 admin action, 3 bad user, 4 create room, 5
-        // password, 6 room)
-        R::DialogDo => {
-            let (slot, kind) = match a {
-                1 => (ROUTING_ADD_FRIEND, Some(crate::lanview::LobbyDialogKind::AddFriend)),
-                2 => (ROUTING_ADMIN_ACTION, None),
-                3 => (ROUTING_BAD_USER, None),
-                4 => (ROUTING_CREATE_ROOM, None),
-                5 => (ROUTING_PASSWORD, Some(crate::lanview::LobbyDialogKind::Password)),
-                6 => (ROUTING_ROOM, None),
-                _ => return Some(0),
-            };
-            let _guard = kind.map(|k| {
-                crate::lanview::push_dialog_with_input(
-                    k,
-                    0,
-                    0,
-                    crate::lanview::DialogInputTarget { logic: logic as isize, slot: slot as usize, member: 0 },
-                )
-            });
-            return dlg_do(logic, slot);
-        }
-        R::DialogReset => {
-            use crate::lobbydlg::EeWonLobbyDlgCall::Reset;
-            match a {
-                1 => dlg_lcall(logic, ROUTING_ADD_FRIEND, Reset, 0, 0)?,
-                2 => dlg_lcall(logic, ROUTING_ADMIN_ACTION, Reset, b as i32 as isize, c)?,
-                4 => dlg_lcall(logic, ROUTING_CREATE_ROOM, Reset, (b != 0) as isize, 0)?,
-                5 => dlg_lcall(logic, ROUTING_PASSWORD, Reset, 0, 0)?,
-                _ => 0,
-            };
-            return Some(0);
-        }
         // the room directory's listing as its Rust list (`new DirList(RS(a)->GetEntities(EE_WON_REQOP_DIR_LIST))`,
         // `->empty()`, `delete`: RoutingHost's until R6 WON lobby and network round 42; DirUpdate reads it so)
         R::DirEntitiesNew => {
@@ -969,22 +666,6 @@ pub(crate) fn route_op(
             // SAFETY: as above, given back once
             unsafe { ee_won_net::dirlist::ee_won_dirlist_free(p.cast()) };
             return Some(0);
-        }
-        // the bad user dialog's `SetUserList(((RoutingOp*)a)->mRust, b != 0)` (RoutingHost's until R6 WON lobby and
-        // network round 42)
-        R::BadUserSet => {
-            use crate::lobbydlg::EeWonLobbyDlgCall as LD;
-            let list = net::route_op_rust(p) as isize;
-            return dlg_lcall(logic, ROUTING_BAD_USER, LD::SetUserList, list, (b != 0) as isize).map(|_| 0);
-        }
-        // the admin action dialog's `ApplyToServer` (0 or 1) and `NumSeconds`
-        R::DialogNum if a == 1 => {
-            use crate::lobbydlg::EeWonLobbyDlgCall as LD;
-            return dlg_lcall(logic, ROUTING_ADMIN_ACTION, LD::ApplyToServer, 0, 0).map(|r| (r != 0) as isize);
-        }
-        R::DialogNum if a == 2 => {
-            use crate::lobbydlg::EeWonLobbyDlgCall as LD;
-            return dlg_lcall(logic, ROUTING_ADMIN_ACTION, LD::NumSeconds, 0, 0).map(|r| r as u32 as isize);
         }
         _ => {}
     }
@@ -1038,12 +719,8 @@ pub(crate) fn logic_op(
     a: isize,
     b: isize,
     c: isize,
-    d: isize,
 ) -> Option<isize> {
-    use crate::dlglogic::EeWonDlgLogicCall as DC;
-    use crate::lobbyprv::dlg_call;
     use crate::logics::EeWonLogicOp as O;
-    use crate::resource::string_slot as res;
     use EeWonLogicShellDone as D;
     if !is_made(logic) {
         return None;
@@ -1070,11 +747,11 @@ pub(crate) fn logic_op(
             };
             return Some(net::new_request(q, c as *mut c_void) as isize);
         }
-        O::YesNoRes => {
-            return dlg_call(DC::ShowOkCancel, res(a as usize), res(b as usize), 1).map(|r| r as i32 as isize)
+        // a box shown, not waited for (P3-6 step 2: AccountLogic's invalid CD key box comes last before its return)
+        O::MessageBoxRes => {
+            crate::lobbyops::begin_message_box_res(a as usize, b as usize);
+            return Some(0);
         }
-        O::MessageBoxRes => return dlg_call(DC::ShowError, res(a as usize), res(b as usize), 0).map(|_| 0),
-        O::RunWithStatusRes => return crate::lobbyprv::run_with_status(a, b, c, d & 0xff, (d >> 8) as u32 as isize),
         // `LobbyEnterInternetScreen(a != 0)` (AccountLogic's), `LobbyNotifyPingChange(a)` (PingLogic's)
         O::EnterInternet => {
             use crate::routelogic::EeWonRouteLogicCall as RC;
@@ -1088,31 +765,6 @@ pub(crate) fn logic_op(
         O::MyGame => return crate::lobbyprv::my_game(),
         // `LobbyGetUDPManager()`
         O::UdpManager => return crate::lobbyprv::udp_manager(),
-        // AccountLogic's credits and terms dialogs (a call `a` on one, its run), InitLogic's adapter dialog
-        O::CreditsLCall | O::TouLCall => {
-            let slot = if op == O::CreditsLCall { ACCOUNT_CREDITS } else { ACCOUNT_TOU };
-            // SAFETY: the host's contract: `a` is one of the dialog's calls
-            let call = unsafe { std::mem::transmute::<u32, crate::lobbydlg::EeWonLobbyDlgCall>(a as u32) };
-            return dlg_lcall(logic, slot, call, 0, 0).map(|_| 0);
-        }
-        O::CreditsDo => {
-            let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::Credits, 0, 0);
-            return dlg_do(logic, ACCOUNT_CREDITS);
-        }
-        O::TouDo => {
-            let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::TermsOfUse, 0, 0);
-            return dlg_do(logic, ACCOUNT_TOU);
-        }
-        O::AdapterReset => {
-            return dlg_lcall(logic, INIT_ADAPTER, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0).map(|_| 0)
-        }
-        O::AdapterDo => {
-            let _guard = crate::lanview::push_dialog_on(
-                crate::lanview::LobbyDialogKind::ChooseAdapter,
-                dialog(logic, INIT_ADAPTER).map(|(d, _)| d),
-            );
-            return dlg_do(logic, INIT_ADAPTER);
-        }
         _ => {}
     }
     let p = a as *mut c_void;
@@ -1364,81 +1016,23 @@ pub(crate) fn dlg_op(logic: *mut c_void, op: crate::dlglogic::EeWonDlgLogicOp, a
     }
 }
 
-/// LanLogic's host cases of its network ops, in the game (`logic` the shell, `out` the host; `None`: the host's).
+/// LanLogic's host cases of its network ops, in the game (`logic` the shell; `None`: the host's).
 pub(crate) fn lobby_op(
     logic: *mut c_void,
     op: crate::lobbyhost::EeWonLobbyOp,
     a: *mut c_void,
     b: *mut c_void,
     c: isize,
-    out: crate::lobbyops::Out,
 ) -> Option<isize> {
-    use crate::lobbydlg::EeWonLobbyDlgCall as LD;
     use crate::lobbyhost::EeWonLobbyOp as L;
     if !is_made(logic) {
         return None;
     }
     match op {
-        // the LAN logic's port, name, password and direct connect dialogs
-        L::LanPortSetGamePort => {
-            let port = crate::lobbyprv::ee_won_lobbyprv_get(crate::lobbyprv::EeWonLobbyPrvField::LobbyPort) as u16;
-            dlg_lcall(logic, LAN_PORT, LD::SetGamePort, port as isize, 0).map(|_| 0)
-        }
-        L::LanPortSetPort => dlg_lcall(logic, LAN_PORT, LD::SetPort, c as i32 as u16 as isize, 0).map(|_| 0),
-        L::LanPortReset => dlg_lcall(logic, LAN_PORT, LD::Reset, 0, 0).map(|_| 0),
-        L::LanPortDo => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::LanPort,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PORT as usize, member: 0 },
-            );
-            dlg_do(logic, LAN_PORT)
-        }
-        L::LanPortDialogPort => dlg_lcall(logic, LAN_PORT, LD::GetPort, 0, 0).map(|r| r as u16 as isize),
-        L::LanNameDialogRun => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::LanName,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_NAME as usize, member: 0 },
-            );
-            dlg_reset_do(logic, LAN_NAME, 0)
-        }
-        L::LanPasswordDialog => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::Password,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PASSWORD as usize, member: 0 },
-            );
-            dlg_reset_do(logic, LAN_PASSWORD, 0)
-        }
-        L::LanDirectReset => dlg_lcall(logic, LAN_DIRECT_CONNECT, LD::Reset, 0, 0).map(|_| 0),
-        L::LanDirectDo => {
-            // its name (member 0) and address (member 1) inputs take an external view's submit
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::DirectConnect,
-                0,
-                0,
-                crate::lanview::DialogInputTarget {
-                    logic: logic as isize,
-                    slot: LAN_DIRECT_CONNECT as usize,
-                    member: 0,
-                },
-            );
-            dlg_do(logic, LAN_DIRECT_CONNECT)
-        }
         // the staging logic's create game dialog
-        L::StCreateSetType => dlg_lcall(logic, STAGING_CREATE_GAME, LD::SetGameType, c as i32 as isize, 0).map(|_| 0),
-        L::StCreateReset => dlg_lcall(logic, STAGING_CREATE_GAME, LD::Reset, 0, 0).map(|_| 0),
-        L::StCreateDialogResetAll => dlg_lcall(logic, STAGING_CREATE_GAME, LD::Reset, 1, 0).map(|_| 0),
-        L::StCreateDo => dlg_do(logic, STAGING_CREATE_GAME),
-        // `NewDnsTestOp(mDirectConnectDialog->InputText(1))`, held (the text as LanDirectHostTake gives it)
-        L::LanDirectDnsHeld => {
-            let mut host: Vec<u8> = Vec::new();
-            out(L::LanDirectHostTake, std::ptr::null_mut(), &mut host as *mut Vec<u8> as *mut c_void, 0, 0);
-            Some(net::new_dns_test(&host) as isize)
+        L::StCreateDialogResetAll => {
+            crate::lanview::create::reset();
+            Some(0)
         }
         // `((AsyncOp*)a)->IsKilled()`
         L::OpIsKilled => Some(net::op_killed(a) as isize),

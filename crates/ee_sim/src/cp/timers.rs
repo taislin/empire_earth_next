@@ -13,8 +13,8 @@
 #![allow(clippy::unnecessary_cast)]
 
 use super::file::{SaveFile, OK};
+use super::lists::EeCpDangerZone;
 use super::save::Prim;
-use crate::units::player_save::EeUnitsPlayerSaveIo;
 
 /// The players of every array.
 pub const EE_CP_TIMER_PLAYERS: usize = 64;
@@ -169,26 +169,14 @@ pub fn load_timers(f: &mut SaveFile) -> (i32, Option<Timers>) {
     (r, (r == OK).then_some(t))
 }
 
-// ---- the resource state's host operations (the danger zones of player `index`'s computer player)
-/// The zones of player `index` (0 without a computer player) into `io.i`.
-pub const EE_CP_STATE_ZONES: i32 = 420;
-/// Zone `io.i` of player `index`: its tile x, tile y and game ms into `io.i`, `io.f` unused; three calls, `io.b`
-/// selecting 0 x, 1 y, 2 the time.
-pub const EE_CP_STATE_ZONE: i32 = 421;
-/// A loaded zone of player `index`: `io.i` the x, then the y, then the time (`io.b` 0, 1, 2; the time closes it).
-pub const EE_CP_STATE_PUSH_ZONE: i32 = 422;
-/// A loaded player `index` with no zones yet (the original's `push_back` of an empty list).
-pub const EE_CP_STATE_PUSH_PLAYER: i32 = 423;
-
-fn op(f: &mut SaveFile, op: i32, index: u32, i: i64, which: u8) -> i64 {
-    let mut io = EeUnitsPlayerSaveIo { i, b: which, ..Default::default() };
-    f.call_at(op, index, &mut io);
-    io.i
-}
-
 /// `EECPSaveResourceState`: the claim ranges' two arrays, then per player id (`players` of them) the danger zones
 /// of its computer player: the count, then each zone's tile and game ms (a player with none writes 0).
-pub fn save_resource_state(f: &mut SaveFile, t: &Timers, players: u32) -> i32 {
+pub fn save_resource_state<'a>(
+    f: &mut SaveFile,
+    t: &Timers,
+    players: u32,
+    zones: impl Fn(u32) -> &'a [EeCpDangerZone],
+) -> i32 {
     let mut r = save_array(f, &t.claim_steps);
     if r == OK {
         r = save_array(f, &t.claim_last);
@@ -196,32 +184,32 @@ pub fn save_resource_state(f: &mut SaveFile, t: &Timers, players: u32) -> i32 {
     if r == OK {
         r = f.write_ulong(players);
     }
-    let mut p = 0;
-    while p < players && r == OK {
-        let count = op(f, EE_CP_STATE_ZONES, p, 0, 0) as u32;
-        r = f.write_ulong(count);
-        let mut z = 0;
-        while z < count && r == OK {
-            let x = op(f, EE_CP_STATE_ZONE, p, i64::from(z), 0);
-            let y = op(f, EE_CP_STATE_ZONE, p, i64::from(z), 1);
-            let time = op(f, EE_CP_STATE_ZONE, p, i64::from(z), 2);
-            r = f.write_long(x as i32);
-            if r == OK {
-                r = f.write_long(y as i32);
-            }
-            if r == OK {
-                r = f.write_ulong(time as u32);
-            }
-            z += 1;
+    for player in 0..players {
+        if r != OK {
+            break;
         }
-        p += 1;
+        let list = zones(player);
+        let count = list.len() as u32;
+        r = f.write_ulong(count);
+        for z in list.iter().take(count as usize) {
+            if r != OK {
+                break;
+            }
+            r = f.write_long(z.x);
+            if r == OK {
+                r = f.write_long(z.y);
+            }
+            if r == OK {
+                r = f.write_ulong(z.time);
+            }
+        }
     }
     r
 }
 
-/// `EECPLoadResourceState`: the claim ranges into a copy (returned on success), the zones pushed through the host
+/// `EECPLoadResourceState`: the claim ranges into a copy (returned on success), the zones collected by player
 /// (each player's list, then its zones; a zone cut short is pushed with what was read).
-pub fn load_resource_state(f: &mut SaveFile) -> (i32, Option<EeCpClaims>) {
+pub fn load_resource_state(f: &mut SaveFile, zones: &mut Vec<Vec<EeCpDangerZone>>) -> (i32, Option<EeCpClaims>) {
     let mut steps = [0 as i32; EE_CP_TIMER_PLAYERS];
     let mut last = [0 as u32; EE_CP_TIMER_PLAYERS];
     let mut r = load_array(f, &mut steps);
@@ -236,7 +224,7 @@ pub fn load_resource_state(f: &mut SaveFile) -> (i32, Option<EeCpClaims>) {
     while p < players && r == OK {
         let count;
         (r, count) = f.read_ulong(0);
-        op(f, EE_CP_STATE_PUSH_PLAYER, p, 0, 0);
+        let mut list = Vec::new();
         let mut z = 0;
         while z < count && r == OK {
             let (mut x, mut y, mut time) = (0i32, 0i32, 0u32);
@@ -247,11 +235,10 @@ pub fn load_resource_state(f: &mut SaveFile) -> (i32, Option<EeCpClaims>) {
             if r == OK {
                 (r, time) = f.read_ulong(time);
             }
-            op(f, EE_CP_STATE_PUSH_ZONE, p, i64::from(x), 0);
-            op(f, EE_CP_STATE_PUSH_ZONE, p, i64::from(y), 1);
-            op(f, EE_CP_STATE_PUSH_ZONE, p, i64::from(time), 2);
+            list.push(EeCpDangerZone { x, y, time });
             z += 1;
         }
+        zones.push(list);
         p += 1;
     }
     (r, (r == OK).then_some((steps, last)))

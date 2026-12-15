@@ -11,15 +11,20 @@ use super::super::won_staging::{self as ws, SlotKind, TeamChoice};
 struct LiveWonStagingHost;
 
 impl ws::WonStagingHost for LiveWonStagingHost {
+    fn join_requests(&mut self) -> Vec<lanview::JoinRequest> {
+        lanview::join_requests()
+    }
+
+    fn internet(&mut self) -> bool {
+        lanview::on_internet_screen()
+    }
     fn texts(&mut self) -> ws::Texts {
         ws::Texts::read(|r, n| lobbystrings::strings().get(r, n).map(str::to_owned))
     }
 
     fn map_types(&mut self) -> Vec<String> {
-        use ee_sim::rmap::object::{ee_rmap_generator_count, generator_text};
-        (0..ee_rmap_generator_count())
-            .map(|i| String::from_utf8_lossy(generator_text(i, true).as_bytes()).into_owned())
-            .collect()
+        let catalog = crate::screens::ui_objects::map_generators();
+        (0..catalog.count()).map(|i| catalog.display_name(i).unwrap_or_default()).collect()
     }
 
     fn colors(&mut self) -> Vec<[u8; 3]> {
@@ -31,7 +36,11 @@ impl ws::WonStagingHost for LiveWonStagingHost {
     }
 
     fn local_player_name(&mut self) -> String {
-        lanview::player_name()
+        if lanview::on_internet_screen() {
+            lanview::internet_user_name()
+        } else {
+            lanview::player_name()
+        }
     }
 
     fn is_host(&mut self) -> bool {
@@ -57,6 +66,7 @@ impl ws::WonStagingHost for LiveWonStagingHost {
                     (SlotState::Closed, _) => SlotKind::Closed,
                     _ => SlotKind::Open,
                 };
+                slot.observing = slot.kind.is_human() && s.observing;
                 slot.ready = client.is_some_and(|c| c.ready || c.captain);
                 slot.team = if s.team == 0 { TeamChoice::None } else { TeamChoice::Numbered(s.team) };
                 slot.color_idx = s.color;
@@ -120,10 +130,21 @@ impl ws::WonStagingHost for LiveWonStagingHost {
         Some(ws::FileTransferState { file_name: t.file_name, file_size_bytes: 0, checksum: 0, players })
     }
 
+    fn chat_peers(&mut self) -> Vec<lanview::WhisperTarget> {
+        lanview::game_peers()
+    }
+
     fn chat_log(&mut self) -> Vec<ws::ChatEntry> {
         lanview::chat()
             .into_iter()
-            .map(|l| ws::ChatEntry { sender: l.sender, text: l.text, is_system: false, is_team: l.team })
+            .map(|l| ws::ChatEntry {
+                sender: l.sender,
+                text: l.text,
+                is_system: l.system,
+                emote: l.emote,
+                is_team: l.team,
+                whisper: l.whisper,
+            })
             .collect()
     }
 
@@ -133,7 +154,10 @@ impl ws::WonStagingHost for LiveWonStagingHost {
     }
 
     fn active_tab(&mut self) -> ws::StagingTab {
-        ws::StagingTab::from_index(lanview::staging_bottom_tab())
+        match lanview::staging_bottom_tab() {
+            lanview::StagingBottomTab::GameOptions => ws::StagingTab::GameOptions,
+            lanview::StagingBottomTab::TeamChat => ws::StagingTab::TeamChat,
+        }
     }
 }
 
@@ -141,12 +165,12 @@ pub(in super::super) fn read_won_staging_snapshot() -> ws::Snapshot {
     ws::Snapshot::read(&mut LiveWonStagingHost)
 }
 
-/// The lobby's Game Type combo box's line of `mode`.
-fn game_type_selection(mode: ws::GameMode) -> u32 {
+/// The lobby's Game Type of `mode`.
+fn game_type(mode: ws::GameMode) -> lanview::StagingGameType {
     match mode {
-        ws::GameMode::RandomMap => 0,
-        ws::GameMode::SavedGame => 1,
-        ws::GameMode::Scenario => 2,
+        ws::GameMode::RandomMap => lanview::StagingGameType::RandomMap,
+        ws::GameMode::SavedGame => lanview::StagingGameType::SavedGame,
+        ws::GameMode::Scenario => lanview::StagingGameType::Scenario,
     }
 }
 
@@ -154,6 +178,8 @@ pub(in super::super) fn dispatch_won_staging_action(action: ws::Action) {
     use ws::Action as A;
     let option = |o: GameOption, v: usize| lanview::set_option(o, v as u32);
     match action {
+        A::AnswerJoin { key, accept } => lanview::answer_join_request(key, accept),
+        A::Browse(page) => lanview::show_staging_browser(Some(page)),
         A::SetSlotKind { slot, kind } => {
             let state = match kind {
                 SlotKind::Open => SlotState::Open,
@@ -174,9 +200,14 @@ pub(in super::super) fn dispatch_won_staging_action(action: ws::Action) {
         A::SetSlotCitizens { slot, citizens } => {
             lanview::set_slot_option(slot as u8, SlotOption::Citizens, citizens.clamp(1, 20))
         }
+        A::SetObserving { slot, observing } => {
+            if let Some(local) = lanview::my_slot().filter(|&i| usize::from(i) == slot) {
+                lanview::set_slot_option(local, SlotOption::Observe, u8::from(observing));
+            }
+        }
         A::KickPlayer { player_id, ban } => lanview::kick(lanview::ClientId(player_id), ban),
         // the lobby's own Game Type change: a saved game through its file dialog (the room reverts on a cancel)
-        A::SetGameMode(mode) => lanview::choose_game_type(game_type_selection(mode)),
+        A::SetGameMode(mode) => lanview::choose_game_type(game_type(mode)),
         A::SetMapType(v) => option(GameOption::MapType, v),
         A::SetMapSize(v) => option(GameOption::MapSize, v),
         A::SetEpochRange { start, end } => {
@@ -200,13 +231,21 @@ pub(in super::super) fn dispatch_won_staging_action(action: ws::Action) {
             };
             option(flag, value as usize);
         }
+        A::SendWhisper { target, text } => lanview::send_game_whisper(&target, &text),
+        A::ChatCommand { line, team } => {
+            lanview::chat_command(if team { lanview::ChatField::Team } else { lanview::ChatField::Game }, &line)
+        }
+        A::ClearChat { team } => lanview::clear_game_chat(team),
         A::SendChat(text) => {
             lanview::send_chat(&text, false);
         }
         A::SendTeamChat(text) => {
             lanview::send_chat(&text, true);
         }
-        A::SelectTab(tab) => lanview::set_staging_bottom_tab(tab.index()),
+        A::SelectTab(tab) => lanview::set_staging_bottom_tab(match tab {
+            ws::StagingTab::GameOptions => lanview::StagingBottomTab::GameOptions,
+            ws::StagingTab::TeamChat => lanview::StagingBottomTab::TeamChat,
+        }),
         A::SetReady(_) | A::LaunchGame => lanview::toggle_ready_or_start(),
         A::LeaveGame => lanview::leave(),
         A::SetObserverKind { .. } => {}

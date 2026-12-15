@@ -1,35 +1,66 @@
-//! The AI's chat inbox (`EECPNextLLM.cpp`'s chat lines before the port): every in-game chat line, for the Lua side
-//! to read (`ai.chat`), and the engine's own lines (`ai.say`) in it too. The inbox is process-wide (one game at a
-//! time) and keeps the last 32 lines; a line is the sender's player id and its text as the game's codepage handed it
-//! over. Portable: no Windows calls, so a simulation records the lines too.
+//! AI chat lines in the current game, ordered by arrival and kept in the game's codepage.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-/// The lines the inbox keeps: the oldest falls out first.
 const CAP: usize = 32;
-
-/// A chat line: the sender's player id, the text (the game's codepage).
 type Line = (i32, Vec<u8>);
 
-fn inbox() -> &'static Mutex<VecDeque<Line>> {
-    static INBOX: OnceLock<Mutex<VecDeque<Line>>> = OnceLock::new();
-    INBOX.get_or_init(|| Mutex::new(VecDeque::new()))
+#[derive(Debug, Default)]
+pub(super) struct Inbox(Mutex<VecDeque<Line>>);
+
+impl Inbox {
+    fn push(&self, player: i32, text: &[u8]) {
+        if text.is_empty() {
+            return;
+        }
+        let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() == CAP {
+            lines.pop_front();
+        }
+        lines.push_back((player, text.to_vec()));
+    }
+
+    fn poll(&self) -> Option<Line> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
-/// `EECPNextChatPush`: a chat line into the inbox; an empty text is dropped, and the oldest line when full.
-pub fn push(player: i32, text: &[u8]) {
-    if text.is_empty() {
-        return;
-    }
-    let Ok(mut lines) = inbox().lock() else { return };
-    while lines.len() >= CAP {
-        lines.pop_front();
-    }
-    lines.push_back((player, text.to_vec()));
+pub fn push(session: &super::Session, player: i32, text: &[u8]) {
+    session.inbox.push(player, text);
 }
 
-/// `EECPNextChatPoll`: the oldest line, removed (`None`: none).
-pub fn poll() -> Option<Line> {
-    inbox().lock().ok()?.pop_front()
+pub fn poll(session: &super::Session) -> Option<Line> {
+    session.inbox.poll()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_inbox_belongs_to_the_world_and_resets_between_games() {
+        let mut a = crate::World::new();
+        let b = crate::World::new();
+        for i in 0..=CAP {
+            a.ai_session.inbox.push(i as i32, &[i as u8, 0xff]);
+        }
+        a.ai_session.inbox.push(-1, b"");
+        assert_eq!(b.ai_session.inbox.poll(), None);
+        assert_eq!(a.ai_session.inbox.poll(), Some((1, vec![1, 0xff])));
+        a.clear();
+        assert_eq!(a.ai_session.inbox.poll(), None);
+    }
+
+    #[test]
+    fn chat_does_not_reenter_the_world() {
+        crate::world::game_hooks::with_world_mut(|world| {
+            push(&world.ai_session, 7, b"hello");
+            assert_eq!(poll(&world.ai_session), Some((7, b"hello".to_vec())));
+        });
+    }
 }

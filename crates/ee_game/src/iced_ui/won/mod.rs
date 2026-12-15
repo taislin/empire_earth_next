@@ -1,11 +1,16 @@
 //! The WON lobby's iced screens (`lan_lobby`, `won_internet`, `won_dialogs`, `won_staging`) in the game: which
-//! one stands in for the lobby's windows, the lobby bridge (the lobby's message loops pump the screens), and the
+//! one stands in for the lobby's windows, the game pump, and the
 //! live hosts over `ee_won_lobby` (`live.rs`).
 
 use super::ScreenId;
 
+mod banner;
+pub(crate) mod browser;
+pub(super) mod chat;
 pub(crate) mod fonts;
 pub(super) mod layout;
+pub(super) mod server_details;
+pub(super) mod server_list;
 pub(super) mod skin;
 
 #[cfg(not(test))]
@@ -17,9 +22,9 @@ mod staging;
 #[cfg(not(test))]
 pub(super) use lan::{dispatch_lan_lobby_action, read_lan_lobby_snapshot};
 #[cfg(not(test))]
-pub use live::install_lobby_filter;
-#[cfg(not(test))]
 pub(super) use live::*;
+#[cfg(not(test))]
+pub use live::{drive_lobby, PumpedEvent};
 #[cfg(not(test))]
 pub(super) use staging::{dispatch_won_staging_action, read_won_staging_snapshot};
 
@@ -37,10 +42,7 @@ pub fn lobby_covered() -> bool {
 /// What the lobby shows (read on the UI thread).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct LobbyState {
-    /// a modal dialog of the lobby's own is up
-    pub modal: bool,
-    /// an active `lobbyops.rs` / `logicshell.rs` modal dialog (`MessageBox`, `YesNo`, `RunOpWithStatus*`,
-    /// `AddFriend`, `Password`) is up for `WonDialogs`
+    /// The top prompt belongs to the dedicated dialog screen.
     pub iced_dialog: bool,
     /// an active `AccountLogic` modal dialog (`TOUDialog`, `CreditsDialog`) rendered inside `WonInternet`
     pub internet_dialog: bool,
@@ -52,145 +54,99 @@ pub(super) struct LobbyState {
     pub lan: bool,
 }
 
-/// The iced screen stack while the lobby is shown: `None` when the lobby is not shown (`state` None: the toolkit's
-/// forms are chosen as usual); `Some(vec![])` when the lobby's own windows show (no iced screen is enabled for what
-/// it shows, or an unhandled modal dialog of its own is up); else `[base?, WonDialogs?]` bottom first.
-pub(super) fn choose_stack(state: Option<LobbyState>, enabled: impl Fn(ScreenId) -> bool) -> Option<Vec<ScreenId>> {
+/// The lobby owns the stack while open. A prompt can appear before a base screen is ready.
+pub(super) fn choose_stack(state: Option<LobbyState>) -> Option<Vec<ScreenId>> {
     let state = state?;
-    let base = if state.in_game && enabled(ScreenId::WonStaging) {
+    let base = if state.in_game {
         Some(ScreenId::WonStaging)
-    } else if state.internet && enabled(ScreenId::WonInternet) {
+    } else if state.internet {
         Some(ScreenId::WonInternet)
-    } else if state.lan && enabled(ScreenId::LanLobby) {
+    } else if state.lan {
         Some(ScreenId::LanLobby)
     } else {
         None
     };
-    if state.internet_dialog && enabled(ScreenId::WonInternet) {
+    if state.internet_dialog {
         return Some(vec![ScreenId::WonInternet]);
     }
-    if state.iced_dialog && enabled(ScreenId::WonDialogs) {
+    if state.iced_dialog {
         let mut stack: Vec<ScreenId> = base.into_iter().collect();
         stack.push(ScreenId::WonDialogs);
         return Some(stack);
     }
-    if state.modal {
-        return Some(Vec::new());
-    }
     Some(base.into_iter().collect())
 }
 
-/// Tracks the active pump nesting level on the UI thread so nested `WonDialogs` modal loops can each pump
-/// without allowing same-level re-entrancy.
-///
-/// `active_depth` is `None` when no pump is running, `Some(0)` during the outer lobby pump, and `Some(d)`
-/// while pumping a `WonDialogs` modal dialog at stack depth `d >= 1`.
-#[derive(Default)]
-pub(super) struct ModalPumpState {
-    active_depth: std::cell::Cell<Option<usize>>,
-}
-
-impl ModalPumpState {
-    pub(super) const fn new() -> Self {
-        ModalPumpState { active_depth: std::cell::Cell::new(None) }
-    }
-
-    /// Runs one wait-filter tick (`event == None`).
-    ///
-    /// - When idle (`active_depth == None`): pumps at depth `0`.
-    /// - When pumping at depth `cur` and an iced modal dialog is active at `dialog_depth > cur` (with
-    ///   `won_dialogs_enabled`): pumps at depth `dialog_depth` so arbitrarily nested `WonDialogs` never freeze.
-    /// - When pumping at depth `cur` and an unhandled lobby modal dialog is open (`dialog_depth == 0` or
-    ///   `!won_dialogs_enabled`, while `lobby_covered && lobby_modal_open`): clears the screen stack to uncover it.
-    /// - Same-level re-entrancy (`dialog_depth <= cur`) is ignored.
-    pub(super) fn on_wait(
-        &self,
-        dialog_depth: usize,
-        won_dialogs_enabled: bool,
-        lobby_covered: bool,
-        lobby_modal_open: bool,
-        pump: impl FnOnce(),
-        clear_stack: impl FnOnce(),
-    ) {
-        let prev = self.active_depth.get();
-        let next_depth = match prev {
-            None => Some(0),
-            Some(cur) if won_dialogs_enabled && dialog_depth > cur => Some(dialog_depth),
-            Some(_) => None,
-        };
-        if let Some(depth) = next_depth {
-            struct Restore<'a>(&'a std::cell::Cell<Option<usize>>, Option<usize>);
-            impl Drop for Restore<'_> {
-                fn drop(&mut self) {
-                    self.0.set(self.1);
-                }
-            }
-            self.active_depth.set(Some(depth));
-            let _guard = Restore(&self.active_depth, prev);
-            pump();
-        } else if prev.is_some() && !(won_dialogs_enabled && dialog_depth > 0) && lobby_covered && lobby_modal_open {
-            clear_stack();
-        }
-    }
+/// While a model prompt opens, its stack entry may still be pending until the next pump.
+/// Shield the old surface from input, including keys that iced does not map. Window events
+/// and pointer movement still reach the platform manager.
+fn dialog_input(kind: u32) -> bool {
+    use ee_iced::events::*;
+    matches!(
+        kind,
+        PLAT_EVENT_MOUSE_DOWN
+            | PLAT_EVENT_MOUSE_UP
+            | PLAT_EVENT_MOUSE_WHEEL
+            | PLAT_EVENT_KEY_DOWN
+            | PLAT_EVENT_KEY_UP
+            | PLAT_EVENT_TEXT
+            | PLAT_EVENT_TEXT_EDITING
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn all(_: ScreenId) -> bool {
-        true
-    }
-
-    fn only(on: ScreenId) -> impl Fn(ScreenId) -> bool {
-        move |s| s == on
-    }
-
     #[test]
     fn the_lobby_not_shown_leaves_the_choice_to_the_toolkit_forms() {
-        assert_eq!(choose_stack(None, all), None);
-    }
-
-    #[test]
-    fn a_modal_dialog_of_the_lobby_uncovers_it() {
-        let s = LobbyState { modal: true, lan: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(s), all), Some(Vec::new()));
+        assert_eq!(choose_stack(None), None);
     }
 
     #[test]
     fn an_iced_dialog_stacks_over_the_base_lobby_screen() {
-        let s = LobbyState { modal: true, iced_dialog: true, lan: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(s), all), Some(vec![ScreenId::LanLobby, ScreenId::WonDialogs]));
-        // When WonDialogs is disabled, falls back to uncovering the lobby's own dialog
-        assert_eq!(choose_stack(Some(s), only(ScreenId::LanLobby)), Some(Vec::new()));
+        let s = LobbyState { iced_dialog: true, lan: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(s)), Some(vec![ScreenId::LanLobby, ScreenId::WonDialogs]));
         // Works over WonStaging too
-        let staging = LobbyState { modal: true, iced_dialog: true, lan: true, in_game: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(staging), all), Some(vec![ScreenId::WonStaging, ScreenId::WonDialogs]));
+        let staging = LobbyState { iced_dialog: true, lan: true, in_game: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(staging)), Some(vec![ScreenId::WonStaging, ScreenId::WonDialogs]));
         // TOU / Credits dialogs stay covered by WonInternet directly
-        let internet_dlg = LobbyState { modal: true, internet_dialog: true, internet: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(internet_dlg), all), Some(vec![ScreenId::WonInternet]));
-        assert_eq!(choose_stack(Some(internet_dlg), only(ScreenId::LanLobby)), Some(Vec::new()));
+        let internet_dlg = LobbyState { internet_dialog: true, internet: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(internet_dlg)), Some(vec![ScreenId::WonInternet]));
+    }
+
+    #[test]
+    fn a_model_prompt_always_covers_the_lobby_and_owns_input() {
+        use ee_iced::events::*;
+        let s = LobbyState { iced_dialog: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(s)), Some(vec![ScreenId::WonDialogs]));
+        let terms = LobbyState { iced_dialog: true, internet_dialog: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(terms)), Some(vec![ScreenId::WonInternet]));
+        let covered = LobbyState { lan: true, ..s };
+        assert_eq!(choose_stack(Some(covered)), Some(vec![ScreenId::LanLobby, ScreenId::WonDialogs]));
+        for input in [
+            PLAT_EVENT_MOUSE_DOWN,
+            PLAT_EVENT_MOUSE_UP,
+            PLAT_EVENT_MOUSE_WHEEL,
+            PLAT_EVENT_KEY_DOWN,
+            PLAT_EVENT_KEY_UP,
+            PLAT_EVENT_TEXT,
+            PLAT_EVENT_TEXT_EDITING,
+        ] {
+            assert!(dialog_input(input));
+        }
+        assert!(!dialog_input(PLAT_EVENT_FOCUS_LOST));
     }
 
     #[test]
     fn each_lobby_state_has_its_screen() {
         let lan = LobbyState { lan: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(lan), all), Some(vec![ScreenId::LanLobby]));
+        assert_eq!(choose_stack(Some(lan)), Some(vec![ScreenId::LanLobby]));
         let internet = LobbyState { internet: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(internet), all), Some(vec![ScreenId::WonInternet]));
+        assert_eq!(choose_stack(Some(internet)), Some(vec![ScreenId::WonInternet]));
         let staging = LobbyState { lan: true, in_game: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(staging), all), Some(vec![ScreenId::WonStaging]));
-        assert_eq!(choose_stack(Some(LobbyState::default()), all), Some(Vec::new()));
-    }
-
-    #[test]
-    fn a_disabled_screen_leaves_the_lobby_its_windows() {
-        let lan = LobbyState { lan: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(lan), only(ScreenId::WonStaging)), Some(Vec::new()));
-        // in a game without the staging screen: the LAN screen keeps its own staging view
-        let staging = LobbyState { lan: true, in_game: true, ..Default::default() };
-        assert_eq!(choose_stack(Some(staging), only(ScreenId::LanLobby)), Some(vec![ScreenId::LanLobby]));
-        assert_eq!(choose_stack(Some(staging), only(ScreenId::WonInternet)), Some(Vec::new()));
+        assert_eq!(choose_stack(Some(staging)), Some(vec![ScreenId::WonStaging]));
+        assert_eq!(choose_stack(Some(LobbyState::default())), Some(Vec::new()));
     }
 
     #[test]
@@ -200,79 +156,6 @@ mod tests {
         }
         assert!(!is_lobby_screen(ScreenId::MainMenu));
         assert!(!is_lobby_screen(ScreenId::Hud));
-    }
-
-    #[test]
-    fn nested_modal_dialogs_pump_at_each_stack_depth_without_reentering_same_depth() {
-        let state = ModalPumpState::new();
-        let events: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
-        let cleared = std::cell::Cell::new(0usize);
-        let inc_clear = || cleared.set(cleared.get() + 1);
-
-        // Outer pump (depth 0)
-        state.on_wait(
-            0,
-            true,
-            true,
-            false,
-            || {
-                events.borrow_mut().push("outer_enter");
-                // Same-level re-entrancy at depth 0 is ignored
-                state.on_wait(0, true, true, false, || events.borrow_mut().push("bad_outer_reenter"), inc_clear);
-                // First modal dialog (depth 1) pumps cleanly
-                state.on_wait(
-                    1,
-                    true,
-                    true,
-                    true,
-                    || {
-                        events.borrow_mut().push("dlg1_enter");
-                        // Same-level re-entrancy at depth 1 is ignored and does NOT clear stack
-                        state.on_wait(1, true, true, true, || events.borrow_mut().push("bad_dlg1_reenter"), inc_clear);
-                        // Second nested modal dialog (depth 2) pumps cleanly instead of freezing
-                        state.on_wait(
-                            2,
-                            true,
-                            true,
-                            true,
-                            || {
-                                events.borrow_mut().push("dlg2_enter");
-                                // Third nested modal dialog (depth 3) also pumps cleanly
-                                state.on_wait(
-                                    3,
-                                    true,
-                                    true,
-                                    true,
-                                    || events.borrow_mut().push("dlg3_enter"),
-                                    inc_clear,
-                                );
-                            },
-                            inc_clear,
-                        );
-                        // Next wait tick of dialog 2 pumps again after previous tick returned
-                        state.on_wait(2, true, true, true, || events.borrow_mut().push("dlg2_tick2"), inc_clear);
-                    },
-                    inc_clear,
-                );
-                // Unhandled non-iced modal dialog uncovers the lobby
-                state.on_wait(0, true, true, true, || events.borrow_mut().push("bad_unhandled"), inc_clear);
-            },
-            inc_clear,
-        );
-
-        assert_eq!(*events.borrow(), vec!["outer_enter", "dlg1_enter", "dlg2_enter", "dlg3_enter", "dlg2_tick2"]);
-        assert_eq!(cleared.get(), 1);
-        assert_eq!(state.active_depth.get(), None);
-    }
-
-    #[test]
-    fn modal_pump_restores_depth_on_panic() {
-        let state = ModalPumpState::new();
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            state.on_wait(0, true, true, false, || panic!("simulated pump panic"), || {});
-        }));
-        assert!(res.is_err());
-        assert_eq!(state.active_depth.get(), None);
     }
 
     #[test]
@@ -295,7 +178,7 @@ mod tests {
         screen.refresh_snapshot(snap(won_internet::WonSubView::CreateAccount));
         assert_eq!(screen.snapshot().sub_view, won_internet::WonSubView::CreateAccount);
 
-        assert_eq!(screen.update(won_internet::Message::OpenTou), vec![won_internet::Action::OpenTou]);
+        // AccountLogic opens the terms dialog after a valid form is submitted.
         screen.refresh_snapshot(snap(won_internet::WonSubView::TermsOfUse));
         assert_eq!(screen.snapshot().sub_view, won_internet::WonSubView::TermsOfUse);
 

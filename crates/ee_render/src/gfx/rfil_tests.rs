@@ -24,6 +24,21 @@ fn pointers_are_named_by_first_use_in_the_record() {
 }
 
 #[test]
+fn frame_class_names_keep_live_types_and_zero_retired_handles() {
+    let mut world = ee_sim::World::new();
+    let slot = ee_sim::ids::ClassId::new(6);
+    let retired = world.unit_classes_mut().insert(slot, ee_sim::world::UnitClass::new());
+    let mut class = ee_sim::world::UnitClass::new();
+    class.fields.mUnitType = 77;
+    let live = world.unit_classes_mut().insert(slot, class);
+    let names = ClassNames::capture(&world, [retired, live, 0, live]);
+    drop(world);
+    assert_eq!(names.name(retired), 0);
+    assert_eq!(names.name(0), 0);
+    assert_eq!(names.name(live), 77);
+}
+
+#[test]
 fn pool_indices() {
     assert_eq!(pool_index(0, 0x1000, 0x10, 4), -1);
     assert_eq!(pool_index(0x1000, 0x1000, 0x10, 4), 0);
@@ -66,7 +81,8 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
     let selected = [&shadows[0] as *const EeGfxFillObject];
     let ids: [u32; 2] = [5, 9];
     let empty = EeGfxRfilSpan { data: std::ptr::null(), count: 0 };
-    let none = EeGfxRfilPairs { data: std::ptr::null(), count: 0 };
+    let mut maps: [EeGfxRfilPairs; 6] = Default::default();
+    maps[5] = std::sync::Arc::new(map.to_vec());
     let frame = EeGfxRfilFrame {
         frame: 11,
         ticks: 22,
@@ -82,7 +98,7 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         units_used: 0,
         shadows: shadows.as_ptr(),
         shadows_used: 1,
-        maps: [none, none, none, none, none, EeGfxRfilPairs { data: map.as_ptr(), count: 1 }],
+        maps,
         selected_units: empty,
         selected_objects: EeGfxRfilSpan { data: selected.as_ptr() as *const c_void, count: 1 },
         selected_unit: std::ptr::null(),
@@ -94,7 +110,7 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         lines: empty,
     };
     // SAFETY: the frame's own arrays
-    let data = unsafe { record(&frame) };
+    let data = unsafe { record(&ClassNames::default(), &frame) };
     let mut w = Writer::default();
     for v in [11u32, 22, 33] {
         w.u32(v);

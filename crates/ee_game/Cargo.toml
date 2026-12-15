@@ -25,14 +25,14 @@ ee_net = { path = "../ee_net" }
 ee_net_tcp = { path = "../ee_net_tcp" }
 ee_render = { path = "../ee_render" }
 ee_sim = { path = "../ee_sim" }
-ee_ui = { path = "../ee_ui" }
-ee_won_gui = { path = "../ee_won_gui" }
 ee_won_lobby = { path = "../ee_won_lobby" }
 ee_won_net = { path = "../ee_won_net" }
 # in-process crash backtrace symbolication (sim_driver fault.rs)
 backtrace = "0.3"
 # the C library's streams (sim_driver dump.rs) and POSIX signals (sim_driver fault.rs)
 libc = "0.2"
+# The world access gate diagnoses nested borrows before they can deadlock.
+parking_lot = "0.12"
 # the AI manifest's reader (cp_engine.rs; ee_sim keeps only its tree) and iced UI theme config
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.143"
@@ -48,7 +48,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 test_profile = ["ee_won_lobby/test_profile"]
 
 [dev-dependencies]
+# Unit tests call simulation hooks without installing the game host.
+ee_sim = { path = "../ee_sim", features = ["test-world"] }
 # the iced screens' tests (docs/progress/iced-migration-plan.md "Testing")
 iced_test = "0.14.0"
 iced_tiny_skia = { version = "0.14.1", features = ["image"] }
-ee_ui = { path = "../ee_ui" }

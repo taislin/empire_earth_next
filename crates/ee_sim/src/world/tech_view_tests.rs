@@ -1,4 +1,4 @@
-//! The tech tree's views over nodes in the world's tech store and a fake tree host.
+//! The tech tree's views over nodes in the world's tech store.
 
 use super::*;
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields};
@@ -11,38 +11,15 @@ fn fake_player(tree: Option<TechTreeId>, cp: EeCpFields) -> Box<crate::world::pl
     player
 }
 
-/// The fake tree's host: reads epochs and nodes from the world's tech store.
-fn fake_host(tree: crate::tech::nodes::TechCtx, op: i32, io: &mut EeTechHostIo) -> i32 {
-    let Some(tid) = TechTreeId::from_raw(tree.0 as u64) else { return 0 };
-    match op {
-        EE_TECH_HOST_EPOCHS => io.v[0] = store::with_tree(tid, |t| t.epochs().len() as i32),
-        EE_TECH_HOST_EPOCH => io.node = store::with_tree(tid, |t| t.epoch(io.v[0] as i64)),
-        EE_TECH_HOST_NODE => {
-            let found = store::with(|s| {
-                let epochs = s.tree(tid)?.epochs().to_vec();
-                for e in epochs {
-                    if s.node_data(e).is_some_and(|d| d.fields.mID == io.v[0]) {
-                        return Some(e);
-                    }
-                    if let Some(&n) = s.lists(e).and_then(|l| l.nodes.get(&io.v[0])) {
-                        return Some(n);
-                    }
-                }
-                None
-            });
-            io.node = found;
-            return i32::from(found.is_some());
-        }
-        _ => {}
-    }
-    0
-}
-
-/// A node (or an epoch) in the store with its data and unit classes.
-fn node(id: i32, epoch: i32, classes: &[u32], is_epoch: bool) -> TechNodeId {
+/// A node (or an epoch) in `s` with its data and unit classes.
+fn node_in(s: &mut store::TechStore, id: i32, epoch: i32, classes: &[u32], is_epoch: bool) -> TechNodeId {
     let mut d = EeTechNodeDataFields { mID: id, mDefaultUnitClass: 0x20, mKind: 4, ..Default::default() };
     d.mCosts[2] = 150;
-    let f = EeTechNodeFields {
+    let data = s.new_data();
+    s.data_mut(data).unwrap().fields = d;
+    let n = s.new_node(is_epoch);
+    *s.fields_mut(n) = EeTechNodeFields {
+        mData: Some(data),
         mEpoch: epoch,
         mObsoleteEpoch: 14,
         mIsResearched: id == 1001,
@@ -50,68 +27,126 @@ fn node(id: i32, epoch: i32, classes: &[u32], is_epoch: bool) -> TechNodeId {
         mCurrentSOL: 3,
         ..Default::default()
     };
-    let n = store::test_node(f, Some(d), is_epoch);
-    store::with_mut(|s| s.node_data_mut(n).unwrap().classes.classes = classes.to_vec());
+    s.node_data_mut(n).unwrap().classes.classes = classes.to_vec();
     n
 }
 
 #[test]
 fn tree_and_nodes() {
-    let e0 = node(0, 0, &[], true);
-    let e1 = node(1, 1, &[], true);
-    let a = node(1000, 1, &[0x20, 0x41], false);
-    let b = node(1001, 1, &[], false);
-    let c = node(1002, 1, &[0x99], false);
-    store::with_mut(|s| {
-        let l = s.lists_mut(e1).unwrap();
-        l.nodes.extend([(1000, a), (1001, b), (1002, c)]);
-    });
-    let tree = store::new_tree();
-    store::with_tree_mut(tree, |tf| {
+    let mut world = crate::World::new();
+    let (e0, e1, a, b, c, tree) = {
+        let s = world.tech_mut();
+        let e0 = node_in(s, 0, 0, &[], true);
+        let e1 = node_in(s, 1, 1, &[], true);
+        let a = node_in(s, 1000, 1, &[0x20, 0x41], false);
+        let b = node_in(s, 1001, 1, &[], false);
+        let c = node_in(s, 1002, 1, &[0x99], false);
+        s.lists_mut(e1).unwrap().nodes.extend([(1000, a), (1001, b), (1002, c)]);
+        let tree = s.new_tree();
+        let tf = s.tree_fields_mut(tree);
         tf.mCurrentEpoch = 1;
         tf.epochs_mut().extend([e0, e1]);
-    });
+        (e0, e1, a, b, c, tree)
+    };
+    let _ = (e0, e1, b, c);
+    let slot = crate::ids::PlayerId::new(1).unwrap();
     let cp = EeCpFields { mDifficulty: 2, ..Default::default() };
-    let player = fake_player(Some(tree), cp);
-    let _l = with_test_tech_host(Some(fake_host));
-    let t = WorldRead::begin();
-    let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
-    let cpf = p.computer_fields();
-    assert_eq!(cpf.get().mDifficulty, 2);
-    let tv = p.tech_tree().unwrap();
-    assert_eq!(tv.current_epoch(), 1);
-    assert_eq!(tv.epochs(), 2);
-    assert!(tv.epoch(2).is_none());
-    assert_eq!(tv.epoch(1).unwrap().id(), 1);
-    let mut ids = Vec::new();
-    tv.epoch_node_ids(0, &mut ids);
-    assert!(ids.is_empty());
-    tv.epoch_node_ids(1, &mut ids);
-    assert_eq!(ids, vec![1000, 1001, 1002]);
-    let n = tv.node(1000).unwrap();
-    assert_eq!((n.id(), n.epoch(), n.obsolete_epoch(), n.researched()), (1000, 1, 14, false));
-    assert_eq!((n.unit_classes_len(), n.unit_class(0), n.unit_class(1), n.unit_class(2)), (2, 0x20, 0x41, 0x20));
-    assert!(n.contains_class(0x41) && !n.contains_class(0x99));
-    assert_eq!(n.data().unwrap().mCosts[2], 150);
-    assert_eq!(NodeView::of(&t, n.handle()).map(|v| v.node_id()), Some(a));
-    assert!(tv.node(1001).unwrap().researched());
-    assert!(tv.node(5000).is_none());
-    let e = tv.epoch(1).unwrap();
-    assert_eq!((e.required_sol(), e.current_sol(), e.unit_classes_len()), (7, 3, 0));
-    n.update(|f| f.mIsResearched = true);
+    world.set_player(slot, fake_player(Some(tree), cp));
+    {
+        let p = PlayerView::from_world(&world, slot).unwrap();
+        assert_eq!(p.computer_fields().get().mDifficulty, 2);
+        let tv = p.tech_tree_in(&world).unwrap();
+        assert!(tv.node(1000).is_none());
+    }
+    for id in 1000..=1002 {
+        world.tech_mut().register_node_epoch(id, 1);
+    }
+    {
+        let p = PlayerView::from_world(&world, slot).unwrap();
+        let tv = p.tech_tree_in(&world).unwrap();
+        assert_eq!(tv.current_epoch(), 1);
+        let s = world.tech();
+        let tree_fields = s.tree_fields(tv.tree_id());
+        assert!(tree_fields.epoch(-1).is_none());
+        assert_eq!(tree_fields.epochs().len(), 2);
+        assert!(tree_fields.epoch(2).is_none());
+        let e = tree_fields.epoch(1).unwrap();
+        let data = s.node_data(e).unwrap();
+        assert_eq!(data.fields.mID, 1);
+        assert_eq!((s.fields(e).mRequiredSOL, s.fields(e).mCurrentSOL, data.unit_classes().len()), (7, 3, 0));
+        assert!(s.node_keys(tv.tree_id(), Some(0)).next().is_none());
+        assert_eq!(s.node_keys(tv.tree_id(), Some(1)).collect::<Vec<_>>(), [1000, 1001, 1002]);
+
+        let n = tv.node(1000).unwrap();
+        let fields = n.fields();
+        assert_eq!((n.id(), fields.mEpoch, fields.mObsoleteEpoch, n.researched()), (1000, 1, 14, false));
+        let d = s.node_data(n.node_id()).unwrap();
+        assert_eq!((d.unit_classes().len(), d.unit_class(0), d.unit_class(1), d.unit_class(2)), (2, 0x20, 0x41, 0x20));
+        assert!(d.contains_class(0x41) && !d.contains_class(0x99));
+        assert_eq!(n.data().unwrap().mCosts[2], 150);
+        RecordRead::scope(|t| {
+            assert_eq!(NodeView::of(t, n.handle()).map(|v| v.node_id()), Some(a));
+        });
+        assert!(tv.node(1001).unwrap().researched());
+        assert!(tv.node(5000).is_none());
+    }
+    world.tech_mut().fields_mut(a).mIsResearched = true;
+    let tv = PlayerView::from_world(&world, slot).unwrap().tech_tree_in(&world).unwrap();
     assert!(tv.node(1000).unwrap().researched());
 }
 
 #[test]
 fn no_tree_no_data() {
-    let player = fake_player(None, EeCpFields::default());
-    let _l = with_test_tech_host(None);
-    let t = WorldRead::begin();
-    let p = PlayerView::of(&t, &*player as *const crate::world::player::Player as u64).unwrap();
+    let mut world = crate::World::new();
+    let slot = crate::ids::PlayerId::new(1).unwrap();
+    world.set_player(slot, fake_player(None, EeCpFields::default()));
+    let bare = world.tech_mut().new_node(false);
+    let p = PlayerView::from_world(&world, slot).unwrap();
+    assert!(p.tech_tree_in(&world).is_none());
     assert!(p.tech_tree().is_none());
-    let bare = store::test_node(EeTechNodeFields::default(), None, false);
-    let n = NodeView::of_id(&t, bare);
+    let n = NodeView::from_world(&world, bare);
     assert!(n.data().is_none());
-    assert_eq!((n.id(), n.unit_classes_len(), n.unit_class(0)), (-1, 0, 0));
-    assert!(NodeView::of(&t, 0).is_none());
+    assert_eq!(n.id(), -1);
+    let d = world.tech().node_data(n.node_id());
+    assert_eq!(d.map_or(0, |data| data.unit_classes().len()), 0);
+    assert_eq!(d.map_or(0, |data| data.unit_class(0)), 0);
+    RecordRead::scope(|t| {
+        assert!(NodeView::of(t, 0).is_none());
+    });
+}
+
+#[test]
+fn bound_views_read_matching_ids_from_their_own_world() {
+    let build = |epoch: i32, cost: i32| {
+        let mut world = crate::World::new();
+        let slot = crate::ids::PlayerId::new(1).unwrap();
+        let s = world.tech_mut();
+        let tree = s.new_tree();
+        s.tree_fields_mut(tree).mCurrentEpoch = epoch;
+        for idx in 0..=1 {
+            let e = s.prepare_epoch(tree, idx);
+            s.node_data_mut(e).unwrap().fields.mID = idx as i32;
+        }
+        let e1 = s.tree_fields(tree).epochs()[1];
+        let n = s.prepare_node(e1);
+        let d = &mut s.node_data_mut(n).unwrap().fields;
+        d.mID = 1000;
+        d.mCosts[2] = cost;
+        s.fields_mut(n).mIsResearched = epoch > 1;
+        s.index_database_node(e1, 1, n);
+        world.set_player(slot, fake_player(Some(tree), EeCpFields::default()));
+        (world, tree)
+    };
+    let (first, first_tree) = build(1, 125);
+    let (second, second_tree) = build(3, 375);
+    assert_eq!(first_tree, second_tree);
+    let slot = crate::ids::PlayerId::new(1).unwrap();
+    let first_view = PlayerView::from_world(&first, slot).unwrap().tech_tree_in(&first).unwrap();
+    let second_view = PlayerView::from_world(&second, slot).unwrap().tech_tree_in(&second).unwrap();
+    assert_eq!((first_view.current_epoch(), second_view.current_epoch()), (1, 3));
+    let n1 = first_view.node(1000).unwrap();
+    let n2 = second_view.node(1000).unwrap();
+    assert_eq!(n1.node_id(), n2.node_id());
+    assert_eq!((n1.data().unwrap().mCosts[2], n1.researched()), (125, false));
+    assert_eq!((n2.data().unwrap().mCosts[2], n2.researched()), (375, true));
 }

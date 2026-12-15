@@ -37,4 +37,6 @@ wgpu = { version = "27.0.1", default-features = false, features = ["vulkan"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
+# Unit tests call simulation hooks without installing the game host.
+ee_sim = { path = "../ee_sim", features = ["test-world"] }
 naga = { workspace = true, features = ["wgsl-in"] }

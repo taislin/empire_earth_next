@@ -18,7 +18,7 @@ struct FakeOp {
 struct World {
     ops: Vec<FakeOp>,
     log: Vec<String>,
-    container: *const EeWonOpContainer,
+    container: std::sync::Weak<EeWonOpContainer>,
 }
 
 // the tests share the process-wide statics below
@@ -28,33 +28,28 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn world(c: usize) -> &'static mut World {
-    // SAFETY: the tests pass their World as the context
-    unsafe { &mut *(c as *mut World) }
-}
-
 fn op(w: &mut World, h: OpHandle) -> &mut FakeOp {
     &mut w.ops[h - 1]
 }
 
-struct FakeContainerHost(usize);
+struct FakeContainerHost(Arc<Mutex<World>>);
 
 impl ContainerHost for FakeContainerHost {
     fn add_ref(&self, h: WonObj) {
-        op(world(self.0), h.addr()).refs += 1;
+        op(&mut self.0.lock().unwrap(), h.addr()).refs += 1;
     }
     fn release(&self, h: WonObj) {
-        op(world(self.0), h.addr()).refs -= 1;
+        op(&mut self.0.lock().unwrap(), h.addr()).refs -= 1;
     }
     fn is_pending(&self, h: WonObj) -> bool {
-        op(world(self.0), h.addr()).pending
+        op(&mut self.0.lock().unwrap(), h.addr()).pending
     }
     fn completion_pending(&self, h: WonObj) -> bool {
-        op(world(self.0), h.addr()).completion_pending
+        op(&mut self.0.lock().unwrap(), h.addr()).completion_pending
     }
     fn start_run_async(&self, h: WonObj) {
-        let w = world(self.0);
-        let o = op(w, h.addr());
+        let mut w = self.0.lock().unwrap();
+        let o = op(&mut w, h.addr());
         let name = o.name;
         let finished = o.finish_in_run;
         if finished {
@@ -64,20 +59,21 @@ impl ContainerHost for FakeContainerHost {
         w.log.push(format!("{name} run"));
         if finished {
             // the op's Finish queues its completion in its container (re-entering under the pump)
-            // SAFETY: the test's container
-            unsafe { (*w.container).queue(h.addr()) };
+            let container = w.container.upgrade().unwrap();
+            drop(w);
+            container.queue(h.addr());
         }
     }
     fn complete(&self, h: WonObj) {
-        let w = world(self.0);
-        let o = op(w, h.addr());
+        let mut w = self.0.lock().unwrap();
+        let o = op(&mut w, h.addr());
         o.completion_pending = false;
         let name = o.name;
         w.log.push(format!("{name} complete"));
     }
     fn kill(&self, h: WonObj) {
-        let w = world(self.0);
-        let o = op(w, h.addr());
+        let mut w = self.0.lock().unwrap();
+        let o = op(&mut w, h.addr());
         o.pending = false;
         o.completion_pending = true;
         let name = o.name;
@@ -85,32 +81,33 @@ impl ContainerHost for FakeContainerHost {
     }
 }
 
-fn hooks(w: &mut World) -> Box<dyn ContainerHost> {
-    Box::new(FakeContainerHost(w as *mut World as usize))
-}
-
-fn new_world(names: &[&'static str]) -> Box<World> {
-    Box::new(World {
+fn new_world(names: &[&'static str]) -> (Arc<Mutex<World>>, Arc<EeWonOpContainer>) {
+    let w = Arc::new(Mutex::new(World {
         ops: names.iter().map(|&name| FakeOp { name, pending: true, ..FakeOp::default() }).collect(),
         log: Vec::new(),
-        container: std::ptr::null(),
-    })
+        container: std::sync::Weak::new(),
+    }));
+    let c = Arc::new(EeWonOpContainer::new(Box::new(FakeContainerHost(w.clone()))));
+    w.lock().unwrap().container = Arc::downgrade(&c);
+    (w, c)
+}
+
+fn refs(world: &Mutex<World>, index: usize) -> i32 {
+    world.lock().unwrap().ops[index].refs
 }
 
 #[test]
 fn the_container_pumps_queued_ops_and_their_completions() {
     let _s = serial();
-    let mut w = new_world(&["a", "b", "c"]);
-    w.ops[0].finish_in_run = true;
-    let c = EeWonOpContainer::new(hooks(&mut w));
-    w.container = &c;
+    let (world, c) = new_world(&["a", "b", "c"]);
+    world.lock().unwrap().ops[0].finish_in_run = true;
     c.queue(1);
     c.queue(2);
-    assert_eq!((c.len(), w.ops[0].refs, w.ops[1].refs), (2, 1, 1));
+    assert_eq!((c.len(), refs(&world, 0), refs(&world, 1)), (2, 1, 1));
     c.pump(0, 0);
     // a ran and finished: as the op being pumped its completion is not queued again but delivered at once
-    assert_eq!(w.log, ["a run", "a complete", "b run"]);
-    assert_eq!((w.ops[0].refs, w.ops[1].refs, c.len()), (0, 0, 0));
+    assert_eq!(world.lock().unwrap().log, ["a run", "a complete", "b run"]);
+    assert_eq!((refs(&world, 0), refs(&world, 1), c.len()), (0, 0, 0));
     // the op limit
     c.queue(3);
     c.queue(2);
@@ -124,39 +121,35 @@ fn the_container_pumps_queued_ops_and_their_completions() {
 #[test]
 fn the_purge_kills_pending_ops_and_completes_every_one() {
     let _s = serial();
-    let mut w = new_world(&["a", "b"]);
-    w.ops[1].pending = false;
-    w.ops[1].completion_pending = true;
-    let c = EeWonOpContainer::new(hooks(&mut w));
-    w.container = &c;
+    let (world, c) = new_world(&["a", "b"]);
+    world.lock().unwrap().ops[1].pending = false;
+    world.lock().unwrap().ops[1].completion_pending = true;
     c.queue(1);
     c.queue(2);
     c.purge();
-    assert_eq!(w.log, ["a killed", "a complete", "b complete"]);
+    assert_eq!(world.lock().unwrap().log, ["a killed", "a complete", "b complete"]);
     // the last stays the current op with its reference, as the C++ left mCurPumpOp
-    assert_eq!((c.current(), w.ops[0].refs, w.ops[1].refs), (2, 0, 1));
+    assert_eq!((c.current(), refs(&world, 0), refs(&world, 1)), (2, 0, 1));
     drop(c);
-    assert_eq!(w.ops[1].refs, 0);
+    assert_eq!(world.lock().unwrap().ops[1].refs, 0);
 }
 
 #[test]
 fn the_op_being_pumped_is_queued_again_only_while_it_runs() {
     let _s = serial();
-    let mut w = new_world(&["a"]);
-    let c = EeWonOpContainer::new(hooks(&mut w));
-    w.container = &c;
+    let (world, c) = new_world(&["a"]);
     c.queue(1);
-    assert_eq!(c.state().queue.pop(), Some(1));
+    assert_eq!(c.pop(), Some(1));
     c.set_current(1);
     // still pending: queued again
     c.queue(1);
     assert_eq!(c.len(), 1);
-    w.ops[0].pending = false;
+    world.lock().unwrap().ops[0].pending = false;
     c.queue(1);
     assert_eq!(c.len(), 1);
     c.purge();
     drop(c);
-    assert_eq!(w.ops[0].refs, 0);
+    assert_eq!(world.lock().unwrap().ops[0].refs, 0);
 }
 
 static TIMER_LOG: Mutex<Vec<(u8, usize)>> = Mutex::new(Vec::new());
@@ -249,4 +242,25 @@ fn a_thread_starts_once_and_stops_on_its_signal() {
     assert_eq!(RAN.load(Ordering::SeqCst), 1, "one thread, which saw itself as the thread");
     assert_eq!(platform_priority(4), PLAT_PRIORITY_LOWEST);
     assert_eq!(platform_priority(9), PLAT_PRIORITY_NORMAL);
+}
+
+#[test]
+fn a_timer_callback_can_reenter_the_queue_and_schedule_a_replacement() {
+    struct Reenter(Arc<std::sync::OnceLock<std::sync::Weak<EeWonTimerThread>>>);
+    impl TimerHost for Reenter {
+        fn due(&self, h: WonObj) {
+            let timer = self.0.get().unwrap().upgrade().unwrap();
+            assert_eq!(h.addr(), 17);
+            assert!(timer.is_empty());
+            assert!(!timer.add(h.addr(), 60_000));
+        }
+        fn purged(&self, _: WonObj) {}
+    }
+    let owner = Arc::new(std::sync::OnceLock::new());
+    let timer: Arc<EeWonTimerThread> = EeWonTimerThread::new(Box::new(Reenter(owner.clone()))).into();
+    assert!(owner.set(Arc::downgrade(&timer)).is_ok());
+    timer.add(17, 0);
+    timer.pump();
+    assert!(timer.remove(17));
+    assert!(timer.is_empty());
 }

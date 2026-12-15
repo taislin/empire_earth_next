@@ -109,7 +109,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn call(op: EeGfxEffect3DOp, r: *mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, only referenced through the pointer during the call
-    unsafe { effect3d(op, r, g, h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) }
 }
 
 fn free(r: *mut EeGfxEffectRecord) {
@@ -119,7 +119,7 @@ fn free(r: *mut EeGfxEffectRecord) {
 
 #[test]
 fn a_rain_stands_at_its_tiles_mean_and_waits_for_its_first_thunder() {
-    let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = RANDOM_TESTS.lock();
     let seed = random_seed();
     set_random_seed(5);
     let mut h = Host::default();
@@ -251,7 +251,7 @@ fn a_flake_fades_near_the_camera() {
 
 #[test]
 fn the_rain_starts_its_sound_then_steps_its_drops() {
-    let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = RANDOM_TESTS.lock();
     let seed = random_seed();
     set_random_seed(9);
     let mut h = Host::default();
@@ -271,7 +271,7 @@ fn the_rain_starts_its_sound_then_steps_its_drops() {
 
 #[test]
 fn a_storm_saves_and_loads_after_its_base() {
-    let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = RANDOM_TESTS.lock();
     let mut h = Host::default();
     let r = storm(EE_GFX_EFFECT_KIND_SNOW, &mut h);
     let mut f = Mem::default();

@@ -1,9 +1,8 @@
-//! The key tables and key-state logic of the window layer: SDL scancodes (USB usage ids, layout-independent) map to
-//! DirectInput scan codes by a table; virtual-key codes come from the scancode for the keys without a character and
-//! from the layout's keycode for letters, digits and punctuation (as Windows derives VK_* from the active layout).
-//! The numbers are `include/platform/PlatKeys.h`'s and SDL3's.
+//! Physical keyboard positions map to the game's DirectInput scan codes.
+//! Letters, digits and punctuation use the active layout for their virtual keys.
+//! The platform backend supplies physical usage IDs and unmodified characters.
 
-/// One row of the table: `(SDL_Scancode, DIK_*, VK_*)`.
+/// Physical usage, DirectInput scan code and fallback virtual key.
 #[derive(Clone, Copy)]
 pub struct KeyMap {
     pub scan: i32,
@@ -15,7 +14,7 @@ const fn k(scan: i32, dik: u8, vk: u8) -> KeyMap {
     KeyMap { scan, dik, vk }
 }
 
-// Generated from the C++ table (PlatWindow.cpp kKeys), the SDL3 and PlatKeys.h values; the order is the C++'s.
+// Keep the original row order for the platform key replay.
 #[rustfmt::skip]
 pub const KEYS: [KeyMap; 118] = [
     k(41, 0x01, 0x1B), // ESCAPE, DIK_ESCAPE, VK_ESCAPE
@@ -138,14 +137,6 @@ pub const KEYS: [KeyMap; 118] = [
     k(258, 0xDF, 0x00), // SLEEP, DIK_SLEEP, 0
 ];
 
-// VK_*/SDL values the logic needs
-const VK_LBUTTON: u32 = 0x01;
-const VK_RBUTTON: u32 = 0x02;
-const VK_CANCEL: u32 = 0x03;
-const VK_MBUTTON: u32 = 0x04;
-const VK_SHIFT: u32 = 0x10;
-const VK_CONTROL: u32 = 0x11;
-const VK_MENU: u32 = 0x12;
 pub const VK_CAPITAL: u32 = 0x14;
 pub const VK_NUMLOCK: u32 = 0x90;
 pub const VK_SCROLL: u32 = 0x91;
@@ -161,31 +152,10 @@ const VK_OEM_5: u32 = 0xDC;
 const VK_OEM_6: u32 = 0xDD;
 const VK_OEM_7: u32 = 0xDE;
 
-const SCAN_LSHIFT: i32 = 225;
-const SCAN_RSHIFT: i32 = 229;
-const SCAN_LCTRL: i32 = 224;
-const SCAN_RCTRL: i32 = 228;
-const SCAN_LALT: i32 = 226;
-const SCAN_RALT: i32 = 230;
 const SCAN_KP_1: i32 = 89;
 const SCAN_KP_0: i32 = 98;
-pub const SCAN_UNKNOWN: i32 = 0;
 
-// SDL_BUTTON_*MASK
-const BUTTON_LMASK: u32 = 1;
-const BUTTON_MMASK: u32 = 2;
-const BUTTON_RMASK: u32 = 4;
-
-// SDL_KMOD_*
-const KMOD_SHIFT: u16 = 0x0003;
-const KMOD_CTRL: u16 = 0x00C0;
-const KMOD_ALT: u16 = 0x0300;
-const KMOD_GUI: u16 = 0x0C00;
-const KMOD_NUM: u16 = 0x1000;
-const KMOD_CAPS: u16 = 0x2000;
-const KMOD_SCROLL: u16 = 0x8000;
-
-// PLAT_MOD_*
+// Modifier bits shared by keyboard, pointer and lobby events.
 pub const PLAT_MOD_SHIFT: u32 = 0x1;
 pub const PLAT_MOD_CONTROL: u32 = 0x2;
 pub const PLAT_MOD_ALT: u32 = 0x4;
@@ -193,12 +163,12 @@ pub const PLAT_MOD_GUI: u32 = 0x8;
 pub const PLAT_MOD_CAPS: u32 = 0x10;
 pub const PLAT_MOD_NUM: u32 = 0x20;
 
-/// The first row for a scancode.
+/// The first row for a physical usage ID.
 pub fn find_scan_code(scan: i32) -> Option<&'static KeyMap> {
     KEYS.iter().find(|k| k.scan == scan)
 }
 
-/// The VK of a key: letters, digits and punctuation by the layout's character, the rest by position.
+/// Resolve a virtual key from the layout character or the physical usage.
 pub fn virtual_key_of(scan: i32, key: u32) -> u32 {
     let c = |b: u8| b as u32;
     if (c(b'a')..=c(b'z')).contains(&key) {
@@ -224,77 +194,106 @@ pub fn virtual_key_of(scan: i32, key: u32) -> u32 {
     find_scan_code(scan).map_or(0, |row| row.vk as u32)
 }
 
-/// `PLAT_MOD_*` of `SDL_Keymod` bits.
-pub fn modifiers_of(modifiers: u16) -> u32 {
-    let mut m = 0;
-    if modifiers & KMOD_SHIFT != 0 {
-        m |= PLAT_MOD_SHIFT;
-    }
-    if modifiers & KMOD_CTRL != 0 {
-        m |= PLAT_MOD_CONTROL;
-    }
-    if modifiers & KMOD_ALT != 0 {
-        m |= PLAT_MOD_ALT;
-    }
-    if modifiers & KMOD_GUI != 0 {
-        m |= PLAT_MOD_GUI;
-    }
-    if modifiers & KMOD_CAPS != 0 {
-        m |= PLAT_MOD_CAPS;
-    }
-    if modifiers & KMOD_NUM != 0 {
-        m |= PLAT_MOD_NUM;
-    }
-    m
-}
-
-/// `PlatScanCodeIsDown`: any table row with the DIK whose scancode is held.
-pub fn scan_code_is_down(dik: u32, held: &dyn Fn(i32) -> bool) -> i32 {
-    i32::from(KEYS.iter().any(|k| k.dik as u32 == dik && held(k.scan)))
-}
-
-/// `PlatKeyIsDown`. `held`: the keyboard state by scancode; `buttons`: SDL_GetMouseState's flags;
-/// `scan_of_key`: SDL_GetScancodeFromKey (0: unknown).
-pub fn key_is_down(vk: u32, held: &dyn Fn(i32) -> bool, buttons: u32, scan_of_key: &dyn Fn(u32) -> i32) -> i32 {
-    if (VK_LBUTTON..=VK_MBUTTON).contains(&vk) && vk != VK_CANCEL {
-        let bit = if vk == VK_LBUTTON {
-            BUTTON_LMASK
-        } else if vk == VK_RBUTTON {
-            BUTTON_RMASK
-        } else {
-            BUTTON_MMASK
-        };
-        return i32::from(buttons & bit != 0);
-    }
-    match vk {
-        VK_SHIFT => return i32::from(held(SCAN_LSHIFT) || held(SCAN_RSHIFT)),
-        VK_CONTROL => return i32::from(held(SCAN_LCTRL) || held(SCAN_RCTRL)),
-        VK_MENU => return i32::from(held(SCAN_LALT) || held(SCAN_RALT)),
-        _ => {}
-    }
-    let upper = (b'A' as u32)..=(b'Z' as u32);
-    let digit = (b'0' as u32)..=(b'9' as u32);
-    if upper.contains(&vk) || digit.contains(&vk) {
-        let key = if vk >= b'A' as u32 { vk - b'A' as u32 + b'a' as u32 } else { vk };
-        let scan = scan_of_key(key);
-        return i32::from(scan != SCAN_UNKNOWN && held(scan));
-    }
-    i32::from(KEYS.iter().any(|k| k.vk as u32 == vk && held(k.scan)))
-}
-
-/// `PlatKeyIsToggled` of the SDL modifier bits.
-pub fn key_is_toggled(vk: u32, modifiers: u16) -> i32 {
-    match vk {
-        VK_CAPITAL => i32::from(modifiers & KMOD_CAPS != 0),
-        VK_NUMLOCK => i32::from(modifiers & KMOD_NUM != 0),
-        VK_SCROLL => i32::from(modifiers & KMOD_SCROLL != 0),
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The original platform state sweeps use recorded button and modifier bit masks.
+    const VK_LBUTTON: u32 = 0x01;
+    const VK_RBUTTON: u32 = 0x02;
+    const VK_CANCEL: u32 = 0x03;
+    const VK_MBUTTON: u32 = 0x04;
+    const VK_SHIFT: u32 = 0x10;
+    const VK_CONTROL: u32 = 0x11;
+    const VK_MENU: u32 = 0x12;
+
+    const SCAN_LSHIFT: i32 = 225;
+    const SCAN_RSHIFT: i32 = 229;
+    const SCAN_LCTRL: i32 = 224;
+    const SCAN_RCTRL: i32 = 228;
+    const SCAN_LALT: i32 = 226;
+    const SCAN_RALT: i32 = 230;
+
+    const SCAN_UNKNOWN: i32 = 0;
+
+    const BUTTON_LMASK: u32 = 1;
+    const BUTTON_MMASK: u32 = 2;
+    const BUTTON_RMASK: u32 = 4;
+
+    const KMOD_SHIFT: u16 = 0x0003;
+    const KMOD_CTRL: u16 = 0x00C0;
+    const KMOD_ALT: u16 = 0x0300;
+    const KMOD_GUI: u16 = 0x0C00;
+    const KMOD_NUM: u16 = 0x1000;
+    const KMOD_CAPS: u16 = 0x2000;
+    const KMOD_SCROLL: u16 = 0x8000;
+
+    /// Convert the recorded modifier mask into the game event flags.
+    fn modifiers_of(modifiers: u16) -> u32 {
+        let mut m = 0;
+        if modifiers & KMOD_SHIFT != 0 {
+            m |= PLAT_MOD_SHIFT;
+        }
+        if modifiers & KMOD_CTRL != 0 {
+            m |= PLAT_MOD_CONTROL;
+        }
+        if modifiers & KMOD_ALT != 0 {
+            m |= PLAT_MOD_ALT;
+        }
+        if modifiers & KMOD_GUI != 0 {
+            m |= PLAT_MOD_GUI;
+        }
+        if modifiers & KMOD_CAPS != 0 {
+            m |= PLAT_MOD_CAPS;
+        }
+        if modifiers & KMOD_NUM != 0 {
+            m |= PLAT_MOD_NUM;
+        }
+        m
+    }
+
+    /// `PlatScanCodeIsDown`: any table row with the DIK whose scancode is held.
+    fn scan_code_is_down(dik: u32, held: &dyn Fn(i32) -> bool) -> i32 {
+        i32::from(KEYS.iter().any(|k| k.dik as u32 == dik && held(k.scan)))
+    }
+
+    /// Reproduce the key-state query with a supplied layout and held-button state.
+    fn key_is_down(vk: u32, held: &dyn Fn(i32) -> bool, buttons: u32, scan_of_key: &dyn Fn(u32) -> i32) -> i32 {
+        if (VK_LBUTTON..=VK_MBUTTON).contains(&vk) && vk != VK_CANCEL {
+            let bit = if vk == VK_LBUTTON {
+                BUTTON_LMASK
+            } else if vk == VK_RBUTTON {
+                BUTTON_RMASK
+            } else {
+                BUTTON_MMASK
+            };
+            return i32::from(buttons & bit != 0);
+        }
+        match vk {
+            VK_SHIFT => return i32::from(held(SCAN_LSHIFT) || held(SCAN_RSHIFT)),
+            VK_CONTROL => return i32::from(held(SCAN_LCTRL) || held(SCAN_RCTRL)),
+            VK_MENU => return i32::from(held(SCAN_LALT) || held(SCAN_RALT)),
+            _ => {}
+        }
+        let upper = (b'A' as u32)..=(b'Z' as u32);
+        let digit = (b'0' as u32)..=(b'9' as u32);
+        if upper.contains(&vk) || digit.contains(&vk) {
+            let key = if vk >= b'A' as u32 { vk - b'A' as u32 + b'a' as u32 } else { vk };
+            let scan = scan_of_key(key);
+            return i32::from(scan != SCAN_UNKNOWN && held(scan));
+        }
+        i32::from(KEYS.iter().any(|k| k.vk as u32 == vk && held(k.scan)))
+    }
+
+    /// Resolve a lock key from the recorded modifier bits.
+    fn key_is_toggled(vk: u32, modifiers: u16) -> i32 {
+        match vk {
+            VK_CAPITAL => i32::from(modifiers & KMOD_CAPS != 0),
+            VK_NUMLOCK => i32::from(modifiers & KMOD_NUM != 0),
+            VK_SCROLL => i32::from(modifiers & KMOD_SCROLL != 0),
+            _ => 0,
+        }
+    }
 
     const GOLDEN: &str = include_str!("golden_window.txt");
 

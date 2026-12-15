@@ -7,10 +7,9 @@
 //! and `ee_input_system_shutdown` take one slot at a time, exclusively, and nothing else: a shutdown waits for the
 //! calls that are using a device instead of freeing it under them. No call goes out to C++.
 
-use super::devices::{modifier_state, Keyboard, Mouse, ERROR_BEYOND_END, MOUSE_ENTITY_COUNT};
+use super::devices::{Keyboard, Mouse, ERROR_BEYOND_END, MOUSE_ENTITY_COUNT};
 use super::{handle_event, Device};
 use std::ffi::CString;
-use std::os::raw::c_char;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
@@ -47,7 +46,7 @@ pub struct EeInputMouse {
 
 /// An input entity (`ISEntity`): a keyboard index (a key by `DIK_*` scan code, 0xe0..0xe2 the either-side keys) or a
 /// mouse index (0..2 the axes, 3..6 the buttons). The records never change; the state is the device's.
-pub struct EeInputEntity {
+struct DeviceEntry {
     mouse: bool,
     index: u16,
 }
@@ -55,25 +54,17 @@ pub struct EeInputEntity {
 static SYSTEM_KEYBOARD: EeInputKeyboard = EeInputKeyboard { state: Mutex::new(None) };
 static SYSTEM_MOUSE: EeInputMouse = EeInputMouse { state: Mutex::new(None) };
 
-const fn key_entities() -> [EeInputEntity; 256] {
-    let mut out = [const { EeInputEntity { mouse: false, index: 0 } }; 256];
+const fn entries<const N: usize>(mouse: bool) -> [DeviceEntry; N] {
+    let mut out = [const { DeviceEntry { mouse: false, index: 0 } }; N];
     let mut i = 0;
-    while i < 256 {
-        out[i].index = i as u16;
+    while i < N {
+        out[i] = DeviceEntry { mouse, index: i as u16 };
         i += 1;
     }
     out
 }
-static KEY_ENTITIES: [EeInputEntity; 256] = key_entities();
-static MOUSE_ENTITIES: [EeInputEntity; MOUSE_ENTITY_COUNT] = [
-    EeInputEntity { mouse: true, index: 0 },
-    EeInputEntity { mouse: true, index: 1 },
-    EeInputEntity { mouse: true, index: 2 },
-    EeInputEntity { mouse: true, index: 3 },
-    EeInputEntity { mouse: true, index: 4 },
-    EeInputEntity { mouse: true, index: 5 },
-    EeInputEntity { mouse: true, index: 6 },
-];
+static KEY_ENTITIES: [DeviceEntry; 256] = entries(false);
+static MOUSE_ENTITIES: [DeviceEntry; MOUSE_ENTITY_COUNT] = entries(true);
 
 /// Serialises the tests that use the system devices, keyboard and mouse (one set a process, as in the game): this
 /// file's and system.rs's. Without it each created, replaced and shut down what the other was reading.
@@ -119,11 +110,6 @@ pub fn ee_input_set_double_press_delay(delay_ms: u32) {
     DOUBLE_PRESS_DELAY.store(delay_ms as u64, Ordering::Relaxed);
 }
 
-/// `ISKeyboard::ComputeModifierState`: a scan code's modifier bit (1 Shift, 2 Control, 4 Alt).
-pub fn ee_input_modifier_state(key: u32) -> u32 {
-    modifier_state(key)
-}
-
 // ---- the keyboard
 
 /// Creates the system keyboard on the system device (`ISKeyboard`'s constructor; `time` is `TMGetTime`): `names`
@@ -139,18 +125,19 @@ pub fn ee_input_keyboard_destroy(_k: *const EeInputKeyboard) {
     *keyboard_lock() = None;
 }
 
-/// `GetEntity`: the entity at a scan code into `*out` (NULL for a code without a key) -> 0, or 0xa past 255.
-///
-/// # Safety
-/// `out` is valid.
-pub unsafe fn ee_input_keyboard_entity(k: *const EeInputKeyboard, index: u32, out: *mut *const EeInputEntity) -> i32 {
+fn keyboard_entity(active: bool, index: u32) -> (Option<&'static DeviceEntry>, i32) {
     let g = keyboard_lock();
-    let (result, present) = match (k.is_null(), g.as_ref()) {
-        (false, Some(kb)) => kb.entity(index),
+    let (result, present) = match (active, g.as_ref()) {
+        (true, Some(kb)) => kb.entity(index),
         _ => (ERROR_BEYOND_END, false),
     };
-    *out = if present { &KEY_ENTITIES[index as usize] } else { ptr::null() };
-    result
+    (present.then(|| &KEY_ENTITIES[index as usize]), result)
+}
+
+/// Resolve a shortcut scan code and preserve the device lookup status for database loading.
+pub fn binding(scan: super::hotkey::ScanCode) -> (usize, i32) {
+    let (entity, result) = keyboard_entity(!super::system::system_keyboard().is_null(), scan.0);
+    (entity.map_or(0, |e| ptr::from_ref(e).addr()), result)
 }
 
 /// The system keyboard's modifier state (`gISKeyboard->GetModifierState()`, for the game's Rust callers): 0
@@ -208,15 +195,15 @@ pub fn ee_input_mouse_destroy(_m: *const EeInputMouse) {
     *mouse_lock() = None;
 }
 
-/// `GetEntity`: the axis or button at an index into `*out` -> 0, or 0xa (and NULL) past 6.
-///
-/// # Safety
-/// `out` is valid.
-pub unsafe fn ee_input_mouse_entity(m: *const EeInputMouse, index: u32, out: *mut *const EeInputEntity) -> i32 {
-    let live = !m.is_null() && mouse_lock().is_some();
+fn mouse_entity(active: bool, index: u32) -> (Option<&'static DeviceEntry>, i32) {
+    let live = active && mouse_lock().is_some();
     let (result, present) = if live { Mouse::entity(index) } else { (ERROR_BEYOND_END, false) };
-    *out = if present { &MOUSE_ENTITIES[index as usize] } else { ptr::null() };
-    result
+    (present.then(|| &MOUSE_ENTITIES[index as usize]), result)
+}
+
+/// The live mouse's logical entity handle, or zero if the button is unavailable.
+pub(super) fn mouse_binding(index: u32) -> usize {
+    mouse_entity(!super::system::system_mouse().is_null(), index).0.map_or(0, |e| ptr::from_ref(e).addr())
 }
 
 /// `GetShouldUpdate`: events were read, a button changed or the mouse moved.
@@ -261,14 +248,34 @@ pub fn ee_input_mouse_set_use_buffered_movement(m: *const EeInputMouse, used: bo
 
 // ---- the entities
 
+/// Only the two static device arrays issue entity handles. Resolve the handle to a borrowed
+/// record without following the caller's address, including for an absent or unaligned handle.
+fn entity(handle: usize) -> Option<&'static DeviceEntry> {
+    fn find(entries: &'static [DeviceEntry], handle: usize) -> Option<&'static DeviceEntry> {
+        let offset = handle.checked_sub(entries.as_ptr().addr())?;
+        let entry = entries.get(offset / size_of::<DeviceEntry>())?;
+        (ptr::from_ref(entry).addr() == handle).then_some(entry)
+    }
+    find(&KEY_ENTITIES, handle).or_else(|| find(&MOUSE_ENTITIES, handle))
+}
+
+fn entity_name(keyboard: Option<&Keyboard>, handle: usize) -> Option<&[u8]> {
+    let e = entity(handle)?;
+    let index = usize::from(e.index);
+    let name = if e.mouse { Mouse::name(index) } else { keyboard?.name(index) }?;
+    Some(name.to_bytes())
+}
+
+/// Copy the complete label under one keyboard lock. Keyboard replacement cannot invalidate a name mid-copy.
+pub fn shortcut_name(modifiers: [usize; 3], key: usize) -> Vec<u8> {
+    let keyboard = keyboard_lock();
+    let name = |handle| entity_name(keyboard.as_ref(), handle);
+    super::hotkey::hot_key_name(modifiers.map(name), name(key).unwrap_or_default())
+}
+
 /// An entity's reading on the live keyboard or mouse (the default for NULL or a destroyed device).
-fn read<T: Default>(
-    e: *const EeInputEntity,
-    key: impl Fn(&Keyboard, usize) -> T,
-    button: impl Fn(&Mouse, usize) -> T,
-) -> T {
-    // SAFETY: entity pointers come from KEY_ENTITIES / MOUSE_ENTITIES (statics) or are NULL.
-    let Some(e) = (unsafe { e.as_ref() }) else { return T::default() };
+fn read<T: Default>(handle: usize, key: impl Fn(&Keyboard, usize) -> T, button: impl Fn(&Mouse, usize) -> T) -> T {
+    let Some(e) = entity(handle) else { return T::default() };
     let i = e.index as usize;
     if e.mouse {
         mouse_lock().as_ref().map(|m| button(m, i)).unwrap_or_default()
@@ -278,50 +285,28 @@ fn read<T: Default>(
 }
 
 /// `GetValue`: a key or button 1 held, 0 not; an axis its motion since the last refresh.
-pub fn ee_input_entity_value(e: *const EeInputEntity) -> i32 {
-    read(e, |k, i| k.value(i), |m, i| m.value(i))
+pub(super) fn key_value(handle: usize) -> i32 {
+    read(handle, |k, i| k.value(i), |m, i| m.value(i))
 }
 
 /// `GetNormalizedValue`: a key or button 0x7fff held; an axis its motion over its granularity (the wheel in notches).
-pub fn ee_input_entity_normalized_value(e: *const EeInputEntity) -> i32 {
-    read(e, |k, i| k.normalized_value(i), |m, i| m.normalized_value(i))
+pub(super) fn normalized_value(handle: usize) -> i32 {
+    read(handle, |k, i| k.normalized_value(i), |m, i| m.normalized_value(i))
 }
 
-/// `JustPressed`: pressed since the last refresh.
-pub fn ee_input_entity_just_pressed(e: *const EeInputEntity) -> bool {
-    read(e, |k, i| k.just_pressed(i), |m, i| m.pressed_amount(i) > 0)
-}
-
-/// `JustUnpressed`: released since the last refresh.
-pub fn ee_input_entity_just_unpressed(e: *const EeInputEntity) -> bool {
-    read(e, |k, i| k.just_unpressed(i), |m, i| m.unpressed_amount(i) > 0)
-}
-
-/// `JustDoublePressed`: the press of the last refresh was a double press.
-pub fn ee_input_entity_just_double_pressed(e: *const EeInputEntity) -> bool {
-    read(e, |k, i| k.just_double_pressed(i), |m, i| m.just_double_pressed(i))
-}
-
-/// `GetIndex`: a key's scan code (a mouse entity's index).
-///
-/// # Safety
-/// `e` is NULL or an entity from `ee_input_keyboard_entity` / `ee_input_mouse_entity`.
-pub unsafe fn ee_input_entity_index(e: *const EeInputEntity) -> u32 {
-    e.as_ref().map_or(0, |e| e.index as u32)
-}
-
-/// `GetName`: the entity's UTF-8 name ("A key", "SHIFT key (left) and SHIFT key (right)", "Left button"), valid while
-/// its keyboard lives; "" for NULL.
-///
-/// # Safety
-/// As `ee_input_entity_index`.
-pub unsafe fn ee_input_entity_name(e: *const EeInputEntity) -> *const c_char {
-    let Some(e) = e.as_ref() else { return c"".as_ptr() };
-    if e.mouse {
-        return Mouse::name(e.index as usize).unwrap_or(c"").as_ptr();
+pub(super) fn key_test(handle: usize, event: super::hotkey::HotKeyEvent) -> bool {
+    use super::hotkey::HotKeyEvent::*;
+    match event {
+        Pressed => key_value(handle) > 0,
+        JustPressed => read(handle, |k, i| k.just_pressed(i), |m, i| m.pressed_amount(i) > 0),
+        JustUnpressed => read(handle, |k, i| k.just_unpressed(i), |m, i| m.unpressed_amount(i) > 0),
+        DoublePressed => read(handle, |k, i| k.just_double_pressed(i), |m, i| m.just_double_pressed(i)),
     }
-    // the name's bytes live in the keyboard's heap, not in the guard: valid until the keyboard is destroyed
-    keyboard_lock().as_ref().and_then(|k| k.name(e.index as usize)).map_or(c"".as_ptr(), |n| n.as_ptr())
+}
+
+/// A key's scan code or a mouse entity's index. Absent entities have index zero.
+pub fn key_index(handle: usize) -> super::hotkey::ScanCode {
+    super::hotkey::ScanCode(entity(handle).map_or(0, |e| u32::from(e.index)))
 }
 
 #[cfg(test)]

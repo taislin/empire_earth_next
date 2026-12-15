@@ -7,7 +7,26 @@
 //! memory file, a message, the chat box) handed back and forth as pointers or kept in the host's file statics.
 
 use crate::screens::game_actions::*;
-use crate::screens::lobby_form::{EE_SCREENS_LE_ACTIVATE_CLIENT, EE_SCREENS_LE_ACTIVATE_SERVER};
+
+/// The four outputs of one migration-player read. Empty handles compare equal.
+pub(super) fn migration_fields(player: Option<ee_sim::world::PlayerView<'_>>, current: Option<u64>) -> [i64; 4] {
+    let local = i64::from(player.map(|p| p.handle()) == current);
+    let Some(player) = player else { return [0, 0, 0, local] };
+    let p = player.player();
+    [i64::from(p.rts.mSlot), i64::from(p.fields.mBehindFirewall), i64::from(!p.objects.mHumanPlayer.is_null()), local]
+}
+
+#[test]
+fn migration_keeps_slot_flags_and_compares_handles_even_for_an_empty_slot() {
+    use ee_sim::world::{player::Player, PlayerView};
+    assert_eq!(migration_fields(None, None), [0, 0, 0, 1]);
+    assert_eq!(migration_fields(None, Some(4)), [0, 0, 0, 0]);
+    let mut p = Player::default();
+    p.rts.mSlot = 0xfe;
+    p.fields.mBehindFirewall = true;
+    let view = PlayerView::from_player(&p);
+    assert_eq!(migration_fields(Some(view), Some(view.handle())), [0xfe, 1, 0, 1]);
+}
 
 /// The ops whose field (i0) picks a case: their C++ key is `op << 8 | field`.
 const FIELD_OPS: [u32; 13] = [
@@ -27,9 +46,6 @@ const FIELD_OPS: [u32; 13] = [
 ];
 
 // ---- the cases the compound ones became (`op << 8 | 100..`) ----
-// the units': the physical model's location x and y into f0
-pub const EE_SCREENS_GAH_U_LOC_X: u32 = EE_SCREENS_GA_OP_UNIT << 8 | 100;
-pub const EE_SCREENS_GAH_U_LOC_Y: u32 = EE_SCREENS_GA_OP_UNIT << 8 | 101;
 // the selected group's bounds into f0..f3 (the record's order: bottom, left, right, top)
 pub const EE_SCREENS_GAH_G_BOUNDS: u32 = EE_SCREENS_GA_OP_GROUP << 8 | 100;
 // the current player's next event source (whether there is one): its two longs into the slots from i1
@@ -38,19 +54,13 @@ pub const EE_SCREENS_GAH_P_EVENT: u32 = EE_SCREENS_GA_OP_PLAYER << 8 | 100;
 pub const EE_SCREENS_GAH_FS_CALL: u32 = EE_SCREENS_GA_OP_FIRST_SELECTED << 8 | 101;
 // EEPointUnitOrTileXY at f0, f1, i0 over the tile, x and y in i1, i2, i3 (in and out)
 pub const EE_SCREENS_GAH_PT_CALL: u32 = EE_SCREENS_GA_OP_POINT_TILE << 8 | 103;
-// the tile's unit list: its first node, a node's next, a node's unit
-pub const EE_SCREENS_GAH_T_FIRST: u32 = EE_SCREENS_GA_OP_TILE << 8 | 100;
-pub const EE_SCREENS_GAH_T_NEXT: u32 = EE_SCREENS_GA_OP_TILE << 8 | 101;
-pub const EE_SCREENS_GAH_T_NODE_UNIT: u32 = EE_SCREENS_GA_OP_TILE << 8 | 102;
 // the farm's drop sites into the kept list (cleared, filled, its size, its first unit's id)
 pub const EE_SCREENS_GAH_FD_CLEAR: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 100;
 pub const EE_SCREENS_GAH_FD_FILL: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 101;
 pub const EE_SCREENS_GAH_FD_SIZE: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 102;
 pub const EE_SCREENS_GAH_FD_FIRST_ID: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 103;
-// the map: tile (i1, i2) (0 off the map), a tile's height; the closest tile to (f0, f1, f2) into the kept x and y;
+// the map: the closest tile to (f0, f1, f2) into the kept x and y;
 // the terrain mesh's left, right, front and back planes into f0..f5 (point, normal)
-pub const EE_SCREENS_GAH_M_TILE_PTR: u32 = EE_SCREENS_GA_OP_MAP << 8 | 100;
-pub const EE_SCREENS_GAH_M_TILE_HEIGHT: u32 = EE_SCREENS_GA_OP_MAP << 8 | 101;
 pub const EE_SCREENS_GAH_M_CLOSEST: u32 = EE_SCREENS_GA_OP_MAP << 8 | 102;
 pub const EE_SCREENS_GAH_M_PLANE: u32 = EE_SCREENS_GA_OP_MAP << 8 | 103;
 // the effect created at (f0, f1, f2) on `p` (i0 the graphic effect) into the kept handle; the kept effect's owner i1
@@ -70,12 +80,6 @@ pub const EE_SCREENS_GAH_CAM_UPDATE: u32 = EE_SCREENS_GA_OP_CAMERA << 8 | 103;
 // the network's (only a LAN or WON game reaches these)
 /// The lobby's chat box (a `UITextLabel*`); `p` a chat box: `mText` appended, its scroll bar, its slider's maximum
 /// and current value, its starting display line set to i1.
-pub const EE_SCREENS_GAH_N_CHAT: u32 = EE_SCREENS_GA_OP_NET << 8 | 100;
-pub const EE_SCREENS_GAH_N_CHAT_APPEND: u32 = EE_SCREENS_GA_OP_NET << 8 | 101;
-pub const EE_SCREENS_GAH_N_CHAT_BAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 102;
-pub const EE_SCREENS_GAH_N_CHAT_MAX: u32 = EE_SCREENS_GA_OP_NET << 8 | 103;
-pub const EE_SCREENS_GAH_N_CHAT_CURRENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 104;
-pub const EE_SCREENS_GAH_N_CHAT_START_LINE: u32 = EE_SCREENS_GA_OP_NET << 8 | 105;
 /// `gWonNet` set; its game list cleared; its room rejoined.
 pub const EE_SCREENS_GAH_N_WON: u32 = EE_SCREENS_GA_OP_NET << 8 | 106;
 pub const EE_SCREENS_GAH_N_WON_CLEAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 107;
@@ -122,10 +126,6 @@ pub const EE_SCREENS_GAH_N_CONNECT: u32 = EE_SCREENS_GA_OP_NET << 8 | 136;
 pub const EE_SCREENS_GAH_N_NEW_REQUEST: u32 = EE_SCREENS_GA_OP_NET << 8 | 137;
 pub const EE_SCREENS_GAH_N_SEND_START: u32 = EE_SCREENS_GA_OP_NET << 8 | 138;
 pub const EE_SCREENS_GAH_N_INPUT: u32 = EE_SCREENS_GA_OP_NET << 8 | 139;
-/// The screen event i1; the lobby's open event `p`; `p` dereferenced.
-pub const EE_SCREENS_GAH_N_EVENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 140;
-pub const EE_SCREENS_GAH_N_OPEN_EVENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 141;
-pub const EE_SCREENS_GAH_N_EVENT_RELEASE: u32 = EE_SCREENS_GA_OP_NET << 8 | 142;
 /// The Sierra user id setting = `mPlayerName`.
 pub const EE_SCREENS_GAH_N_SIERRA_ID: u32 = EE_SCREENS_GA_OP_NET << 8 | 143;
 /// The migration's begin: `mText`, `mGameName`, `mName` emptied; the owed ticks run; the client migrating.
@@ -134,11 +134,6 @@ pub const EE_SCREENS_GAH_N_CLEAR_GAME_NAME: u32 = EE_SCREENS_GA_OP_NET << 8 | 14
 pub const EE_SCREENS_GAH_N_CLEAR_NAME: u32 = EE_SCREENS_GA_OP_NET << 8 | 146;
 pub const EE_SCREENS_GAH_N_RUN_OWED: u32 = EE_SCREENS_GA_OP_NET << 8 | 147;
 pub const EE_SCREENS_GAH_N_CLIENT_MIGRATING: u32 = EE_SCREENS_GA_OP_NET << 8 | 148;
-/// Player i1's slot, firewall flag, human flag, is the current player.
-pub const EE_SCREENS_GAH_N_PLAYER_SLOT: u32 = EE_SCREENS_GA_OP_NET << 8 | 149;
-pub const EE_SCREENS_GAH_N_PLAYER_FIREWALL: u32 = EE_SCREENS_GA_OP_NET << 8 | 150;
-pub const EE_SCREENS_GAH_N_PLAYER_HUMAN: u32 = EE_SCREENS_GA_OP_NET << 8 | 151;
-pub const EE_SCREENS_GAH_N_PLAYER_CURRENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 152;
 /// Player i1's active group cleared; the current player's selection copied into its active group; the client's fast
 /// selection reset.
 pub const EE_SCREENS_GAH_N_ACTIVE_CLEAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 153;
@@ -172,6 +167,7 @@ pub const EE_SCREENS_GAH_N_NEW_RECONNECT: u32 = EE_SCREENS_GA_OP_NET << 8 | 173;
 /// The improvement applied to the unit `p` (i1: lowered); its unit tab shown; the help string updated.
 pub const EE_SCREENS_GAH_E_APPLY_IMPROVEMENT: u32 = EE_SCREENS_GA_OP_EDITOR << 8 | 100;
 pub const EE_SCREENS_GAH_E_SHOW_UNIT: u32 = EE_SCREENS_GA_OP_EDITOR << 8 | 101;
+#[cfg(test)]
 pub const EE_SCREENS_GAH_E_HELP: u32 = EE_SCREENS_GA_OP_EDITOR << 8 | 102;
 /// Player list entry i1's civilization file applied; its start epoch posted (406).
 pub const EE_SCREENS_GAH_E_APPLY_CIV: u32 = EE_SCREENS_GA_OP_EDITOR << 8 | 103;
@@ -211,12 +207,12 @@ pub const EE_SCREENS_GA_IDS_ATTEMPTING_TO_CONNECT_TO_NEW_HOST: i64 = 30611;
 
 /// The C++ cases (`ee_screenscpp_ga`): one statement each.
 pub trait GaCpp {
-    fn cpp(&mut self, key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64;
+    fn cpp(&mut self, key: u32, r: &mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64;
 }
 
 struct Run<'a, C: GaCpp> {
     c: &'a mut C,
-    r: *mut EeScreensGaFields,
+    r: &'a mut EeScreensGaFields,
 }
 
 impl<C: GaCpp> Run<'_, C> {
@@ -240,10 +236,6 @@ impl<C: GaCpp> Run<'_, C> {
     /// A case with no arguments: its answer.
     fn net(&mut self, key: u32) -> i64 {
         self.k(key, 0, 0)
-    }
-    /// A case on `p` over the caller's i (copied): its f0.
-    fn f0(&mut self, key: u32, p: usize, i: &[i64; 8]) -> f32 {
-        self.call(key, p, &i[..], &[]).2[0]
     }
     /// A case with f0 = `x`.
     fn set_f(&mut self, key: u32, x: f32) {
@@ -275,7 +267,7 @@ impl<C: GaCpp> Run<'_, C> {
 pub fn ee_screens_gah_run<C: GaCpp>(
     c: &mut C,
     op: u32,
-    r: *mut EeScreensGaFields,
+    r: &mut EeScreensGaFields,
     p: usize,
     i: &mut [i64; 8],
     f: &mut [f32; 8],
@@ -284,11 +276,6 @@ pub fn ee_screens_gah_run<C: GaCpp>(
     let field = i[0];
     let key = if FIELD_OPS.contains(&op) { op << 8 | field as u32 } else { op };
     match (op, field) {
-        (EE_SCREENS_GA_OP_UNIT, EE_SCREENS_GA_U_LOCATION) => {
-            f[0] = h.f0(EE_SCREENS_GAH_U_LOC_X, p, i);
-            f[1] = h.f0(EE_SCREENS_GAH_U_LOC_Y, p, i);
-            0
-        }
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_CENTER) => {
             // GERectangle::GetCenter over the bounds (the record's order: bottom, left, right, top)
             let b = h.call(EE_SCREENS_GAH_G_BOUNDS, p, &[], &[]).2;
@@ -303,10 +290,7 @@ pub fn ee_screens_gah_run<C: GaCpp>(
             if found == 0 {
                 return 0;
             }
-            // SAFETY: two longs fit in the seven slots after i0
-            let source = unsafe { o[1..].as_ptr().cast::<[i32; 2]>().read_unaligned() };
-            i[0] = i64::from(source[0]);
-            i[1] = i64::from(source[1]);
+            i[..2].copy_from_slice(&o[1..3]);
             1
         }
         (EE_SCREENS_GA_OP_FIRST_SELECTED, _) => {
@@ -323,19 +307,6 @@ pub fn ee_screens_gah_run<C: GaCpp>(
             i[3] = i64::from(o[3] as i32);
             found
         }
-        (EE_SCREENS_GA_OP_TILE, EE_SCREENS_GA_T_UNIT_AT) => {
-            let mut node = h.net_on(EE_SCREENS_GAH_T_FIRST, p);
-            let mut k = 0;
-            while node != 0 && k < i[1] {
-                node = h.net_on(EE_SCREENS_GAH_T_NEXT, node as usize);
-                k += 1;
-            }
-            if node != 0 {
-                h.net_on(EE_SCREENS_GAH_T_NODE_UNIT, node as usize)
-            } else {
-                0
-            }
-        }
         (EE_SCREENS_GA_OP_FARM_DROP_SITES, _) => {
             h.net(EE_SCREENS_GAH_FD_CLEAR);
             h.net_on(EE_SCREENS_GAH_FD_FILL, p);
@@ -344,14 +315,6 @@ pub fn ee_screens_gah_run<C: GaCpp>(
                 i[0] = h.net(EE_SCREENS_GAH_FD_FIRST_ID);
             }
             n
-        }
-        (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_TILE) => {
-            let tile = h.k2(EE_SCREENS_GAH_M_TILE_PTR, 0, i[1], i[2]);
-            if tile == 0 {
-                return 0;
-            }
-            f[0] = h.call(EE_SCREENS_GAH_M_TILE_HEIGHT, tile as usize, &[], &[]).2[0];
-            1
         }
         (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_CLOSEST) => {
             // the closest tile's x and y start at 0 (they are in and out: longs in the slots i1 and i2)
@@ -383,8 +346,8 @@ pub fn ee_screens_gah_run<C: GaCpp>(
         }
         (EE_SCREENS_GA_OP_CALAMITY, EE_SCREENS_GA_A_WORLD_POINT) => {
             let mut fl = [f[0], f[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            h.c.cpp(EE_SCREENS_GAH_A_SCREEN_TO_WORLD, r, 0, &mut [0; 8], &mut fl);
-            h.c.cpp(EE_SCREENS_GAH_A_TRANSFORM, r, 0, &mut [0; 8], &mut fl);
+            h.c.cpp(EE_SCREENS_GAH_A_SCREEN_TO_WORLD, h.r, 0, &mut [0; 8], &mut fl);
+            h.c.cpp(EE_SCREENS_GAH_A_TRANSFORM, h.r, 0, &mut [0; 8], &mut fl);
             f[..3].copy_from_slice(&fl[..3]);
             0
         }
@@ -405,7 +368,7 @@ pub fn ee_screens_gah_run<C: GaCpp>(
         }
         (EE_SCREENS_GA_OP_NET, _) => net(&mut h, key, field, i, f),
         (EE_SCREENS_GA_OP_EDITOR, _) => editor(&mut h, key, field, p, i, f),
-        _ => h.c.cpp(key, r, p, i, f),
+        _ => h.c.cpp(key, h.r, p, i, f),
     }
 }
 
@@ -419,24 +382,6 @@ impl<C: GaCpp> Run<'_, C> {
 /// The network's compound ops (only a LAN or WON game reaches them).
 fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
     match field {
-        EE_SCREENS_GA_N_CHAT_SCROLL | EE_SCREENS_GA_N_CHAT_APPEND | EE_SCREENS_GA_N_CHAT_TO_END => {
-            let chat = h.net(EE_SCREENS_GAH_N_CHAT) as usize;
-            if field == EE_SCREENS_GA_N_CHAT_APPEND {
-                h.net_on(EE_SCREENS_GAH_N_CHAT_APPEND, chat);
-                return 0;
-            }
-            if h.net_on(EE_SCREENS_GAH_N_CHAT_BAR, chat) == 0 {
-                return 0;
-            }
-            let max = h.net_on(EE_SCREENS_GAH_N_CHAT_MAX, chat);
-            if field == EE_SCREENS_GA_N_CHAT_TO_END {
-                h.k(EE_SCREENS_GAH_N_CHAT_START_LINE, chat, max);
-                return 0;
-            }
-            i[0] = max;
-            i[1] = h.net_on(EE_SCREENS_GAH_N_CHAT_CURRENT, chat);
-            1
-        }
         EE_SCREENS_GA_N_WON_REJOIN => {
             if h.net(EE_SCREENS_GAH_N_WON) != 0 {
                 h.net(EE_SCREENS_GAH_N_WON_CLEAR);
@@ -506,13 +451,6 @@ fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: 
             h.net_on(EE_SCREENS_GAH_N_INPUT, message);
             0
         }
-        EE_SCREENS_GA_N_LOBBY_EVENT => {
-            let kind = if i[1] != 0 { EE_SCREENS_LE_ACTIVATE_CLIENT } else { EE_SCREENS_LE_ACTIVATE_SERVER };
-            let event = h.k(EE_SCREENS_GAH_N_EVENT, 0, i64::from(kind)) as usize;
-            h.net_on(EE_SCREENS_GAH_N_OPEN_EVENT, event);
-            h.net_on(EE_SCREENS_GAH_N_EVENT_RELEASE, event);
-            0
-        }
         EE_SCREENS_GA_N_SET_NAME => {
             h.net(if i[1] != 0 { EE_SCREENS_GAH_N_SIERRA_ID } else { EE_SCREENS_GAH_N_PLAYER_NAME });
             0
@@ -527,14 +465,6 @@ fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: 
             ] {
                 h.net(k);
             }
-            0
-        }
-        EE_SCREENS_GA_N_PLAYER => {
-            let k = i[1];
-            i[0] = h.k(EE_SCREENS_GAH_N_PLAYER_SLOT, 0, k);
-            i[1] = h.k(EE_SCREENS_GAH_N_PLAYER_FIREWALL, 0, k);
-            i[2] = h.k(EE_SCREENS_GAH_N_PLAYER_HUMAN, 0, k);
-            i[3] = h.k(EE_SCREENS_GAH_N_PLAYER_CURRENT, 0, k);
             0
         }
         EE_SCREENS_GA_N_CLEAR_SELECTIONS => {
@@ -602,6 +532,7 @@ fn editor<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, p: usize, i: &mut 
         EE_SCREENS_GA_E_APPLY_IMPROVEMENT => {
             h.k(EE_SCREENS_GAH_E_APPLY_IMPROVEMENT, p, i[1]);
             h.net_on(EE_SCREENS_GAH_E_SHOW_UNIT, p);
+            #[cfg(test)]
             h.net(EE_SCREENS_GAH_E_HELP);
             0
         }
@@ -671,7 +602,7 @@ mod tests {
     }
 
     impl GaCpp for Fake {
-        fn cpp(&mut self, key: u32, _r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
+        fn cpp(&mut self, key: u32, _r: &mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
             self.log.push((key, p, i[1], i[2]));
             if let Some((_, v)) = self.floats.iter().find(|(k, _)| *k == key) {
                 *f = *v;
@@ -685,7 +616,8 @@ mod tests {
         let mut ff = [0f32; 8];
         ii[..i.len()].copy_from_slice(i);
         ff[..f.len()].copy_from_slice(f);
-        let ret = ee_screens_gah_run(fake, op, core::ptr::null_mut(), p, &mut ii, &mut ff);
+        let mut fields = EeScreensGaFields::zeroed(0);
+        let ret = ee_screens_gah_run(fake, op, &mut fields, p, &mut ii, &mut ff);
         (ret, ii, ff)
     }
 
@@ -694,9 +626,34 @@ mod tests {
     }
 
     #[test]
+    fn event_coordinates_keep_their_signs_in_independent_slots() {
+        struct Event;
+        impl GaCpp for Event {
+            fn cpp(
+                &mut self,
+                key: u32,
+                _: &mut EeScreensGaFields,
+                _: usize,
+                i: &mut [i64; 8],
+                _: &mut [f32; 8],
+            ) -> i64 {
+                assert_eq!(key, EE_SCREENS_GAH_P_EVENT);
+                i[1] = i64::from(i32::MIN);
+                i[2] = 42;
+                1
+            }
+        }
+        let mut fields = EeScreensGaFields::zeroed(0);
+        let mut args = [0; 8];
+        args[0] = EE_SCREENS_GA_P_NEXT_EVENT;
+        let found = ee_screens_gah_run(&mut Event, EE_SCREENS_GA_OP_PLAYER, &mut fields, 0, &mut args, &mut [0.0; 8]);
+        assert_eq!(found, 1);
+        assert_eq!(&args[..2], &[i64::from(i32::MIN), 42]);
+    }
+
+    #[test]
     fn keys_are_op_and_field() {
-        assert_eq!(EE_SCREENS_GAH_U_LOC_X, 12 * 256 + 100);
-        assert_eq!(EE_SCREENS_GAH_N_CHAT, 30 * 256 + 100);
+        assert_eq!(EE_SCREENS_GAH_N_WON, 30 * 256 + 106);
         assert_eq!(EE_SCREENS_GAH_E_CLOSE, 31 * 256 + 125);
         let mut fake = Fake {
             answers: vec![(12 << 8 | EE_SCREENS_GA_U_ID as u32, 77), (EE_SCREENS_GA_OP_POST, 5)],
@@ -728,28 +685,31 @@ mod tests {
     }
 
     #[test]
-    fn tile_unit_at_walks_the_nodes() {
-        let mut fake = Fake {
-            answers: vec![(EE_SCREENS_GAH_T_FIRST, 100), (EE_SCREENS_GAH_T_NEXT, 200), (EE_SCREENS_GAH_T_NODE_UNIT, 9)],
-            ..Fake::default()
-        };
+    fn tile_unit_at_forwards_the_index_in_one_call() {
+        let key = EE_SCREENS_GA_OP_TILE << 8 | EE_SCREENS_GA_T_UNIT_AT as u32;
+        let mut fake = Fake { answers: vec![(key, 9)], ..Fake::default() };
         assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_TILE, 1, &[EE_SCREENS_GA_T_UNIT_AT, 2], &[]).0, 9);
-        assert_eq!(
-            keys(&fake),
-            [EE_SCREENS_GAH_T_FIRST, EE_SCREENS_GAH_T_NEXT, EE_SCREENS_GAH_T_NEXT, EE_SCREENS_GAH_T_NODE_UNIT]
-        );
-        assert_eq!(fake.log[3].1, 200);
-        // no list: 0
-        let mut fake = Fake::default();
-        assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_TILE, 1, &[EE_SCREENS_GA_T_UNIT_AT, 2], &[]).0, 0);
-        assert_eq!(keys(&fake), [EE_SCREENS_GAH_T_FIRST]);
+        assert_eq!(fake.log, [(key, 1, 2, 0)]);
+        let mut empty = Fake::default();
+        assert_eq!(run(&mut empty, EE_SCREENS_GA_OP_TILE, 1, &[EE_SCREENS_GA_T_UNIT_AT, 2], &[]).0, 0);
+    }
+
+    #[test]
+    fn location_and_migration_snapshot_use_one_call_each() {
+        let location = EE_SCREENS_GA_OP_UNIT << 8 | EE_SCREENS_GA_U_LOCATION as u32;
+        let player = EE_SCREENS_GA_OP_NET << 8 | EE_SCREENS_GA_N_PLAYER as u32;
+        let mut fake = Fake { floats: vec![(location, [-1.25, 4.5, 0., 0., 0., 0., 0., 0.])], ..Fake::default() };
+        let (_, _, point) = run(&mut fake, EE_SCREENS_GA_OP_UNIT, 21, &[EE_SCREENS_GA_U_LOCATION, 0], &[]);
+        assert_eq!(point[..2], [-1.25, 4.5]);
+        run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_PLAYER, 7], &[]);
+        assert_eq!(fake.log, [(location, 21, 0, 0), (player, 0, 7, 0)]);
     }
 
     #[test]
     fn map_tile_and_tech_tile_size_off_the_table() {
         let mut fake = Fake::default();
         assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_MAP, 0, &[EE_SCREENS_GA_M_TILE, 3, 4], &[]).0, 0);
-        assert_eq!(fake.log, [(EE_SCREENS_GAH_M_TILE_PTR, 0, 3, 4)]);
+        assert_eq!(fake.log, [(EE_SCREENS_GA_OP_MAP << 8 | EE_SCREENS_GA_M_TILE as u32, 0, 3, 4)]);
         let mut fake = Fake::default();
         assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_TECH, 0, &[EE_SCREENS_GA_K_TILE_SIZE, 5], &[]).0, -1);
         let mut fake = Fake {
@@ -789,25 +749,6 @@ mod tests {
                 (EE_SCREENS_GAH_CAM_SET_MODE, 0, 2, 0),
             ]
         );
-    }
-
-    #[test]
-    fn chat_scroll_without_a_bar_answers_0() {
-        let mut fake = Fake { answers: vec![(EE_SCREENS_GAH_N_CHAT, 50)], ..Fake::default() };
-        assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_SCROLL], &[]).0, 0);
-        assert_eq!(keys(&fake), [EE_SCREENS_GAH_N_CHAT, EE_SCREENS_GAH_N_CHAT_BAR]);
-        let answers = vec![
-            (EE_SCREENS_GAH_N_CHAT, 50),
-            (EE_SCREENS_GAH_N_CHAT_BAR, 1),
-            (EE_SCREENS_GAH_N_CHAT_MAX, 30),
-            (EE_SCREENS_GAH_N_CHAT_CURRENT, 12),
-        ];
-        let mut fake = Fake { answers: answers.clone(), ..Fake::default() };
-        let (ret, i, _) = run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_SCROLL], &[]);
-        assert_eq!((ret, i[0], i[1]), (1, 30, 12));
-        let mut fake = Fake { answers, ..Fake::default() };
-        run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_TO_END], &[]);
-        assert_eq!(fake.log.last(), Some(&(EE_SCREENS_GAH_N_CHAT_START_LINE, 50, 30, 0)));
     }
 
     #[test]

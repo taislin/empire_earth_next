@@ -220,6 +220,7 @@ pub struct Outcome {
     pub present: Option<PresentRequest>,
 }
 
+#[cfg(test)]
 /// DrawText in progress.
 pub enum TextJob {
     /// the GX call is over: this is its result
@@ -228,6 +229,7 @@ pub enum TextJob {
     Pending(PendingText),
 }
 
+#[cfg(test)]
 /// The state DrawText keeps across the text callback.
 pub struct PendingText {
     pub target: SurfaceId,
@@ -242,6 +244,7 @@ pub struct PendingText {
     pub gpu: bool,
 }
 
+#[cfg(test)]
 impl PendingText {
     /// The drawing target of the callback.
     pub fn font_target(&mut self) -> PlatFontTarget {
@@ -1009,8 +1012,11 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     /// `GXTestReadFrame`.
     pub fn test_read_frame(&mut self, frame: SurfaceId, out: Option<&mut [u8]>, capacity: u32) -> (i32, u32, u32) {
         let (width, height) = (self.s(frame).width, self.s(frame).height);
+        let Some(size) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+            return (1, width, height);
+        };
         let out = match out {
-            Some(out) if capacity >= width.wrapping_mul(height).wrapping_mul(4) => out,
+            Some(out) if capacity >= size && out.len() >= size as usize => out,
             _ => return (1, width, height),
         };
         self.for_cpu_read(frame); // a read-back; the GPU copy stays valid
@@ -1573,6 +1579,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     // ---- DrawText
 
     /// `GXSurface::DrawText`, up to the callback.
+    #[cfg(test)]
     pub fn draw_text_begin(&mut self, target: SurfaceId, bounds: Rect) -> TextJob {
         let clipped = self.s(target).clip(bounds);
         let (width, height) = (clipped.right - clipped.left, clipped.bottom - clipped.top);
@@ -1629,6 +1636,7 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     }
 
     /// `GXSurface::DrawText` after the callback (`drawn`: its result).
+    #[cfg(test)]
     pub fn draw_text_finish(&mut self, job: PendingText, drawn: bool) -> GxResult {
         if !drawn {
             return GXERR_GENERIC;

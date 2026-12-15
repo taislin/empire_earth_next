@@ -8,49 +8,6 @@ type Cpu = iced_tiny_skia::Renderer;
 
 const SIZE: Size = Size::new(1024.0, 768.0);
 
-struct FakeCustomCampaignHost {
-    campaigns: Vec<String>,
-    selected: u32,
-    description: String,
-}
-
-impl CustomCampaignHost for FakeCustomCampaignHost {
-    fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
-    fn set_open_event(&mut self, _form: u32, _event: u32) {}
-    fn set_close_event(&mut self, _form: u32, _event: u32) {}
-
-    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-        match op {
-            EE_SCREENS_OP_FORM_LIST_COUNT => self.campaigns.len() as u32,
-            EE_SCREENS_OP_FORM_LIST_SELECTION => self.selected,
-            _ => 0,
-        }
-    }
-
-    fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
-        match which {
-            EE_SCREENS_TEXT_FORM_LIST_DATA => {
-                let line = (arg & 0xffff) as usize;
-                self.campaigns.get(line).map_or(Vec::new(), |s| s.as_bytes().to_vec())
-            }
-            EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION => self.description.as_bytes().to_vec(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-        0
-    }
-
-    fn string(&mut self, id: u32) -> Vec<u8> {
-        format!("S{id}").into_bytes()
-    }
-
-    fn string_checked(&mut self, id: u32) -> Option<Vec<u8>> {
-        Some(self.string(id))
-    }
-}
-
 fn sample_snapshot(selected: Option<usize>) -> Snapshot {
     Snapshot {
         title: "Choose Custom Campaign".into(),
@@ -74,6 +31,20 @@ fn simulator(s: &CustomCampaignDialog) -> Simulator<'_, Message, Theme, Cpu> {
 // ---- Level 1: Logic
 
 #[test]
+fn selection_fires_once_before_confirmation() {
+    let mut model = super::super::nav::Model::default();
+    let list = CTL_CAMPAIGN_LIST;
+    model.list_append(list, b"First");
+    model.list_append(list, b"Second");
+    model.set_selection_event(list, EVENT_SELECT);
+    model.list_select(list, 0, false);
+    let actions = [Action::SelectCampaign(1), Action::SelectCampaign(1), Action::Event(EE_SCREENS_CC_OK)];
+    let events: Vec<_> = actions.into_iter().filter_map(|action| action.apply(&mut model)).collect();
+    assert_eq!(events, [EVENT_SELECT, EE_SCREENS_CC_OK]);
+    assert_eq!(model.list_selection(list), 1);
+}
+
+#[test]
 fn update_dispatches_select_ok_and_cancel() {
     theme::load_test_fonts();
     let mut s = CustomCampaignDialog::new(Assets::synthetic(), sample_snapshot(Some(0)));
@@ -87,12 +58,13 @@ fn update_dispatches_select_ok_and_cancel() {
 
 #[test]
 fn snapshot_read_populates_campaigns_and_description() {
-    let mut host = FakeCustomCampaignHost {
-        campaigns: vec!["Alpha".into(), "Beta".into()],
-        selected: 1,
-        description: "Beta campaign desc".into(),
-    };
-    let snap = Snapshot::read(&mut host);
+    let mut model = crate::iced_ui::nav::Model::default();
+    model.list_append(CTL_CAMPAIGN_LIST, b"Alpha");
+    model.list_append(CTL_CAMPAIGN_LIST, b"Beta");
+    model.list_select(CTL_CAMPAIGN_LIST, 1, false);
+    model.set_label(CC_DESCRIPTION, b"Beta campaign desc");
+    let mut snap = Snapshot::localized(|id| format!("S{id}"));
+    snap.read_model(&model);
     assert_eq!(snap.title, "S7071");
     assert_eq!(snap.list_label, "S7043");
     assert_eq!(snap.description_label, "S7088");
@@ -105,8 +77,8 @@ fn snapshot_read_populates_campaigns_and_description() {
 
 #[test]
 fn snapshot_read_handles_empty_list() {
-    let mut host = FakeCustomCampaignHost { campaigns: Vec::new(), selected: 0, description: String::new() };
-    let snap = Snapshot::read(&mut host);
+    let mut snap = Snapshot::localized(|id| format!("S{id}"));
+    snap.read_model(&Default::default());
     assert!(snap.campaigns.is_empty());
     assert_eq!(snap.selected, None);
 }

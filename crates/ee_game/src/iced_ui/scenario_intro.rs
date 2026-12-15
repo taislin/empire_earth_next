@@ -123,6 +123,12 @@ const BUTTONS: [ButtonDef; 7] = [
     },
 ];
 
+/// The screen event of form 19's control `control` (its buttons, controls 0..=6 in [`BUTTONS`]' order: the fixture's
+/// `click 19 n`, EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    BUTTONS.get(control as usize).map(|b| b.event)
+}
+
 /// Messages produced by the Scenario Intro dialog widgets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -243,7 +249,7 @@ impl Assets {
             background,
             panel,
             button_icons,
-            // `ee_ui::managerobj::CUTS`: SbUpNormal, SbDownNormal, DragBar
+            // Atlas cells for SbUpNormal, SbDownNormal and DragBar.
             scroll_up: cell(40, 60, 20, 40),
             scroll_down: cell(100, 120, 20, 40),
             scroll_thumb: cell(80, 100, 40, 60),
@@ -437,7 +443,7 @@ impl ScenarioIntroDialog {
 
         // Scrollable briefing / history / hints body (`si_text_label`, control 7: `tahoma_16_bold` scaled to the
         // window as a multi-line label, white, transparent).
-        // Matches `ee_ui::label_fit::location_rects` + `ee_ui::labelobj::rows`:
+        // The original label reserves a scrollbar strip using inclusive bounds.
         // - `s.left = r.right - 20 + 1` (`s.width() = 19`), `t.left = r.left + 1`, `t.right = (r.right - 1) - 19 - 1`,
         //   so `wrap_w = (br.width - 1.0) - 22.0` (scrollbar strip reserved even when lines fit).
         // - `visible_lines = floor((br.height - 1.0) / line_height).max(1)` (toolkit never draws partial bottom lines).
@@ -512,6 +518,11 @@ impl ScenarioIntroDialog {
             layers.push(theme::place(help, hr.x, hr.y, Length::Fixed(hr.width), Length::Fixed(hr.height)));
         }
 
+        // Keep the button slots stable as the page and help panel change their layer counts.
+        // Otherwise a hover can move a mouse area to another cache slot and lose its exit.
+        let content = Stack::with_children(layers).width(Length::Fill).height(Length::Fill);
+        let mut layers: Vec<Element<'_, Message, R>> = vec![content.into()];
+
         // Bottom bar icon buttons in toolkit control order (controls 0..=6)
         for (idx, def) in BUTTONS.iter().enumerate() {
             if !self.is_button_visible(idx) {
@@ -566,7 +577,7 @@ pub(crate) fn decode_backdrop_bytes(bytes: &[u8]) -> Option<theme::MapBackdrop> 
     Some(theme::MapBackdrop { handle: ee_iced::Rgba { width: w, height: h, pixels }.handle(), width: w, height: h })
 }
 
-/// Toolkit `UIScrollBar` metrics (`ee_ui::label_fit::SCROLL_BAR_WIDTH`).
+/// Width reserved for the scrollbar in the original label layout.
 const SCROLL_BAR_WIDTH: f32 = 20.0;
 /// Toolkit `UIScrollBar` inclusive track fill width (`left..=right` -> 21 px for a 20 px control).
 const SCROLL_BAR_TRACK_WIDTH: f32 = 21.0;

@@ -802,71 +802,6 @@ fn a_texture_pack_texture_keeps_mip_filtering_only_with_mip_levels() {
 /// frame is the renderer's to pick (`SetFrame` no longer drops it); a reload marks it stale, keeping the id its
 /// materials hold so its frames are made again into it.
 #[test]
-fn render_texture_survives_frame_changes_and_goes_stale_on_reload() {
-    use crate::renderer::textures::{AnimatedTextures, MaterialTexture, TextureStage};
-
-    quiet_world();
-    let d = EeGeSurfaceDescription { kind: 5, width: 4, height: 4, pixel_depth: 32, ..Default::default() };
-    let s1 = new_surface(d, 1, 1);
-    let s2 = new_surface(d, 1, 1);
-    let t = new_texture(MANAGER_BASE + 1);
-    let f1 = new_texture(MANAGER_BASE + 1);
-
-    let mut animated = AnimatedTextures::default();
-    let mut next = || MaterialTexture::current(animated.insert(vec![None], 0, TextureStage::default()));
-
-    // SAFETY: live mock textures and surfaces.
-    unsafe {
-        let p = tex(t);
-        EeGeTexture::construct_on_surface(p, s1);
-        assert_eq!((*p).render_texture(), None, "a fresh texture is unresolved");
-
-        // Frame changes (both formats) keep the resolved texture: the draws pick the frame.
-        let m = next();
-        (*p).set_render_texture(m);
-        (*p).frame_format = 1;
-        (*p).frame_count = 4;
-        (*p).frames_per_row = 2;
-        ee_ge_tex_set_frame(p, 1);
-        assert_eq!((*p).render_texture(), Some(m), "format 1 set_frame keeps it");
-        (*p).frame_format = 0;
-        (*p).frame_count = 2;
-        (*p).frames = Some(vec![t, f1]);
-        (*p).frame = 0;
-        (*p).frame_texture = t;
-        ee_ge_tex_set_frame(p, 1);
-        assert_eq!((*p).render_texture(), Some(m), "format 0 set_frame keeps it");
-
-        // A new surface, a recreate, other MIP levels and a reload make it stale, the id kept for the refill.
-        let stale = |p: *mut EeGeTexture| ((*p).render_texture(), (*p).held_render_texture());
-        assert_eq!(EeGeTexture::set_surface(p, s2), OK);
-        assert_eq!(stale(p), (None, Some(m)), "set_surface");
-        (*p).set_render_texture(m);
-        assert_eq!(ee_ge_tex_recreate(p, std::ptr::dangling_mut::<c_void>()), OK);
-        assert_eq!(stale(p), (None, Some(m)), "recreate");
-        (*p).set_render_texture(m);
-        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 0);
-        assert_eq!((*p).render_texture(), Some(m), "unchanged NumMipLevelsToDrop keeps it");
-        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 1);
-        assert_eq!(stale(p), (None, Some(m)), "changed NumMipLevelsToDrop");
-        let m2 = next();
-        (*p).set_render_texture(m2);
-        assert_eq!((*p).render_texture(), Some(m2), "resolved again");
-        with(|w| w.file = [4, 4, 1]);
-        let mut load_desc = d;
-        assert_eq!(
-            ee_ge_tex_load(p, FILE as *const c_void, &mut load_desc, std::ptr::dangling_mut::<c_void>(), false, 0, 0),
-            OK
-        );
-        assert_eq!(stale(p), (None, Some(m2)), "ee_ge_tex_load");
-    }
-}
-
-/// R4.5b step 5 part 2: the loads the renderer decodes a loaded texture's frames with
-/// (`renderer::texture_files::frame_loads`) are the GE texture's own facts after `Load`: frame 0 the texture's
-/// dropped levels and MIP chain, frames 1.. the bare frame textures the load made, every frame's surface without
-/// alpha as the description says.
-#[test]
 fn the_renderers_frame_loads_are_the_loaded_textures_facts() {
     use crate::renderer::texture_files::{frame_loads, TexturePack, TextureRequest};
     use crate::renderer::textures::TextureLoad;
@@ -881,7 +816,7 @@ fn the_renderers_frame_loads_are_the_loaded_textures_facts() {
         let facts = unsafe {
             let p = tex(t);
             ee_ge_tex_load(p, FILE as *const c_void, &mut d, std::ptr::dangling_mut::<c_void>(), mip_maps, drop, 0);
-            // as the renderer read them (`db_media::texture_animation`)
+            // as the renderer read them (the GE texture's facts, before R4.5b step 5)
             let load = |f: *mut EeGeTexture| TextureLoad {
                 drop_levels: ee_ge_tex_get(f, EeGeTexVal::NumMipLevelsToDrop) as u32,
                 mip_maps: ee_ge_tex_get(f, EeGeTexVal::CreateMipMaps) != 0,

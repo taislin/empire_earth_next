@@ -524,6 +524,31 @@ pub fn area_outlines(
     }
 }
 
+/// Selection rectangles arrive as [left, right, top, bottom]. Only paired
+/// rectangles and continent IDs participate in the outline.
+pub(crate) fn selection_runs(
+    areas: &[[i64; 4]],
+    continents: &[u16],
+    space: bool,
+    continent_at: &mut dyn FnMut(i32, i32) -> u16,
+    runs: &mut Vec<crate::world::map_fields::EeMapTileRun>,
+) {
+    runs.clear();
+    let rects: Vec<_> = areas
+        .iter()
+        .take(continents.len())
+        .map(|&[left, right, top, bottom]| EeGeAreaRect {
+            bottom: bottom as i32,
+            left: left as i32,
+            right: right as i32,
+            top: top as i32,
+        })
+        .collect();
+    area_outlines(&rects, &continents[..rects.len()], space, continent_at, &mut |r| {
+        runs.push(crate::world::map_fields::EeMapTileRun { mStartX: r[0], mStartY: r[1], mEndX: r[2], mEndY: r[3] })
+    });
+}
+
 // ---- the map's entry points (RTSMap.cpp)
 
 /// The map's tiles and water as the edits use them besides its terrain (`EEMap`'s, the game's).

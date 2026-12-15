@@ -11,6 +11,61 @@ use std::collections::HashMap;
 
 use super::*;
 
+fn decode_view(bytes: &[u8]) -> EeScreensGameView {
+    crate::screens::golden_record::record!(
+        EeScreensGameView,
+        bytes,
+        sound_manager,
+        conductor,
+        current_rasterizer,
+        rasterizer_count,
+        not_korean,
+        pgs_page,
+        pgs_screenshots,
+        grab_scroll_speed,
+        settings_zoom_enabled,
+        zoom_enabled,
+        difficulty,
+        free_camera,
+        screen_active,
+        saved_main_form,
+        max_zoom,
+        hidden_mode,
+        header_players,
+        is_server,
+        is_client,
+        multiplayer_session,
+        cts_processed,
+        cannot_exit,
+        humans,
+        ghosts,
+        has_player,
+        camera_mode,
+        lock_speed,
+        game_speed,
+        cinematic,
+        zoom,
+        user_paused,
+        players,
+        current,
+        teams_locked,
+        cheats,
+        scenario_game,
+        speed_step,
+        speed_low,
+        speed_high,
+        hot_key_mode,
+        present,
+        observer,
+        chat_type,
+        airport_selected,
+        colour,
+        campaign_checksum,
+        all_scenarios_open,
+        si_flags,
+    )
+}
+
 const GOLDEN: &str = include_str!("golden_game_view.txt");
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -30,6 +85,9 @@ struct Replay {
 }
 
 impl ViewHost for Replay {
+    fn free_camera(&mut self) -> bool {
+        self.view(EE_SCREENS_VIEW_SETTINGS, 0).free_camera
+    }
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView {
         *self.views.get(&(group, arg)).unwrap_or_else(|| panic!("no record of group {group} arg {arg}"))
     }
@@ -54,15 +112,14 @@ impl ViewHost for Replay {
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>) {
         self.slots[&index].clone()
     }
-    fn set_bg_colour(&mut self, control: u32, c: [f32; 3]) {
-        let b = |f: f32| f.to_bits();
-        self.calls += &format!(" | bg {control} {:08x} {:08x} {:08x}", b(c[0]), b(c[1]), b(c[2]));
-    }
     fn set_bar_colour(&mut self, control: u32, c: [f32; 3]) {
         let b = |f: f32| f.to_bits();
         self.calls += &format!(" | bar {control} {:08x} {:08x} {:08x}", b(c[0]), b(c[1]), b(c[2]));
     }
 }
+
+/// `EE_SCREENS_OP_LE_PLAYER_COLOUR`, the lobby's form's (gone with the form).
+const LOBBY_PLAYER_COLOUR: u32 = 0x1ca;
 
 /// The replay of a trace; the number of ops and texts checked.
 fn replay(trace: &str) -> (usize, usize) {
@@ -76,9 +133,7 @@ fn replay(trace: &str) -> (usize, usize) {
             "sample" => h = Replay::default(),
             "view" => {
                 let bytes = unhex(w[3]);
-                assert_eq!(bytes.len(), core::mem::size_of::<EeScreensGameView>(), "line {n}: the record's size");
-                // SAFETY: a record of the same `repr(C)` layout (the generated header's), its bools 0 or 1
-                let v = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const EeScreensGameView) };
+                let v = decode_view(&bytes);
                 h.views.insert((num(1), num(2)), v);
             }
             "texts" => {
@@ -87,6 +142,8 @@ fn replay(trace: &str) -> (usize, usize) {
             "slot" => {
                 h.slots.insert(num(1), (num(2), num(3) != 0, num(4), unhex(w[5])));
             }
+            // the lobby's player colour op went with the lobby's form (model-backed: lobby_model.rs)
+            "op" if num(1) == LOBBY_PLAYER_COLOUR => {}
             "op" => {
                 h.calls.clear();
                 let r = op(&mut h, num(1), num(2), num(3));

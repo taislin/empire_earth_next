@@ -9,17 +9,16 @@ use ee_iced::{Element, FlatButton, FlatButtonSkin, PanelSkin, SkinnedPanel, UiRe
 use iced_core::{Color, Length, Rectangle, Size};
 use iced_widget::{container, text, Stack};
 
+use super::nav::Model;
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::main_game_options::{
-    OptionsHost, EE_SCREENS_GAME_GO_HIDE_RESIGN, EE_SCREENS_GAME_GO_USER_PAUSED, EE_SCREENS_GO_BRIEFING,
-    EE_SCREENS_GO_EXIT, EE_SCREENS_GO_LOAD_SAVED_GAME, EE_SCREENS_GO_LOAD_SCENARIO, EE_SCREENS_GO_PAUSE,
-    EE_SCREENS_GO_PREVIOUS_MESSAGES, EE_SCREENS_GO_RESIGN, EE_SCREENS_GO_RESTART, EE_SCREENS_GO_RETURN_TO_EDITOR,
-    EE_SCREENS_GO_RETURN_TO_GAME, EE_SCREENS_GO_SAVE_GAME, EE_SCREENS_GO_SETTINGS,
+    OptionsHost, EE_SCREENS_GO_BRIEFING, EE_SCREENS_GO_EXIT, EE_SCREENS_GO_LOAD_SAVED_GAME,
+    EE_SCREENS_GO_LOAD_SCENARIO, EE_SCREENS_GO_PAUSE, EE_SCREENS_GO_PREVIOUS_MESSAGES, EE_SCREENS_GO_RESIGN,
+    EE_SCREENS_GO_RESTART, EE_SCREENS_GO_RETURN_TO_EDITOR, EE_SCREENS_GO_RETURN_TO_GAME, EE_SCREENS_GO_SAVE_GAME,
+    EE_SCREENS_GO_SETTINGS,
 };
-use crate::screens::save_load::{EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_GAME_MULTIPLAYER_SESSION};
-use crate::screens::settings_form::EE_SCREENS_GAME_IS_SERVER;
 
 /// Form 28 panel rectangle (`dbuiback.csv` `in_game_options_background`: fractional `[left, top, right, bottom]`).
 const PANEL_RECT: [f32; 4] = [0.2252816, 0.08347245, 0.77597, 0.5175292];
@@ -37,11 +36,6 @@ const BUTTON_BORDER_COLOR: Color = Color::from_rgba(40.0 / 255.0, 38.0 / 255.0, 
 
 /// Button focus colour (`dbuicontrols.csv` form 28 controls 0..=10: pure yellow 255, 255, 0).
 const BUTTON_FOCUS_COLOR: Color = Color::from_rgb8(255, 255, 0);
-
-/// String IDs for dynamic button text overrides (`screens::main_game_options`).
-const IDS_UNPAUSE: u32 = 30666;
-const IDS_RETURN_TO_EDITOR: u32 = 31257;
-const IDS_HELP_TO_EDITOR: u32 = 10046;
 
 /// One button definition on form 28 (`dbuicontrols.csv` `in_game_options_form`, controls 0..=10).
 pub struct ButtonDef {
@@ -190,34 +184,28 @@ impl Default for Texts {
 }
 
 impl Texts {
-    /// Reads localized strings and live visibility/mode flags from `host` (`OptionsHost`) on the UI thread.
-    pub fn read(host: &mut impl OptionsHost) -> Texts {
-        let user_paused = host.call(EE_SCREENS_GAME_GO_USER_PAUSED, 0, 0, 0) != 0;
-        let is_server = host.call(EE_SCREENS_GAME_IS_SERVER, 0, 0, 0) != 0;
-        let multiplayer = host.call(EE_SCREENS_GAME_MULTIPLAYER_SESSION, 0, 0, 0) != 0;
-        let in_editor = host.call(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0) != 0;
-        let hide_resign = host.call(EE_SCREENS_GAME_GO_HIDE_RESIGN, 0, 0, 0) != 0;
-
+    /// The buttons' texts, help strings and visibility from the screen's model `model`, as the menu's open
+    /// (`screens::main_game_options`, `EEUIEMGOEOpenOptionsScreen`) set them over their rows' (`host`'s strings): Pause
+    /// renamed Unpause in a paused game, Exit renamed Return to Editor with its help in the editor's test game, the
+    /// host's and single player's buttons shown or hidden.
+    pub(crate) fn read(host: &mut impl OptionsHost, model: &Model) -> Texts {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
-
-        let mut labels: Vec<String> = BUTTONS.iter().map(|b| string(b.label_id)).collect();
-        let mut helps: Vec<String> = BUTTONS.iter().map(|b| string(b.help_id)).collect();
-
-        if user_paused {
-            labels[2] = string(IDS_UNPAUSE);
-        }
-        if in_editor {
-            labels[10] = string(IDS_RETURN_TO_EDITOR);
-            helps[10] = string(IDS_HELP_TO_EDITOR);
-        }
-
-        let mut visible = BUTTONS.map(|b| b.default_visible);
-        visible[1] = !hide_resign;
-        visible[3] = !multiplayer;
-        visible[5] = !multiplayer;
-        visible[6] = !multiplayer;
-        visible[7] = is_server;
-
+        let labels = BUTTONS
+            .iter()
+            .map(|b| {
+                let set = model.label(b.control);
+                if set.is_empty() {
+                    string(b.label_id)
+                } else {
+                    String::from_utf8_lossy(&set).into_owned()
+                }
+            })
+            .collect();
+        let helps = BUTTONS.iter().map(|b| string(model.string_id(b.control).unwrap_or(b.help_id))).collect();
+        let visible = BUTTONS.map(|b| model.shown(b.control).unwrap_or(b.default_visible));
+        let in_editor =
+            model.trigger(BUTTONS[10].control, super::nav::Trigger::ButtonUp) == Some(EE_SCREENS_GO_RETURN_TO_EDITOR);
+        let user_paused = !model.label(BUTTONS[2].control).is_empty();
         Texts { labels, helps, visible, in_editor, user_paused }
     }
 }

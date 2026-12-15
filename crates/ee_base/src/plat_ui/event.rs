@@ -1,199 +1,7 @@
-//! SDL events and `PlatInputEvent`: the `repr(C)` layouts (SDL3 3.4's and platform/PlatWindow.h's; the golden layout
-//! table checks them against the C compilers' `offsetof`) and the translation, with the SDL calls behind [`Host`].
+//! Input records shared by the platform queue, game and lobby.
+//! The event tag selects the interpretation of the fixed-size payload.
 
-use std::ffi::{c_char, c_void, CStr};
-
-use crate::plat_ui::keys::{find_scan_code, modifiers_of, virtual_key_of};
-
-/// SDL's UTF-8 text into the event's fixed buffer: whole characters only, terminated (decision D6: the game's text
-/// is UTF-8, so nothing is converted; a text longer than the buffer loses its tail).
-pub fn text_into(bytes: &[u8], out: &mut [u8; 64]) {
-    let mut n = 0;
-    while n < bytes.len() {
-        let next = crate::plat_core::utf8::next(bytes, n);
-        if next >= out.len() {
-            break;
-        }
-        n = next;
-    }
-    out[..n].copy_from_slice(&bytes[..n]);
-    out[n] = 0;
-}
-
-pub const SDL_EVENT_QUIT: u32 = 0x100;
-pub const SDL_EVENT_WINDOW_EXPOSED: u32 = 0x204;
-pub const SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: u32 = 0x207;
-pub const SDL_EVENT_WINDOW_MINIMIZED: u32 = 0x209;
-pub const SDL_EVENT_WINDOW_RESTORED: u32 = 0x20B;
-pub const SDL_EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20E;
-pub const SDL_EVENT_WINDOW_FOCUS_LOST: u32 = 0x20F;
-pub const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 0x210;
-pub const SDL_EVENT_KEY_DOWN: u32 = 0x300;
-pub const SDL_EVENT_KEY_UP: u32 = 0x301;
-pub const SDL_EVENT_TEXT_EDITING: u32 = 0x302;
-pub const SDL_EVENT_TEXT_INPUT: u32 = 0x303;
-pub const SDL_EVENT_MOUSE_MOTION: u32 = 0x400;
-pub const SDL_EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
-pub const SDL_EVENT_MOUSE_BUTTON_UP: u32 = 0x402;
-pub const SDL_EVENT_MOUSE_WHEEL: u32 = 0x403;
-pub const SDL_MOUSEWHEEL_FLIPPED: i32 = 1;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlWindowEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub data1: i32,
-    pub data2: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlKeyboardEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub which: u32,
-    pub scancode: i32,
-    pub key: u32,
-    pub modifiers: u16,
-    pub raw: u16,
-    pub down: bool,
-    pub repeat: bool,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlTextEditingEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub text: *const c_char,
-    pub start: i32,
-    pub length: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlTextInputEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub text: *const c_char,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlMouseMotionEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub which: u32,
-    pub state: u32,
-    pub x: f32,
-    pub y: f32,
-    pub xrel: f32,
-    pub yrel: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlMouseButtonEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub which: u32,
-    pub button: u8,
-    pub down: bool,
-    pub clicks: u8,
-    pub padding: u8,
-    pub x: f32,
-    pub y: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlMouseWheelEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub which: u32,
-    pub x: f32,
-    pub y: f32,
-    pub direction: i32,
-    pub mouse_x: f32,
-    pub mouse_y: f32,
-    pub integer_x: i32,
-    pub integer_y: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlUserEvent {
-    pub event_type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub code: i32,
-    pub data1: *mut c_void,
-    pub data2: *mut c_void,
-}
-
-/// `SDL_Event`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub union SdlEvent {
-    pub event_type: u32,
-    pub window: SdlWindowEvent,
-    pub key: SdlKeyboardEvent,
-    pub edit: SdlTextEditingEvent,
-    pub text: SdlTextInputEvent,
-    pub motion: SdlMouseMotionEvent,
-    pub button: SdlMouseButtonEvent,
-    pub wheel: SdlMouseWheelEvent,
-    pub user: SdlUserEvent,
-    pub padding: [u8; 128],
-}
-
-impl SdlEvent {
-    /// An all-zero event (`SDL_zero`).
-    pub fn zeroed() -> Self {
-        SdlEvent { padding: [0; 128] }
-    }
-}
-
-/// `SDL_Rect`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlRect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-}
-
-/// `SDL_DisplayMode`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SdlDisplayMode {
-    pub display_id: u32,
-    pub format: u32,
-    pub w: i32,
-    pub h: i32,
-    pub pixel_density: f32,
-    pub refresh_rate: f32,
-    pub refresh_rate_numerator: i32,
-    pub refresh_rate_denominator: i32,
-    pub internal: *mut c_void,
-}
+use std::ffi::c_void;
 
 pub const PLAT_EVENT_NONE: u32 = 0;
 pub const PLAT_EVENT_QUIT: u32 = 1;
@@ -239,9 +47,24 @@ pub struct PlatMouseData {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PlatTextData {
+    /// NUL-terminated UTF-8, with room for 63 bytes of text.
     pub text: [u8; 64],
+    /// Preedit selection start in bytes, or -1 when the cursor is hidden.
     pub cursor: i32,
+    /// Preedit selection length in bytes.
     pub length: i32,
+}
+
+impl PlatTextData {
+    /// Take one event's worth of whole UTF-8 characters and return the unconsumed suffix.
+    /// A committed string can span multiple events. Each preedit replaces its predecessor.
+    pub(crate) fn take_prefix(input: &str) -> (Self, &str) {
+        let mut text = [0; 64];
+        let n = input.floor_char_boundary(text.len() - 1);
+        let (prefix, rest) = input.split_at(n);
+        text[..n].copy_from_slice(prefix.as_bytes());
+        (Self { text, cursor: 0, length: 0 }, rest)
+    }
 }
 
 #[repr(C)]
@@ -251,16 +74,86 @@ pub struct PlatSizeData {
     pub height: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub union PlatEventData {
-    pub key: PlatKeyData,
-    pub mouse: PlatMouseData,
-    pub text: PlatTextData,
-    pub size: PlatSizeData,
+/// The historical event union is 18 native-endian words. Keep all of them
+/// initialized even on short events: the log reads the first two words of
+/// every event, and the game and lobby receive all three views together.
+#[repr(transparent)]
+#[derive(Clone, Copy, Default)]
+pub struct PlatEventData([u32; 18]);
+
+impl From<PlatKeyData> for PlatEventData {
+    fn from(key: PlatKeyData) -> Self {
+        let mut data = Self::default();
+        data.0[..4].copy_from_slice(&[key.scan_code, key.virtual_key, key.modifiers, key.repeat as u32]);
+        data
+    }
 }
 
-/// `PlatInputEvent`
+impl From<PlatMouseData> for PlatEventData {
+    fn from(mouse: PlatMouseData) -> Self {
+        let mut data = Self::default();
+        data.0[..8].copy_from_slice(&[
+            mouse.x as u32,
+            mouse.y as u32,
+            mouse.delta_x as u32,
+            mouse.delta_y as u32,
+            mouse.button,
+            mouse.clicks,
+            mouse.wheel.to_bits(),
+            mouse.modifiers,
+        ]);
+        data
+    }
+}
+
+impl From<PlatSizeData> for PlatEventData {
+    fn from(size: PlatSizeData) -> Self {
+        let mut data = Self::default();
+        data.0[..2].copy_from_slice(&[size.width as u32, size.height as u32]);
+        data
+    }
+}
+
+impl From<PlatTextData> for PlatEventData {
+    fn from(text: PlatTextData) -> Self {
+        let mut data = Self::default();
+        for (word, chunk) in data.0[..16].iter_mut().zip(text.text.as_chunks::<4>().0) {
+            *word = u32::from_ne_bytes(*chunk);
+        }
+        data.0[16] = text.cursor as u32;
+        data.0[17] = text.length as u32;
+        data
+    }
+}
+
+impl PlatEventData {
+    pub fn key(&self) -> PlatKeyData {
+        PlatKeyData { scan_code: self.0[0], virtual_key: self.0[1], modifiers: self.0[2], repeat: self.0[3] as i32 }
+    }
+
+    pub fn mouse(&self) -> PlatMouseData {
+        PlatMouseData {
+            x: self.0[0] as i32,
+            y: self.0[1] as i32,
+            delta_x: self.0[2] as i32,
+            delta_y: self.0[3] as i32,
+            button: self.0[4],
+            clicks: self.0[5],
+            wheel: f32::from_bits(self.0[6]),
+            modifiers: self.0[7],
+        }
+    }
+
+    pub fn text(&self) -> PlatTextData {
+        let mut text = [0; 64];
+        for (chunk, word) in text.as_chunks_mut::<4>().0.iter_mut().zip(&self.0[..16]) {
+            *chunk = word.to_ne_bytes();
+        }
+        PlatTextData { text, cursor: self.0[16] as i32, length: self.0[17] as i32 }
+    }
+}
+
+/// One input event. The window owner stamps the time and window on delivery.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PlatInputEvent {
@@ -271,149 +164,9 @@ pub struct PlatInputEvent {
 }
 
 impl PlatInputEvent {
-    /// The C's `memset(out, 0, sizeof(*out))`.
+    /// An empty event with the entire payload initialized to zero.
     pub fn zeroed() -> Self {
-        Self {
-            event_type: 0,
-            time: 0,
-            window: std::ptr::null_mut(),
-            data: PlatEventData { text: PlatTextData { text: [0; 64], cursor: 0, length: 0 } },
-        }
-    }
-}
-
-/// A platform event as its type reads it (the union's member for that type), for safe readers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PlatInput<'a> {
-    /// `PLAT_EVENT_MOUSE_*`: the button (SDL's numbering) and the wheel's notches.
-    Mouse { event_type: u32, button: u32, wheel: f32 },
-    /// `PLAT_EVENT_KEY_DOWN` / `_UP`.
-    Key { event_type: u32, virtual_key: u32, modifiers: u32, repeat: bool },
-    /// `PLAT_EVENT_TEXT` / `_TEXT_EDITING`: the NUL-terminated UTF-8 bytes, the composition's cursor and length.
-    Text { event_type: u32, text: &'a [u8], cursor: i32, length: i32 },
-    /// Every other event.
-    Other { event_type: u32 },
-}
-
-/// What translation needs from SDL (the real one is `ee_plat_sdl`, compiled out of `cargo test`).
-pub trait Host {
-    /// `WindowOf`: the PlatWindow of an SDL window id, NULL when none.
-    fn window_of(&self, id: u32) -> *mut c_void;
-    fn mod_state(&self) -> u16;
-    fn time_ms(&self) -> u32;
-    /// The registered event numbers, 0 before they are registered.
-    fn wake_event(&self) -> u32;
-    fn activate_event(&self) -> u32;
-    /// Windows: focus comes from the subclass's activation messages, SDL's focus events are dropped.
-    fn focus_from_activation(&self) -> bool;
-    /// Called for a window event once its window is known (macOS re-enters full screen on focus here).
-    fn window_event(&self, _sdl_event_type: u32, _window: *mut c_void) {}
-}
-
-/// The C++ `Translate`: `false` for an event the game does not see.
-///
-/// # Safety
-/// `e` holds a valid SDL event of its `event_type` (a text event's pointer is live and terminated).
-pub unsafe fn translate(e: &SdlEvent, host: &impl Host, out: &mut PlatInputEvent) -> bool {
-    *out = PlatInputEvent::zeroed();
-    out.time = host.time_ms();
-    let t = e.event_type;
-    match t {
-        SDL_EVENT_QUIT => {
-            out.event_type = PLAT_EVENT_QUIT;
-            true
-        }
-        SDL_EVENT_WINDOW_FOCUS_GAINED | SDL_EVENT_WINDOW_FOCUS_LOST if host.focus_from_activation() => false,
-        SDL_EVENT_WINDOW_CLOSE_REQUESTED
-        | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
-        | SDL_EVENT_WINDOW_FOCUS_GAINED
-        | SDL_EVENT_WINDOW_FOCUS_LOST
-        | SDL_EVENT_WINDOW_MINIMIZED
-        | SDL_EVENT_WINDOW_RESTORED
-        | SDL_EVENT_WINDOW_EXPOSED => {
-            out.window = host.window_of(e.window.window_id);
-            host.window_event(t, out.window);
-            out.event_type = match t {
-                SDL_EVENT_WINDOW_CLOSE_REQUESTED => PLAT_EVENT_CLOSE,
-                SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => PLAT_EVENT_RESIZED,
-                SDL_EVENT_WINDOW_FOCUS_GAINED => PLAT_EVENT_FOCUS_GAINED,
-                SDL_EVENT_WINDOW_FOCUS_LOST => PLAT_EVENT_FOCUS_LOST,
-                SDL_EVENT_WINDOW_MINIMIZED => PLAT_EVENT_MINIMIZED,
-                SDL_EVENT_WINDOW_RESTORED => PLAT_EVENT_RESTORED,
-                _ => PLAT_EVENT_EXPOSED,
-            };
-            out.data.size = PlatSizeData { width: e.window.data1, height: e.window.data2 };
-            true
-        }
-        SDL_EVENT_KEY_DOWN | SDL_EVENT_KEY_UP => {
-            out.event_type = if t == SDL_EVENT_KEY_DOWN { PLAT_EVENT_KEY_DOWN } else { PLAT_EVENT_KEY_UP };
-            out.window = host.window_of(e.key.window_id);
-            let row = find_scan_code(e.key.scancode);
-            out.data.key = PlatKeyData {
-                scan_code: row.map_or(0, |r| r.dik as u32),
-                virtual_key: virtual_key_of(e.key.scancode, e.key.key),
-                modifiers: modifiers_of(e.key.modifiers),
-                repeat: i32::from(e.key.repeat),
-            };
-            true
-        }
-        SDL_EVENT_TEXT_INPUT => {
-            out.event_type = PLAT_EVENT_TEXT;
-            out.window = host.window_of(e.text.window_id);
-            let bytes = CStr::from_ptr(e.text.text).to_bytes();
-            text_into(bytes, &mut out.data.text.text);
-            true
-        }
-        SDL_EVENT_TEXT_EDITING => {
-            out.event_type = PLAT_EVENT_TEXT_EDITING;
-            out.window = host.window_of(e.edit.window_id);
-            let bytes = CStr::from_ptr(e.edit.text).to_bytes();
-            text_into(bytes, &mut out.data.text.text);
-            out.data.text.cursor = e.edit.start;
-            out.data.text.length = e.edit.length;
-            true
-        }
-        SDL_EVENT_MOUSE_MOTION => {
-            out.event_type = PLAT_EVENT_MOUSE_MOVE;
-            out.window = host.window_of(e.motion.window_id);
-            out.data.mouse.x = e.motion.x as i32;
-            out.data.mouse.y = e.motion.y as i32;
-            out.data.mouse.delta_x = e.motion.xrel as i32;
-            out.data.mouse.delta_y = e.motion.yrel as i32;
-            out.data.mouse.modifiers = modifiers_of(host.mod_state());
-            true
-        }
-        SDL_EVENT_MOUSE_BUTTON_DOWN | SDL_EVENT_MOUSE_BUTTON_UP => {
-            out.event_type = if t == SDL_EVENT_MOUSE_BUTTON_DOWN { PLAT_EVENT_MOUSE_DOWN } else { PLAT_EVENT_MOUSE_UP };
-            out.window = host.window_of(e.button.window_id);
-            out.data.mouse.x = e.button.x as i32;
-            out.data.mouse.y = e.button.y as i32;
-            out.data.mouse.button = e.button.button as u32;
-            out.data.mouse.clicks = e.button.clicks as u32;
-            out.data.mouse.modifiers = modifiers_of(host.mod_state());
-            true
-        }
-        SDL_EVENT_MOUSE_WHEEL => {
-            out.event_type = PLAT_EVENT_MOUSE_WHEEL;
-            out.window = host.window_of(e.wheel.window_id);
-            out.data.mouse.wheel = if e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED { -e.wheel.y } else { e.wheel.y };
-            out.data.mouse.x = e.wheel.mouse_x as i32;
-            out.data.mouse.y = e.wheel.mouse_y as i32;
-            out.data.mouse.modifiers = modifiers_of(host.mod_state());
-            true
-        }
-        _ => {
-            if host.wake_event() != 0 && t == host.wake_event() {
-                out.event_type = PLAT_EVENT_WAKE;
-                return true;
-            }
-            if host.activate_event() != 0 && t == host.activate_event() {
-                out.event_type = if e.user.code != 0 { PLAT_EVENT_FOCUS_GAINED } else { PLAT_EVENT_FOCUS_LOST };
-                out.window = host.window_of(e.user.window_id);
-                return true;
-            }
-            false
-        }
+        Self { event_type: PLAT_EVENT_NONE, time: 0, window: std::ptr::null_mut(), data: PlatEventData::default() }
     }
 }
 

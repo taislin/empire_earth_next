@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::editor_subscreens::help::HelpPopup;
+use super::super::editor_subscreens::scroll::{ListScroll, ListScrollCall};
 use super::*;
 use crate::screens::scenario_editor::EE_SCREENS_SE_NEW_ENTRY;
 use ee_iced::{Rgba, TreeNode};
@@ -21,9 +23,69 @@ struct FakeEditorHost {
     checked: BTreeSet<u32>,
     visible: BTreeSet<u32>,
     terrain_entries: Vec<(String, String)>,
+    terrain_preview: Option<iced_core::image::Handle>,
     terrain_color_ramps: Vec<Vec<[f32; 3]>>,
     active_tab: usize,
+    entries: crate::screens::editor_tscreen::TriggerEntries,
     ui_hidden: bool,
+    /// The shown controls' rectangles, texts, lines and checks (`controls`).
+    controls: Vec<DetailControl>,
+    thumbs: BTreeMap<u32, [i32; 4]>,
+    rotation: u32,
+    scrolls: BTreeMap<u32, ListScroll>,
+    help: Option<HelpPopup>,
+}
+
+fn ctl(id: u32, kind: DetailControlKind, rect: [f32; 4], text: &str) -> DetailControl {
+    DetailControl {
+        id,
+        kind,
+        rect,
+        text: text.into(),
+        checked: false,
+        centered: false,
+        lines: Vec::new(),
+        selected: None,
+        thumb: None,
+    }
+}
+
+/// The map tab as the toolkit shows a blank map's controls at 1024 x 768 (`editor_map.rs`), or a random one's.
+fn map_tab_controls(random: bool) -> Vec<DetailControl> {
+    use DetailControlKind as K;
+    let combo = |id, rect, lines: &[&str], sel: usize| {
+        let mut c = ctl(id, K::Combo, rect, lines[sel]);
+        c.lines = lines.iter().map(|s| s.to_string()).collect();
+        c.selected = Some(sel);
+        c
+    };
+    let radio = |id, y: f32, text, on| {
+        let mut c = ctl(id, K::Radio, [25.0, y, 125.0, y + 20.0], text);
+        c.checked = on;
+        c
+    };
+    let sizes = ["15", "25", "35", "45", "55", "65"];
+    let mut v = vec![
+        radio(CTL_MAP_BLANK_RADIO, 616.0, "Blank", !random),
+        radio(CTL_MAP_RANDOM_RADIO, 636.0, "Random", random),
+        radio(CTL_MAP_SEED_RADIO, 656.0, "Seed", false),
+    ];
+    if random {
+        v.push(ctl(0x73, K::Label, [130.0, 616.0, 285.0, 627.0], "Map Size"));
+        v.push(combo(0x72, [130.0, 631.0, 285.0, 651.0], &["Tiny", "Small", "Medium", "Large"], 1));
+        v.push(ctl(0x68, K::Label, [130.0, 654.0, 284.0, 665.0], "Map Style"));
+        v.push(combo(CTL_MAP_STYLE, [130.0, 669.0, 285.0, 689.0], &["Continental", "Islands"], 0));
+    } else {
+        v.push(ctl(0x66, K::Label, [130.0, 616.0, 205.0, 627.0], "Map Width"));
+        v.push(ctl(0x67, K::Label, [210.0, 616.0, 285.0, 627.0], "Map Height"));
+        v.push(combo(CTL_MAP_WIDTH, [130.0, 631.0, 205.0, 651.0], &sizes, 0));
+        v.push(combo(CTL_MAP_HEIGHT, [210.0, 631.0, 285.0, 651.0], &sizes, 0));
+        v.push(ctl(0x64, K::Label, [130.0, 654.0, 284.0, 665.0], "Default Terrain"));
+        v.push(combo(CTL_MAP_DEFAULT_TERRAIN, [130.0, 669.0, 285.0, 689.0], &["Grass"], 0));
+    }
+    v.push(ctl(0x74, K::Label, [299.0, 616.0, 499.0, 627.0], "Elevation File"));
+    v.push(combo(CTL_MAP_ELEVATION_FILE, [299.0, 631.0, 499.0, 651.0], &["<NONE>"], 0));
+    v
 }
 
 impl FakeEditorHost {
@@ -80,7 +142,7 @@ impl FakeEditorHost {
             vec![vec![[0.6, 0.57, 0.53], [0.54, 0.51, 0.40]], vec![[0.56, 0.55, 0.44], [0.52, 0.49, 0.25]]];
         h.selections.insert(CTL_TERRAIN_COLOR_LIST, 0);
         h.lists.insert(CTL_UNIT_LIST, vec!["Citizen".into(), "Clubman".into()]);
-        h.lists.insert(CTL_TRIGGER_ENTRY_LIST, vec!["Victory Condition".into(), "Reinforcements".into()]);
+        h.entries.names = ["Victory Condition".into(), "Reinforcements".into()].into();
         h.visible.insert(CTL_HIDE_UI_CHECKBOX);
         h
     }
@@ -123,16 +185,50 @@ impl ScenarioEditorHost for FakeEditorHost {
         self.terrain_entries.clone()
     }
 
+    fn terrain_thumbnails(&mut self) -> std::sync::Arc<[Option<iced_core::image::Handle>]> {
+        vec![self.terrain_preview.clone()].into()
+    }
+    fn terrain_preview(&mut self) -> Option<iced_core::image::Handle> {
+        self.terrain_preview.clone()
+    }
     fn terrain_color_ramps(&mut self) -> Vec<Vec<[f32; 3]>> {
         self.terrain_color_ramps.clone()
+    }
+
+    fn trigger_entries(&mut self) -> crate::screens::editor_tscreen::TriggerEntries {
+        self.entries.clone()
+    }
+
+    fn map_controls(&mut self) -> Vec<DetailControl> {
+        self.controls.iter().filter(|c| MAP_TAB_CONTROLS.contains(&(c.id, c.kind))).cloned().collect()
+    }
+
+    fn slider_thumb(&mut self, control: u32) -> Option<[i32; 4]> {
+        self.thumbs.get(&control).copied()
+    }
+
+    fn unit_rotation(&mut self) -> u32 {
+        self.rotation
+    }
+
+    fn list_scroll(&mut self, control: u32) -> Option<ListScroll> {
+        self.scrolls.get(&control).copied()
+    }
+
+    fn help_popup(&mut self) -> Option<HelpPopup> {
+        self.help.clone()
     }
 }
 
 fn synthetic_assets() -> Assets {
+    synthetic_assets_with_panel(None)
+}
+
+fn synthetic_assets_with_panel(unit: Option<&Rgba>) -> Assets {
     let panel_rgba = Rgba { width: 16, height: 16, pixels: [225, 210, 175, 255].repeat(16 * 16) };
     let buttons_rgba = Rgba { width: 256, height: 256, pixels: [120, 105, 80, 255].repeat(256 * 256) };
     let controls_sheet = Rgba { width: 128, height: 128, pixels: [180, 185, 190, 255].repeat(128 * 128) };
-    Assets { chrome: EditorChromeAssets::from_textures(&panel_rgba, &buttons_rgba, &controls_sheet) }
+    Assets { chrome: EditorChromeAssets::from_textures_with_unit_bg(&panel_rgba, unit, &buttons_rgba, &controls_sheet) }
 }
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
@@ -142,6 +238,35 @@ fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> St
 // =====================================================================================================================
 // Level 1: Logic, Host Reads, Action Dispatch, Transparent 3D Viewport Hit-Testing
 // =====================================================================================================================
+
+#[test]
+fn trigger_page_maps_entries_and_clicks_between_rows_and_tree_ids() {
+    let mut host = FakeEditorHost::sample();
+    host.entries.selected = Some(1);
+    assert!(Snapshot::read(&mut host).trigger_tree.is_empty());
+    host.active_tab = 4;
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().selected_tree_node, Some(2));
+    assert!(screen.update(Message::TreeSelect(0)).is_empty());
+    assert!(screen.update(Message::TreeSelect(3)).is_empty());
+    assert_eq!(screen.update(Message::TreeSelect(1)), vec![Action::ChooseEntry(0)]);
+    assert_eq!(screen.snapshot().selected_tree_node, Some(1));
+    host.entries.names = ["Victory Condition".into()].into();
+    screen.refresh_snapshot(Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().selected_tree_node, None);
+}
+
+#[test]
+fn refreshed_preview_tracks_the_palette_selection() {
+    let mut host = FakeEditorHost::sample();
+    let mut editor = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert!(editor.snapshot().terrain_preview.is_none());
+    let image = iced_core::image::Handle::from_rgba(1, 1, vec![12u8, 120, 124, 255]);
+    host.terrain_preview = Some(image.clone());
+    editor.refresh_snapshot(Snapshot::read(&mut host));
+    assert_eq!(editor.snapshot().terrain_preview.as_ref(), Some(&image));
+    assert_eq!(editor.snapshot().terrain_thumbnails[0].as_ref(), Some(&image));
+}
 
 #[test]
 fn snapshot_reads_host_and_data_driven_terrains() {
@@ -201,10 +326,13 @@ fn update_dispatches_tab_toolbar_brush_and_property_actions() {
     assert_eq!(screen.update(Message::SelectTab(EditorTab::Elevation)), vec![Action::TriggerControl(CTL_TAB_BASE + 1)]);
     assert_eq!(screen.snapshot().active_tab, EditorTab::Elevation);
 
-    // Areas switches to triggers tab + fires EE_SCREENS_SE_SHOW_TAB
+    // Open Triggers first so that Areas receives the page switch.
     assert_eq!(
         screen.update(Message::SelectTab(EditorTab::Areas)),
-        vec![Action::TriggerControl(CTL_TAB_BASE + 4), Action::ScenarioEvent(EE_SCREENS_SE_SHOW_TAB)]
+        vec![
+            Action::TriggerControl(CTL_TAB_BASE + 4),
+            Action::ShowTriggerTab(crate::iced_ui::editor_triggers::TriggerSubScreen::Areas)
+        ]
     );
 
     // Tech opens Civ Builder without leaving current tab
@@ -257,7 +385,7 @@ fn update_dispatches_tab_toolbar_brush_and_property_actions() {
     );
     assert_eq!(
         screen.update(Message::SelectElevationTool(ElevationTool::Cliffs)),
-        vec![Action::TriggerControl(CTL_ELEV_CLIFFS), Action::ScenarioEvent(EE_SCREENS_SE_ELEVATION_TOOL)]
+        vec![Action::SelectElevationTool(ElevationTool::Cliffs)]
     );
 
     // Player cycle
@@ -365,7 +493,7 @@ fn simulator_clicks_tabs_toolbar_brushes_and_probes_widgets() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui.click("Large").expect("brush size button found");
     ui.click("Deep Ocean").expect("terrain palette item found");
-    let mut msgs: Vec<Message> = ui.into_messages().collect();
+    let mut msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
 
     let mut ui2: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
@@ -373,7 +501,7 @@ fn simulator_clicks_tabs_toolbar_brushes_and_probes_widgets() {
     ui2.simulate(ee_iced::events::click_at(save_center));
     ui2.point_at(tech_center);
     ui2.simulate(ee_iced::events::click_at(tech_center));
-    msgs.extend(ui2.into_messages());
+    msgs.extend(ui2.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })));
     assert!(msgs.contains(&Message::SelectBrushSize(3)), "expected brush size 3: {msgs:?}");
     assert!(msgs.contains(&Message::SelectTerrain(1)), "expected terrain 1: {msgs:?}");
     assert!(msgs.contains(&Message::Toolbar(ToolbarAction::Save)), "expected Save: {msgs:?}");
@@ -518,6 +646,10 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
                 ) {
                     continue;
                 }
+                // a list's scroll bar lies over its list's right edge, as the toolkit's bar does
+                if ka.starts_with("list_scroll_") || kb.starts_with("list_scroll_") {
+                    continue;
+                }
                 let (a, b) = (probed[i].bounds, probed[j].bounds);
                 let overlaps = a.x < b.x + b.width - 1.5
                     && a.x + a.width > b.x + 1.5
@@ -532,27 +664,49 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     }
 }
 
+fn render_rgba(s: &ScenarioEditorScreen) -> Vec<u8> {
+    use iced_core::renderer::Headless;
+    let mut r = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let mut elem = s.view::<Cpu>(SIZE);
+    let mut tree = iced_core::widget::Tree::new(&elem);
+    let node = elem.as_widget_mut().layout(&mut tree, &r, &iced_core::layout::Limits::new(Size::ZERO, SIZE));
+    let viewport = Rectangle::with_size(SIZE);
+    elem.as_widget().draw(
+        &tree,
+        &mut r,
+        &Theme::Dark,
+        &iced_core::renderer::Style { text_color: Color::WHITE },
+        iced_core::Layout::new(&node),
+        iced_core::mouse::Cursor::Unavailable,
+        &viewport,
+    );
+    r.screenshot(iced_core::Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, Color::BLACK)
+}
+
+#[test]
+fn units_panel_tiles_its_own_art_and_leaves_the_world_clear() {
+    theme::load_test_fonts();
+    let marker = [19, 211, 97, 255];
+    let mut unit = Rgba { width: 256, height: 256, pixels: [90, 78, 130, 255].repeat(256 * 256) };
+    unit.pixels[40 * 256 * 4..41 * 256 * 4].copy_from_slice(&marker.repeat(256));
+    let assets = synthetic_assets_with_panel(Some(&unit));
+    let mut host = units_host();
+    let mut screen = ScenarioEditorScreen::new(assets, Snapshot::read(&mut host));
+    let pixels = render_rgba(&screen);
+    let has_marker = |frame: &[u8], y: usize, x: std::ops::Range<usize>| {
+        frame[(y * 1024 + x.start) * 4..(y * 1024 + x.end) * 4].as_chunks::<4>().0.contains(&marker)
+    };
+    for y in [40, 295, 550] {
+        assert!(has_marker(&pixels, y, 0..224), "missing Units tile at row {y}");
+        assert!(!has_marker(&pixels, y, 224..1024));
+    }
+    screen.update(Message::ToggleHideUi);
+    assert!(!has_marker(&render_rgba(&screen), 40, 0..224));
+}
+
 #[test]
 fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
-    use iced_core::renderer::Headless;
     theme::load_test_fonts();
-    let render_rgba = |s: &ScenarioEditorScreen| -> Vec<u8> {
-        let mut r = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
-        let mut elem = s.view::<Cpu>(SIZE);
-        let mut tree = iced_core::widget::Tree::new(&elem);
-        let node = elem.as_widget_mut().layout(&mut tree, &r, &iced_core::layout::Limits::new(Size::ZERO, SIZE));
-        let viewport = Rectangle::with_size(SIZE);
-        elem.as_widget().draw(
-            &tree,
-            &mut r,
-            &Theme::Dark,
-            &iced_core::renderer::Style { text_color: Color::WHITE },
-            iced_core::Layout::new(&node),
-            iced_core::mouse::Cursor::Unavailable,
-            &viewport,
-        );
-        r.screenshot(iced_core::Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, Color::BLACK)
-    };
 
     let mut host = FakeEditorHost::sample();
     // Build assets with distinct checked (green) vs unchecked (red) checkbox sprites so we verify visual state.
@@ -578,7 +732,7 @@ fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui_vis.point_at(chk_vis.bounds.center());
     ui_vis.simulate(ee_iced::events::click_at(chk_vis.bounds.center()));
-    let msgs: Vec<Message> = ui_vis.into_messages().collect();
+    let msgs: Vec<Message> = ui_vis.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::ToggleHideUi]);
 
     // 2. Dispatching ToggleHideUi emits Action::TriggerControl(CTL_HIDE_UI_CHECKBOX); host updates & refresh_snapshot keeps ui_hidden=true.
@@ -599,7 +753,10 @@ fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui_hid.point_at(probed_hid[0].bounds.center());
     ui_hid.simulate(ee_iced::events::click_at(probed_hid[0].bounds.center()));
-    assert_eq!(ui_hid.into_messages().collect::<Vec<_>>(), vec![Message::ToggleHideUi]);
+    assert_eq!(
+        ui_hid.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect::<Vec<_>>(),
+        vec![Message::ToggleHideUi]
+    );
 
     assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
     host.ui_hidden = false;
@@ -615,4 +772,417 @@ fn both_editor_screens_read_hide_ui_from_the_box_alike() {
     {
         assert_eq!(ui_hidden(visible, checked), hidden, "visible {visible} checked {checked}");
     }
+}
+
+// ---- P3-5b: the map tab, the units tab, the elevation slider and the toolbar made live
+
+fn map_screen(random: bool) -> ScenarioEditorScreen {
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 0;
+    host.controls = map_tab_controls(random);
+    if random {
+        host.checked.insert(CTL_MAP_RANDOM_RADIO);
+    }
+    ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host))
+}
+
+fn click_at(ui: &mut Simulator<'_, Message, Theme, Cpu>, at: Point) {
+    ui.point_at(at);
+    ui.simulate(ee_iced::events::click_at(at));
+}
+
+#[test]
+fn the_map_tab_reads_the_shown_controls_only_while_it_shows() {
+    let screen = map_screen(false);
+    let ids: Vec<u32> = screen.snapshot().map_controls.iter().map(|c| c.id).collect();
+    assert!(ids.contains(&CTL_MAP_WIDTH) && ids.contains(&CTL_MAP_BLANK_RADIO));
+    assert!(!ids.contains(&CTL_MAP_STYLE), "the random map's style box is hidden on a blank map");
+    let mut host = FakeEditorHost::sample();
+    host.controls = map_tab_controls(false);
+    assert!(Snapshot::read(&mut host).map_controls.is_empty(), "the terrain tab reads none");
+}
+
+#[test]
+fn map_tab_radios_combos_boxes_and_create_reach_the_toolkit() {
+    let mut screen = map_screen(false);
+    assert_eq!(
+        screen.update(Message::PressControl(CTL_MAP_RANDOM_RADIO)),
+        vec![Action::TriggerControl(CTL_MAP_RANDOM_RADIO)]
+    );
+    assert_eq!(screen.update(Message::PressControl(CTL_MAP_CREATE)), vec![Action::TriggerControl(CTL_MAP_CREATE)]);
+    // a combo box opens, picks a line and commits it; a second click closes it; another message closes it
+    assert_eq!(screen.update(Message::ToggleCombo(CTL_MAP_WIDTH)), vec![]);
+    assert_eq!(screen.open_combo(), Some(CTL_MAP_WIDTH));
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    assert_eq!(screen.open_combo(), None);
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    assert_eq!(
+        screen.update(Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 3 }),
+        vec![Action::CommitComboLine { control: CTL_MAP_WIDTH, line: 3 }]
+    );
+    assert_eq!(screen.open_combo(), None);
+    let width = screen.snapshot().map_controls.iter().find(|c| c.id == CTL_MAP_WIDTH).unwrap();
+    assert_eq!((width.text.as_str(), width.selected), ("45", Some(3)));
+    assert_eq!(screen.update(Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 6 }), vec![]);
+    // a hidden box does not open
+    screen.update(Message::ToggleCombo(CTL_MAP_STYLE));
+    assert_eq!(screen.open_combo(), None);
+    // the number boxes keep six digits; other controls are no boxes
+    assert_eq!(map_edit_filter(0x70, "12a3456789"), Some("123456".into()));
+    assert_eq!(map_edit_filter(CTL_MAP_WIDTH, "1"), None);
+    assert_eq!(screen.update(Message::EditText { control: CTL_MAP_WIDTH, text: "1".into() }), vec![]);
+    assert_eq!(
+        screen.update(Message::EditText { control: 0x7c, text: "4x2".into() }),
+        vec![Action::SetEditText { control: 0x7c, text: "42".into() }]
+    );
+}
+
+#[test]
+fn units_tab_owner_controls_player_box_and_dispatches_list_changes() {
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 3;
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(
+        screen.update(Message::SelectUnit(1)),
+        vec![Action::SelectListLine { control: CTL_UNIT_LIST, line: 1 }],
+        "the unit to place is the toolkit list's line"
+    );
+    assert_eq!(
+        screen.update(Message::SelectUnitFilter(UnitFilter::World)),
+        vec![Action::SelectUnitFilter(UnitFilter::World)]
+    );
+    screen.update(Message::ToggleCombo(CTL_PLAYER_COMBO));
+    assert_eq!(screen.open_combo(), None);
+    assert_eq!(screen.update(Message::SelectComboLine { control: CTL_PLAYER_COMBO, line: 1 }), vec![]);
+    assert_eq!(
+        screen.update(Message::SelectUnitFilter(UnitFilter::Players)),
+        vec![Action::SelectUnitFilter(UnitFilter::Players)]
+    );
+    screen.update(Message::ToggleCombo(CTL_PLAYER_COMBO));
+    assert_eq!(screen.open_combo(), Some(CTL_PLAYER_COMBO));
+    assert_eq!(
+        screen.update(Message::SelectComboLine { control: CTL_PLAYER_COMBO, line: 1 }),
+        vec![Action::CommitComboLine { control: CTL_PLAYER_COMBO, line: 1 }]
+    );
+    assert_eq!(screen.snapshot().active_player, 1);
+    assert_eq!(
+        screen.update(Message::SelectTerrainColor(1)),
+        vec![Action::SelectListLine { control: CTL_TERRAIN_COLOR_LIST, line: 1 }]
+    );
+    assert_eq!(screen.update(Message::SelectTerrainColor(5)), vec![]);
+    assert_eq!(
+        screen.update(Message::SliderDrag { control: CTL_ELEV_SLIDER, x: 300, y: 660 }),
+        vec![Action::SliderDragTo { control: CTL_ELEV_SLIDER, x: 300, y: 660 }]
+    );
+}
+
+#[test]
+fn the_toolbar_does_the_same_on_every_tab() {
+    assert_eq!(toolbar_call(ToolbarAction::Save), ToolbarCall::Event(EE_SCREENS_SE_SAVE_SCENARIO));
+    assert_eq!(toolbar_call(ToolbarAction::QuickSave), ToolbarCall::Control(CTL_TOOLBAR_QUICK_SAVE));
+    assert_eq!(toolbar_call(ToolbarAction::MenuExit), ToolbarCall::Event(EE_SCREENS_SE_EXIT_SCENARIO));
+}
+
+#[test]
+fn simulator_clicks_the_map_tab_and_picks_a_size() {
+    theme::load_test_fonts();
+    let mut screen = map_screen(false);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(60.0, 646.0));
+    click_at(&mut ui, Point::new(150.0, 640.0));
+    click_at(&mut ui, Point::new(100.0, 709.0));
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(
+        msgs,
+        vec![
+            Message::PressControl(CTL_MAP_RANDOM_RADIO),
+            Message::ToggleCombo(CTL_MAP_WIDTH),
+            Message::PressControl(CTL_MAP_CREATE)
+        ]
+    );
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    // the list opens above the box (no room below): six lines of 17 from 2 px in, ending a pixel above it
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let popup = probed.iter().find(|p| p.key == "combo_popup").expect("the drop-down is probed");
+    let (top, h) = editor_subscreens::dropdown_rect(631.0, 6, 384.0);
+    assert_eq!((popup.bounds.x, popup.bounds.y, popup.bounds.height), (130.0, top, h));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(160.0, top + 2.0 + 2.0 * 17.0 + 8.0));
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(msgs, vec![Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 2 }]);
+}
+
+#[test]
+fn simulator_drags_the_elevation_slider_and_clicks_the_units_tab() {
+    theme::load_test_fonts();
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 1;
+    host.thumbs.insert(CTL_ELEV_SLIDER, [297, 650, 316, 669]);
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui.point_at(Point::new(306.0, 655.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left))]);
+    ui.point_at(Point::new(306.0, 690.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: Point::new(306.0, 690.0) })]);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left))]);
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(msgs, vec![Message::SliderDrag { control: CTL_ELEV_SLIDER, x: 306, y: 685 }]);
+
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 3;
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(60.0, 61.0));
+    click_at(&mut ui, Point::new(60.0, 81.0));
+    click_at(&mut ui, Point::new(170.0, 78.0));
+    click_at(&mut ui, Point::new(80.0, 12.0));
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(
+        msgs,
+        vec![
+            Message::SelectUnitFilter(UnitFilter::Players),
+            Message::ToggleCombo(CTL_PLAYER_COMBO),
+            Message::SelectUnitFilter(UnitFilter::SORTS[1]),
+            Message::SelectUnitPalette(UnitPalette::Naval),
+        ]
+    );
+}
+
+#[test]
+fn unit_palette_messages_change_the_active_icon_and_request_a_refresh() {
+    let mut screen = map_screen(false);
+    for palette in UnitPalette::ALL {
+        assert_eq!(screen.update(Message::SelectUnitPalette(palette)), vec![Action::SelectUnitPalette(palette)]);
+        assert_eq!(screen.snapshot.unit_type_mode, palette);
+    }
+}
+
+#[test]
+fn golden_snapshots_for_the_live_map_tab() {
+    theme::load_test_fonts();
+    let mut screen = map_screen(false);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let blank = check_snapshot(&mut ui, "scenario_editor_map_blank");
+    drop(ui);
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let open = check_snapshot(&mut ui, "scenario_editor_map_width_list");
+    let screen = map_screen(true);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let random = check_snapshot(&mut ui, "scenario_editor_map_random");
+    assert_ne!(blank, open);
+    assert_ne!(blank, random);
+}
+
+#[test]
+fn wide_window_tiles_the_panel_and_keeps_the_controls_places() {
+    // 1226 x 768: the panel art repeats its 256-pixel tiles to the right edge; the mini map, the hide-UI box and the
+    // tabs' controls stay at their 1024-pixel places
+    theme::load_test_fonts();
+    let wide = Size::new(1226.0, 768.0);
+    let screen = map_screen(false);
+    let mm = editor_rect(RECT_MINIMAP, wide);
+    assert!((mm.x - (1024.0 - 169.84)).abs() < 1e-3 && (mm.width - 169.84).abs() < 1e-3, "{mm:?}");
+    let hide = editor_rect(RECT_HIDE_UI_CHECKBOX, wide);
+    assert_eq!((hide.x, hide.y), (849.0, 718.0));
+    assert_eq!(screen.hit_rects(wide)[0].width, 1226.0, "the panel reaches the right edge");
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(wide), wide, &mut renderer);
+    let create = probed.iter().find(|p| p.key == "se_btn_create_map").expect("create").bounds;
+    assert_eq!((create.x, create.y), (25.0, 699.0));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), wide, screen.view::<Cpu>(wide));
+    check_snapshot(&mut ui, "scenario_editor_map_wide");
+}
+
+// ---- P3-5c: the rotation button, the lists' scroll bars, the help label
+
+fn units_host() -> FakeEditorHost {
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 3;
+    host.lists.insert(CTL_UNIT_LIST, (0..60).map(|i| format!("Unit {i}")).collect());
+    host
+}
+
+#[test]
+fn the_rotation_button_steps_the_toolkits_and_draws_its_step() {
+    let mut host = units_host();
+    host.rotation = 3;
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().unit_rotation, 3);
+    assert_eq!(screen.update(Message::Rotate { back: false }), vec![Action::RotateStep(1)]);
+    assert_eq!(screen.snapshot().unit_rotation, 4);
+    assert_eq!(screen.update(Message::Rotate { back: true }), vec![Action::RotateStep(-1)]);
+    screen.update(Message::Rotate { back: true });
+    screen.update(Message::Rotate { back: true });
+    screen.update(Message::Rotate { back: true });
+    screen.update(Message::Rotate { back: true });
+    assert_eq!(screen.snapshot().unit_rotation, 7, "back from 0 wraps to 7");
+}
+
+#[test]
+fn selected_unit_shows_name_and_stats_and_clears_on_deselection() {
+    use crate::screens::editor_unit::status::Stat;
+    theme::load_test_fonts();
+    let mut snapshot = Snapshot::read(&mut units_host());
+    let status = std::sync::Arc::make_mut(&mut snapshot.unit_status);
+    status.shown = true;
+    status.name = "Citizen".into();
+    status.rows[5] = Some(Stat { icon: Some(42), value: "7+1".into() });
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snapshot);
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert!(probed.iter().any(|item| item.key == "se_unit_name" && item.label == "Citizen"));
+    let stat = probed.iter().find(|item| item.key == "se_unit_stat").unwrap();
+    assert_eq!(stat.label, "7+1");
+    assert_eq!(stat.bounds.position(), Point::new(175.0, 654.0));
+    screen.snapshot.unit_status = Default::default();
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert!(!probed.iter().any(|item| matches!(item.key, "se_unit_name" | "se_unit_stat")));
+}
+
+#[test]
+fn cargo_list_click_and_remove_use_the_selected_passenger() {
+    theme::load_test_fonts();
+    let mut snapshot = Snapshot::read(&mut units_host());
+    snapshot.cargo.shown = true;
+    snapshot.cargo.refill(vec![(4, b"Rider".to_vec()), (9, b"Archer".to_vec())]);
+    snapshot.cargo_title = "Cargo".into();
+    snapshot.cargo_remove = "Remove".into();
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snapshot);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(281.0, 661.0));
+    click_at(&mut ui, Point::new(520.0, 717.0));
+    let msgs: Vec<_> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(msgs, [Message::SelectCargo(1), Message::RemoveCargo]);
+    assert_eq!(screen.update(Message::SelectCargo(1)), [Action::SelectListLine { control: CTL_CARGO_LIST, line: 1 }]);
+    assert_eq!(screen.snapshot.cargo.selected_id(), Some(4));
+    assert_eq!(screen.update(Message::RemoveCargo), [Action::RemoveCargo]);
+    screen.snapshot.cargo.refill(Vec::new());
+    assert!(screen.update(Message::RemoveCargo).is_empty());
+}
+
+#[test]
+fn simulator_rotates_with_either_button_and_scrolls_the_unit_list() {
+    theme::load_test_fonts();
+    let mut host = units_host();
+    host.scrolls
+        .insert(CTL_UNIT_LIST, ListScroll { top: 10, shown: 39, thumb: Some([192, 160, 211, 179]), track_top: None });
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    // the rotation button (500, 633, 50 x 50): a left and a right click
+    ui.point_at(Point::new(525.0, 658.0));
+    ui.simulate([
+        iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left)),
+        iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left)),
+        iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Right)),
+        iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Right)),
+    ]);
+    // the unit list's bar (x 191.. at 1024 x 768): its down arrow, the first shown line (line 10), the wheel
+    click_at(&mut ui, Point::new(200.0, 595.0));
+    click_at(&mut ui, Point::new(60.0, 133.0));
+    ui.point_at(Point::new(100.0, 300.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::WheelScrolled {
+        delta: iced_core::mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })]);
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
+    assert_eq!(
+        msgs,
+        vec![
+            Message::Rotate { back: false },
+            Message::Rotate { back: true },
+            Message::ListScroll(ListScrollCall::Step { control: CTL_UNIT_LIST, by: 1 }),
+            Message::SelectUnit(10),
+            Message::ListScroll(ListScrollCall::Wheel { control: CTL_UNIT_LIST, by: 1 }),
+        ]
+    );
+}
+
+#[test]
+fn the_list_scroll_reaches_the_toolkit_and_hidden_bars_draw_nothing() {
+    let mut host = units_host();
+    host.active_tab = 2;
+    host.scrolls.insert(CTL_TERRAIN_TYPE_LIST, ListScroll { top: 1, shown: 5, thumb: None, track_top: None });
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().list_scroll[&CTL_TERRAIN_TYPE_LIST].top, 1);
+    let call = ListScrollCall::Drag { control: CTL_TERRAIN_COLOR_LIST, x: 560, y: 650 };
+    assert_eq!(screen.update(Message::ListScroll(call.clone())), vec![Action::ListScroll(call)]);
+}
+
+#[test]
+fn the_help_label_draws_over_the_editor() {
+    theme::load_test_fonts();
+    let mut host = units_host();
+    host.rotation = 5;
+    host.help = HelpPopup::new([520, 665, 700, 680], "Rotate the selected units");
+    host.scrolls
+        .insert(CTL_UNIT_LIST, ListScroll { top: 10, shown: 39, thumb: Some([192, 160, 211, 179]), track_top: None });
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert!(screen.snapshot().help_popup.is_some());
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    check_snapshot(&mut ui, "scenario_editor_units_rotated_scrolled_help");
+}
+
+#[test]
+fn the_pointer_is_the_toolkit_forms_mouse_location() {
+    theme::load_test_fonts();
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut units_host()));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let at = Point::new(300.5, 640.9);
+    ui.point_at(at);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: at })]);
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::PointerMoved { x: 300, y: 640 }]);
+    assert_eq!(screen.update(Message::PointerMoved { x: 300, y: 640 }), vec![Action::PointerAt { x: 300, y: 640 }]);
+    // the pointer's move leaves an open drop-down open
+    screen.update(Message::ToggleCombo(CTL_PLAYER_COMBO));
+    screen.update(Message::PointerMoved { x: 1, y: 1 });
+    assert_eq!(screen.open_combo(), Some(CTL_PLAYER_COMBO));
+}
+
+#[test]
+fn minimap_drag_and_order_follow_the_inset_on_wide_windows() {
+    use iced_core::{mouse, Event};
+    theme::load_test_fonts();
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut units_host()));
+    let size = Size::new(1600.0, 768.0);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), size, screen.view::<Cpu>(size));
+    let rect = editor_rect(RECT_MINIMAP, size);
+    let p = rect.center();
+    let drag = Point::new(p.x + 40.0, p.y);
+    ui.point_at(p);
+    ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::CursorMoved { position: drag }),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+    ]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    let events: Vec<_> = messages
+        .into_iter()
+        .flat_map(|msg| screen.update(msg))
+        .filter_map(|a| match a {
+            Action::Minimap(input) => Some(input),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!((events[0].event.u - 0.5).abs() < 0.01);
+    assert!((events[0].size_fraction.0 * size.width - MINIMAP_SIZE).abs() < 0.01);
+    assert!(events[1].event.drag);
+    assert!(((events[1].event.u - events[0].event.u) * MINIMAP_SIZE - 40.0).abs() < 0.5);
+    assert_eq!(events[2].event.button, ee_iced::MinimapButton::Right);
 }

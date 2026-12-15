@@ -71,6 +71,13 @@ pub struct Event {
     pub count: i32,
 }
 
+/// Capabilities attached to the selected AI id, independent of the loaded Lua module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Capabilities {
+    pub sees_all: bool,
+    pub fills_garrison: bool,
+}
+
 /// The record (`EECPNextState`).
 pub struct NextState {
     pub epoch: i32,
@@ -99,6 +106,7 @@ pub struct NextState {
     pub forests_time: u32,
     /// the script's Lua state (`None` until the first step)
     pub lua: Option<LuaHost>,
+    pub(crate) capabilities: Option<Capabilities>,
     pub ai: Vec<u8>,
     pub script: Vec<u8>,
     pub started: bool,
@@ -139,6 +147,7 @@ impl Default for NextState {
             forests_y: -1,
             forests_time: 0,
             lua: None,
+            capabilities: None,
             ai: Vec::new(),
             script: Vec::new(),
             started: false,
@@ -188,6 +197,11 @@ pub fn isqrt(v: i64) -> i32 {
 }
 
 impl NextState {
+    pub(crate) fn bind_manifest(&mut self, entries: &[crate::ai::manifest::Entry]) {
+        self.capabilities = crate::ai::manifest::find_id(entries, &self.ai)
+            .map(|i| Capabilities { sees_all: entries[i].sees_all, fills_garrison: entries[i].fills_garrison });
+    }
+
     /// `EECPNextIncome`'s body: a resource index 0..4 got `amount`
     pub fn income(&mut self, i: i32, amount: i32) {
         if (0..RESOURCES as i32).contains(&i) && amount > 0 {
@@ -540,6 +554,7 @@ impl NextState {
             .iter()
             .map(|e| Event { kind: e.kind as i32, unit_type: e.unit_type as i32, count: e.count as i32 })
             .collect();
+        self.capabilities = None;
         self.script = v.script;
         self.started = v.started;
         self.failed = v.failed;
@@ -550,6 +565,27 @@ impl NextState {
         self.threats_time = v.threats_time as i32;
         self.restore = !v.memory.is_empty();
         self.restore_bytes = v.memory;
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum MicroVm {
+    Wait,
+    Restore,
+    Ready,
+}
+
+pub(super) fn micro_vm(state: &NextState, due: bool) -> MicroVm {
+    if !state.started || state.failed {
+        MicroVm::Wait
+    } else if state.lua.is_some() {
+        MicroVm::Ready
+    } else if due && state.restore {
+        // A saved deadline can precede this player's next strategy turn. Skipping it
+        // permanently shifts periodic scans scheduled from the last micro callback.
+        MicroVm::Restore
+    } else {
+        MicroVm::Wait
     }
 }
 
@@ -565,6 +601,45 @@ pub fn fnv32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_resolves_permissions_by_ai_id_before_lua_load() {
+        use crate::ai::manifest::Entry;
+        let mut state = NextState { ai: b"scout".to_vec(), script: b"override".to_vec(), ..Default::default() };
+        let saved = state.to_save(b"memory");
+        let entries = [
+            Entry { id: b"override".to_vec(), fills_garrison: true, ..Default::default() },
+            Entry { id: b"scout".to_vec(), sees_all: true, ..Default::default() },
+        ];
+        state.bind_manifest(&entries);
+        let expected = Some(Capabilities { sees_all: true, fills_garrison: false });
+        assert_eq!(state.capabilities, expected);
+        state.from_save(saved);
+        assert_eq!(state.capabilities, None);
+        state.bind_manifest(&entries);
+        assert_eq!(state.capabilities, expected);
+        state.bind_manifest(&entries[..1]);
+        assert_eq!(state.capabilities, None);
+    }
+
+    #[test]
+    fn saved_micro_can_resume_before_the_next_strategy_turn() {
+        use crate::ai::units_state::micro_step;
+
+        let mut state = NextState::default();
+        assert_eq!(micro_vm(&state, true), MicroVm::Wait);
+        let live = NextState { started: true, ..NextState::default() };
+        state.from_save(live.to_save(b"memory"));
+        assert_eq!(micro_vm(&state, false), MicroVm::Wait);
+        assert_eq!(micro_step(1_000_375, 1_000_125), None);
+        let (deadline, due) = micro_step(1_000_375, 1_000_375).unwrap();
+        assert_eq!(deadline, 1_000_625);
+        assert_eq!(micro_vm(&state, due), MicroVm::Restore);
+        state.failed = true;
+        assert_eq!(micro_vm(&state, due), MicroVm::Wait);
+        state.from_save(live.to_save(&[]));
+        assert_eq!(micro_vm(&state, due), MicroVm::Wait);
+    }
 
     #[test]
     fn roots_and_distances() {

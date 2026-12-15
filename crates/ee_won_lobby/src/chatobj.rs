@@ -12,7 +12,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
-use ee_won_net::chat::{self, CrtChat, Input, BROADCAST, EMOTE};
+use ee_won_net::chat;
+use ee_won_net::chat::{CrtChat, Input, BROADCAST, EMOTE};
 use ee_won_net::strcase;
 
 /// A number of the parser.
@@ -36,8 +37,17 @@ pub enum EeWonChatParserNumber {
 pub enum EeWonChatParserText {
     /// `mInput`: the reply target's name
     Input = 0,
+    #[cfg(test)]
     TargetName = 1,
     Text = 2,
+}
+
+fn string(units: &[u32]) -> String {
+    units.iter().copied().filter_map(char::from_u32).collect()
+}
+
+fn notice(resource: crate::resource::EeWonLobbyRes, value: &str) -> String {
+    crate::lobbystrings::chat_line(&string(&crate::resource::text(resource as usize)), [""; 3], [value, ""])
 }
 
 fn wide(u: &[u32]) -> Vec<i64> {
@@ -118,6 +128,7 @@ impl EeWonChatParser {
     }
 
     /// `GetCommandString`: the id's string, else the first name (in the table's order) with that id, else empty.
+    #[cfg(test)]
     pub fn command_string(&self, id: i32) -> &[u32] {
         if let Some(s) = self.strings.get(&id) {
             return s;
@@ -160,6 +171,7 @@ impl EeWonChatParser {
     pub fn text(&self, t: EeWonChatParserText) -> &[u32] {
         match t {
             EeWonChatParserText::Input => &self.input,
+            #[cfg(test)]
             EeWonChatParserText::TargetName => &self.target_name,
             EeWonChatParserText::Text => &self.text,
         }
@@ -167,6 +179,7 @@ impl EeWonChatParser {
     pub fn set_text(&mut self, t: EeWonChatParserText, v: Vec<u32>) {
         match t {
             EeWonChatParserText::Input => self.input = v,
+            #[cfg(test)]
             EeWonChatParserText::TargetName => self.target_name = v,
             EeWonChatParserText::Text => self.text = v,
         }
@@ -293,8 +306,8 @@ pub(crate) fn with_parser_mut<R>(shell: isize, f: impl FnOnce(&mut EeWonChatPars
 // ---- the client list, the target, the commands' names and the help (R6 WONLobby round 17: ChatCommandParser.cpp's
 // statements)
 
-use crate::modelobj::{self, EeWonModelCall as MC, EeWonModelField as MF};
-use ee_won_gui::guistrobj::data_units;
+use crate::modelobj;
+use crate::modelobj::{EeWonModelCall as MC, ModelText};
 
 impl EeWonChatParser {
     /// The room's clients and their names, in the list's order (`ChatClients`: `ClientAt(i)->GetName()`).
@@ -309,16 +322,9 @@ impl EeWonChatParser {
         for i in 0..n {
             let c = modelobj::call(list, MC::ListAt, i as isize, 0, 0);
             shells.push(c);
-            // SAFETY: a client's name is a live GUIStringData
-            names.push(unsafe { data_units(modelobj::get(c, MF::ClientName) as *const c_void) });
+            names.push(modelobj::text(c, ModelText::ClientName).units().to_vec());
         }
         (shells, names)
-    }
-
-    /// `SetClientList`: the list held (`mClients = clients`), then the room flags.
-    pub fn set_client_list(&mut self, list: isize, room_flags: i32) {
-        modelobj::assign(&self.clients, list);
-        self.room_flags = room_flags as u32;
     }
 
     /// The held client list (`which` 0) or target client, no reference added.
@@ -419,6 +425,82 @@ impl EeWonChatParser {
         }
         self.out = out;
         &self.out
+    }
+
+    /// Set up the parser for a single input and authorize the command against
+    /// the same local role and room state as GetHelp. Only secondary commands
+    /// pass here. The typed controls own broadcasts, whispers and replies.
+    pub(crate) fn prepare_command(
+        &mut self,
+        line: &str,
+        scope: crate::lanview::ChatField,
+        list: isize,
+        me: isize,
+    ) -> Option<Vec<String>> {
+        self.room_flags = scope.room_flags();
+        self.duration = 0;
+        self.text.clear();
+        modelobj::assign(&self.clients, list);
+        let units: Vec<u32> = line.chars().map(u32::from).collect();
+        let invalid = || Some(vec![notice(R::RoutingLogic_InvalidCommand_String, "")]);
+        if !self.handle_input_list(&units) {
+            let message = match self.error {
+                2 => R::RoutingLogic_RequireName_String,
+                3 => R::RoutingLogic_ClientNotFound_String,
+                4 => R::RoutingLogic_ClientAmbiguous_String,
+                7 => R::RoutingLogic_BadTimeSpec_String,
+                _ => R::RoutingLogic_InvalidCommand_String,
+            };
+            return Some(vec![notice(message, &string(&self.target_name))]);
+        }
+        let allowed = chat::help_commands(
+            self.room_flags,
+            modelobj::call(me, MC::ClientModerator, 0, 0, 0) != 0,
+            modelobj::call(me, MC::ClientIsCaptain, ((self.room_flags >> 1) & 1) as isize, 0, 0) != 0,
+            modelobj::call(me, MC::ClientIsCaptain, 1, 0, 0) != 0,
+            modelobj::call(me, MC::ClientAdmin, 0, 0, 0) != 0,
+        );
+        if !allowed.contains(&self.command) || matches!(self.command, chat::WHISPER | chat::REPLY | chat::CLEAR) {
+            return invalid();
+        }
+        match self.command {
+            chat::HELP => {
+                let id = modelobj::get(me, crate::modelobj::EeWonModelField::ClientId) as u16;
+                Some(
+                    string(self.help(id))
+                        .split("<n>")
+                        .filter(|line| !line.is_empty())
+                        .map(|line| crate::lobbystrings::chat_line(line, [""; 3], [""; 2]))
+                        .collect(),
+                )
+            }
+            chat::SHOW_TEAM => Some(vec![self.list_notice(R::ChatCtrl_TeamMembers_String, |client| {
+                modelobj::call(me, MC::ClientIsTeammate, client, 0, 0) != 0
+            })]),
+            chat::IGNORE if self.target.get() == 0 => Some(vec![self
+                .list_notice(R::ChatCtrl_IgnoreList_String, |client| {
+                    modelobj::get(client, crate::modelobj::EeWonModelField::ClientIgnored) != 0
+                })]),
+            _ if self.target.get() == me => invalid(),
+            _ => None,
+        }
+    }
+
+    fn list_notice(&self, template: R, include: impl Fn(isize) -> bool) -> String {
+        let (clients, names) = self.clients();
+        let entries = clients
+            .into_iter()
+            .zip(names)
+            .filter(|(client, _)| include(*client))
+            .map(|(_, name)| string(&name))
+            .collect::<Vec<_>>();
+        notice(template, &entries.join(", "))
+    }
+
+    pub(crate) fn finish_command(&mut self) {
+        self.release_members();
+        self.room_flags = 0;
+        self.command = chat::NONE;
     }
 
     /// The destructor's member releases: the target, then the client list (reverse member order).
@@ -555,33 +637,6 @@ mod tests {
         assert_eq!(p.object(1), 0);
         let n = chat::help_commands(0, false, false, false, false).len();
         assert_eq!(p.help(1), &w(&"<n>".repeat(n + 1))[..]);
-    }
-
-    /// A text read in place from a block laid out as a C++ `GUIStringData`.
-    #[test]
-    fn data_units_in_place() {
-        use ee_won_gui::guistrobj::{data_units, ee_won_gstr, EeWonGstrOp, EeWonGuiStrBuf, EE_WON_GSTR_WCHAR};
-        #[repr(C)]
-        struct Data {
-            vt: usize,
-            rc: usize,
-            buf: EeWonGuiStrBuf,
-        }
-        let mut d = Data { vt: 0, rc: 0, buf: EeWonGuiStrBuf::new() };
-        let t: Vec<u32> = w("Bob");
-        let ws = EE_WON_GSTR_WCHAR as u32;
-        let units: Vec<u8> = if ws == 2 {
-            t.iter().flat_map(|&u| (u as u16).to_ne_bytes()).collect()
-        } else {
-            t.iter().flat_map(|&u| u.to_ne_bytes()).collect()
-        };
-        unsafe {
-            ee_won_gstr(EeWonGstrOp::AssignUnits, &mut d.buf, units.as_ptr() as *const c_void, 3, 0, 0, ws);
-            assert_eq!(data_units(&d as *const Data as *const c_void), t);
-            assert!(data_units(std::ptr::null()).is_empty());
-            ee_won_gstr(EeWonGstrOp::Free, &mut d.buf, std::ptr::null(), 0, 0, 0, ws);
-        }
-        assert_eq!((d.vt, d.rc), (0, 0));
     }
 
     /// The tables as ChatCommandParser.cpp had them: every command but none and broadcast named once, in its order.

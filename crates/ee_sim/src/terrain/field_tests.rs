@@ -1,14 +1,13 @@
 //! `field.rs`'s rules, each pinned (the renderer's former `tmobj_golden.rs` replayed the whole of the original
 //! class over the field and the renderer's mesh together).
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use ee_base::fs::field_io::{BufferIo, END_OF_FILE};
 
 /// A fractal that answers 0.5 everywhere and logs what it is asked.
-struct Half(&'static Mutex<Vec<String>>);
+struct Half(Arc<Mutex<Vec<String>>>);
 
 impl ColourFractal for Half {
     fn value(&self, x: u32, y: u32) -> f32 {
@@ -20,9 +19,9 @@ impl ColourFractal for Half {
     }
 }
 
-fn field(w: i32, h: i32) -> (TerrainField, &'static Mutex<Vec<String>>) {
-    let log: &'static Mutex<Vec<String>> = Box::leak(Box::new(Mutex::new(Vec::new())));
-    let mut f = TerrainField::with_fractal(5000, Box::new(Half(log)));
+fn field(w: i32, h: i32) -> (TerrainField, Arc<Mutex<Vec<String>>>) {
+    let log = Arc::default();
+    let mut f = TerrainField::with_fractal(5000, Box::new(Half(Arc::clone(&log))));
     f.create_flat_mesh(w, h);
     (f, log)
 }
@@ -200,17 +199,18 @@ fn a_loaded_tile_naming_an_unregistered_set_reads_zero() {
 
 #[test]
 fn a_seeded_field_computes_its_fractal_once() {
-    static COMPUTES: AtomicU32 = AtomicU32::new(0);
-    struct Count;
-    impl ColourFractal for Count {
-        fn value(&self, _: u32, _: u32) -> f32 {
-            0.0
-        }
-        fn compute(&mut self, _: u32) {
-            COMPUTES.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    let f = TerrainField::with_fractal(42, Box::new(Count));
+    let log = Arc::default();
+    let f = TerrainField::with_fractal(42, Box::new(Half(Arc::clone(&log))));
     assert_eq!(f.fractal_seed(), 42);
-    assert_eq!(COMPUTES.load(Ordering::Relaxed), 0, "with_fractal takes it computed");
+    assert!(log.lock().unwrap().is_empty(), "with_fractal takes it computed");
+    drop(f);
+    assert_eq!(Arc::strong_count(&log), 1);
+}
+
+#[test]
+fn terrain_keeps_its_callers_colour_seed() {
+    let capture = TerrainField::new(1);
+    let live = TerrainField::new(1234);
+    assert_eq!(capture.fractal_seed(), 1);
+    assert_eq!(live.fractal_seed(), 1234);
 }

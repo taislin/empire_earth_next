@@ -759,6 +759,8 @@ fn test_read_frame_reports_sizes_and_returns_bgra() {
     assert_eq!(g.test_read_frame(s, None, 0), (1, 2, 1));
     let mut out = [0u8; 8];
     assert_eq!(g.test_read_frame(s, Some(&mut out), 4).0, 1, "too small");
+    assert_eq!(g.test_read_frame(s, Some(&mut out[..7]), 8), (1, 2, 1), "short slice despite claimed capacity");
+    assert_eq!(out, [0; 8]);
     assert_eq!(g.test_read_frame(s, Some(&mut out), 8), (0, 2, 1));
     assert_eq!(&out[4..8], &[0x33, 0x22, 0x11, 0x00]);
 }

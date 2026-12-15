@@ -85,7 +85,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster { fog: 1, fog_value: 0.5, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = effect2d(op, r, g, h, &mut x);
+    let result = x.drawn(op.draws(), |l| effect2d(op, r, g, h, l));
     (result, x)
 }
 
@@ -146,7 +146,6 @@ fn the_draw_swells_and_fades() {
             format!("scale {scale}"),
             "fogfactor 5 6 7 1".into(),
             "ambient 0.25 0.25 0.25".into(),
-            "prepare".into(),
             "draw 1".into(),
             "fog 1".into()
         ]

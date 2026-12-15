@@ -34,49 +34,48 @@ fn sign(v: i32) -> c_int {
 
 // ---- byte strings
 
-pub unsafe fn PlatStrICmp(left: *const c_char, right: *const c_char) -> c_int {
-    utf8::compare_folded(c_text::bytes(left), c_text::bytes(right))
+fn text(s: &[u8]) -> &[u8] {
+    counted(s, PLAT_TEXT_TERMINATED)
+}
+
+pub fn PlatStrICmp(left: &[u8], right: &[u8]) -> c_int {
+    utf8::compare_folded(text(left), text(right))
 }
 
 // ---- multibyte strings (UTF-8)
 
-pub unsafe fn PlatMbsLen(s: *const u8) -> usize {
-    utf8::char_len(c_text::bytes(s.cast()))
+pub fn PlatMbsLen(s: &[u8]) -> usize {
+    utf8::char_len(text(s))
 }
 
-pub unsafe fn PlatMbsInc(current: *const u8) -> *mut u8 {
-    let (_, n) = step_slice(c_text::bytes(current.cast()));
-    current.add(n.max(1)).cast_mut()
+/// Byte offset of the next character, including one step over a present NUL.
+pub fn PlatMbsInc(current: &[u8]) -> usize {
+    utf8::next(current, 0)
 }
 
+/// Advance by up to the requested number of characters, stopping at NUL.
+///
+/// # Safety
+/// A non-null pointer must point to a readable, NUL-terminated string.
 pub unsafe extern "C" fn PlatMbsNInc(current: *const u8, characters: usize) -> *mut u8 {
     if current.is_null() {
         return null_mut();
     }
     let bytes = c_text::bytes(current.cast());
-    let mut off = 0usize;
-    for _ in 0..characters {
-        if off >= bytes.len() {
-            break;
-        }
-        let (_, n) = step_slice(&bytes[off..]);
-        off += n.max(1);
-    }
-    current.add(off).cast_mut()
+    current.add(utf8::bytes_of_chars(bytes, characters)).cast_mut()
 }
 
-pub unsafe fn PlatMbsCmp(left: *const u8, right: *const u8) -> c_int {
-    sign(utf8::compare(c_text::bytes(left.cast()), c_text::bytes(right.cast())))
+pub fn PlatMbsCmp(left: &[u8], right: &[u8]) -> c_int {
+    sign(utf8::compare(text(left), text(right)))
 }
 
-pub unsafe fn PlatMbsICmp(left: *const u8, right: *const u8) -> c_int {
-    utf8::compare_folded(c_text::bytes(left.cast()), c_text::bytes(right.cast()))
+pub fn PlatMbsICmp(left: &[u8], right: &[u8]) -> c_int {
+    PlatStrICmp(left, right)
 }
 
-pub unsafe fn PlatMbsLwr(s: *mut u8) -> *mut u8 {
-    let n = c_text::bytes(s.cast()).len();
-    utf8::map_in_place(std::slice::from_raw_parts_mut(s, n), utf8::fold);
-    s
+pub fn PlatMbsLwr(s: &mut [u8]) {
+    let n = text(s).len();
+    utf8::map_in_place(&mut s[..n], utf8::fold);
 }
 
 pub fn PlatIsMbcSpace(character: c_uint) -> c_int {
@@ -94,6 +93,10 @@ pub fn PlatIsMbbLead(byte: c_uint) -> c_int {
 // ---- code points
 
 /// The character at `text` (0 at the terminator or for NULL); `out_length` (may be NULL) gets its bytes (0 there).
+///
+/// # Safety
+/// Non-null text must be readable through its NUL terminator. A non-null
+/// length pointer must be aligned and writable for one u32.
 pub unsafe extern "C" fn PlatUtf8Decode(text: *const c_char, out_length: *mut u32) -> u32 {
     let (cp, n) = if text.is_null() { (0, 0) } else { step_slice(c_text::bytes(text)) };
     if !out_length.is_null() {
@@ -107,24 +110,20 @@ pub extern "C" fn PlatCp1252ByteOf(character: u32) -> c_int {
     utf8::codepoint_to_cp1252(character).map_or(-1, c_int::from)
 }
 
-/// The text of `length` units at `text` (`PLAT_TEXT_TERMINATED`: up to the terminator), empty for NULL.
-unsafe fn counted<'a, T: Copy + Default + PartialEq>(text: *const T, length: u32) -> &'a [T] {
-    if text.is_null() {
-        return &[];
-    }
+/// A counted input includes embedded zeros. Terminated inputs stop at the
+/// first zero or the end of the provided storage, whichever comes first.
+fn counted<T: Default + PartialEq>(text: &[T], length: u32) -> &[T] {
     if length == PLAT_TEXT_TERMINATED {
-        let mut n = 0usize;
-        while *text.add(n) != T::default() {
-            n += 1;
-        }
-        std::slice::from_raw_parts(text, n)
+        let end = text.iter().position(|unit| *unit == T::default()).unwrap_or(text.len());
+        &text[..end]
     } else {
-        std::slice::from_raw_parts(text, length as usize)
+        &text[..text.len().min(length as usize)]
     }
 }
 
 /// Copies `units` into `out`, terminating when room is left -> the units written.
-fn copy_units<T: Copy + Default>(units: &[T], out: &mut [T]) -> u32 {
+fn copy_units<T: Copy + Default>(units: &[T], out: Option<&mut [T]>) -> u32 {
+    let Some(out) = out else { return units.len() as u32 };
     let n = units.len().min(out.len());
     out[..n].copy_from_slice(&units[..n]);
     if n < out.len() {
@@ -134,39 +133,30 @@ fn copy_units<T: Copy + Default>(units: &[T], out: &mut [T]) -> u32 {
 }
 
 /// UTF-8 -> wide characters (`PlatUtf8ToWide`): a stray byte becomes U+FFFD.
-pub unsafe fn PlatUtf8ToWide(text: *const c_char, length: u32, out: *mut WChar, capacity: u32) -> u32 {
-    let s = counted(text.cast::<u8>(), length);
+pub fn PlatUtf8ToWide(text: &[u8], length: u32, out: Option<&mut [WChar]>) -> u32 {
+    let s = counted(text, length);
     #[cfg(windows)]
     let units: Vec<WChar> = utf8::to_utf16(s);
     #[cfg(not(windows))]
     let units: Vec<WChar> = utf8::to_utf32(s).into_iter().map(|c| c as WChar).collect();
-    if out.is_null() {
-        return units.len() as u32;
-    }
-    copy_units(&units, std::slice::from_raw_parts_mut(out, capacity as usize))
+    copy_units(&units, out)
 }
 
 /// Wide characters -> UTF-8 (`PlatWideToUtf8`): a lone surrogate (or an out-of-range value) becomes U+FFFD.
-pub unsafe fn PlatWideToUtf8(text: *const WChar, length: u32, out: *mut c_char, capacity: u32) -> u32 {
+pub fn PlatWideToUtf8(text: &[WChar], length: u32, out: Option<&mut [u8]>) -> u32 {
     let w = counted(text, length);
     #[cfg(windows)]
     let bytes = utf8::from_utf16(w);
     #[cfg(not(windows))]
     let bytes = utf8::from_utf32(&w.iter().map(|&c| c as u32).collect::<Vec<u32>>());
-    if out.is_null() {
-        return bytes.len() as u32;
-    }
-    copy_units(&bytes, std::slice::from_raw_parts_mut(out.cast::<u8>(), capacity as usize))
+    copy_units(&bytes, out)
 }
 
 /// Windows-1252 (an old input) -> UTF-8 (`PlatCp1252ToUtf8`).
-pub unsafe fn PlatCp1252ToUtf8(text: *const c_char, length: u32, out: *mut c_char, capacity: u32) -> u32 {
-    let s = counted(text.cast::<u8>(), length);
+pub fn PlatCp1252ToUtf8(text: &[u8], length: u32, out: Option<&mut [u8]>) -> u32 {
+    let s = counted(text, length);
     let bytes = utf8::from_cp1252(s);
-    if out.is_null() {
-        return bytes.len() as u32;
-    }
-    copy_units(&bytes, std::slice::from_raw_parts_mut(out.cast::<u8>(), capacity as usize))
+    copy_units(&bytes, out)
 }
 
 #[cfg(test)]

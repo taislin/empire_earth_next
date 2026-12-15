@@ -6,8 +6,6 @@
 
 use std::ffi::c_void;
 
-use crate::geval::vertarr_capture as capture;
-
 /// `GXVERTEX`: position, normal, one texture coordinate.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -72,16 +70,11 @@ const K_SCALE: f32 = 1.0 / 255.0;
 /// ignored).
 pub struct StandardVertexArray {
     vertices: Vec<Dx7Vertex>,
-    revision: u64,
 }
 
 impl StandardVertexArray {
     pub fn new(size: u32) -> Self {
-        StandardVertexArray { vertices: vec![Dx7Vertex::default(); size as usize], revision: 0 }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
+        StandardVertexArray { vertices: vec![Dx7Vertex::default(); size as usize] }
     }
 
     pub fn len(&self) -> u32 {
@@ -93,7 +86,6 @@ impl StandardVertexArray {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut Dx7Vertex {
-        self.revision = self.revision.wrapping_add(1);
         self.vertices.as_mut_ptr()
     }
 
@@ -105,7 +97,6 @@ impl StandardVertexArray {
     pub fn copy_from(&mut self, other: &StandardVertexArray) {
         let n = self.vertices.len().min(other.vertices.len());
         self.vertices[..n].copy_from_slice(&other.vertices[..n]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Reads give white whatever the vertex.
@@ -135,26 +126,22 @@ impl StandardVertexArray {
     pub fn set_normal(&mut self, n: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.nx, v.ny, v.nz) = (n[0], n[1], n[2]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_point(&mut self, p: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.x, v.y, v.z) = (p[0], p[1], p[2]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_texture_coordinate(&mut self, uv: [f32; 2], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.tu, v.tv) = (uv[0], uv[1]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetVertex`: colour and opacity are ignored by this array.
     pub fn set_vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2], index: u32) {
         self.vertices[index as usize] =
             Dx7Vertex { x: p[0], y: p[1], z: p[2], nx: n[0], ny: n[1], nz: n[2], tu: uv[0], tv: uv[1] };
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SizeOf`: the vertex data plus 8.
@@ -166,16 +153,11 @@ impl StandardVertexArray {
 /// A `GEVertexArray` of [`Dx7StdColorVertex`].
 pub struct StdColorVertexArray {
     vertices: Vec<Dx7StdColorVertex>,
-    revision: u64,
 }
 
 impl StdColorVertexArray {
     pub fn new(size: u32) -> Self {
-        StdColorVertexArray { vertices: vec![Dx7StdColorVertex::default(); size as usize], revision: 0 }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
+        StdColorVertexArray { vertices: vec![Dx7StdColorVertex::default(); size as usize] }
     }
 
     pub fn len(&self) -> u32 {
@@ -187,7 +169,6 @@ impl StdColorVertexArray {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut Dx7StdColorVertex {
-        self.revision = self.revision.wrapping_add(1);
         self.vertices.as_mut_ptr()
     }
 
@@ -198,7 +179,6 @@ impl StdColorVertexArray {
     pub fn copy_from(&mut self, other: &StdColorVertexArray) {
         let n = self.vertices.len().min(other.vertices.len());
         self.vertices[..n].copy_from_slice(&other.vertices[..n]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `GetColor`: the red, green and blue bytes as 0..1.
@@ -232,32 +212,27 @@ impl StdColorVertexArray {
         let v = &mut self.vertices[index as usize];
         v.color = (v.color & 0xff00_0000)
             | rgb_make(float_to_long(c[0] * 255.0), float_to_long(c[1] * 255.0), float_to_long(c[2] * 255.0));
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_normal(&mut self, n: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.nx, v.ny, v.nz) = (n[0], n[1], n[2]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetOpacity`: the alpha byte (unclamped), keeping the colour bits below it.
     pub fn set_opacity(&mut self, opacity: f32, index: u32) {
         let v = &mut self.vertices[index as usize];
         v.color = ((float_to_long(opacity * 255.0) as u32) << 24) | (v.color & 0x00ff_ffff);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_point(&mut self, p: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.x, v.y, v.z) = (p[0], p[1], p[2]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_texture_coordinate(&mut self, uv: [f32; 2], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.tu, v.tv) = (uv[0], uv[1]);
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetVertex`: every field, with the opacity as alpha.
@@ -278,7 +253,6 @@ impl StdColorVertexArray {
             tu: uv[0],
             tv: uv[1],
         };
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SizeOf`: the vertex data plus 8.
@@ -287,81 +261,14 @@ impl StdColorVertexArray {
     }
 }
 
-/// A `GEPolygonArray` of 16-bit triangle indices (`DrawIndexedPrimitive`'s WORD list).
-pub struct PolygonArray {
-    indices: Vec<u16>,
-    size: u32,
-    revision: u64,
-}
-
-impl PolygonArray {
-    pub fn new(size: u32) -> Self {
-        PolygonArray { indices: vec![0; size as usize * 3], size, revision: 0 }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub fn size(&self) -> u32 {
-        self.size
-    }
-
-    pub fn as_mut_ptr(&mut self) -> *mut u16 {
-        self.revision = self.revision.wrapping_add(1);
-        self.indices.as_mut_ptr()
-    }
-
-    pub fn indices(&self) -> &[u16] {
-        &self.indices
-    }
-
-    /// `GetVertexIndex1..3`: `corner` 0..2 of triangle `polygon`.
-    pub fn vertex_index(&self, polygon: u32, corner: u32) -> u32 {
-        u32::from(self.indices[polygon as usize * 3 + corner as usize])
-    }
-
-    /// `SetVertexIndex1..3`: stored as 16 bits (the high bits are dropped).
-    pub fn set_vertex_index(&mut self, polygon: u32, corner: u32, index: u32) {
-        self.indices[polygon as usize * 3 + corner as usize] = index as u16;
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    pub fn set_vertex_indices(&mut self, polygon: u32, i1: u32, i2: u32, i3: u32) {
-        let p = polygon as usize * 3;
-        self.indices[p] = i1 as u16;
-        self.indices[p + 1] = i2 as u16;
-        self.indices[p + 2] = i3 as u16;
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// `SizeOf`: the index buffer plus 12 bytes.
-    pub fn size_of(&self) -> u32 {
-        (self.indices.len() as u32).wrapping_mul(2).wrapping_add(12)
-    }
-}
-
-// ---- the C++ GEVertexArray's and GEPolygonArray's object (R4.3 part 17: the renderer's DX7StandardVertexArray,
-// DX7StdColorVertexArray and DX7PolygonArray trampolines merged into the two GE classes)
+// ---- the C++ GEVertexArray's object (R4.3 part 17: the renderer's DX7StandardVertexArray and
+// DX7StdColorVertexArray trampolines merged into the GE class; the polygon arrays went with the GE models, R4.5b step 6)
 
 /// A `GEVertexArray`'s Rust array: type 0 standard (`GXVERTEX`), 1 coloured (`GXVERTEX_STD_COLOR`).
 pub enum EeGeVertexArray {
     Standard(StandardVertexArray),
     Color(StdColorVertexArray),
 }
-
-impl EeGeVertexArray {
-    /// Monotonic per-array write revision, incremented on every vertex/UV/normal/colour mutation.
-    pub fn revision(&self) -> u64 {
-        match self {
-            EeGeVertexArray::Standard(a) => a.revision(),
-            EeGeVertexArray::Color(a) => a.revision(),
-        }
-    }
-}
-
-/// A `GEPolygonArray`'s Rust array.
-pub struct EeGePolygonArray(pub PolygonArray);
 
 /// A vertex field of `ee_ge_va_get` / `ee_ge_va_set` (three floats, two for `Uv`, one for `Opacity`).
 #[repr(u32)]
@@ -376,23 +283,16 @@ pub enum EeGeVaField {
 
 /// `new GEVertexArray(type, count)`: type 1 coloured, any other standard (the rasterizer makes only 0 and 1).
 pub fn ee_ge_va_new(kind: u32, size: u32) -> *mut EeGeVertexArray {
-    let a = Box::into_raw(Box::new(if kind == 1 {
+    Box::into_raw(Box::new(if kind == 1 {
         EeGeVertexArray::Color(StdColorVertexArray::new(size))
     } else {
         EeGeVertexArray::Standard(StandardVertexArray::new(size))
-    }));
-    if capture::on() {
-        capture::va_new(a as usize, kind, size);
-    }
-    a
+    }))
 }
 
 /// # Safety
 /// `a` is from `ee_ge_va_new` and not used again.
 pub unsafe fn ee_ge_va_destroy(a: *mut EeGeVertexArray) {
-    if capture::on() {
-        capture::va_drop(a as usize);
-    }
     // SAFETY: the caller's contract
     drop(unsafe { Box::from_raw(a) });
 }
@@ -407,9 +307,6 @@ pub fn ee_ge_va_vertices(a: &mut EeGeVertexArray) -> *mut c_void {
 
 /// `GetType()`.
 pub fn ee_ge_va_type(a: &EeGeVertexArray) -> u32 {
-    if let Some(kind) = capture::on().then(|| capture::with_va(addr(a), |s| s.kind)).flatten() {
-        return kind;
-    }
     match a {
         EeGeVertexArray::Standard(_) => 0,
         EeGeVertexArray::Color(_) => 1,
@@ -418,10 +315,6 @@ pub fn ee_ge_va_type(a: &EeGeVertexArray) -> u32 {
 
 /// `GetSize()`, or with `size_of` `SizeOf()`.
 pub fn ee_ge_va_size(a: &EeGeVertexArray, size_of: bool) -> u32 {
-    // the gate's arrays: GetSize the point floats' count, SizeOf 48 bytes each
-    if let Some(n) = capture::on().then(|| capture::with_va(addr(a), |s| s.points.len())).flatten() {
-        return (if size_of { n * 48 } else { n }) as u32;
-    }
     match a {
         EeGeVertexArray::Standard(v) => {
             if size_of {
@@ -443,9 +336,6 @@ pub fn ee_ge_va_size(a: &EeGeVertexArray, size_of: bool) -> u32 {
 /// `CopyFrom(b)`: as many vertices as both hold (the original cast `b` to its own class: arrays of two types
 /// copy nothing here, where the original misread the other's vertices).
 pub fn ee_ge_va_copy_from(a: &mut EeGeVertexArray, b: &EeGeVertexArray) {
-    if capture::on() {
-        capture::va_copy(addr(a), addr(b));
-    }
     match (a, b) {
         (EeGeVertexArray::Standard(x), EeGeVertexArray::Standard(y)) => x.copy_from(y),
         (EeGeVertexArray::Color(x), EeGeVertexArray::Color(y)) => x.copy_from(y),
@@ -455,16 +345,6 @@ pub fn ee_ge_va_copy_from(a: &mut EeGeVertexArray, b: &EeGeVertexArray) {
 
 /// `Get<field>(out, index)` into `out` (its floats).
 pub fn ee_ge_va_get(a: &EeGeVertexArray, field: EeGeVaField, index: u32, out: &mut [f32]) {
-    let n = field_len(field);
-    if capture::on() {
-        let got = capture::with_va(addr(a), |s| {
-            let values = s.field(field as u32, index).map_or(vec![0.0; n], |v| v.to_vec());
-            out[..n].copy_from_slice(&values);
-        });
-        if got.is_some() {
-            return;
-        }
-    }
     match (a, field) {
         (EeGeVertexArray::Standard(v), EeGeVaField::Color) => out[..3].copy_from_slice(&v.color(index)),
         (EeGeVertexArray::Color(v), EeGeVaField::Color) => out[..3].copy_from_slice(&v.color(index)),
@@ -481,16 +361,6 @@ pub fn ee_ge_va_get(a: &EeGeVertexArray, field: EeGeVaField, index: u32, out: &m
 
 /// `Set<field>(value, index)` from `value` (its floats); a standard array ignores colour and opacity.
 pub fn ee_ge_va_set(a: &mut EeGeVertexArray, field: EeGeVaField, index: u32, value: &[f32]) {
-    if capture::on() {
-        let n = field_len(field);
-        let stored = capture::with_va(addr(a), |s| match s.field(field as u32, index) {
-            Some(v) => v.copy_from_slice(&value[..n]),
-            None => s.out_of_range += 1,
-        });
-        if stored.is_some() && index >= len(a) {
-            return;
-        }
-    }
     let v3 = || [value[0], value[1], value[2]];
     let v2 = || [value[0], value[1]];
     match (a, field) {
@@ -516,115 +386,9 @@ pub fn ee_ge_va_set_vertex(
     opacity: f32,
     index: u32,
 ) {
-    if capture::on() {
-        let stored = capture::with_va(addr(a), |s| {
-            if s.field(4, index).is_none() {
-                s.out_of_range += 1;
-                return;
-            }
-            s.field(1, index).unwrap().copy_from_slice(&c);
-            s.field(4, index).unwrap().copy_from_slice(&p);
-            s.field(2, index).unwrap().copy_from_slice(&n);
-            s.field(5, index).unwrap().copy_from_slice(&uv);
-            s.field(3, index).unwrap().copy_from_slice(&[opacity]);
-        });
-        if stored.is_some() && index >= len(a) {
-            return;
-        }
-    }
     match a {
         EeGeVertexArray::Standard(v) => v.set_vertex(p, n, uv, index),
         EeGeVertexArray::Color(v) => v.set_vertex(c, p, n, uv, opacity, index),
-    }
-}
-
-/// `new GEPolygonArray(count)`.
-pub fn ee_ge_pa_new(size: u32) -> *mut EeGePolygonArray {
-    let p = Box::into_raw(Box::new(EeGePolygonArray(PolygonArray::new(size))));
-    if capture::on() {
-        capture::pa_new(p as usize, size);
-    }
-    p
-}
-
-/// # Safety
-/// `p` is from `ee_ge_pa_new` and not used again.
-pub unsafe fn ee_ge_pa_destroy(p: *mut EeGePolygonArray) {
-    if capture::on() {
-        capture::pa_drop(p as usize);
-    }
-    // SAFETY: the caller's contract
-    drop(unsafe { Box::from_raw(p) });
-}
-
-/// The 16-bit index memory (GX and the draws read it in place).
-pub fn ee_ge_pa_indices(p: &mut EeGePolygonArray) -> *mut u16 {
-    p.0.as_mut_ptr()
-}
-
-/// `GetSize()`, or with `size_of` `SizeOf()`.
-pub fn ee_ge_pa_size(p: &EeGePolygonArray, size_of: bool) -> u32 {
-    // the gate's arrays: GetSize the triangles, SizeOf 4 bytes an index
-    if let Some(n) = capture::on().then(|| capture::with_pa(addr(p), |s| s.indices.len())).flatten() {
-        return (if size_of { n * 4 } else { n / 3 }) as u32;
-    }
-    if size_of {
-        p.0.size_of()
-    } else {
-        p.0.size()
-    }
-}
-
-/// `GetVertexIndex{corner + 1}(polygon)`.
-pub fn ee_ge_pa_index(p: &EeGePolygonArray, polygon: u32, corner: u32) -> u32 {
-    let i = polygon as usize * 3 + corner as usize;
-    if let Some(v) = capture::on().then(|| capture::with_pa(addr(p), |s| s.indices.get(i).copied())).flatten() {
-        return v.unwrap_or(0);
-    }
-    p.0.vertex_index(polygon, corner)
-}
-
-/// `GEPolygonArray::SetVertexIndices(polygon, first, second, third)`: the three corners in turn
-/// (`ee_ge_pa_set_index`'s).
-pub fn ee_ge_pa_set_indices(p: &mut EeGePolygonArray, polygon: u32, first: u32, second: u32, third: u32) {
-    ee_ge_pa_set_index(p, polygon, 0, first);
-    ee_ge_pa_set_index(p, polygon, 1, second);
-    ee_ge_pa_set_index(p, polygon, 2, third);
-}
-
-/// `SetVertexIndex{corner + 1}(polygon, index)` (16 bits kept).
-pub fn ee_ge_pa_set_index(p: &mut EeGePolygonArray, polygon: u32, corner: u32, index: u32) {
-    if capture::on() {
-        let i = polygon as usize * 3 + corner as usize;
-        let stored = capture::with_pa(addr(p), |s| match s.indices.get_mut(i) {
-            Some(v) => *v = index,
-            None => s.out_of_range += 1,
-        });
-        if stored.is_some() && i >= p.0.indices().len() {
-            return;
-        }
-    }
-    p.0.set_vertex_index(polygon, corner, index)
-}
-
-fn addr<T>(r: &T) -> usize {
-    std::ptr::from_ref(r).addr()
-}
-
-/// A field's float count.
-fn field_len(field: EeGeVaField) -> usize {
-    match field {
-        EeGeVaField::Opacity => 1,
-        EeGeVaField::Uv => 2,
-        _ => 3,
-    }
-}
-
-/// The array's vertex count.
-fn len(a: &EeGeVertexArray) -> u32 {
-    match a {
-        EeGeVertexArray::Standard(v) => v.len(),
-        EeGeVertexArray::Color(v) => v.len(),
     }
 }
 
@@ -721,45 +485,5 @@ mod tests {
         a.set_opacity(0.0, 0);
         assert_eq!(a.vertices()[0].color, 0x00fe_0000, "the opacity write keeps only the low 24 bits");
         assert_eq!(a.size_of(), 4 * 0x24 + 8);
-    }
-
-    #[test]
-    fn polygon_indices_are_16_bit_and_size_goldens() {
-        let mut p = PolygonArray::new(2);
-        p.set_vertex_indices(1, 1, 2, 3);
-        assert_eq!(p.vertex_index(1, 0), 1);
-        assert_eq!(p.vertex_index(1, 2), 3);
-        p.set_vertex_index(0, 1, 0x1_2345);
-        assert_eq!(p.vertex_index(0, 1), 0x2345, "stored as 16 bits");
-        assert_eq!(p.size(), 2);
-        assert_eq!(p.size_of(), 2 * 3 * 2 + 12);
-    }
-
-    #[test]
-    fn the_store_gates_capture_answers_from_the_shadow() {
-        capture::set_on(true);
-        let a = ee_ge_va_new(0, 2);
-        let p = ee_ge_pa_new(1);
-        // SAFETY: the arrays live until destroyed below
-        unsafe {
-            let va = &mut *a;
-            let pa = &mut *p;
-            ee_ge_va_set(va, EeGeVaField::Color, 1, &[0.5f32, 0.25, 0.125]);
-            let mut c = [0.0f32; 3];
-            ee_ge_va_get(va, EeGeVaField::Color, 1, &mut c);
-            assert_eq!(c, [0.5, 0.25, 0.125], "a standard array keeps no colour; its shadow does");
-            ee_ge_va_set(va, EeGeVaField::Point, 5, &[1.0f32, 2.0, 3.0]);
-            assert_eq!(capture::with_va(a as usize, |s| s.out_of_range), Some(1), "a set past the end is counted");
-            assert_eq!((ee_ge_va_size(va, false), ee_ge_va_size(va, true)), (6, 288), "the gate's sizes");
-            ee_ge_pa_set_index(pa, 0, 2, 70000);
-            assert_eq!(ee_ge_pa_index(pa, 0, 2), 70000, "32 bits in the shadow");
-            ee_ge_pa_set_index(pa, 1, 0, 1);
-            assert_eq!(capture::with_pa(p as usize, |s| s.out_of_range), Some(1));
-            assert_eq!((ee_ge_pa_size(pa, false), ee_ge_pa_size(pa, true)), (1, 12));
-            ee_ge_va_destroy(a);
-            ee_ge_pa_destroy(p);
-        }
-        capture::set_on(false);
-        assert!(capture::with_va(a as usize, |_| ()).is_none());
     }
 }

@@ -2,6 +2,12 @@
 //! `won_routemodel_test` over the original statements (RoutingOp.cpp's copies, RoutingLogic.cpp's cases and
 //! LobbyModelHost.cpp's reads), replayed here on the Rust routing ops the recorded messages build. The world is the
 //! driver's: stand-in shells numbered as made, texts by their UTF-16 units, the same host answers and lines.
+//!
+//! The texts (P3-6b): the model keeps [`WonText`] values, so it no longer asks the host for a text object. The
+//! recording's text objects (`text hN units`, their deletions and counts, a text shown by its handle) are compared
+//! as values ([`canonical`]): the text lines go, a text is its units, the empty text is `e` (the empty data and an
+//! empty record's text alike), and the shells are numbered in the order they first appear (the recording's
+//! numbers counted the texts too). Every shell's life, count and member is compared as recorded.
 
 use super::*;
 use ee_won_net::routeop::RouteOp;
@@ -18,10 +24,8 @@ struct Shell {
 struct World {
     next: usize,
     lines: Vec<String>,
-    /// the live shells by handle, and each text's units
+    /// the live shells by handle
     live: BTreeMap<usize, isize>,
-    texts: BTreeMap<usize, String>,
-    empty: isize,
 }
 
 thread_local! {
@@ -31,14 +35,11 @@ thread_local! {
 fn line(s: String) {
     W.with(|w| w.borrow_mut().lines.push(s));
 }
-fn empty() -> isize {
-    W.with(|w| w.borrow().empty)
-}
 // SAFETY (the shell helpers): live shells of this world
 fn sh(p: isize) -> &'static mut Shell {
     unsafe { &mut *(p as *mut Shell) }
 }
-fn new_shell(kind: Option<EeWonModelKind>, text: Option<String>) -> isize {
+fn new_shell(kind: EeWonModelKind) -> isize {
     let handle = W.with(|w| {
         let mut w = w.borrow_mut();
         let h = w.next;
@@ -46,32 +47,18 @@ fn new_shell(kind: Option<EeWonModelKind>, text: Option<String>) -> isize {
         h
     });
     let s = Box::into_raw(Box::new(Shell { handle, rc: 0, model: None })) as isize;
-    W.with(|w| {
-        let mut w = w.borrow_mut();
-        w.live.insert(handle, s);
-        if let Some(t) = text {
-            w.texts.insert(handle, t);
-        }
-    });
-    if let Some(k) = kind {
-        sh(s).model = Some(ModelRef::new(s as *mut c_void, k, host, empty() as *mut c_void));
-    }
+    W.with(|w| w.borrow_mut().live.insert(handle, s));
+    sh(s).model = Some(ModelRef::new(s as *mut c_void, kind, host));
     s
 }
 fn held(kind: EeWonModelKind, name: &str) -> isize {
-    let s = new_shell(Some(kind), None);
+    let s = new_shell(kind);
     sh(s).rc += 1;
     line(format!("new {name} h{}", sh(s).handle));
     s
 }
-fn text(units: String) -> isize {
-    let t = new_shell(None, Some(units.clone()));
-    sh(t).rc += 1;
-    line(format!("text h{} {units}", sh(t).handle));
-    t
-}
 fn rel(p: isize) {
-    if p == 0 || p == empty() {
+    if p == 0 {
         return;
     }
     let s = sh(p);
@@ -81,11 +68,7 @@ fn rel(p: isize) {
     }
     line(format!("delete h{}", s.handle));
     let (handle, model) = (s.handle, s.model.take());
-    W.with(|w| {
-        let mut w = w.borrow_mut();
-        w.live.remove(&handle);
-        w.texts.remove(&handle);
-    });
+    W.with(|w| w.borrow_mut().live.remove(&handle));
     if let Some(model) = model {
         model.free();
     }
@@ -95,20 +78,19 @@ fn rel(p: isize) {
 fn h(p: isize) -> String {
     if p == 0 {
         "0".into()
-    } else if p == empty() {
-        "e".into()
     } else {
         format!("h{}", sh(p).handle)
     }
 }
-fn text_of(p: isize) -> String {
-    if p == 0 {
-        return "0".into();
-    }
-    if p == empty() {
+/// A text as the recording printed it: its units, `e` when empty.
+fn text_units(t: &[u32]) -> String {
+    if t.is_empty() {
         return "e".into();
     }
-    W.with(|w| w.borrow().texts.get(&sh(p).handle).cloned().unwrap_or_default())
+    t.iter().map(|x| format!("{x:04x}")).collect()
+}
+fn text_of(s: isize, t: ModelText) -> String {
+    text_units(sh(s).model.as_ref().unwrap().text(t).units())
 }
 fn units(u: &[u16]) -> String {
     if u.is_empty() {
@@ -131,18 +113,16 @@ fn summary(game: isize, data: &[u8]) -> isize {
 fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
     use EeWonModelOp as O;
     match op {
-        O::AddRef => {
-            if a != empty() {
-                sh(a).rc += 1;
-            }
-        }
+        O::AddRef => sh(a).rc += 1,
         O::Release => rel(a),
         O::NewClient => return held(EeWonModelKind::Client, "client"),
         O::NewClientList => return held(EeWonModelKind::ClientList, "list"),
         O::NewGroup => return held(EeWonModelKind::Group, "group"),
         O::NameIgnored => {
-            let answer = ((text_of(a).len() / 4) % 2) as isize;
-            line(format!("ignored? {} -> {answer}", h(a)));
+            // SAFETY: the op's units
+            let u = unsafe { std::slice::from_raw_parts(a as *const u32, b as usize) };
+            let answer = (u.len() % 2) as isize;
+            line(format!("ignored? {} -> {answer}", text_units(u)));
             return answer;
         }
         O::CdKeyBlocked => {
@@ -150,11 +130,6 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
             let answer = k.is_multiple_of(3) as isize;
             line(format!("blocked? {k} -> {answer}"));
             return answer;
-        }
-        O::TextOfUnits => {
-            // SAFETY: the op's units
-            let u = unsafe { std::slice::from_raw_parts(a as *const u16, b as usize) };
-            return text(units(u));
         }
         O::GameReadSummaryBytes => {
             // SAFETY: the op's bytes
@@ -171,7 +146,7 @@ fn get(s: isize, f: EeWonModelField) -> isize {
 }
 fn call(s: isize, k: EeWonModelCall, a: isize) -> isize {
     // SAFETY: a live model, the call's argument
-    unsafe { sh(s).model.as_ref().unwrap().call_with_empty(k, a, 0, 0, empty()) }
+    unsafe { sh(s).model.as_ref().unwrap().call(k, a, 0, 0) }
 }
 
 fn dump(server: isize) {
@@ -187,7 +162,7 @@ fn dump(server: isize) {
             get(c, F::ClientId),
             h(c),
             get(c, F::ClientId),
-            text_of(get(c, F::ClientName)),
+            text_of(c, ModelText::ClientName),
             u(F::ClientFlags),
             u(F::ClientWonUserId),
             u(F::ClientCdKeyId),
@@ -212,7 +187,7 @@ fn dump(server: isize) {
             "D g {} id={} name={} num={} flags={} cap={} max={} members{k}:{members}",
             h(r),
             get(r, F::GroupId),
-            text_of(get(r, F::GroupName)),
+            text_of(r, ModelText::GroupName),
             get(r, F::GroupNumClients) as u32,
             get(r, F::GroupFlags) as u32,
             get(r, F::GroupCaptainId),
@@ -277,15 +252,7 @@ fn step(server: isize, game: isize, kind: i32, op: &RouteOp, flag: isize) {
 
 /// One recorded sequence replayed: its lines as this world makes them.
 fn replay(golden: &[&str]) -> Vec<String> {
-    W.with(|w| *w.borrow_mut() = World { next: 0, ..World::default() });
-    let e = new_shell(None, Some("e".into()));
-    sh(e).rc = 1_000_000;
-    W.with(|w| {
-        let mut w = w.borrow_mut();
-        w.empty = e;
-        w.live.remove(&0);
-        w.next = 1;
-    });
+    W.with(|w| *w.borrow_mut() = World { next: 1, ..World::default() });
     line(golden[0].to_string());
     let server = held(EeWonModelKind::Server, "server");
     let game = held(EeWonModelKind::Game, "game");
@@ -305,6 +272,59 @@ fn replay(golden: &[&str]) -> Vec<String> {
     W.with(|w| std::mem::take(&mut w.borrow_mut().lines))
 }
 
+/// A sequence's lines with its texts as values and its shells numbered by first appearance (see the module).
+fn canonical<S: AsRef<str>>(lines: &[S]) -> Vec<String> {
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    for l in lines {
+        if let Some(rest) = l.as_ref().strip_prefix("text ") {
+            let (handle, units) = rest.split_once(' ').unwrap();
+            texts.insert(handle.to_string(), if units == "-" { "e".to_string() } else { units.to_string() });
+        }
+    }
+    let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut renumber = |word: &str| -> String {
+        let digits = word.strip_prefix('h').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        match digits {
+            Some(_) => {
+                let next = numbers.len() + 1;
+                format!("h{}", numbers.entry(word.to_string()).or_insert(next))
+            }
+            None => word.to_string(),
+        }
+    };
+    let mut out = Vec::new();
+    for l in lines {
+        let l = l.as_ref();
+        if l.starts_with("text ") {
+            continue;
+        }
+        if let Some(handle) = l.strip_prefix("delete ") {
+            if texts.contains_key(handle) {
+                continue;
+            }
+        }
+        let words: Vec<String> = l
+            .split(' ')
+            .filter_map(|w| {
+                // a count entry (`hN=rc`) of a text goes; a text shown by its handle is its units
+                let (word, rest) = w.split_once('=').map_or((w, None), |(a, b)| (a, Some(b)));
+                if texts.contains_key(word) {
+                    return rest.is_none().then(|| texts[word].clone());
+                }
+                let word = renumber(word);
+                Some(match rest {
+                    // a text's units: the empty record's text is the empty text
+                    Some("-") => format!("{word}=e"),
+                    Some(r) => format!("{word}={r}"),
+                    None => word,
+                })
+            })
+            .collect();
+        out.push(words.join(" "));
+    }
+    out
+}
+
 #[test]
 fn the_routing_records_read_as_the_original_read_them() {
     let golden = include_str!("golden_routerec.txt");
@@ -315,7 +335,8 @@ fn the_routing_records_read_as_the_original_read_them() {
     starts.push(lines.len());
     for w in starts.windows(2) {
         let want = &lines[w[0]..w[1]];
-        let got = replay(want);
+        let got = canonical(&replay(want));
+        let want = canonical(want);
         for (i, (a, b)) in want.iter().zip(got.iter()).enumerate() {
             assert_eq!(a, b, "{} line {i}", want[0]);
         }

@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn tile_facts_keep_signed_ai_values_and_null_nodes() {
+    let mut map = Map::new(1.);
+    map.rts.mSize = 2;
+    map.rts.mU19561C = 2;
+    map.rts.mF1955F4 = 2.;
+    map.reserve_tiles(4);
+    map.reset_grid(4);
+    let (index, _) = map.take_next_tile(-0.5).unwrap();
+    map.set_grid_slot(1, 0, Some(index));
+    assert!(TileFacts::at(&map, -1, 0).is_none());
+    assert!(TileFacts::at(&map, 0, 1).is_none());
+    assert!(!TileFacts::at(&map, 1, 0).unwrap().occupied);
+    let tile = map.tile_mut(1, 0).unwrap();
+    tile.set_terrain_type(15);
+    tile.set_ai_value(-17);
+    tile.add_unit_raw(0);
+    let facts = TileFacts::at(&map, 1, 0).unwrap();
+    assert_eq!((facts.terrain, facts.ai), (15, -17));
+    assert_eq!(height_level(facts.height, facts.step), -1);
+    assert!(facts.occupied);
+}
+
 fn unit() -> TileUnit {
     TileUnit {
         id: 7,
@@ -102,11 +125,11 @@ fn the_step_blockers_at_sea_and_in_space() {
 
 #[test]
 fn a_quiet_view_notes_nothing_a_loud_one_notes_its_answer() {
-    crate::astar::search_note::TEST_NOTES.with(|n| n.borrow_mut().clear());
-    let quiet = EeAStarWorldView { map: std::ptr::null_mut(), quiet: true };
-    let loud = EeAStarWorldView { map: std::ptr::null_mut(), quiet: false };
+    let quiet = EeAStarWorldView { map: 0, quiet: true, ..Default::default() };
+    let loud = EeAStarWorldView { map: 0, quiet: false, ..Default::default() };
     assert_eq!(note(&quiet, Q_TERRAIN, 1, 2, 5, 0, 0), 5);
     assert_eq!(note(&loud, Q_FIRST_BLOCKER, 3, 4, 1, 9, 2), 1);
-    let notes = crate::astar::search_note::TEST_NOTES.with(|n| n.borrow().clone());
+    assert!(quiet.notes.take().is_empty());
+    let notes = loud.notes.take();
     assert_eq!(notes, vec![(EV_VIEW, [Q_FIRST_BLOCKER, 3, 4, 9, 2], 1)]);
 }

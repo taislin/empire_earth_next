@@ -4,9 +4,14 @@
 
 use super::*;
 use crate::screens::settings::EeScreensVideoMode;
-use crate::screens::settings_form::{event_for_control, EeScreensSettingsRecord};
+use crate::screens::settings_form::{
+    event_for_control, EeScreensSettingsRecord, EE_SCREENS_GS_ADVANCED_CHANGED, EE_SCREENS_GS_IN_GAME_OK,
+    EE_SCREENS_GS_OUT_OF_GAME_OK, EE_SCREENS_GS_PORT_QUALITY,
+};
+use crate::screens::settings_model::{specs, SettingsControls, Trigger, TRIGGER_BUTTON_UP, TRIGGER_SELECTION};
 use iced_core::{Rectangle, Settings, Theme};
 use iced_test::simulator::Simulator;
+use SettingsAct::{Check, Click, Pick, Radio, Range};
 
 type Cpu = iced_tiny_skia::Renderer;
 
@@ -243,12 +248,11 @@ impl SettingsHost for FakeSettingsHost {
     fn put_settings(&mut self, _: &EeScreensSettingsRecord) {
         self.mutations += 1;
     }
-    fn text(&mut self, which: u32, _: u32) -> Vec<u8> {
-        if which == EE_SCREENS_TEXT_OUTPUT_DEVICES {
-            b"Headphones\0Speakers\0".to_vec()
-        } else {
-            Vec::new()
-        }
+    fn output_devices(&mut self) -> Vec<Vec<u8>> {
+        vec![b"Headphones".to_vec(), b"Speakers".to_vec()]
+    }
+    fn text(&mut self, _: u32, _: u32) -> Vec<u8> {
+        panic!("the settings view must use the form's device order without querying the system again")
     }
     fn put_text(&mut self, _: u32, _: u32, _: &[u8]) {
         self.mutations += 1;
@@ -266,77 +270,176 @@ impl SettingsHost for FakeSettingsHost {
 
 // ---- Level 1: Logic, Texts, Layout
 
+/// The database supplies the controls. The opener registers the OK and port quality events.
+fn settings_model() -> SettingsControls {
+    let mut controls = SettingsControls::default();
+    controls.build(specs(&UiDb::repo(), FORM_SETTINGS, &mut |_| Vec::new()));
+    controls.set_trigger(CTL_QUALITY, Trigger { kind: TRIGGER_SELECTION, event: EE_SCREENS_GS_PORT_QUALITY });
+    controls
+}
+
+fn check_event(screen: &mut SettingsScreen, model: &mut SettingsControls, message: Message, expected: u32) {
+    let action = screen.update(message).expect("a control operation");
+    assert!(action.plays_click_sound());
+    model.act(action.control, action.act);
+    assert_eq!(model.fired.pop_front(), Some((expected, action.control)));
+    assert!(model.fired.is_empty());
+}
+
 #[test]
-fn tab_and_button_events_match_toolkit_form() {
+fn fixture_queues_the_same_control_changes_and_rejects_unusable_targets() {
+    use crate::iced_ui::FixtureAct;
+
+    let mut screen = screen();
+    let controls = settings_model();
+    let fixture = |control, input| Action::from_fixture(&controls, control, input);
+    for (control, input, message) in [
+        (CTL_CANCEL, FixtureAct::Click, Message::Cancel),
+        (CTL_SHADOWS, FixtureAct::Check(false), Message::Shadows(false)),
+        (CTL_MUSIC_OFF, FixtureAct::Check(true), Message::MusicQuality(MusicQuality::Off)),
+        (CTL_QUALITY, FixtureAct::Pick(1), Message::QualityPreset(1)),
+        (CTL_MUSIC_VOLUME, FixtureAct::Range(42), Message::MusicVolume(42)),
+    ] {
+        assert_eq!(fixture(control, input), screen.update(message));
+    }
+    assert_eq!(fixture(u32::MAX, FixtureAct::Check(true)), None);
+    assert_eq!(fixture(CTL_MUSIC_VOLUME, FixtureAct::Click), None);
+    assert_eq!(fixture(CTL_MUSIC_OFF, FixtureAct::Check(false)), None);
+    assert_eq!(fixture(CTL_QUALITY, FixtureAct::Pick(6)), None);
+    assert_eq!(fixture(CTL_CANCEL, FixtureAct::Range(12)), None);
+}
+
+#[test]
+fn tab_and_button_events_come_from_the_model() {
     let mut s = screen();
+    let mut controls = settings_model();
     assert_eq!(s.active_tab(), Tab::Video);
-    assert_eq!(s.update(Message::SelectTab(Tab::Audio)), vec![Action::Event(event_for_control(49))]);
-    assert_eq!(s.active_tab(), Tab::Audio);
-    assert_eq!(s.update(Message::SelectTab(Tab::Interface)), vec![Action::Event(event_for_control(50))]);
-    assert_eq!(s.active_tab(), Tab::Interface);
-    assert_eq!(s.update(Message::SelectTab(Tab::Video)), vec![Action::Event(event_for_control(48))]);
-    assert_eq!(s.active_tab(), Tab::Video);
+    for (tab, event) in [(Tab::Audio, 49), (Tab::Interface, 50), (Tab::Video, 48)] {
+        check_event(&mut s, &mut controls, Message::SelectTab(tab), event_for_control(event));
+        assert_eq!(s.active_tab(), tab);
+    }
+    for (message, event) in [(Message::Cancel, 46), (Message::RestoreDefaults, 47), (Message::TestSound, 84)] {
+        check_event(&mut s, &mut controls, message, event_for_control(event));
+    }
+    for event in [EE_SCREENS_GS_OUT_OF_GAME_OK, EE_SCREENS_GS_IN_GAME_OK] {
+        controls.set_trigger(18, Trigger { kind: TRIGGER_BUTTON_UP, event });
+        check_event(&mut s, &mut controls, Message::Ok, event);
+    }
+    assert_eq!(s.update(Message::Hover(None)), None);
+}
 
-    assert_eq!(s.update(Message::Cancel), vec![Action::Event(event_for_control(46))]);
-    assert_eq!(s.update(Message::RestoreDefaults), vec![Action::Event(event_for_control(47))]);
-    assert_eq!(s.update(Message::Ok), vec![Action::Event(EE_SCREENS_GS_OUT_OF_GAME_OK)]);
+#[test]
+fn one_trigger_per_detail_or_music_quality_change() {
+    let mut s = screen();
+    let mut controls = settings_model();
+    for message in [
+        Message::ModelDetail(DetailLevel::Low),
+        Message::EffectDetail(DetailLevel::Medium),
+        Message::Shadows(false),
+        Message::Clouds(false),
+        Message::BattlefieldAmbients(false),
+        Message::BattlefieldAmbients(true),
+    ] {
+        check_event(&mut s, &mut controls, message, EE_SCREENS_GS_ADVANCED_CHANGED);
+    }
+    check_event(&mut s, &mut controls, Message::QualityPreset(2), EE_SCREENS_GS_PORT_QUALITY);
+    for (quality, event) in [(MusicQuality::Off, 78), (MusicQuality::Low, 77), (MusicQuality::High, 76)] {
+        check_event(&mut s, &mut controls, Message::MusicQuality(quality), event_for_control(event));
+        let again = s.update(Message::MusicQuality(quality)).unwrap();
+        controls.act(again.control, again.act);
+        assert!(controls.fired.is_empty());
+    }
+}
 
-    s.state.in_game = true;
-    assert_eq!(s.update(Message::Ok), vec![Action::Event(EE_SCREENS_GS_IN_GAME_OK)]);
+#[test]
+fn confirmed_defaults_replace_all_three_tabs_without_leaving_the_active_one() {
+    use crate::iced_ui::mailbox::{Mailbox, OpenedTexts};
+
+    let mut screen = screen();
+    let mut mailbox = Mailbox::default();
+    for (group, tab) in [(1, Tab::Video), (2, Tab::Audio), (3, Tab::Interface)] {
+        screen.update(Message::SelectTab(tab));
+        screen.update(Message::Shadows(false));
+        screen.update(Message::SoundVolume(2));
+        screen.update(Message::AutosaveMinutes(3));
+        screen.update(Message::RestoreDefaults);
+        // Until the dialog is accepted, the user's edits remain visible.
+        assert_eq!(screen.state.sound_volume, 2);
+        mailbox.settings.groups = (1..=3).map(|i| (i, i == group)).collect();
+        let texts = Texts::read(&mut FakeSettingsHost::default(), true);
+        queue_restored(&mut mailbox, texts);
+        let Some(OpenedTexts::Settings(refreshed)) = mailbox.opened.pop() else {
+            panic!("missing restored settings");
+        };
+        screen.set_texts(*refreshed);
+        assert_eq!(screen.active_tab(), tab);
+        assert!(screen.state.shadows);
+        assert_eq!(screen.state.sound_volume, 80);
+        assert_eq!(screen.state.autosave_minutes, 15);
+        assert!(screen.state.in_game);
+        assert_eq!(screen.update(Message::Ok), Some(Action::new(CTL_OK, Click)));
+    }
+    screen.set_texts(sample_texts());
+    assert_eq!(screen.active_tab(), Tab::Video);
 }
 
 #[test]
 fn quality_preset_and_detail_controls_stay_in_sync() {
     let mut s = screen();
     // Choosing Lowest preset (0) turns off shadows/clouds/ambients and sets model/effect to Low
-    let acts = s.update(Message::QualityPreset(0));
-    assert_eq!(
-        acts,
-        vec![Action::ComboSelect { control: CTL_QUALITY, line: 0 }, Action::Event(EE_SCREENS_GS_PORT_QUALITY)]
-    );
+    assert_eq!(s.update(Message::QualityPreset(0)), Some(Action::new(CTL_QUALITY, Pick(0))));
     assert!(!s.state.shadows && !s.state.clouds && !s.state.battlefield_ambients);
     assert_eq!(s.state.model_detail, DetailLevel::Low);
     assert_eq!(s.state.effect_detail, DetailLevel::Low);
 
-    // Toggling Shadows on no longer matches any preset -> switches quality to Custom (5)
-    let acts = s.update(Message::Shadows(true));
-    assert_eq!(
-        acts,
-        vec![
-            Action::SetCheckbox { control: CTL_SHADOWS, checked: true },
-            Action::Event(EE_SCREENS_GS_ADVANCED_CHANGED)
-        ]
-    );
+    // Re-clicking an already selected radio fires no event. Keep the explicit Custom selection.
+    s.update(Message::QualityPreset(EE_SCREENS_QUALITY_CUSTOM as usize));
+    s.update(Message::ModelDetail(DetailLevel::Low));
+    s.update(Message::EffectDetail(DetailLevel::Low));
     assert_eq!(s.state.quality, EE_SCREENS_QUALITY_CUSTOM as usize);
+    s.update(Message::QualityPreset(0));
+
+    // Toggling Shadows on no longer matches any preset -> switches quality to Custom (5)
+    assert_eq!(s.update(Message::Shadows(true)), Some(Action::new(CTL_SHADOWS, Check(true))));
+    assert_eq!(s.state.quality, EE_SCREENS_QUALITY_CUSTOM as usize);
+}
+
+#[test]
+fn volume_drags_fire_one_model_event_per_change_and_no_button_click() {
+    use crate::iced_ui::actions::{menus, MenuAction, ScreenAction};
+
+    let mut screen = screen();
+    let mut controls = settings_model();
+    for (value, changed) in [(64, true), (63, true), (63, false)] {
+        for (message, control, event) in
+            [(Message::MusicVolume(value), CTL_MUSIC_VOLUME, 74), (Message::SoundVolume(value), CTL_SOUND_VOLUME, 75)]
+        {
+            let actions = menus::settings(&mut screen, message);
+            let [ScreenAction::Menu(MenuAction::Settings(action))] = actions.as_slice() else {
+                panic!("expected just a slider change, got {actions:?}");
+            };
+            assert!(!actions[0].plays_click_sound());
+            assert_eq!(*action, Action::new(control, Range(value)));
+            controls.act(action.control, action.act);
+            assert_eq!(controls.fired.pop_front(), changed.then_some((event_for_control(event), control)));
+            assert!(controls.fired.is_empty());
+        }
+    }
 }
 
 #[test]
 fn audio_and_interface_updates_clamp_and_emit_actions() {
     let mut s = screen();
-    assert_eq!(
-        s.update(Message::MusicVolume(150)),
-        vec![Action::SetRange { control: CTL_MUSIC_VOLUME, value: 100 }, Action::Event(EE_SCREENS_GS_MUSIC_VOLUME)]
-    );
+    assert_eq!(s.update(Message::MusicVolume(150)), Some(Action::new(CTL_MUSIC_VOLUME, Range(100))));
     assert_eq!(s.state.music_volume, 100);
-
-    assert_eq!(
-        s.update(Message::MusicQuality(MusicQuality::Off)),
-        vec![Action::CheckRadio { control: CTL_MUSIC_OFF }, Action::Event(EE_SCREENS_GS_MUSIC_QUALITY)]
-    );
-    assert_eq!(
-        s.update(Message::SoundVolume(42)),
-        vec![Action::SetRange { control: CTL_SOUND_VOLUME, value: 42 }, Action::SetSoundVolume(42)]
-    );
-    assert_eq!(s.update(Message::TestSound), vec![Action::Event(EE_SCREENS_GS_TEST_SOUND)]);
-
-    assert_eq!(s.update(Message::SideScroll(50)), vec![Action::SetRange { control: CTL_SIDE_SCROLL, value: 150 }]);
+    assert_eq!(s.update(Message::MusicQuality(MusicQuality::Off)), Some(Action::new(CTL_MUSIC_OFF, Radio)));
+    assert_eq!(s.update(Message::SoundVolume(42)), Some(Action::new(CTL_SOUND_VOLUME, Range(42))));
+    assert_eq!(s.update(Message::TestSound), Some(Action::new(CTL_TEST_SOUND, Click)));
+    assert_eq!(s.update(Message::SideScroll(50)), Some(Action::new(CTL_SIDE_SCROLL, Range(150))));
     assert_eq!(s.state.side_scroll, 150);
-    assert_eq!(s.update(Message::RightHanded(false)), vec![Action::CheckRadio { control: CTL_LEFT_HANDED }]);
+    assert_eq!(s.update(Message::RightHanded(false)), Some(Action::new(CTL_LEFT_HANDED, Radio)));
     assert!(!s.state.right_handed);
-    assert_eq!(
-        s.update(Message::AutosaveMinutes(0)),
-        vec![Action::SetRange { control: CTL_AUTOSAVE_MINUTES, value: 0 }]
-    );
+    assert_eq!(s.update(Message::AutosaveMinutes(0)), Some(Action::new(CTL_AUTOSAVE_MINUTES, Range(0))));
 }
 
 #[test]
@@ -351,6 +454,7 @@ fn texts_read_populates_strings_and_initial_state_without_mutating_host() {
     assert_eq!(t.cancel, "S7004");
     assert_eq!(t.restore_defaults, "S30268");
     assert_eq!(t.output_devices, vec!["S33148", "Headphones", "Speakers"]);
+    assert_eq!(t.output_devices[t.initial.output_device], "Headphones");
     assert_eq!(t.initial.window_mode, 1);
     assert_eq!(t.initial.quality, 4);
     assert_eq!(t.initial.music_volume, 65);

@@ -50,7 +50,7 @@ fn event_name(event: u32) -> &'static str {
         EE_SCREENS_SP_OPEN => "class EEUIESPEOpen",
         crate::screens::settings_form::EE_SCREENS_GS_OUT_OF_GAME_OPEN => "class EEUIEGSEOutOfGameOpen",
         EE_SCREENS_PC_OPEN => "class EEUIEPCEFormOpen",
-        EE_SCREENS_PC_MOUSE_OVER => "class EEUIEPCEMouseOver",
+        PC_MOUSE_OVER => "class EEUIEPCEMouseOver",
         crate::screens::scenario_screens::EE_SCREENS_CS_OPEN => "class EEUIECSSEFormOpen",
         crate::screens::scenario_screens::EE_SCREENS_CS_CLOSE => "class EEUIECSSEFormClose",
         crate::screens::custom_campaign::EE_SCREENS_CC_OPEN => "class EEUIECCCEFormOpen",
@@ -65,6 +65,20 @@ fn event_name(event: u32) -> &'static str {
 impl Driver {
     fn line(&mut self, text: String) {
         self.out.push(format!("  {text}").into_bytes());
+    }
+
+    /// The main menu's open as the toolkit form did it: the copyright label shown, the build label's version and the
+    /// media dump's two hot keys, now the main menu's screen model's (`iced_ui::main_menu`: no form 12), as the
+    /// driver's lines; the rest of the open is [`dispatch`]'s.
+    fn main_menu_model(&mut self) {
+        use crate::iced_ui::main_menu::{BUILD_LABEL, COPYRIGHT_LABEL, HOT_KEYS};
+        self.line(format!("mode {COPYRIGHT_LABEL} 1"));
+        let version = self.text(EE_SCREENS_TEXT_VERSION, 0);
+        self.out.push(cat(&[format!("  label {BUILD_LABEL} '").as_bytes(), &version, b"' 1"]));
+        let form = self.form;
+        for k in &HOT_KEYS {
+            self.line(format!("hotkey {form} {} {} {} null null {} null 0 0", k.key, k.m1, k.m2, event_name(k.event)));
+        }
     }
 }
 
@@ -81,12 +95,6 @@ impl MenuHost for Driver {
     fn set_open_event(&mut self, form: u32, event: u32) {
         self.line(format!("openevent {form} {}", event_name(event)));
     }
-    fn show(&mut self, control: u32, mode: u32) {
-        self.line(format!("mode {control} {mode}"));
-    }
-    fn set_label(&mut self, control: u32, text: &[u8]) {
-        self.out.push(cat(&[format!("  label {control} '").as_bytes(), text, b"' 1"]));
-    }
     fn edit_text(&mut self, control: u32) -> Vec<u8> {
         assert_eq!(control, SP_NAME_BOX);
         self.typed.clone()
@@ -94,10 +102,6 @@ impl MenuHost for Driver {
     fn set_edit_text(&mut self, control: u32, text: &[u8]) {
         self.typed = text.to_vec();
         self.out.push(cat(&[format!("  edit {control} '").as_bytes(), text, b"'"]));
-    }
-    fn add_hot_key(&mut self, key: u32, m1: u32, m2: u32, event: u32) {
-        let form = self.form;
-        self.line(format!("hotkey {form} {key} {m1} {m2} null null {} null 0 0", event_name(event)));
     }
     fn string(&mut self, id: u32) -> Vec<u8> {
         format!("S{id}").into_bytes()
@@ -118,23 +122,11 @@ impl MenuHost for Driver {
     fn set_close_event(&mut self, form: u32, event: u32) {
         self.line(format!("closeevent {form} {}", event_name(event)));
     }
-    fn set_trigger(&mut self, form: u32, control: u32, trigger: u32, event: u32) {
-        assert_eq!(form, FORM_PLAY_CAMPAIGN);
-        self.line(format!("trigger {control} {trigger} {}", event_name(event)));
-    }
     fn open_form(&mut self, form: u32) {
         self.line(format!("openform {form}"));
     }
-    fn entity_index(&mut self) -> u32 {
-        self.entity
-    }
     fn string_checked(&mut self, id: u32) -> Option<Vec<u8>> {
         (!(self.missing && id == IDS_PLEASE_WAIT)).then(|| self.string(id))
-    }
-    fn set_label_lines(&mut self, form: u32, control: u32, text: &[u8]) {
-        assert_eq!(form, FORM_PLAY_CAMPAIGN);
-        self.line(format!("deletearray {control}"));
-        self.out.push(cat(&[format!("  append {control} '").as_bytes(), text, b"'"]));
     }
     fn set_campaign(&mut self, which: u32, text: &[u8]) {
         self.manager[(which - EE_SCREENS_TEXT_CAMPAIGN_NAME) as usize] = text.to_vec();
@@ -193,6 +185,30 @@ impl MenuHost for Driver {
         let adapter = String::from_utf8(self.adapter.clone()).unwrap();
         self.line(format!("server EEName {adapter}"));
         self.out.push(cat(&[b"  localinput 255 ", human, b" v1.0 build 7 0"]));
+    }
+}
+
+/// The play campaign form's mouse over (its event code), its description label and the campaign buttons it hung on:
+/// the screen's model now (`campaign_description`, the iced screen's hover), checked against the golden's lines.
+const PC_MOUSE_OVER: u32 = 0x0805;
+const PC_INTRO_LABEL: u32 = 2;
+const PC_CAMPAIGN_BUTTONS: [u32; 3] = [3, 4, 5];
+const TRIGGER_MOUSE_OVER: u32 = 0x3f2;
+
+impl Driver {
+    /// The open's triggers on the campaign buttons, as the form's controls got them.
+    fn campaign_triggers(&mut self) {
+        for button in PC_CAMPAIGN_BUTTONS {
+            self.line(format!("trigger {button} {TRIGGER_MOUSE_OVER} {}", event_name(PC_MOUSE_OVER)));
+        }
+    }
+
+    /// The mouse over the entity: the description the screen shows for it, as the form's label got it.
+    fn campaign_mouse_over(&mut self, state: &Mutex<Menus>) {
+        let campaign = PC_CAMPAIGN_BUTTONS.iter().position(|&b| b == self.entity).unwrap_or(usize::MAX);
+        let text = campaign_description(&state.lock().unwrap(), campaign);
+        self.line(format!("deletearray {PC_INTRO_LABEL}"));
+        self.out.push(cat(&[format!("  append {PC_INTRO_LABEL} '").as_bytes(), &text, b"'"]));
     }
 }
 
@@ -265,6 +281,9 @@ fn replays_the_menus_golden() {
             civ_max,
             ..Default::default()
         };
+        if event == EE_SCREENS_MAIN_OPEN {
+            d.main_menu_model();
+        }
         assert!(dispatch(&mut d, &Mutex::default(), event));
         civ_max = d.civ_max;
         let state = format!(
@@ -307,7 +326,7 @@ fn replays_the_play_campaign_golden() {
             b"Campaign1" => EE_SCREENS_PC_CAMPAIGN_1,
             b"Campaign2" => EE_SCREENS_PC_CAMPAIGN_2,
             b"Campaign3" => EE_SCREENS_PC_CAMPAIGN_3,
-            b"MouseOver" => EE_SCREENS_PC_MOUSE_OVER,
+            b"MouseOver" => PC_MOUSE_OVER,
             b"FormOpen" => EE_SCREENS_PC_OPEN,
             b"Custom" => EE_SCREENS_PC_CUSTOM,
             b"Learning" => EE_SCREENS_PC_LEARNING,
@@ -322,7 +341,14 @@ fn replays_the_play_campaign_golden() {
             all_open: num("open") == 1,
             ..Default::default()
         };
-        assert!(dispatch(&mut d, &state, event));
+        if event == PC_MOUSE_OVER {
+            d.campaign_mouse_over(&state);
+        } else {
+            assert!(dispatch(&mut d, &state, event));
+        }
+        if event == EE_SCREENS_PC_OPEN {
+            d.campaign_triggers();
+        }
         let result = cat(&[
             b"  result 0 name '",
             &d.manager[0],

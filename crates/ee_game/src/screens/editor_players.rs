@@ -1,243 +1,18 @@
-//! The scenario editor's player tab whole in Rust (`EESEPlayerScreen` with its player rows `EESEPlayerRow` and its
-//! game options page `EESEGamePage`, once `EESERBUnitTypes.cpp`): the controls it makes (a table per page: kind,
-//! id, text, font, place, size, alignment, opacity, control group), its pages, the rows' show, hide, copy, load,
-//! save and apply, the game page's diplomacy grid, its load and save, and the store of the edits. The controls stay
-//! C++ objects (the toolkit's and the editor's control classes); the object holds them as handles and drives them
-//! through one host, `ee_screenscpp_sepl` (`Scenario Editor/EESEPlayerScreen.cpp`).
-//!
-//! A host call can come back into the object (checking a page tab runs `SelectPage`): the object is only ever used
-//! through `&self`, its few changing numbers are `Cell`s, the handles are set once when it is made.
+//! Scenario editor player rows, resources, AI, technology lists and game options.
+//! The form model owns every player control. The host reads and updates the world.
+//! Host calls can reenter the tab, so drop model locks before invoking them.
 
-use core::cell::Cell;
+pub mod civs;
+pub(crate) mod engine;
+pub(crate) mod epochs;
+pub mod options;
+mod player_list;
+pub mod tech;
+use options::GameOptions;
+pub(crate) use player_list::PlayerList;
 
-// ---- the control kinds the host makes (`EeScreensSeplCtl::kind`)
+// ---- the host's ops (three handles, four integers and four floats)
 
-/// `UITextLabel`.
-pub const EE_SCREENS_SEPL_LABEL: u32 = 1;
-/// `UIEditBox` (extra: max characters, numeric).
-pub const EE_SCREENS_SEPL_EDIT: u32 = 2;
-/// `UIComboBox` (extra: the lines (`EE_SCREENS_SEPL_LINES_*`), the first selection or -1).
-pub const EE_SCREENS_SEPL_COMBO: u32 = 3;
-/// `EESECBMaxPlayer` (the player counts 2..16 as lines).
-pub const EE_SCREENS_SEPL_MAX_PLAYER: u32 = 4;
-/// `UICheckBox`.
-pub const EE_SCREENS_SEPL_CHECK: u32 = 5;
-/// `UISlider` (extra: the range's low and high, the page size, the value).
-pub const EE_SCREENS_SEPL_SLIDER: u32 = 6;
-/// `EESERBUnitTypes` (extra: checked).
-pub const EE_SCREENS_SEPL_UNIT_TYPE: u32 = 7;
-/// `EESEUITechListBox`.
-pub const EE_SCREENS_SEPL_TECH_LIST: u32 = 8;
-/// `EESEBSelect`.
-pub const EE_SCREENS_SEPL_SELECT: u32 = 9;
-/// `EESETab` (extra: checked).
-pub const EE_SCREENS_SEPL_TAB: u32 = 10;
-/// `EESEPSSetPlayers`.
-pub const EE_SCREENS_SEPL_SET_PLAYERS: u32 = 11;
-/// `EEUIBColor` (extra: the player).
-pub const EE_SCREENS_SEPL_COLOR: u32 = 12;
-/// `EESEUIBDiplomacy`.
-pub const EE_SCREENS_SEPL_DIPLOMACY: u32 = 13;
-/// `UIRadioButton` (extra: checked).
-pub const EE_SCREENS_SEPL_RADIO: u32 = 14;
-/// `UITriStateCheckBox`.
-pub const EE_SCREENS_SEPL_TRISTATE: u32 = 15;
-/// `EESETSAEditBox` (the object screen's counts; extra: max characters, numeric).
-pub const EE_SCREENS_SEPL_OBJ_EDIT: u32 = 16;
-/// A combo box of the trigger screens (extra: the class, the lines, the border, always dirty): its text box's
-/// opacity, always dirty, the text colour, the selected line's colour, its opacity, in that order.
-pub const EE_SCREENS_SEPL_LIST_COMBO: u32 = 17;
-/// `EESETSOUnitList` (the object screen's picked units).
-pub const EE_SCREENS_SEPL_UNIT_LIST: u32 = 18;
-/// `UIButton` with a text (extra: the border): its opacity, text in the font, text colour.
-pub const EE_SCREENS_SEPL_BUTTON: u32 = 19;
-/// `UIButton` with the manager's scroll bar arrows (extra: 0 left, 1 right).
-pub const EE_SCREENS_SEPL_ARROW: u32 = 20;
-
-/// A combo box's first lines: none, the epochs' titles.
-pub const EE_SCREENS_SEPL_LINES_NONE: i32 = 0;
-pub const EE_SCREENS_SEPL_LINES_EPOCHS: i32 = 1;
-
-/// The texts (`EeScreensSeplCtl::text`): none (""), a resource string, the number printed ("%ld"), the resource
-/// string then the number ("%s %ld"), the number then the resource string ("%ld %s").
-pub const EE_SCREENS_SEPL_TEXT_NONE: u32 = 0;
-pub const EE_SCREENS_SEPL_TEXT_STRING: u32 = 1;
-pub const EE_SCREENS_SEPL_TEXT_NUMBER: u32 = 2;
-pub const EE_SCREENS_SEPL_TEXT_STRING_NUMBER: u32 = 3;
-pub const EE_SCREENS_SEPL_TEXT_NUMBER_STRING: u32 = 4;
-/// The character `number & 0xff`, `number >> 8` times (at least once).
-pub const EE_SCREENS_SEPL_TEXT_CHAR: u32 = 5;
-/// An engine choice's text (Classic, Random, or the AI's manifest name): `string` is the choice.
-pub const EE_SCREENS_SEPL_TEXT_ENGINE: u32 = 6;
-
-/// The fonts: the screen's, `gU531930`, `gU531934`, `gU531938`, `gFontArial18`.
-pub const EE_SCREENS_SEPL_FONT_SCREEN: u32 = 0;
-pub const EE_SCREENS_SEPL_FONT_530: u32 = 1;
-pub const EE_SCREENS_SEPL_FONT_534: u32 = 2;
-pub const EE_SCREENS_SEPL_FONT_538: u32 = 3;
-pub const EE_SCREENS_SEPL_FONT_ARIAL18: u32 = 4;
-
-/// `EeScreensSeplCtl::flags`: the text yellow and transparent; the rectangle given as left, top, right, bottom;
-/// the height the font's (`h` added).
-pub const EE_SCREENS_SEPL_FG: u32 = 1;
-pub const EE_SCREENS_SEPL_LTRB: u32 = 2;
-pub const EE_SCREENS_SEPL_FONT_HEIGHT: u32 = 4;
-/// A slider's range set before its page size (else the page size first); its value set unless `i32::MIN`.
-pub const EE_SCREENS_SEPL_RANGE_FIRST: u32 = 8;
-
-/// No alignment set; no opacity set.
-pub const EE_SCREENS_SEPL_NONE: i32 = -1;
-
-/// One control as the host makes it: `new` of the kind's class at the index, the alignment, the opacities, the
-/// text colour, then `AddControl` to each control group of `groups` (a bit per group).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EeScreensSeplCtl {
-    pub kind: u32,
-    pub id: u32,
-    pub index: u32,
-    pub font: u32,
-    pub text: u32,
-    pub string: u32,
-    pub number: i32,
-    pub flags: u32,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub align: i32,
-    /// the background opacity (`SetBgOpacity`), the text box's or scroll bar's (`SetTextBoxBgOpacity`,
-    /// `SetScrollBarBgOpacity`); negative: not set
-    pub bg: f32,
-    pub bg2: f32,
-    pub groups: u32,
-    pub extra: [i32; 4],
-    /// a combo box's list's height and its text's characters (400 and 0 unless set)
-    pub list_height: i32,
-    pub max_chars: i32,
-}
-
-impl EeScreensSeplCtl {
-    pub(crate) fn new(kind: u32, id: u32, x: f32, y: f32, w: f32, h: f32) -> Self {
-        EeScreensSeplCtl {
-            kind,
-            id,
-            index: 0,
-            font: EE_SCREENS_SEPL_FONT_SCREEN,
-            text: EE_SCREENS_SEPL_TEXT_NONE,
-            string: 0,
-            number: 0,
-            flags: 0,
-            x,
-            y,
-            w,
-            h,
-            align: EE_SCREENS_SEPL_NONE,
-            bg: -1.0,
-            bg2: -1.0,
-            groups: 0,
-            extra: [0; 4],
-            list_height: 400,
-            max_chars: 0,
-        }
-    }
-    /// A combo box's list `height` high, its text up to `chars` characters.
-    pub(crate) fn list(mut self, height: i32, chars: i32) -> Self {
-        self.list_height = height;
-        self.max_chars = chars;
-        self
-    }
-    pub(crate) fn font(mut self, f: u32) -> Self {
-        self.font = f;
-        self
-    }
-    pub(crate) fn string(mut self, id: u32) -> Self {
-        self.text = EE_SCREENS_SEPL_TEXT_STRING;
-        self.string = id;
-        self
-    }
-    pub(crate) fn text(mut self, kind: u32, id: u32, n: i32) -> Self {
-        self.text = kind;
-        self.string = id;
-        self.number = n;
-        self
-    }
-    pub(crate) fn flags(mut self, f: u32) -> Self {
-        self.flags |= f;
-        self
-    }
-    pub(crate) fn align(mut self, a: i32) -> Self {
-        self.align = a;
-        self
-    }
-    pub(crate) fn bg(mut self, bg: f32) -> Self {
-        self.bg = bg;
-        self
-    }
-    pub(crate) fn bg2(mut self, bg: f32) -> Self {
-        self.bg2 = bg;
-        self
-    }
-    pub(crate) fn group(mut self, g: u32) -> Self {
-        self.groups |= 1 << g;
-        self
-    }
-    pub(crate) fn extra(mut self, e: [i32; 4]) -> Self {
-        self.extra = e;
-        self
-    }
-}
-
-// ---- the host's ops (`ee_screenscpp_sepl`: `p` three handles, `i` four integers, `f` four floats)
-
-/// p0 made from the control record p1 (an `EeScreensSeplCtl`) on the form p2 -> the handle in p0.
-pub const EE_SCREENS_SEPL_OP_MAKE: u32 = 1;
-/// The control p0 deleted (none: nothing).
-pub const EE_SCREENS_SEPL_OP_DELETE: u32 = 2;
-/// The control p0's rectangle -> f0..f3 (left, top, right, bottom).
-pub const EE_SCREENS_SEPL_OP_RECT: u32 = 3;
-/// The control p0's display mode set to i0 / -> its display mode.
-pub const EE_SCREENS_SEPL_OP_SET_DISPLAY: u32 = 4;
-pub const EE_SCREENS_SEPL_OP_DISPLAY: u32 = 5;
-/// The check box p0 checked (i0) / -> whether it is.
-pub const EE_SCREENS_SEPL_OP_SET_CHECKED: u32 = 6;
-pub const EE_SCREENS_SEPL_OP_CHECKED: u32 = 7;
-/// The combo box p0 emptied / given a line (text i0, string i1, number i2 as `EE_SCREENS_SEPL_TEXT_*`).
-pub const EE_SCREENS_SEPL_OP_COMBO_CLEAR: u32 = 8;
-pub const EE_SCREENS_SEPL_OP_COMBO_APPEND: u32 = 9;
-/// -> the combo box p0's selection (`GetCurrentSelection`; -1 left when it has none) / its list box's.
-pub const EE_SCREENS_SEPL_OP_COMBO_SELECTION: u32 = 10;
-pub const EE_SCREENS_SEPL_OP_LIST_SELECTION: u32 = 11;
-/// The combo box p0's selection set to i0.
-pub const EE_SCREENS_SEPL_OP_SET_SELECTION: u32 = 12;
-/// The edit box p0's text set to the number i0 ("%lu") / to the edit box p1's first line / -> its first line as
-/// an integer (`GetTextAsInt`).
-pub const EE_SCREENS_SEPL_OP_EDIT_NUMBER: u32 = 13;
-pub const EE_SCREENS_SEPL_OP_EDIT_COPY: u32 = 14;
-pub const EE_SCREENS_SEPL_OP_EDIT_INT: u32 = 15;
-/// -> the slider p0's value / its value set to i0.
-pub const EE_SCREENS_SEPL_OP_SLIDER: u32 = 16;
-pub const EE_SCREENS_SEPL_OP_SET_SLIDER: u32 = 17;
-/// The label p0's text set to the number i0 (`SetText(long)`; i1: `SetText(unsigned long)`).
-pub const EE_SCREENS_SEPL_OP_LABEL_NUMBER: u32 = 18;
-/// The colour button p0's colour -> / set to i0.
-pub const EE_SCREENS_SEPL_OP_COLOR: u32 = 19;
-pub const EE_SCREENS_SEPL_OP_SET_COLOR: u32 = 20;
-/// The control group i0 of the form of the control p0 enabled (i1) or disabled.
-pub const EE_SCREENS_SEPL_OP_GROUP: u32 = 21;
-/// The control p0 moved to (f0, f1).
-pub const EE_SCREENS_SEPL_OP_SET_LOCATION: u32 = 22;
-/// The radio button p0 checked (`Check`: its own events run).
-pub const EE_SCREENS_SEPL_OP_RADIO_CHECK: u32 = 23;
-/// -> whether the unit type button p0 is checked.
-pub const EE_SCREENS_SEPL_OP_RADIO_CHECKED: u32 = 24;
-/// The trigger event i0 of the control p0 set: i1 the event (`EE_SCREENS_SEPL_EVENT_*`) over the control p1.
-pub const EE_SCREENS_SEPL_OP_EVENT: u32 = 25;
-/// The diplomacy buttons' bitmaps cut from the editor p0's texture / released.
-pub const EE_SCREENS_SEPL_OP_LOAD_BITMAPS: u32 = 26;
-pub const EE_SCREENS_SEPL_OP_RELEASE_BITMAPS: u32 = 27;
-/// The diplomacy button p0's state -> / set to i0 with its bitmaps (`UpdateBitmaps`).
-pub const EE_SCREENS_SEPL_OP_DIPLOMACY: u32 = 28;
-pub const EE_SCREENS_SEPL_OP_SET_DIPLOMACY: u32 = 29;
 /// The game options' rules: -> f-less i0 minimum, i1 maximum, i2 default of the unit limit.
 pub const EE_SCREENS_SEPL_OP_UNIT_LIMIT_RULES: u32 = 30;
 /// -> `gWorld.GetNumPlayers()` / whether player i0 exists / `gMaxPlayers`.
@@ -250,31 +25,26 @@ pub const EE_SCREENS_SEPL_OP_POST_PLAYER_COUNT: u32 = 34;
 pub const EE_SCREENS_SEPL_OP_IS_COMPUTER: u32 = 35;
 /// The tech type lists rebuilt from the tech tree (`BuildTechTypeLists`' sort into `EESEPSSetPlayers`' lists).
 pub const EE_SCREENS_SEPL_OP_TECH_TYPES: u32 = 36;
-/// The tech lists p0 (enabled) and p1 (disabled) refilled for the player combo p2's player from the list i0
-/// (`kSETechList*`) / both rebuilt.
+/// The trace records the active filter and player when reading the technology lists.
 pub const EE_SCREENS_SEPL_OP_FILL_TECHS: u32 = 37;
-pub const EE_SCREENS_SEPL_OP_REBUILD_TECHS: u32 = 38;
 /// -> player i0's: resource cap i1 / tech tree's current epoch / end epoch / start epoch / shared line of sight /
 /// the game options' colour / CPU-only flag; the computer player's flag i1 (`EE_SCREENS_SEPL_AI_*`); f0 its
 /// citizen percentage.
 pub const EE_SCREENS_SEPL_OP_PLAYER_GET: u32 = 39;
 /// Player i0's value i1 (as above) set to i2 (the citizen percentage f0).
 pub const EE_SCREENS_SEPL_OP_PLAYER_SET: u32 = 40;
-/// The combo box p0 filled with the civilizations (none, the built-ins, the custom files), the first picked.
-pub const EE_SCREENS_SEPL_OP_CIV_FILL: u32 = 41;
-/// The combo box p0's civilization picked for player i0 (unknown: none, titled "unknown").
+/// Trace identifier for reading the player's civilization file.
 pub const EE_SCREENS_SEPL_OP_CIV_SELECT: u32 = 42;
-/// Player i0's civilization from the combo box p0 -> whether it changed.
+/// Trace identifier for updating the player's civilization.
 pub const EE_SCREENS_SEPL_OP_CIV_APPLY: u32 = 43;
-/// The combo box p0 emptied and given the epochs' titles from i0 on.
-pub const EE_SCREENS_SEPL_OP_FILL_EPOCHS: u32 = 44;
-/// The edit box p0's text set to player i0's name / player i0's name set from it / the label p0's text set to it.
+/// Player name read and write identifiers for the editor world trace.
 pub const EE_SCREENS_SEPL_OP_NAME_TO_EDIT: u32 = 45;
 pub const EE_SCREENS_SEPL_OP_NAME_FROM_EDIT: u32 = 46;
-pub const EE_SCREENS_SEPL_OP_NAME_TO_LABEL: u32 = 47;
+/// Trace identifier for reading a player name into the diplomacy grid.
+pub const EE_SCREENS_SEPL_OP_DIPLOMACY_NAME: u32 = 47;
 /// Player i0's tech tree's epoch range reset to i1..i2 (`ResetEpochRange`).
 pub const EE_SCREENS_SEPL_OP_EPOCH_RANGE: u32 = 48;
-/// Player i0's colour set from the colour button p0 -> whether it differed.
+/// Player i0's colour set from palette index i1 -> whether it differed.
 pub const EE_SCREENS_SEPL_OP_APPLY_COLOR: u32 = 49;
 /// -> player i0's `mEnemies[i1]`.
 pub const EE_SCREENS_SEPL_OP_ENEMY: u32 = 50;
@@ -289,33 +59,9 @@ pub const EE_SCREENS_SEPL_OP_LOAD_THREAD: u32 = 54;
 /// The mini-map redrawn (if any) / recoloured.
 pub const EE_SCREENS_SEPL_OP_MINIMAP_REDRAW: u32 = 55;
 pub const EE_SCREENS_SEPL_OP_MINIMAP_RECOLOR: u32 = 56;
-/// The tri-state check box p0's state -> / set to i0.
-pub const EE_SCREENS_SEPL_OP_TRI_STATE: u32 = 57;
-pub const EE_SCREENS_SEPL_OP_SET_TRI_STATE: u32 = 58;
-/// -> whether the radio button p0 is checked.
-pub const EE_SCREENS_SEPL_OP_RADIO_IS_CHECKED: u32 = 59;
-/// The list box p0 emptied.
-pub const EE_SCREENS_SEPL_OP_LIST_CLEAR: u32 = 60;
-/// -> the combo box p0's line count.
-pub const EE_SCREENS_SEPL_OP_LINE_COUNT: u32 = 61;
-/// -> the edit box p0's first line as `atoi` reads it.
-pub const EE_SCREENS_SEPL_OP_EDIT_ATOI: u32 = 62;
-/// The control p0 given one screen event (`EECreateScreenEvent(i0)`) on the triggers of the bits i1 (checked,
-/// unchecked, selection changed).
-pub const EE_SCREENS_SEPL_OP_SCREEN_EVENT: u32 = 63;
-/// The label p0's text set to a text (i0 as `EE_SCREENS_SEPL_TEXT_*`, i1 the string, i2 the number).
-pub const EE_SCREENS_SEPL_OP_LABEL_TEXT: u32 = 64;
 /// Player i0's engine choice i1 applied to its computer player (resolved from the seed and the slot when random;
 /// its old state dropped).
 pub const EE_SCREENS_SEPL_OP_APPLY_ENGINE: u32 = 65;
-
-/// The trigger events: the start epoch's (`EESEERust` start epoch over the end epoch combo box p1), a slider's
-/// label (`UIESliderChange(p1, 1, 0)`), the unit limit's (`EESEENewUnitLimit(p1, 1, 0)`), the display epochs box's
-/// screen event.
-pub const EE_SCREENS_SEPL_EVENT_START_EPOCH: i32 = 1;
-pub const EE_SCREENS_SEPL_EVENT_SLIDER: i32 = 2;
-pub const EE_SCREENS_SEPL_EVENT_UNIT_LIMIT: i32 = 3;
-pub const EE_SCREENS_SEPL_EVENT_DISPLAY_EPOCH: i32 = 4;
 
 /// Player values (`EE_SCREENS_SEPL_OP_PLAYER_GET`/`SET`).
 pub const EE_SCREENS_SEPL_PV_CAP: i32 = 1;
@@ -350,13 +96,6 @@ pub const EE_SCREENS_SEPL_WORLD_OPT_VICTORY: i32 = 10;
 pub const EE_SCREENS_SEPL_WORLD_OPT_TEAMS: i32 = 11;
 pub const EE_SCREENS_SEPL_WORLD_OPT_CHEATS: i32 = 12;
 
-/// `kDisplayModeShown` / `kDisplayModeHidden`.
-pub const EE_SCREENS_SEPL_SHOWN: i32 = 1;
-pub const EE_SCREENS_SEPL_HIDDEN: i32 = 0;
-/// `kTextAlignLeft` / `kTextAlignCenter`.
-pub const EE_SCREENS_SEPL_ALIGN_LEFT: i32 = 0;
-pub const EE_SCREENS_SEPL_ALIGN_CENTER: i32 = 1;
-
 /// The pages (`kPlayerScreen*`).
 pub const EE_SCREENS_SEPL_PAGE1: u32 = 0;
 pub const EE_SCREENS_SEPL_PAGE2: u32 = 1;
@@ -364,8 +103,268 @@ pub const EE_SCREENS_SEPL_AI_SETTINGS: u32 = 2;
 pub const EE_SCREENS_SEPL_TECH_TREE: u32 = 3;
 pub const EE_SCREENS_SEPL_OPTIONS: u32 = 4;
 
+/// The editing player is shared by the Units tab and the Players technology page.
+/// Human is the default owner. A freshly populated list has no highlighted row.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlayerSelector {
+    count: usize,
+    pub selected: Option<usize>,
+    pub visible: bool,
+    pub origin: [i32; 2],
+}
+
+impl PlayerSelector {
+    pub(crate) fn reset(&mut self, count: u32) {
+        self.count = count.min(16) as usize;
+        self.selected = None;
+    }
+
+    pub(crate) fn select(&mut self, line: usize) -> bool {
+        if line >= self.count {
+            return false;
+        }
+        // Re-selecting Human before any other player keeps the initial list unhighlighted.
+        if line != self.index() {
+            self.selected = Some(line);
+        }
+        true
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.selected.unwrap_or(0)
+    }
+
+    pub(crate) fn labels(self, mut string: impl FnMut(u32) -> String) -> Vec<String> {
+        let prefix = string(EE_SCREENS_SEPL_IDS_SE_PLAYER);
+        (1..=self.count)
+            .map(|n| if n == 1 { string(EE_SCREENS_SEPL_IDS_SE_HUMAN) } else { format!("{prefix} {n}") })
+            .collect()
+    }
+}
+
+/// Player limits exclude Gaia. An untouched selector displays its first line without a highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerCounts {
+    limit: u32,
+    selected: Option<usize>,
+}
+
+impl Default for PlayerCounts {
+    fn default() -> Self {
+        Self { limit: 16, selected: None }
+    }
+}
+
+impl PlayerCounts {
+    pub(crate) fn labels(self, players: &str) -> Vec<String> {
+        (2..=self.limit).map(|n| format!("{n} {players}")).collect()
+    }
+
+    pub(crate) fn selection(self) -> Option<usize> {
+        self.selected
+    }
+
+    pub(crate) fn count(self) -> u32 {
+        2 + self.selected.unwrap_or(0) as u32
+    }
+}
+
+/// Source and range for a transfer between the two technology lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechArrow {
+    Right,
+    Left,
+    AllRight,
+    AllLeft,
+}
+
+impl TechArrow {
+    pub const ALL: [Self; 4] = [Self::Right, Self::Left, Self::AllRight, Self::AllLeft];
+
+    pub(crate) fn from_id(id: u32) -> Option<Self> {
+        Self::ALL.get(id.checked_sub(0x156)? as usize).copied()
+    }
+
+    pub(crate) fn caption(self) -> &'static str {
+        [">", "<", ">>", "<<"][self as usize]
+    }
+
+    pub(crate) fn single(self) -> bool {
+        matches!(self, Self::Right | Self::Left)
+    }
+
+    pub(crate) fn moves_from_enabled(self) -> bool {
+        matches!(self, Self::Right | Self::AllRight)
+    }
+
+    /// The action's line range is inclusive. A stale selection must never move another entry.
+    pub(crate) fn range(self, len: i32, selected: i32) -> Option<[i32; 2]> {
+        if self.single() {
+            (0..len).contains(&selected).then_some([selected, selected])
+        } else if len > 0 {
+            Some([0, len - 1])
+        } else {
+            None
+        }
+    }
+}
+
+/// Filter for both lists on the technology page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(i32)]
+pub enum TechFilter {
+    #[default]
+    Units,
+    Buildings,
+    Heroes,
+    Technologies,
+}
+
+impl TechFilter {
+    pub const ALL: [Self; 4] = [Self::Units, Self::Buildings, Self::Heroes, Self::Technologies];
+
+    pub(crate) fn from_id(id: u32) -> Option<Self> {
+        Self::ALL.get(id.checked_sub(0x14a)? as usize).copied()
+    }
+
+    pub(crate) fn string(self) -> u32 {
+        EE_SCREENS_SEPL_IDS_SE_UNIT_GROUP_FIRST + self as u32
+    }
+}
+
+/// The player pages in visual order, including the technology sub-screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PlayerPage {
+    #[default]
+    Resources = EE_SCREENS_SEPL_PAGE1,
+    Players = EE_SCREENS_SEPL_PAGE2,
+    Ai = EE_SCREENS_SEPL_AI_SETTINGS,
+    Tech = EE_SCREENS_SEPL_TECH_TREE,
+    Options = EE_SCREENS_SEPL_OPTIONS,
+}
+
+impl PlayerPage {
+    pub const ALL: [Self; 5] = [Self::Resources, Self::Players, Self::Ai, Self::Tech, Self::Options];
+
+    pub(crate) fn id(self) -> u32 {
+        [0x12c, 0x15d, 0x170, 0x12d, 0x15a][self as usize]
+    }
+
+    pub(crate) fn string(self) -> u32 {
+        [20519, 20520, 20565, 20521, 20546][self as usize]
+    }
+
+    pub(crate) fn from_id(id: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.id() == id)
+    }
+}
+
 /// The form, its controls and the world.
 pub trait SeplHost {
+    fn civilizations(&mut self) -> civs::Catalog {
+        Default::default()
+    }
+    fn civilization(&mut self, _player: u32) -> Vec<u8> {
+        Vec::new()
+    }
+    fn apply_civilization(&mut self, _player: u32, _file: Option<&[u8]>) -> bool {
+        false
+    }
+
+    fn engine_count(&mut self) -> u32 {
+        crate::cp_engine::ee_cp_engine_choice_count() as u32
+    }
+
+    /// The two hosts that change the active player notify the unit and technology tabs.
+    fn player_changed(&mut self) {}
+
+    fn unit_handle(&mut self, _request: super::editor_unit::UnitHandle) -> usize {
+        0
+    }
+
+    fn command_press(
+        &mut self,
+        _listener: usize,
+        _at: ee_base::math::types::Ge2DPoint,
+    ) -> Option<ee_base::math::types::Ge3DPoint> {
+        None
+    }
+    fn command_target(
+        &mut self,
+        _at: ee_base::math::types::Ge2DPoint,
+        _height: f32,
+    ) -> (ee_base::math::types::Ge3DPoint, f32) {
+        Default::default()
+    }
+    fn rotate_units(&mut self, _action: usize, _angle: f32) {}
+    fn delete_at_mouse(&mut self) {}
+    fn unit_view(&mut self) -> ee_base::math::types::GeRectangle {
+        Default::default()
+    }
+    fn selection_bounds(&mut self, _rect: Option<ee_base::math::types::GeRectangle>) {}
+    fn select_world(&mut self, _action: usize, _rect: Option<ee_base::math::types::GeRectangle>) {}
+    fn unit_status(&mut self, _unit: usize) -> crate::screens::editor_unit::status::UnitStatus {
+        Default::default()
+    }
+
+    fn cargo_row(&mut self, _carrier: i32, _index: i32) -> Option<(u32, Vec<u8>)> {
+        None
+    }
+
+    fn class_row(
+        &mut self,
+        id: i32,
+        _sort: crate::screens::editor_unit::UnitSort,
+    ) -> crate::screens::editor_unit::classes::ClassRow {
+        crate::screens::editor_unit::classes::ClassRow { id, ..Default::default() }
+    }
+
+    fn technology_lists(&mut self, request: tech::Request) -> tech::Lists {
+        self.op(EE_SCREENS_SEPL_OP_FILL_TECHS, [0; 3], &mut request.query(), &mut [0.0; 4]);
+        tech::Lists::default()
+    }
+
+    fn player_name(&mut self, _player: u32) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn set_player_name(&mut self, _player: u32, _name: &[u8]) {}
+
+    fn diplomacy_name(&mut self, _player: u32) -> String {
+        String::new()
+    }
+
+    /// Sorted technologies on first show, titles for the retained IDs thereafter.
+    fn technologies(&mut self, _kept: &[i32]) -> Vec<(i32, Vec<u8>)> {
+        Vec::new()
+    }
+
+    fn scenario_graphics(&mut self) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
+    /// Selectable unit classes in the order shown by the AI effect editor.
+    fn scenario_unit_types(&mut self) -> Vec<ee_sim::units::uc_rest::ScenarioUnitType> {
+        Vec::new()
+    }
+
+    /// Owned labels for a trigger or effect selector, in scenario order.
+    fn target_names(&mut self, _kind: ee_sim::scenario::lists::NameList) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    /// Trigger pages borrow text and object lists only during a synchronous request.
+    fn trigger(
+        &mut self,
+        op: u32,
+        call: &mut super::editor_trigx::Statement<'_>,
+        i: &mut [i32; 4],
+        f: &mut [f32; 4],
+    ) -> i32 {
+        self.op(op, call.args, i, f)
+    }
+
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32;
 }
 
@@ -403,156 +402,322 @@ const IDS_GAME_CHEAT_CODES: u32 = EE_SCREENS_SEPL_IDS_GAME_GAME_UNIT_LIMIT + 5;
 const IDS_UNIT_IMPROVEMENTS: u32 = EE_SCREENS_SEPL_IDS_GAME_GAME_UNIT_LIMIT + 6;
 const IDS_CPU: u32 = EE_SCREENS_SEPL_IDS_GAME_GAME_UNIT_LIMIT + 7;
 
-/// The yellow texts' background opacity.
-pub(crate) const YELLOW_BG: f32 = 0.4;
-
-/// `kControlTriggerRangeChanged`, `kControlTriggerChecked`, `kControlTriggerUnchecked`,
-/// `kControlTriggerSelectionChanged`.
-pub const EE_SCREENS_SEPL_TRIGGER_RANGE: i32 = 0x3e8;
-pub const EE_SCREENS_SEPL_TRIGGER_CHECKED: i32 = 0x3e9;
-pub const EE_SCREENS_SEPL_TRIGGER_UNCHECKED: i32 = 0x3ea;
-pub const EE_SCREENS_SEPL_TRIGGER_SELECTION: i32 = 0x3eb;
-
 // ---- the object
+
+use crate::screens::editor_form::SharedEditorModel;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowChecks {
+    cpu_only: bool,
+    shared_los: bool,
+    ai: [bool; EE_SCREENS_SEPL_AI_COUNT],
+    show_cpu: bool,
+    show_los: bool,
+    pub show_ai: bool,
+    pub citizens: options::PlayerSlider,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerFlag {
+    CpuOnly,
+    SharedLos,
+    Ai(usize),
+}
+
+/// The final two logical slots of each row hold the citizen percentage and its label.
+pub(crate) fn citizens_row(id: u32) -> Option<usize> {
+    let offset = id.checked_sub(416)?;
+    (offset <= 16 * 24 && offset.is_multiple_of(24)).then_some((offset / 24) as usize)
+}
+
+/// A player checkbox's logical address. Row zero supplies only the eight AI defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayerCheck {
+    row: usize,
+    flag: PlayerFlag,
+}
+
+impl PlayerCheck {
+    pub(crate) fn by_id(id: u32) -> Option<Self> {
+        if (408..416).contains(&id) {
+            return Some(Self { row: 0, flag: PlayerFlag::Ai((id - 408) as usize) });
+        }
+        let offset = id.checked_sub(418)?;
+        if offset >= 16 * 24 {
+            return None;
+        }
+        let flag = match offset % 24 {
+            11 => PlayerFlag::CpuOnly,
+            12 => PlayerFlag::SharedLos,
+            k @ 14..=21 => PlayerFlag::Ai((k - 14) as usize),
+            _ => return None,
+        };
+        Some(Self { row: 1 + (offset / 24) as usize, flag })
+    }
+
+    pub(crate) fn state(self, rows: &[RowChecks; 17]) -> (bool, bool) {
+        let row = &rows[self.row];
+        match self.flag {
+            PlayerFlag::CpuOnly => (row.show_cpu, row.cpu_only),
+            PlayerFlag::SharedLos => (row.show_los, row.shared_los),
+            PlayerFlag::Ai(i) => (row.show_ai, row.ai[i]),
+        }
+    }
+
+    pub(crate) fn value(self, rows: &mut [RowChecks; 17]) -> &mut bool {
+        let row = &mut rows[self.row];
+        match self.flag {
+            PlayerFlag::CpuOnly => &mut row.cpu_only,
+            PlayerFlag::SharedLos => &mut row.shared_los,
+            PlayerFlag::Ai(i) => &mut row.ai[i],
+        }
+    }
+
+    pub(crate) fn origin(self) -> (usize, usize) {
+        let left = match self.flag {
+            PlayerFlag::CpuOnly => 519,
+            PlayerFlag::SharedLos => 574,
+            PlayerFlag::Ai(k) => 182 + 50 * k,
+        };
+        (left, if self.row == 0 { 74 } else { 130 + (self.row - 1) * 26 })
+    }
+}
+
+/// Cap edits stay as text until the page is applied, including empty and leading-zero drafts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowResources {
+    caps: [std::sync::Arc<str>; 5],
+    shown: bool,
+}
+
+impl Default for RowResources {
+    fn default() -> Self {
+        let initial = std::sync::Arc::<str>::from("1000");
+        Self { caps: std::array::from_fn(|_| initial.clone()), shown: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayerResource {
+    row: usize,
+    column: usize,
+}
+
+impl PlayerResource {
+    // AddChar reads at most six input characters. Dropped non-digits still consume one position.
+    fn text(input: &str) -> std::sync::Arc<str> {
+        input.chars().take_while(|&c| c != '\0').take(6).filter(char::is_ascii_digit).collect::<String>().into()
+    }
+
+    pub(crate) fn by_id(id: u32) -> Option<Self> {
+        if (400..405).contains(&id) {
+            return Some(Self { row: 0, column: (id - 400) as usize });
+        }
+        let offset = id.checked_sub(419)?;
+        (offset < 16 * 24 && offset % 24 < 5)
+            .then_some(Self { row: 1 + (offset / 24) as usize, column: (offset % 24) as usize })
+    }
+
+    pub(crate) fn read(self, rows: &[RowResources; 17]) -> (bool, &str) {
+        let row = &rows[self.row];
+        (row.shown, &row.caps[self.column])
+    }
+
+    pub(crate) fn edit(self, rows: &mut [RowResources; 17], text: &str) {
+        rows[self.row].caps[self.column] = Self::text(text);
+    }
+
+    pub(crate) fn origin(self) -> (usize, usize) {
+        (145 + 55 * self.column, if self.row == 0 { 74 } else { 130 + (self.row - 1) * 26 })
+    }
+}
+
+/// The title is localized independently from the editable name saved with the scenario.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayerIdentity {
+    pub title_shown: bool,
+    pub name_shown: bool,
+    pub color: u32,
+    name: std::sync::Arc<[u8]>,
+}
+
+impl PlayerIdentity {
+    pub(crate) fn color_row(id: u32) -> Option<usize> {
+        let offset = id.checked_sub(428)?;
+        (offset < 16 * 24 && offset.is_multiple_of(24)).then_some(1 + (offset / 24) as usize)
+    }
+
+    fn set_color(&mut self, index: i32) {
+        self.color = match index {
+            -1 => 15,
+            0..16 => index as u32,
+            _ => 0,
+        };
+    }
+
+    pub(crate) fn cycle_color(&mut self, back: bool) {
+        self.set_color(self.color as i32 + if back { -1 } else { 1 });
+    }
+
+    pub(crate) fn rgb(&self) -> [f32; 3] {
+        let mut rgb = [0.0; 3];
+        ee_data::tables::ee_data_player_color(self.color as usize, 0, &mut rgb);
+        rgb
+    }
+
+    pub(crate) fn name_row(id: u32) -> Option<usize> {
+        let offset = id.checked_sub(427)?;
+        (offset < 16 * 24 && offset.is_multiple_of(24)).then_some(1 + (offset / 24) as usize)
+    }
+
+    /// Each title occupies its own logical slot but shares the ID 0x13d. The last title wins by ID.
+    pub(crate) fn title_row(logical_id: u32) -> Option<usize> {
+        let offset = logical_id.checked_sub(418)?;
+        (offset < 16 * 24 && offset.is_multiple_of(24)).then_some(1 + (offset / 24) as usize)
+    }
+
+    pub(crate) fn title(player: usize, mut string: impl FnMut(u32) -> String) -> String {
+        if player == 1 {
+            string(EE_SCREENS_SEPL_IDS_SE_HUMAN)
+        } else {
+            format!("{} {player}", string(EE_SCREENS_SEPL_IDS_SE_PLAYER))
+        }
+    }
+
+    pub(crate) fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.name)
+    }
+
+    pub(crate) fn edit(&mut self, name: &[u8]) {
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        let n = ee_base::plat_core::utf8::bytes_of_chars(name, 50);
+        self.name = name[..n].into();
+    }
+}
 
 /// A player row (`EESEPlayerRow`): row 0 edits all players (no title, name, colour, CPU-only or shared LOS).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Row {
-    pub title: usize,
-    pub values: [usize; 5],
-    pub start_epoch: usize,
-    pub end_epoch: usize,
-    pub color: usize,
-    pub name: usize,
-    pub control: usize,
-    pub cpu_only: usize,
-    pub shared_los: usize,
-    /// the computer player's AI (Classic, Random, the manifest's AIs; none on the all-players row)
-    pub engine: usize,
-    /// active, cheat, attack, defend, build/repair, explore, ignore, gather (the computer player's flags' order)
-    pub ai: [usize; EE_SCREENS_SEPL_AI_COUNT],
-    pub slider: usize,
-    pub slider_label: usize,
+    player: usize,
 }
 
-/// The game options page (`EESEGamePage`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GamePage {
-    pub title: usize,
-    pub player_title: usize,
-    pub player_names: [usize; 15],
-    pub column_labels: [usize; 15],
-    pub row_labels: [usize; 15],
-    pub unit_limit_label: usize,
-    pub unit_limit_count: usize,
-    pub per_player_label: usize,
-    pub per_player_count: usize,
-    pub wonders_label: usize,
-    pub wonders_count: usize,
-    pub unit_limit: usize,
-    pub wonders: usize,
-    /// victory, teams locked, cheat codes, unit improvements, carbon
-    pub checks: [usize; 5],
-    pub diplomacy: Vec<usize>,
+/// One shared stance per unordered pair. A cell stays blank until loaded or clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PairStance {
+    pub allies: bool,
+    pub drawn: bool,
+}
+
+impl PairStance {
+    pub(crate) fn help(self) -> i32 {
+        use crate::screens::editor_seplx::*;
+        if self.allies {
+            EE_SCREENS_SEPX_IDS_PLAYERS_CURRENTLY_ALLIES
+        } else {
+            EE_SCREENS_SEPX_IDS_PLAYERS_CURRENTLY_ENEMIES
+        }
+    }
+}
+
+pub(crate) const DIPLOMACY_FIRST: u32 = 1245;
+const PAIRS: usize = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiplomacyGrid {
+    pub(crate) first_slot: Option<u32>,
+    pub(crate) names: std::sync::Arc<[String; 15]>,
+    pairs: [PairStance; PAIRS],
+    pub(crate) hovered: Option<u32>,
+}
+
+impl Default for DiplomacyGrid {
+    fn default() -> Self {
+        Self { first_slot: None, names: Default::default(), pairs: [PairStance::default(); PAIRS], hovered: None }
+    }
+}
+
+impl DiplomacyGrid {
+    pub(crate) fn label_at(&self, slot: u32) -> Option<u32> {
+        let index = slot.checked_sub(self.first_slot?.checked_sub(45)?)?;
+        (index < 45).then(|| 1200 + index)
+    }
+
+    pub(crate) fn label(&self, id: u32, count: u32) -> Option<(String, bool, [u32; 4])> {
+        match id {
+            1200..=1214 => {
+                let column = id - 1200;
+                let x = 299 + 25 * column;
+                Some(((column + 2).to_string(), column + 1 < count, [x, 100, x + 22, 122]))
+            }
+            1215..=1244 => {
+                let row = (id - 1215) / 2;
+                let y = 125 + 25 * row;
+                let shown = row + 1 < count;
+                Some(if id % 2 == 1 {
+                    ((row + 1).to_string(), shown, [249, y, 271, y + 22])
+                } else {
+                    (self.names[row as usize].clone(), shown, [7, y, 131, y + 22])
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hide_sprites_for_test(&mut self) {
+        for pair in &mut self.pairs {
+            pair.drawn = false;
+        }
+    }
+
+    pub(crate) fn control_at(&self, slot: u32) -> Option<u32> {
+        let index = slot.checked_sub(self.first_slot?)?;
+        (index < PAIRS as u32).then(|| DIPLOMACY_FIRST + index)
+    }
+
+    pub(crate) fn stance(&self, control: u32) -> Option<PairStance> {
+        self.pairs.get(control.checked_sub(DIPLOMACY_FIRST)? as usize).copied()
+    }
+
+    pub(crate) fn toggle(&mut self, control: u32) -> Option<PairStance> {
+        let pair = self.pairs.get_mut(control.checked_sub(DIPLOMACY_FIRST)? as usize)?;
+        pair.allies = !pair.allies;
+        pair.drawn = true;
+        Some(*pair)
+    }
+
+    pub(crate) fn position(control: u32) -> Option<(u32, u32)> {
+        let k = control.checked_sub(DIPLOMACY_FIRST)?;
+        let row = (1..16).find(|&r| k < pair_index(r + 1))?;
+        Some((row, row + 1 + k - pair_index(row)))
+    }
+
+    pub(crate) fn hit(x: i32, y: i32, count: u32) -> Option<u32> {
+        let x = (x as u32).checked_sub(274)?;
+        let y = (y as u32).checked_sub(125)?;
+        let (row, col) = (1 + y / 25, 1 + x / 25);
+        (x % 25 < 23 && y % 25 < 23 && row < col && col <= count.min(16))
+            .then(|| DIPLOMACY_FIRST + pair_index(row) + col - row - 1)
+    }
 }
 
 /// The player tab (`EESEPlayerScreen`).
 #[derive(Debug, Default)]
 pub struct Players {
-    pub tabs: [usize; 5],
-    pub title: usize,
-    pub column_labels: [usize; 5],
-    pub start_epoch_label: usize,
-    pub end_epoch_label: usize,
-    pub civilization_label: usize,
-    pub player_label: usize,
-    /// CPU, Only, Shared, LOS
-    pub los_labels: [usize; 4],
-    pub all_players_label: usize,
-    pub max_players_label: usize,
-    /// active .. gather, citizen percentage (the AI settings page's headers)
-    pub ai_labels: [usize; 9],
-    pub max_player: usize,
+    model: crate::screens::editor_form::SharedEditorModel,
     pub rows: [Row; 17],
-    pub set_players: usize,
-    pub tech_player_label: usize,
-    pub unit_types_label: usize,
-    pub enable_label: usize,
-    pub disable_label: usize,
-    pub player_selection: usize,
-    pub type_buttons: [usize; 4],
-    pub tech_list: usize,
-    pub other_tech_list: usize,
-    /// add, remove, add all, remove all
-    pub selects: [usize; 4],
-    pub display_epoch: usize,
-    pub game: GamePage,
-    pub page: Cell<u32>,
-    /// per player: changed, and a full tech tree reload
-    pub changes: [Cell<(bool, bool)>; 17],
-    pub dirty: Cell<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayerUpdates {
+    // A change reloads epoch media. Some changes also require the entire tech tree.
+    reloads: [Option<bool>; 17],
+    redraw_minimap: bool,
 }
 
 pub(crate) fn call<H: SeplHost + ?Sized>(h: &mut H, op: u32, p: [usize; 3], ints: [i32; 4]) -> i32 {
     let (mut i, mut f) = (ints, [0.0f32; 4]);
     h.op(op, p, &mut i, &mut f)
-}
-
-pub(crate) fn display<H: SeplHost + ?Sized>(h: &mut H, control: usize, shown: bool) {
-    let mode = if shown { EE_SCREENS_SEPL_SHOWN } else { EE_SCREENS_SEPL_HIDDEN };
-    call(h, EE_SCREENS_SEPL_OP_SET_DISPLAY, [control, 0, 0], [mode, 0, 0, 0]);
-}
-
-pub(crate) fn is_shown<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> bool {
-    call(h, EE_SCREENS_SEPL_OP_DISPLAY, [control, 0, 0], [0; 4]) == EE_SCREENS_SEPL_SHOWN
-}
-
-pub(crate) fn checked<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> bool {
-    call(h, EE_SCREENS_SEPL_OP_CHECKED, [control, 0, 0], [0; 4]) != 0
-}
-
-pub(crate) fn set_checked<H: SeplHost + ?Sized>(h: &mut H, control: usize, on: bool) {
-    call(h, EE_SCREENS_SEPL_OP_SET_CHECKED, [control, 0, 0], [on as i32, 0, 0, 0]);
-}
-
-/// A combo box's selection (`GetCurrentSelection`), u32::MAX for none.
-pub(crate) fn selection<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> u32 {
-    call(h, EE_SCREENS_SEPL_OP_COMBO_SELECTION, [control, 0, 0], [0; 4]) as u32
-}
-
-/// Its list box's (`GetListBox()->GetCurrentSelection`).
-pub(crate) fn list_selection<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> u32 {
-    call(h, EE_SCREENS_SEPL_OP_LIST_SELECTION, [control, 0, 0], [0; 4]) as u32
-}
-
-pub(crate) fn set_selection<H: SeplHost + ?Sized>(h: &mut H, control: usize, line: u32) {
-    call(h, EE_SCREENS_SEPL_OP_SET_SELECTION, [control, 0, 0], [line as i32, 0, 0, 0]);
-}
-
-pub(crate) fn slider<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> i32 {
-    call(h, EE_SCREENS_SEPL_OP_SLIDER, [control, 0, 0], [0; 4])
-}
-
-pub(crate) fn set_slider<H: SeplHost + ?Sized>(h: &mut H, control: usize, value: i32) {
-    call(h, EE_SCREENS_SEPL_OP_SET_SLIDER, [control, 0, 0], [value, 0, 0, 0]);
-}
-
-pub(crate) fn label_number<H: SeplHost + ?Sized>(h: &mut H, control: usize, value: i32, unsigned: bool) {
-    call(h, EE_SCREENS_SEPL_OP_LABEL_NUMBER, [control, 0, 0], [value, unsigned as i32, 0, 0]);
-}
-
-pub(crate) fn group<H: SeplHost + ?Sized>(h: &mut H, control: usize, group: i32, enable: bool) {
-    call(h, EE_SCREENS_SEPL_OP_GROUP, [control, 0, 0], [group, enable as i32, 0, 0]);
-}
-
-pub(crate) fn rect<H: SeplHost + ?Sized>(h: &mut H, control: usize) -> [f32; 4] {
-    let (mut i, mut f) = ([0i32; 4], [0.0f32; 4]);
-    h.op(EE_SCREENS_SEPL_OP_RECT, [control, 0, 0], &mut i, &mut f);
-    f
-}
-
-pub(crate) fn event<H: SeplHost + ?Sized>(h: &mut H, control: usize, trigger: i32, kind: i32, over: usize) {
-    call(h, EE_SCREENS_SEPL_OP_EVENT, [control, over, 0], [trigger, kind, 0, 0]);
 }
 
 pub(crate) fn player_get<H: SeplHost + ?Sized>(h: &mut H, player: u32, value: i32, arg: i32) -> i32 {
@@ -571,40 +736,137 @@ pub(crate) fn player_exists<H: SeplHost + ?Sized>(h: &mut H, player: u32) -> boo
     call(h, EE_SCREENS_SEPL_OP_PLAYER_EXISTS, [0; 3], [player as i32, 0, 0, 0]) != 0
 }
 
-pub(crate) fn delete<H: SeplHost + ?Sized>(h: &mut H, control: usize) {
-    if control != 0 {
-        call(h, EE_SCREENS_SEPL_OP_DELETE, [control, 0, 0], [0; 4]);
+/// Iced draws the player and technology headings. Preserve their logical form positions
+/// for scripts that address controls by index. Group changes leave the last player page intact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayerHeadings {
+    players: Option<u32>,
+    tech: Option<u32>,
+    game: Option<u32>,
+    page: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayerHeading {
+    pub id: u32,
+    pub string: u32,
+    pub group: i32,
+    pub shown: bool,
+    pub rect: [u32; 4],
+    pub font_height: u32,
+}
+
+impl PlayerHeadings {
+    const PLAYERS: u32 = 25;
+    const ROW_SLOTS: u32 = 18 + 16 * 24;
+    const TECH: u32 = 4;
+
+    /// Row controls reserve an index for each ID, including the reused player title.
+    pub(crate) fn player_row_id(self, slot: u32) -> Option<u32> {
+        let offset = slot.checked_sub(self.players? + Self::PLAYERS + 2)?;
+        (offset < Self::ROW_SLOTS).then(|| 400 + offset)
     }
-}
 
-/// The controls' maker: the host, the form, the next control index.
-pub(crate) struct Maker<'a, H: SeplHost + ?Sized> {
-    pub(crate) h: &'a mut H,
-    pub(crate) form: usize,
-    pub(crate) index: u32,
-}
-
-impl<H: SeplHost + ?Sized> Maker<'_, H> {
-    /// One control made at the next index; the host answers its handle in p0.
-    pub(crate) fn make(&mut self, mut c: EeScreensSeplCtl) -> usize {
-        c.index = self.index;
-        self.index += 1;
-        let (mut i, mut f) = ([0i32; 4], [0.0f32; 4]);
-        let mut out = 0usize;
-        let p = [&mut out as *mut usize as usize, &c as *const EeScreensSeplCtl as usize, self.form];
-        self.h.op(EE_SCREENS_SEPL_OP_MAKE, p, &mut i, &mut f);
-        out
+    pub(crate) fn is_max_players(self, slot: u32) -> bool {
+        self.players.is_some_and(|first| slot.checked_sub(first) == Some(Self::PLAYERS))
     }
-}
 
-/// A yellow label of the player pages: the screen's font at its height.
-fn page_label(id: u32, string: u32, x: f32, y: f32, w: f32, g: u32, align: i32) -> EeScreensSeplCtl {
-    EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, id, x, y, w, 0.0)
-        .string(string)
-        .flags(EE_SCREENS_SEPL_FG | EE_SCREENS_SEPL_FONT_HEIGHT)
-        .align(align)
-        .bg(YELLOW_BG)
-        .group(g)
+    pub(crate) fn is_set_all(self, slot: u32) -> bool {
+        self.players.is_some_and(|first| slot.checked_sub(first) == Some(Self::PLAYERS + 1))
+    }
+
+    pub(crate) fn is_display_epochs(self, slot: u32) -> bool {
+        let offset = Self::TECH + TechFilter::ALL.len() as u32 + 2 + TechArrow::ALL.len() as u32;
+        self.tech.is_some_and(|first| slot.checked_sub(first) == Some(offset))
+    }
+
+    pub(crate) fn tech_side_at(self, slot: u32) -> Option<tech::Side> {
+        let first = self.tech? + Self::TECH + TechFilter::ALL.len() as u32;
+        if first == slot {
+            Some(tech::Side::Enabled)
+        } else if first + 1 + TechArrow::ALL.len() as u32 == slot {
+            Some(tech::Side::Disabled)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn tech_arrow_at(self, slot: u32) -> Option<TechArrow> {
+        // The enabling list follows the four headings and four filters.
+        let first = self.tech? + Self::TECH + TechFilter::ALL.len() as u32 + 1;
+        TechArrow::ALL.get(slot.checked_sub(first)? as usize).copied()
+    }
+
+    pub(crate) fn tech_filter_at(self, slot: u32) -> Option<TechFilter> {
+        let index = slot.checked_sub(self.tech?)?.checked_sub(Self::TECH)?;
+        TechFilter::ALL.get(index as usize).copied()
+    }
+
+    pub(crate) fn tab_at(self, slot: u32) -> Option<PlayerPage> {
+        let first = self.tech?.checked_sub(PlayerPage::ALL.len() as u32)?;
+        PlayerPage::ALL.get(slot.checked_sub(first)? as usize).copied()
+    }
+
+    pub(crate) fn at(self, slot: u32) -> Option<PlayerHeading> {
+        if let Some(offset @ 0..=1) = self.game.and_then(|first| slot.checked_sub(first)) {
+            let (id, string, rect) = if offset == 0 {
+                (0x17a, EE_SCREENS_SEPL_IDS_MUTUAL_DIPLOMACY_SETTINGS, [7, 50, 561, 74])
+            } else {
+                (0x17b, EE_SCREENS_SEPL_IDS_GAME_OPTIONS, [600, 50, 774, 74])
+            };
+            return Some(PlayerHeading { id, string, rect, group: 8, shown: true, font_height: 20 });
+        }
+        let (id, string, x, y, width, group, shown) = match slot.checked_sub(self.players?)? {
+            0 => (0x12e, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES, 145, 25, 290, 4, self.page == EE_SCREENS_SEPL_PAGE1),
+            1 => (0x15b, EE_SCREENS_SEPL_IDS_MAX_PLAYERS, 5, 25, 125, 4, true),
+            n @ 2..=6 => {
+                let i = n - 2;
+                (
+                    0x12f + i,
+                    EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST + i,
+                    145 + i * 55,
+                    50,
+                    55,
+                    4,
+                    self.page == EE_SCREENS_SEPL_PAGE1,
+                )
+            }
+            7 => (0x13b, EE_SCREENS_SEPL_IDS_START_EPOCH, 440, 50, 175, 4, self.page == EE_SCREENS_SEPL_PAGE1),
+            8 => (0x16b, EE_SCREENS_SEPL_IDS_END_EPOCH, 620, 50, 175, 4, self.page == EE_SCREENS_SEPL_PAGE1),
+            n @ 9..=12 => {
+                let i = n - 9;
+                (0x16c + i, IDS_CPU + i, 505 + i / 2 * 55, 25 + i % 2 * 25, 48, 4, self.page == EE_SCREENS_SEPL_PAGE2)
+            }
+            13 => (0x13e, EE_SCREENS_SEPL_IDS_SE_CIVILIZATION, 325, 50, 175, 4, self.page == EE_SCREENS_SEPL_PAGE2),
+            14 => (0x13f, EE_SCREENS_SEPL_IDS_SE_PLAYER, 145, 50, 175, 4, self.page == EE_SCREENS_SEPL_PAGE2),
+            n @ 15..=23 => {
+                let i = n - 15;
+                let (x, y, width) = if i == 8 { (570, 50, 175) } else { (158 + 50 * i, 50 - i % 2 * 25, 75) };
+                (0x171 + i, EE_SCREENS_SEPL_IDS_SE_ACTIVE + i, x, y, width, 4, self.page == EE_SCREENS_SEPL_AI_SETTINGS)
+            }
+            24 => (0x143, EE_SCREENS_SEPL_IDS_ALL_PLAYERS, 5, 74, 100, 4, true),
+            _ => match slot.checked_sub(self.tech?)? {
+                0 => (0x145, EE_SCREENS_SEPL_IDS_SE_PLAYER, 5, 50, 140, 5, true),
+                1 => (0x146, EE_SCREENS_SEPL_IDS_UNIT_TYPES, 5, 200, 140, 5, true),
+                2 => (0x147, EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES, 245, 50, 250, 5, true),
+                3 => (0x148, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES, 545, 50, 250, 5, true),
+                _ => return None,
+            },
+        };
+        // Build/Repair uses the small font inside the same 16px row.
+        let font_height = if id == 0x175 { 11 } else { 16 };
+        Some(PlayerHeading { id, string, group, shown, rect: [x, y, x + width - 1, y + 15], font_height })
+    }
+
+    pub(crate) fn by_id(self, id: u32) -> Option<PlayerHeading> {
+        let first = self.players?;
+        let tech = self.tech?;
+        (first..first + Self::PLAYERS)
+            .chain(tech..tech + Self::TECH)
+            .chain(self.game.into_iter().flat_map(|i| i..i + 2))
+            .filter_map(|slot| self.at(slot))
+            .find(|h| h.id == id)
+    }
 }
 
 /// The first diplomacy button of a player (the upper triangle packed row by row; `PairIndex`).
@@ -616,315 +878,37 @@ pub fn pair_index(player: u32) -> u32 {
 impl Players {
     /// `EESEPlayerScreen`'s constructor on the form: the player pages' controls, the tech tree page's, the game
     /// options page's (ids from 1200); `index` is the form's next control index (advanced).
-    pub fn new<H: SeplHost + ?Sized>(h: &mut H, form: usize, player_selection: usize, index: &mut u32) -> Players {
-        let mut m = Maker { h, form, index: *index };
-        let mut p = Players { player_selection, ..Default::default() };
-        p.game.diplomacy = vec![0; 120];
-        p.make_player_controls(&mut m);
-        p.make_tech_controls(&mut m);
-        p.make_game_page(&mut m, 1200);
-        *index = m.index;
-        p
-    }
-
-    fn make_player_controls<H: SeplHost + ?Sized>(&mut self, m: &mut Maker<'_, H>) {
-        const C: i32 = EE_SCREENS_SEPL_ALIGN_CENTER;
-        self.page.set(EE_SCREENS_SEPL_PAGE1);
-        self.title = m.make(page_label(0x12e, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES, 145.0, 25.0, 290.0, 4, C));
-        self.max_players_label = m.make(page_label(0x15b, EE_SCREENS_SEPL_IDS_MAX_PLAYERS, 5.0, 25.0, 125.0, 4, C));
-        for i in 0..5u32 {
-            let x = i as f32 * 55.0 + 145.0;
-            let c = page_label(0x12f + i, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST + i, x, 50.0, 55.0, 4, C);
-            self.column_labels[i as usize] = m.make(c);
-        }
-        self.start_epoch_label = m.make(page_label(0x13b, EE_SCREENS_SEPL_IDS_START_EPOCH, 440.0, 50.0, 175.0, 4, C));
-        self.end_epoch_label = m.make(page_label(0x16b, EE_SCREENS_SEPL_IDS_END_EPOCH, 620.0, 50.0, 175.0, 4, C));
-        // CPU / Only, Shared / LOS
-        for (k, (x, y)) in [(505.0, 25.0), (505.0, 50.0), (560.0, 25.0), (560.0, 50.0)].into_iter().enumerate() {
-            self.los_labels[k] = m.make(page_label(0x16c + k as u32, IDS_CPU + k as u32, x, y, 48.0, 4, C));
-        }
-        let c = page_label(0x13e, EE_SCREENS_SEPL_IDS_SE_CIVILIZATION, 325.0, 50.0, 175.0, 4, C);
-        self.civilization_label = m.make(c);
-        self.player_label = m.make(page_label(0x13f, EE_SCREENS_SEPL_IDS_SE_PLAYER, 145.0, 50.0, 175.0, 4, C));
-        // the AI settings' headers on alternating lines; Build/Repair in gU531930 at the screen font's height
-        for k in 0..9u32 {
-            let (x, y, w) = if k == 8 {
-                (570.0, 50.0, 175.0)
-            } else {
-                (158.0 + 50.0 * k as f32, if k % 2 == 0 { 50.0 } else { 25.0 }, 75.0)
-            };
-            let mut c = page_label(0x171 + k, EE_SCREENS_SEPL_IDS_SE_ACTIVE + k, x, y, w, 4, C);
-            if k == 4 {
-                c = c.font(EE_SCREENS_SEPL_FONT_530);
-            }
-            self.ai_labels[k as usize] = m.make(c);
-        }
-        self.all_players_label = m.make(page_label(0x143, EE_SCREENS_SEPL_IDS_ALL_PLAYERS, 5.0, 74.0, 100.0, 4, C));
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_MAX_PLAYER, 0x15c, 5.0, 47.0, 125.0, 20.0)
-            .text(EE_SCREENS_SEPL_TEXT_NUMBER_STRING, EE_SCREENS_SEPL_IDS_SE_PLAYERS, 0)
-            .flags(EE_SCREENS_SEPL_FG)
-            .bg2(YELLOW_BG)
-            .group(4);
-        self.max_player = m.make(c);
-        let below = rect(m.h, self.all_players_label)[3] + 2.0;
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_SET_PLAYERS, 0, 5.0, below, 0.0, 0.0).bg(1.0).group(4);
-        self.set_players = m.make(c);
-        let mut id = 400u32;
-        self.rows[0] = make_row(m, &mut id, 74.0, 0, true);
-        for i in 1..=16u32 {
-            self.rows[i as usize] = make_row(m, &mut id, (i - 1) as f32 * 26.0 + 130.0, i, false);
-        }
-        // the page tabs, each right of the one before
-        let mut x = 0.0f32;
-        for (k, tab) in [0x12c, 0x15d, 0x170, 0x12d, 0x15a].into_iter().enumerate() {
-            let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_TAB, tab, x, 0.0, 0.0, 0.0)
-                .bg(1.0)
-                .group(4)
-                .group(5)
-                .group(8)
-                .extra([(k == 0) as i32, 0, 0, 0]);
-            self.tabs[k] = m.make(c);
-            x = rect(m.h, self.tabs[k])[2] + 1.0;
-        }
-    }
-
-    fn make_tech_controls<H: SeplHost + ?Sized>(&mut self, m: &mut Maker<'_, H>) {
-        const L: i32 = EE_SCREENS_SEPL_ALIGN_LEFT;
-        const C: i32 = EE_SCREENS_SEPL_ALIGN_CENTER;
-        self.tech_player_label = m.make(page_label(0x145, EE_SCREENS_SEPL_IDS_SE_PLAYER, 5.0, 50.0, 140.0, 5, L));
-        self.unit_types_label = m.make(page_label(0x146, EE_SCREENS_SEPL_IDS_UNIT_TYPES, 5.0, 200.0, 140.0, 5, L));
-        let c = page_label(0x147, EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES, 245.0, 50.0, 250.0, 5, C);
-        self.enable_label = m.make(c);
-        let c = page_label(0x148, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES, 545.0, 50.0, 250.0, 5, C);
-        self.disable_label = m.make(c);
-        let mut y = 220.0f32;
-        for i in 0..4u32 {
-            let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_UNIT_TYPE, 0x14a + i, 5.0, y, 140.0, 24.0)
-                .string(EE_SCREENS_SEPL_IDS_SE_UNIT_GROUP_FIRST + i)
-                .flags(EE_SCREENS_SEPL_FG)
-                .bg(YELLOW_BG)
-                .group(5)
-                .extra([(i == 0) as i32, 0, 0, 0]);
-            self.type_buttons[i as usize] = m.make(c);
-            y = rect(m.h, self.type_buttons[i as usize])[3] + 2.0;
-        }
-        let list = |id: u32, x: f32| {
-            EeScreensSeplCtl::new(EE_SCREENS_SEPL_TECH_LIST, id, x, 74.0, 250.0, 450.0)
-                .flags(EE_SCREENS_SEPL_FG)
-                .bg(YELLOW_BG)
-                .bg2(YELLOW_BG)
-                .group(5)
-        };
-        self.tech_list = m.make(list(0x154, 245.0));
-        for (k, y) in [240.0, 271.0, 302.0, 333.0].into_iter().enumerate() {
-            let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_SELECT, 0x156 + k as u32, 500.0, y, 0.0, 0.0);
-            self.selects[k] = m.make(c.bg(1.0).group(5));
-        }
-        self.other_tech_list = m.make(list(0x155, 545.0));
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_CHECK, 0x15e, 5.0, 370.0, 150.0, 1.0)
-            .font(EE_SCREENS_SEPL_FONT_538)
-            .string(EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS)
-            .flags(EE_SCREENS_SEPL_FG | EE_SCREENS_SEPL_FONT_HEIGHT)
-            .bg(YELLOW_BG)
-            .group(5);
-        self.display_epoch = m.make(c);
-        let (t, e) = (EE_SCREENS_SEPL_TRIGGER_CHECKED, EE_SCREENS_SEPL_EVENT_DISPLAY_EPOCH);
-        event(m.h, self.display_epoch, t, e, 0);
-    }
-
-    fn make_game_page<H: SeplHost + ?Sized>(&mut self, m: &mut Maker<'_, H>, mut id: u32) {
-        const C: i32 = EE_SCREENS_SEPL_ALIGN_CENTER;
-        const L: i32 = EE_SCREENS_SEPL_ALIGN_LEFT;
-        const S: u32 = EE_SCREENS_SEPL_TEXT_STRING;
-        const N: u32 = EE_SCREENS_SEPL_TEXT_NUMBER;
-        let g = &mut self.game;
-        // the grid's labels: columns 2..16, rows 1..15 each with its player's name
-        let grid = |id: u32, text: u32, number: i32, r: [f32; 4], align: i32| {
-            EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, id, r[0], r[1], r[2], r[3])
-                .font(EE_SCREENS_SEPL_FONT_538)
-                .text(text, 0, number)
-                .flags(EE_SCREENS_SEPL_FG | EE_SCREENS_SEPL_LTRB)
-                .align(align)
-                .bg(YELLOW_BG)
-                .group(8)
-        };
-        for c in 0..15u32 {
-            let x = (c + 1) as f32 * 25.0 + 274.0;
-            g.column_labels[c as usize] = m.make(grid(id, N, c as i32 + 2, [x, 100.0, x + 22.0, 122.0], C));
-            id += 1;
-        }
-        for i in 0..15u32 {
-            let y = i as f32 * 25.0 + 125.0;
-            g.row_labels[i as usize] = m.make(grid(id, N, i as i32 + 1, [249.0, y, 271.0, y + 22.0], C));
-            id += 1;
-            let none = EE_SCREENS_SEPL_TEXT_NONE;
-            g.player_names[i as usize] = m.make(grid(id, none, 0, [7.0, y, 131.0, y + 22.0], L));
-            id += 1;
-        }
-        call(m.h, EE_SCREENS_SEPL_OP_LOAD_BITMAPS, [m.form, 0, 0], [0; 4]);
-        for player in 1..=16u32 {
-            let mut index = pair_index(player);
-            let end = index.wrapping_sub(player).wrapping_add(16);
-            let mut x = player as f32 * 25.0 + 274.0;
-            let y = (player - 1) as f32 * 25.0 + 125.0;
-            while index < end {
-                let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_DIPLOMACY, id, x, y, 23.0, 23.0).group(8);
-                g.diplomacy[index as usize] = m.make(c);
-                x += 25.0;
-                id += 1;
-                index += 1;
-            }
-        }
-        let title = |id: u32, string: u32, x: f32, w: f32| {
-            EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, id, x, 50.0, w, 25.0)
-                .font(EE_SCREENS_SEPL_FONT_ARIAL18)
-                .string(string)
-                .flags(EE_SCREENS_SEPL_FG)
-                .align(C)
-                .bg(YELLOW_BG)
-                .group(8)
-        };
-        g.title = m.make(title(0x17a, EE_SCREENS_SEPL_IDS_MUTUAL_DIPLOMACY_SETTINGS, 7.0, 555.0));
-        g.player_title = m.make(title(0x17b, EE_SCREENS_SEPL_IDS_GAME_OPTIONS, 600.0, 175.0));
-        // the options column in gU531934: labels at its height, sliders 125 x 20 with their counts
-        let label = |id: u32, text: u32, string: u32, x: f32, y: f32, w: f32| {
-            EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, id, x, y, w, 0.0)
-                .font(EE_SCREENS_SEPL_FONT_534)
-                .text(text, string, 0)
-                .flags(EE_SCREENS_SEPL_FG | EE_SCREENS_SEPL_FONT_HEIGHT)
-                .bg(YELLOW_BG)
-                .group(8)
-        };
-        let slider = |id: u32, x: f32, y: f32, range: [i32; 3]| {
-            EeScreensSeplCtl::new(EE_SCREENS_SEPL_SLIDER, id, x, y, 125.0, 20.0)
-                .bg(YELLOW_BG)
-                .group(8)
-                .extra([range[0], range[1], 1, range[2]])
-        };
-        let unit_limit = EE_SCREENS_SEPL_IDS_GAME_GAME_UNIT_LIMIT;
-        g.unit_limit_label = m.make(label(0x15f, S, unit_limit, 600.0, 100.0, 175.0));
+    pub(crate) fn new<H: SeplHost + ?Sized>(
+        h: &mut H,
+        index: &mut u32,
+        model: crate::screens::editor_form::SharedEditorModel,
+    ) -> Players {
         let mut rules = [0i32; 4];
-        m.h.op(EE_SCREENS_SEPL_OP_UNIT_LIMIT_RULES, [0; 3], &mut rules, &mut [0.0; 4]);
-        let r = rect(m.h, g.unit_limit_label);
-        g.unit_limit = m.make(slider(0x160, 600.0, r[3] + 1.0, [rules[0], rules[1], rules[2]]));
-        let r = rect(m.h, g.unit_limit);
-        g.unit_limit_count = m.make(label(0x16a, N, 0, r[2] + 1.0, r[1], 50.0));
-        label_number(m.h, g.unit_limit_count, rules[2], false);
-        let (t, e) = (EE_SCREENS_SEPL_TRIGGER_RANGE, EE_SCREENS_SEPL_EVENT_UNIT_LIMIT);
-        event(m.h, g.unit_limit, t, e, g.unit_limit_count);
-        let r = rect(m.h, g.unit_limit);
-        g.per_player_label = m.make(label(0x161, S, IDS_PER_PLAYER, r[0], r[3] + 1.0, 125.0));
-        let pr = rect(m.h, g.per_player_label);
-        g.per_player_count = m.make(label(0x162, N, 0, pr[2] + 1.0, pr[1], 50.0));
-        label_number(m.h, g.per_player_count, rules[2] / 2, false);
-        g.wonders_label = m.make(label(0x163, S, IDS_WONDERS_FOR_VICTORY, pr[0], pr[3] + 5.0, 175.0));
-        let r = rect(m.h, g.wonders_label);
-        g.wonders = m.make(slider(0x164, pr[0], r[3] + 1.0, [0, 6, 3]));
-        let r = rect(m.h, g.wonders);
-        g.wonders_count = m.make(label(0x165, N, 0, r[2] + 1.0, r[1], 50.0));
-        label_number(m.h, g.wonders_count, 3, false);
-        event(m.h, g.wonders, EE_SCREENS_SEPL_TRIGGER_RANGE, EE_SCREENS_SEPL_EVENT_SLIDER, g.wonders_count);
-        // the five option boxes, each 5 below the one before
-        let boxes = [
-            (0x166, IDS_GAME_VICTORY_ALLOWED),
-            (0x167, IDS_TEAMS_LOCKED),
-            (0x168, IDS_GAME_CHEAT_CODES),
-            (0x169, IDS_UNIT_IMPROVEMENTS),
-            (0x17c, EE_SCREENS_SEPL_IDS_USE_CARBON_RESOURCE),
-        ];
-        let mut r = rect(m.h, g.wonders);
-        for (k, (id, string)) in boxes.into_iter().enumerate() {
-            let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_CHECK, id, r[0], r[3] + 5.0, 175.0, 20.0)
-                .font(EE_SCREENS_SEPL_FONT_534)
-                .string(string)
-                .flags(EE_SCREENS_SEPL_FG)
-                .bg(YELLOW_BG)
-                .group(8);
-            g.checks[k] = m.make(c);
-            r = rect(m.h, g.checks[k]);
+        h.op(EE_SCREENS_SEPL_OP_UNIT_LIMIT_RULES, [0; 3], &mut rules, &mut [0.0; 4]);
+        {
+            let mut state = model.lock();
+            state.player_page = PlayerPage::Resources;
+            state.player_epochs[0].load(0, 14);
+            for (player, identity) in state.player_identities.iter_mut().enumerate() {
+                identity.color = player as u32;
+            }
+            for (player, row) in state.player_checks.iter_mut().enumerate() {
+                row.citizens = options::PlayerSlider::citizens(player);
+            }
+            // Preserve logical slots for the replay protocol. No native controls are made.
+            let players = *index;
+            let tech = players + PlayerHeadings::PLAYERS + 2 + PlayerHeadings::ROW_SLOTS + PlayerPage::ALL.len() as u32;
+            let grid =
+                tech + PlayerHeadings::TECH + TechFilter::ALL.len() as u32 + 2 + TechArrow::ALL.len() as u32 + 1 + 45;
+            let game = grid + PAIRS as u32;
+            state.player_headings =
+                PlayerHeadings { players: Some(players), tech: Some(tech), game: Some(game), ..Default::default() };
+            state.diplomacy.first_slot = Some(grid);
+            state.game_options = GameOptions::new(game + 2, rules);
+            *index = game + 2 + GameOptions::SLOTS;
         }
+        Players { model, rows: std::array::from_fn(|player| Row { player }) }
     }
-}
-
-/// `EESEPlayerRow`'s constructor: row `player` at `y`, its controls' ids from `id` (advanced).
-fn make_row<H: SeplHost + ?Sized>(m: &mut Maker<'_, H>, id: &mut u32, y: f32, player: u32, global: bool) -> Row {
-    let mut row = Row::default();
-    let next = |m: &mut Maker<'_, H>, id: &mut u32, mut c: EeScreensSeplCtl| {
-        c.id = *id;
-        *id += 1;
-        m.make(c.group(4))
-    };
-    if !global {
-        // the title keeps the id 0x13d; the row's ids still advance
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, 0x13d, 5.0, y, 100.0, 24.0);
-        let c = if player != 1 {
-            c.text(EE_SCREENS_SEPL_TEXT_STRING_NUMBER, EE_SCREENS_SEPL_IDS_SE_PLAYER, player as i32)
-        } else {
-            c.string(EE_SCREENS_SEPL_IDS_SE_HUMAN)
-        };
-        row.title = m.make(c.flags(EE_SCREENS_SEPL_FG).align(EE_SCREENS_SEPL_ALIGN_LEFT).bg(YELLOW_BG).group(4));
-        *id += 1;
-    }
-    for i in 0..5usize {
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_EDIT, 0, i as f32 * 55.0 + 145.0, y, 55.0, 24.0)
-            .text(EE_SCREENS_SEPL_TEXT_NUMBER, 0, 1000)
-            .flags(EE_SCREENS_SEPL_FG)
-            .bg(YELLOW_BG)
-            .extra([6, 1, 0, 0]);
-        row.values[i] = next(m, id, c);
-    }
-    let combo = |x: f32, lines: i32, first: i32| {
-        EeScreensSeplCtl::new(EE_SCREENS_SEPL_COMBO, 0, x, y, 175.0, 20.0)
-            .flags(EE_SCREENS_SEPL_FG)
-            .bg(YELLOW_BG)
-            .bg2(YELLOW_BG)
-            .extra([lines, first, 0, 0])
-    };
-    row.end_epoch = next(m, id, combo(620.0, EE_SCREENS_SEPL_LINES_EPOCHS, if global { 14 } else { 0 }));
-    row.start_epoch = next(m, id, combo(440.0, EE_SCREENS_SEPL_LINES_EPOCHS, 0));
-    let (t, e) = (EE_SCREENS_SEPL_TRIGGER_SELECTION, EE_SCREENS_SEPL_EVENT_START_EPOCH);
-    event(m.h, row.start_epoch, t, e, row.end_epoch);
-    row.control = next(m, id, combo(325.0, EE_SCREENS_SEPL_LINES_NONE, -1));
-    let check = |x: f32| EeScreensSeplCtl::new(EE_SCREENS_SEPL_CHECK, 0, x, y, 20.0, 20.0);
-    if !global {
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_EDIT, 0, 145.0, y, 175.0, 20.0)
-            .flags(EE_SCREENS_SEPL_FG)
-            .bg(0.5)
-            .extra([50, 0, 0, 0]);
-        row.name = next(m, id, c);
-        let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_COLOR, 0, 110.0, y, 0.0, 0.0).extra([player as i32, 0, 0, 0]);
-        row.color = next(m, id, c);
-        row.cpu_only = next(m, id, check(519.0));
-        row.shared_los = next(m, id, check(574.0));
-        // the computer player's AI, on the page with the civilization, the name and the CPU-only box
-        row.engine = next(m, id, combo(605.0, EE_SCREENS_SEPL_LINES_NONE, -1));
-    }
-    for k in 0..EE_SCREENS_SEPL_AI_COUNT {
-        row.ai[k] = next(m, id, check(182.0 + 50.0 * k as f32));
-    }
-    let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_SLIDER, 0, 570.0, y, 116.0, 20.0)
-        .flags(EE_SCREENS_SEPL_RANGE_FIRST)
-        .extra([0, 100, 1, i32::MIN]);
-    row.slider = next(m, id, c);
-    let x = rect(m.h, row.slider)[2] + 5.0;
-    let c = EeScreensSeplCtl::new(EE_SCREENS_SEPL_LABEL, 0, x, y, 50.0, 20.0).flags(EE_SCREENS_SEPL_FG).bg(0.5);
-    row.slider_label = next(m, id, c);
-    event(m.h, row.slider, EE_SCREENS_SEPL_TRIGGER_RANGE, EE_SCREENS_SEPL_EVENT_SLIDER, row.slider_label);
-    label_number(m.h, row.slider_label, 0, false);
-    row
-}
-
-/// A combo box line or a label text: `EE_SCREENS_SEPL_TEXT_*`, the resource string, the number.
-fn append<H: SeplHost + ?Sized>(h: &mut H, combo: usize, text: u32, string: u32, number: i32) {
-    call(h, EE_SCREENS_SEPL_OP_COMBO_APPEND, [combo, 0, 0], [text as i32, string as i32, number, 0]);
-}
-
-fn edit_copy<H: SeplHost + ?Sized>(h: &mut H, to: usize, from: usize) {
-    call(h, EE_SCREENS_SEPL_OP_EDIT_COPY, [to, from, 0], [0; 4]);
-}
-
-fn color<H: SeplHost + ?Sized>(h: &mut H, button: usize) -> i32 {
-    call(h, EE_SCREENS_SEPL_OP_COLOR, [button, 0, 0], [0; 4])
 }
 
 fn is_computer<H: SeplHost + ?Sized>(h: &mut H, player: u32) -> bool {
@@ -944,231 +928,191 @@ pub(crate) const NONE: u32 = u32::MAX;
 
 impl Row {
     /// `Hide`: every control hidden.
-    pub fn hide<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        let optional = [self.title, self.start_epoch, self.end_epoch, self.color, self.control, self.name];
-        for c in optional.into_iter().chain([self.cpu_only, self.shared_los, self.engine]).chain(self.values) {
-            if c != 0 {
-                display(h, c, false);
-            }
-        }
-        for c in self.ai.into_iter().chain([self.slider, self.slider_label]) {
-            display(h, c, false);
+    fn hide(&self, model: &SharedEditorModel) {
+        {
+            let mut state = model.lock();
+            state.player_resources[self.player].shown = false;
+            state.player_epochs[self.player].shown = false;
+            state.player_engines[self.player].shown = false;
+            state.player_civs[self.player].shown = false;
+            state.player_identities[self.player].title_shown = false;
+            state.player_identities[self.player].name_shown = false;
+            let flags = &mut state.player_checks[self.player];
+            flags.show_cpu = false;
+            flags.show_los = false;
+            flags.show_ai = false;
         }
     }
 
     /// `Show`: the controls of a page (epochs, colour, resource caps; civilization, name, shared LOS and computer
     /// players' CPU-only; computer players' AI settings).
-    pub fn show<H: SeplHost + ?Sized>(&self, h: &mut H, page: u32, player: u32) {
+    fn show<H: SeplHost + ?Sized>(&self, h: &mut H, page: u32, model: &SharedEditorModel) {
+        let player = self.player as u32;
         let exists = player > 0 && player_exists(h, player);
-        self.hide(h);
-        let maybe = |h: &mut H, c: usize| {
-            if c != 0 {
-                display(h, c, true);
-            }
-        };
+        self.hide(model);
+        if player > 0 {
+            let identity = &mut model.lock().player_identities[self.player];
+            identity.title_shown =
+                matches!(page, EE_SCREENS_SEPL_PAGE1 | EE_SCREENS_SEPL_PAGE2 | EE_SCREENS_SEPL_AI_SETTINGS);
+            identity.name_shown = page == EE_SCREENS_SEPL_PAGE2;
+        }
         match page {
             EE_SCREENS_SEPL_PAGE1 => {
-                maybe(h, self.title);
-                display(h, self.start_epoch, true);
-                display(h, self.end_epoch, true);
-                maybe(h, self.color);
-                for c in self.values {
-                    display(h, c, true);
-                }
+                let mut state = model.lock();
+                state.player_resources[self.player].shown = true;
+                state.player_epochs[self.player].shown = true;
             }
             EE_SCREENS_SEPL_PAGE2 => {
-                maybe(h, self.title);
-                maybe(h, self.color);
-                display(h, self.control, true);
-                maybe(h, self.name);
+                model.lock().player_civs[self.player].shown = true;
                 if !exists {
                     return;
                 }
-                display(h, self.shared_los, true);
+                model.lock().player_checks[self.player].show_los = true;
                 if !is_computer(h, player) {
                     return;
                 }
-                display(h, self.cpu_only, true);
-                maybe(h, self.engine);
+                model.lock().player_checks[self.player].show_cpu = true;
+                model.lock().player_engines[self.player].shown = true;
             }
             EE_SCREENS_SEPL_AI_SETTINGS => {
-                maybe(h, self.title);
-                maybe(h, self.color);
                 if exists && !is_computer(h, player) {
                     return;
                 }
-                for c in self.ai.into_iter().chain([self.slider, self.slider_label]) {
-                    display(h, c, true);
-                }
+                model.lock().player_checks[self.player].show_ai = true;
             }
             _ => {}
         }
     }
 
     /// `CopyFrom`: another row's settings into this row's shown controls.
-    pub fn copy_from<H: SeplHost + ?Sized>(&self, h: &mut H, from: &Row) {
-        if from.color != 0 && self.color != 0 && is_shown(h, self.color) {
-            let c = color(h, from.color);
-            call(h, EE_SCREENS_SEPL_OP_SET_COLOR, [self.color, 0, 0], [c, 0, 0, 0]);
-        }
-        let to_epoch = selection(h, self.start_epoch);
-        let from_epoch = selection(h, from.start_epoch);
-        if from_epoch != NONE && is_shown(h, self.start_epoch) {
-            set_selection(h, self.start_epoch, from_epoch);
-        }
-        let from_end = selection(h, from.end_epoch);
-        if from_end != NONE && is_shown(h, self.end_epoch) {
-            set_selection(h, self.end_epoch, from_end.wrapping_sub(to_epoch).wrapping_add(from_epoch));
-        }
-        let from_control = selection(h, from.control);
-        if from_control != NONE && is_shown(h, self.control) {
-            set_selection(h, self.control, from_control);
-        }
-        if from.name != 0 && self.name != 0 {
-            edit_copy(h, self.name, from.name);
-        }
-        for (to, src) in [(self.cpu_only, from.cpu_only), (self.shared_los, from.shared_los)] {
-            if src != 0 && to != 0 && is_shown(h, to) {
-                let on = checked(h, src);
-                set_checked(h, to, on);
+    fn copy_from(&self, from: &Row, model: &SharedEditorModel) {
+        {
+            let mut state = model.lock();
+            if state.player_civs[self.player].shown {
+                let source = &state.player_civs[from.player];
+                if source.to_save().is_some() {
+                    let index = source.index() as u32;
+                    state.player_civs[self.player].select(index);
+                }
             }
-        }
-        if from.engine != 0 && self.engine != 0 && is_shown(h, self.engine) {
-            let engine = selection(h, from.engine);
-            if engine != NONE {
-                set_selection(h, self.engine, engine);
+            if self.player != 0 && from.player != 0 {
+                state.player_identities[self.player].name = state.player_identities[from.player].name.clone();
+                if state.player_identities[self.player].title_shown {
+                    state.player_identities[self.player].color = state.player_identities[from.player].color;
+                }
+                if state.player_engines[self.player].shown {
+                    if let Some(choice) = state.player_engines[from.player].to_save() {
+                        state.player_engines[self.player].select(choice);
+                    }
+                }
             }
-        }
-        for i in 0..5 {
-            if is_shown(h, self.values[i]) {
-                edit_copy(h, self.values[i], from.values[i]);
+            let source_epochs = state.player_epochs[from.player];
+            state.player_epochs[self.player].copy_shown(source_epochs);
+            if state.player_resources[self.player].shown {
+                state.player_resources[self.player].caps = state.player_resources[from.player].caps.clone();
             }
-        }
-        for k in 0..EE_SCREENS_SEPL_AI_COUNT {
-            if is_shown(h, self.ai[k]) {
-                let on = checked(h, from.ai[k]);
-                set_checked(h, self.ai[k], on);
+            let rows = &mut state.player_checks;
+            let source = rows[from.player];
+            let target = &mut rows[self.player];
+            if from.player != 0 && target.show_cpu {
+                target.cpu_only = source.cpu_only;
             }
-        }
-        if is_shown(h, self.slider) {
-            let v = slider(h, from.slider);
-            set_slider(h, self.slider, v);
+            if from.player != 0 && target.show_los {
+                target.shared_los = source.shared_los;
+            }
+            if target.show_ai {
+                target.ai = source.ai;
+                target.citizens.set(source.citizens.value);
+            }
         }
     }
 
     /// `Load`: the civilizations; for a player its caps, colour, flags, epochs, name, civilization and AI.
-    pub fn load<H: SeplHost + ?Sized>(&self, h: &mut H, player: u32) {
-        call(h, EE_SCREENS_SEPL_OP_CIV_FILL, [self.control, 0, 0], [0; 4]);
+    fn load<H: SeplHost + ?Sized>(&self, h: &mut H, model: &SharedEditorModel) {
+        let player = self.player as u32;
         if player == 0 {
             return;
         }
-        for i in 0..5 {
+        let caps = std::array::from_fn(|i| {
             let cap = player_get(h, player, EE_SCREENS_SEPL_PV_CAP, i as i32 + 2);
-            call(h, EE_SCREENS_SEPL_OP_EDIT_NUMBER, [self.values[i], 0, 0], [cap, 0, 0, 0]);
-        }
+            PlayerResource::text(&(cap as u32).to_string())
+        });
+        model.lock().player_resources[self.player].caps = caps;
         let c = player_get(h, player, EE_SCREENS_SEPL_PV_OPTIONS_COLOR, 0);
-        call(h, EE_SCREENS_SEPL_OP_SET_COLOR, [self.color, 0, 0], [c, 0, 0, 0]);
+        model.lock().player_identities[self.player].set_color(c);
         let cpu = player_get(h, player, EE_SCREENS_SEPL_PV_OPTIONS_CPU, 0) != 0;
-        set_checked(h, self.cpu_only, cpu);
+        model.lock().player_checks[self.player].cpu_only = cpu;
         let los = player_get(h, player, EE_SCREENS_SEPL_PV_SHARED_LOS, 0) != 0;
-        set_checked(h, self.shared_los, los);
+        model.lock().player_checks[self.player].shared_los = los;
         let start = player_get(h, player, EE_SCREENS_SEPL_PV_CURRENT_EPOCH, 0);
-        set_selection(h, self.start_epoch, start as u32);
-        call(h, EE_SCREENS_SEPL_OP_FILL_EPOCHS, [self.end_epoch, 0, 0], [start, 0, 0, 0]);
         let end = player_get(h, player, EE_SCREENS_SEPL_PV_END_EPOCH, 0);
-        set_selection(h, self.end_epoch, if start > end { 0 } else { end.wrapping_sub(start) as u32 });
-        call(h, EE_SCREENS_SEPL_OP_NAME_TO_EDIT, [self.name, 0, 0], [player as i32, 0, 0, 0]);
-        call(h, EE_SCREENS_SEPL_OP_CIV_SELECT, [self.control, 0, 0], [player as i32, 0, 0, 0]);
-        if self.engine != 0 {
-            let count = crate::cp_engine::ee_cp_engine_choice_count() as u32;
-            call(h, EE_SCREENS_SEPL_OP_COMBO_CLEAR, [self.engine, 0, 0], [0; 4]);
-            for choice in 0..count {
-                append(h, self.engine, EE_SCREENS_SEPL_TEXT_ENGINE, choice, 0);
-            }
-            let engine = player_get(h, player, EE_SCREENS_SEPL_PV_OPTIONS_ENGINE, 0) as u32;
-            set_selection(h, self.engine, if engine < count { engine } else { 0 });
-        }
+        model.lock().player_epochs[self.player].load(start as u32, end as u32);
+        let name = h.player_name(player);
+        model.lock().player_identities[self.player].edit(&name);
+        let count = h.engine_count();
+        let engine = player_get(h, player, EE_SCREENS_SEPL_PV_OPTIONS_ENGINE, 0) as u32;
+        model.lock().player_engines[self.player].load(engine, count);
         if !is_computer(h, player) {
             return;
         }
         for k in 0..EE_SCREENS_SEPL_AI_COUNT {
             let on = player_get(h, player, EE_SCREENS_SEPL_PV_AI, k as i32) != 0;
-            set_checked(h, self.ai[k], on);
+            model.lock().player_checks[self.player].ai[k] = on;
         }
         let (mut i, mut f) = ([player as i32, EE_SCREENS_SEPL_PV_CITIZENS, 0, 0], [0.0f32; 4]);
         h.op(EE_SCREENS_SEPL_OP_PLAYER_GET, [0; 3], &mut i, &mut f);
         // (long)(percentage * 100 + 0.0001): two f32 operations, truncated
-        set_slider(h, self.slider, (f[0] * 100.0f32 + 0.0001f32) as i32);
-        let v = slider(h, self.slider);
-        label_number(h, self.slider_label, v, false);
+        model.lock().player_checks[self.player].citizens.set((f[0] * 100.0f32 + 0.0001f32) as i32);
     }
 }
 
-impl GamePage {
-    /// `SetPlayerCount`: the grid's labels and buttons for `count` players, the per-player unit limit.
-    pub fn set_player_count<H: SeplHost + ?Sized>(&self, h: &mut H, count: u32) {
-        for i in 0..15u32 {
-            display(h, self.column_labels[i as usize], i + 1 < count);
-            let row = i < count.wrapping_sub(1);
-            display(h, self.row_labels[i as usize], row);
-            display(h, self.player_names[i as usize], row);
-        }
-        for j in 2..=16u32 {
-            let i = pair_index(j - 1);
-            for k in j..=16u32 {
-                let index = i.wrapping_sub(j).wrapping_add(k) as usize;
-                display(h, self.diplomacy[index], k <= count);
-            }
-        }
-        // (unsigned long)GetCurrentRangeValue() / count (the original divided by zero for none)
-        let per = (slider(h, self.unit_limit) as u32).checked_div(count).unwrap_or(0);
-        label_number(h, self.per_player_count, per as i32, true);
-    }
-
+impl Players {
     /// `Load`: the players' names and pairs' stances (enemies if either side is), the options.
-    pub fn load<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        let n = num_players(h);
+    fn load_options<H: SeplHost + ?Sized>(&self, h: &mut H) {
+        let model = &self.model;
+        let n = num_players(h).min(17);
+        let mut pairs = [PairStance::default(); PAIRS];
+        let mut names = core::array::from_fn(|_| String::new());
         for i in 1..n {
             let start = pair_index(i);
-            if i < n - 1 && i <= 15 {
-                call(
-                    h,
-                    EE_SCREENS_SEPL_OP_NAME_TO_LABEL,
-                    [self.player_names[i as usize - 1], 0, 0],
-                    [i as i32, 0, 0, 0],
-                );
+            if i + 1 < n {
+                names[i as usize - 1] = h.diplomacy_name(i);
             }
             for j in i + 1..n {
                 let index = start.wrapping_add(j).wrapping_sub(i).wrapping_sub(1) as usize;
                 let a = call(h, EE_SCREENS_SEPL_OP_ENEMY, [0; 3], [i as i32, j as i32, 0, 0]);
                 let b = call(h, EE_SCREENS_SEPL_OP_ENEMY, [0; 3], [j as i32, i as i32, 0, 0]);
-                if let Some(&button) = self.diplomacy.get(index) {
-                    call(h, EE_SCREENS_SEPL_OP_SET_DIPLOMACY, [button, 0, 0], [a.max(b), 0, 0, 0]);
-                }
+                pairs[index] = PairStance { allies: a == 0 && b == 0, drawn: true };
             }
         }
-        let v = world_get(h, EE_SCREENS_SEPL_WORLD_POPULATION);
-        set_slider(h, self.unit_limit, v);
-        let v = world_get(h, EE_SCREENS_SEPL_WORLD_WONDERS);
-        set_slider(h, self.wonders, v);
-        for (k, what) in [
+        {
+            let mut model = model.lock();
+            model.diplomacy.pairs = pairs;
+            model.diplomacy.names = std::sync::Arc::new(names);
+        }
+        let population = world_get(h, EE_SCREENS_SEPL_WORLD_POPULATION);
+        let wonders = world_get(h, EE_SCREENS_SEPL_WORLD_WONDERS);
+        let checks = [
             EE_SCREENS_SEPL_WORLD_VICTORY,
             EE_SCREENS_SEPL_WORLD_TEAMS,
             EE_SCREENS_SEPL_WORLD_CHEATS,
             EE_SCREENS_SEPL_WORLD_IMPROVEMENTS,
             EE_SCREENS_SEPL_WORLD_CARBON,
         ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = world_get(h, what) != 0;
-            set_checked(h, self.checks[k], on);
-        }
+        .map(|what| world_get(h, what) != 0);
+        let options = &mut model.lock().game_options;
+        options.population.set(population);
+        options.wonders.set(wonders);
+        options.checks = checks;
     }
 
     /// `Save`: each existing pair's stance both ways; with a player 0, the options to the world (most also to its
     /// game options).
-    pub fn save<H: SeplHost + ?Sized>(&self, h: &mut H) {
+    fn save_options<H: SeplHost + ?Sized>(&self, h: &mut H) {
+        let (grid, options) = {
+            let model = self.model.lock();
+            (model.diplomacy.clone(), model.game_options)
+        };
         for i in 1..=16u32 {
             if !player_exists(h, i) {
                 continue;
@@ -1178,8 +1122,7 @@ impl GamePage {
                 if !player_exists(h, j) {
                     continue;
                 }
-                let state =
-                    call(h, EE_SCREENS_SEPL_OP_DIPLOMACY, [self.diplomacy[(start + j - i - 1) as usize], 0, 0], [0; 4]);
+                let state = i32::from(!grid.pairs[(start + j - i - 1) as usize].allies);
                 call(h, EE_SCREENS_SEPL_OP_SET_STANCE, [0; 3], [i as i32, j as i32, state, 0]);
                 call(h, EE_SCREENS_SEPL_OP_SET_STANCE, [0; 3], [j as i32, i as i32, state, 0]);
             }
@@ -1187,10 +1130,10 @@ impl GamePage {
         if !player_exists(h, 0) {
             return;
         }
-        let v = slider(h, self.unit_limit);
+        let v = options.population.value;
         world_set(h, EE_SCREENS_SEPL_WORLD_POPULATION, v);
         world_set(h, EE_SCREENS_SEPL_WORLD_OPT_UNIT_LIMIT, v);
-        let v = slider(h, self.wonders);
+        let v = options.wonders.value;
         world_set(h, EE_SCREENS_SEPL_WORLD_WONDERS, v);
         world_set(h, EE_SCREENS_SEPL_WORLD_OPT_WONDERS, v);
         let pairs = [
@@ -1201,7 +1144,7 @@ impl GamePage {
             (EE_SCREENS_SEPL_WORLD_CARBON, 0),
         ];
         for (k, (world, option)) in pairs.into_iter().enumerate() {
-            let on = checked(h, self.checks[k]) as i32;
+            let on = options.checks[k] as i32;
             world_set(h, world, on);
             if option != 0 {
                 world_set(h, option, on);
@@ -1209,64 +1152,18 @@ impl GamePage {
         }
     }
 
-    /// The destructor's deletes, in its order.
-    fn destroy<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        for i in 0..15 {
-            delete(h, self.column_labels[i]);
-            delete(h, self.row_labels[i]);
-            delete(h, self.player_names[i]);
-        }
-        for &b in &self.diplomacy {
-            delete(h, b);
-        }
-        call(h, EE_SCREENS_SEPL_OP_RELEASE_BITMAPS, [0; 3], [0; 4]);
-        let rest = [
-            self.unit_limit_label,
-            self.unit_limit_count,
-            self.per_player_label,
-            self.per_player_count,
-            self.wonders_label,
-            self.wonders_count,
-            self.unit_limit,
-            self.wonders,
-            self.checks[0],
-            self.checks[1],
-            self.checks[2],
-            self.checks[3],
-            self.player_title,
-            self.title,
-            self.checks[4],
-        ];
-        for c in rest {
-            delete(h, c);
-        }
-    }
-}
-
-impl Players {
     /// `SetPlayerCount`: rows 1..count shown on the page and the rest hidden, the player combo refilled (Human,
     /// Player 2, ...), the diplomacy grid, and the world's player count posted as count + 1.
     pub fn set_player_count<H: SeplHost + ?Sized>(&self, h: &mut H, count: u32) {
-        call(h, EE_SCREENS_SEPL_OP_COMBO_CLEAR, [self.player_selection, 0, 0], [0; 4]);
+        let page = self.model.lock().player_page as u32;
         for i in 1..=count.min(16) {
-            self.rows[i as usize].show(h, self.page.get(), i);
-            if i > 1 {
-                append(
-                    h,
-                    self.player_selection,
-                    EE_SCREENS_SEPL_TEXT_STRING_NUMBER,
-                    EE_SCREENS_SEPL_IDS_SE_PLAYER,
-                    i as i32,
-                );
-            } else {
-                append(h, self.player_selection, EE_SCREENS_SEPL_TEXT_STRING, EE_SCREENS_SEPL_IDS_SE_HUMAN, 0);
-            }
+            self.rows[i as usize].show(h, page, &self.model);
         }
-        set_selection(h, self.player_selection, 0);
+        self.model.lock().player_selector.reset(count);
+        h.player_changed();
         for i in count.wrapping_add(1)..=16 {
-            self.rows[i as usize].hide(h);
+            self.rows[i as usize].hide(&self.model);
         }
-        self.game.set_player_count(h, count);
         call(h, EE_SCREENS_SEPL_OP_POST_PLAYER_COUNT, [0; 3], [count.wrapping_add(1) as i32, 0, 0, 0]);
     }
 
@@ -1274,51 +1171,27 @@ impl Players {
     fn show_rows<H: SeplHost + ?Sized>(&self, h: &mut H, page: u32, count: u32) {
         let mut i = 0u32;
         loop {
-            self.rows[i as usize].show(h, page, i);
+            self.rows[i as usize].show(h, page, &self.model);
             i += 1;
             if i > count || i > 16 {
                 break;
             }
         }
         for i in count.wrapping_add(1)..=16 {
-            self.rows[i as usize].hide(h);
+            self.rows[i as usize].hide(&self.model);
         }
     }
 
-    /// The headers of page 1, 2 or the AI settings shown, the others hidden.
-    fn show_headers<H: SeplHost + ?Sized>(&self, h: &mut H, page: u32) {
-        let first = page == EE_SCREENS_SEPL_PAGE1;
-        for c in [self.title, self.start_epoch_label, self.end_epoch_label].into_iter().chain(self.column_labels) {
-            display(h, c, first);
-        }
-        for c in [self.civilization_label, self.player_label].into_iter().chain(self.los_labels) {
-            display(h, c, page == EE_SCREENS_SEPL_PAGE2);
-        }
-        for c in self.ai_labels {
-            display(h, c, page == EE_SCREENS_SEPL_AI_SETTINGS);
-        }
-    }
-
-    /// `Refresh`: page 1's headers, the player counts (2 up to the world's players - 1), `gMaxPlayers - 1`
+    /// Refresh the first page, the player limit and the current number of active
     /// players, the tech type lists.
     pub fn refresh<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        self.show_headers(h, EE_SCREENS_SEPL_PAGE1);
-        call(h, EE_SCREENS_SEPL_OP_COMBO_CLEAR, [self.max_player, 0, 0], [0; 4]);
-        let n = num_players(h);
-        for count in 2..n {
-            append(
-                h,
-                self.max_player,
-                EE_SCREENS_SEPL_TEXT_NUMBER_STRING,
-                EE_SCREENS_SEPL_IDS_SE_PLAYERS,
-                count as i32,
-            );
-        }
-        let count = list_selection(h, self.max_player).wrapping_add(2);
-        self.show_rows(h, EE_SCREENS_SEPL_PAGE1, count);
+        self.model.lock().player_headings.page = EE_SCREENS_SEPL_PAGE1;
+        let limit = num_players(h).saturating_sub(1).clamp(2, 16);
         let max = call(h, EE_SCREENS_SEPL_OP_MAX_PLAYERS, [0; 3], [0; 4]) as u32;
-        set_selection(h, self.max_player, max.wrapping_sub(3));
-        self.set_player_count(h, max.wrapping_sub(1));
+        let count = max.saturating_sub(1).clamp(2, limit);
+        self.model.lock().player_counts = PlayerCounts { limit, selected: (count > 2).then_some((count - 2) as usize) };
+        self.show_rows(h, EE_SCREENS_SEPL_PAGE1, 2);
+        self.set_player_count(h, count);
         self.build_tech_type_lists(h);
     }
 
@@ -1326,49 +1199,55 @@ impl Players {
     pub fn load<H: SeplHost + ?Sized>(&self, h: &mut H) {
         self.refresh(h);
         let n = num_players(h);
+        let catalog = h.civilizations();
         for i in 0..n.min(17) {
-            self.rows[i as usize].load(h, i);
+            let file = if i == 0 { Vec::new() } else { h.civilization(i) };
+            self.model.lock().player_civs[i as usize].load(catalog.clone(), &file);
+            self.rows[i as usize].load(h, &self.model);
         }
-        self.game.load(h);
+        self.load_options(h);
     }
 
-    /// `Enter`: page 1 checked (its tab's own event switches the page), the player pages' controls enabled, the
-    /// player combo moved to (5, 74).
+    /// Reenter on the resources page, even when the previous visit ended on another page.
     pub fn enter<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        self.page.set(EE_SCREENS_SEPL_PAGE1);
-        call(h, EE_SCREENS_SEPL_OP_RADIO_CHECK, [self.tabs[0], 0, 0], [0; 4]);
-        group(h, self.tabs[0], 5, false);
-        group(h, self.tabs[0], 4, true);
-        group(h, self.tabs[0], 8, false);
-        let (mut i, mut f) = ([0i32; 4], [5.0f32, 74.0, 0.0, 0.0]);
-        h.op(EE_SCREENS_SEPL_OP_SET_LOCATION, [self.player_selection, 0, 0], &mut i, &mut f);
+        self.select_page(h, PlayerPage::Resources);
+        self.model.lock().player_selector.origin = [5, 74];
     }
 
-    /// `Leave`: the tech tree and options pages' controls disabled, the player combo hidden, the edits stored.
+    /// Hide the player selector and store edits before leaving the tab.
     pub fn leave<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        group(h, self.selects[3], 5, false);
-        group(h, self.selects[3], 8, false);
-        display(h, self.player_selection, false);
+        self.model.lock().player_selector.visible = false;
         self.store(h);
     }
 
-    /// `GetPlayerCount`: the max-players combo's selection + 2.
-    pub fn player_count<H: SeplHost + ?Sized>(&self, h: &mut H) -> u32 {
-        list_selection(h, self.max_player).wrapping_add(2)
+    pub(crate) fn choose_count<H: SeplHost + ?Sized>(&self, h: &mut H, count: u32) {
+        {
+            let mut model = self.model.lock();
+            if !(2..=model.player_counts.limit).contains(&count) {
+                return;
+            }
+            model.player_counts.selected = Some((count - 2) as usize);
+        }
+        self.set_player_count(h, count);
+    }
+
+    /// Current player count, excluding Gaia.
+    pub fn player_count(&self) -> u32 {
+        self.model.lock().player_counts.count()
     }
 
     /// `MarkPlayerChanged`: changed, and needing a full tech tree reload when `refresh`.
     pub fn mark_changed(&self, player: u32, refresh: bool) {
-        if let Some(c) = self.changes.get(player as usize) {
-            let (_, r) = c.get();
-            c.set((true, r || refresh));
+        let mut model = self.model.lock();
+        if let Some(pending) = model.player_updates.reloads.get_mut(player as usize) {
+            *pending = Some(refresh || pending.unwrap_or_default());
         }
     }
 
     /// `Store`: the rows' epochs saved, all settings applied, each changed player's epoch media and tech tree
     /// reloaded by the load thread, the mini-map redrawn after a colour change.
     pub fn store<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        let count = list_selection(h, self.max_player).wrapping_add(3);
+        let count = self.player_count() + 1;
         for i in 1..count.min(17) {
             self.save_row(h, i);
         }
@@ -1376,34 +1255,25 @@ impl Players {
         let post = |h: &mut H, message: i32, player: usize, value: i32| {
             call(h, EE_SCREENS_SEPL_OP_LOAD_THREAD, [0; 3], [message, player as i32, value, 0]);
         };
-        for i in 0..17 {
-            if self.changes[i].get().0 {
-                post(h, 406, i, 0);
+        // A callback can mark another change while the work is being posted.
+        // Take only this batch and never keep the model lock while calling the host.
+        let updates = std::mem::take(&mut self.model.lock().player_updates);
+        for message in [406, 403, 407] {
+            for (i, &reload) in updates.reloads.iter().enumerate() {
+                if let Some(full) = reload {
+                    post(h, message, i, i32::from(message == 403 && full));
+                }
             }
         }
-        for i in 0..17 {
-            let (changed, refresh) = self.changes[i].get();
-            if changed {
-                post(h, 403, i, refresh as i32);
-            }
-        }
-        for i in 0..17 {
-            if self.changes[i].get().0 {
-                post(h, 407, i, 0);
-                self.changes[i].set((false, false));
-            }
-        }
-        if self.dirty.get() {
+        if updates.redraw_minimap {
             call(h, EE_SCREENS_SEPL_OP_MINIMAP_REDRAW, [0; 3], [0; 4]);
-            self.dirty.set(false);
         }
     }
 
     /// `EESEPlayerRow::Save`: row `player`'s epochs to its tech tree, the player marked changed if the start moved.
     fn save_row<H: SeplHost + ?Sized>(&self, h: &mut H, player: u32) {
-        let row = &self.rows[player as usize];
-        let start = selection(h, row.start_epoch);
-        let end = selection(h, row.end_epoch).wrapping_add(start);
+        let range = self.model.lock().player_epochs[player as usize];
+        let (start, end) = (range.start, range.end);
         if start != player_get(h, player, EE_SCREENS_SEPL_PV_CURRENT_EPOCH, 0) as u32 {
             self.mark_changed(player, true);
         }
@@ -1413,43 +1283,39 @@ impl Players {
     /// `EESEPlayerRow::ApplySettings`: row `player` to its player.
     fn apply_row<H: SeplHost + ?Sized>(&self, h: &mut H, player: u32) {
         let row = &self.rows[player as usize];
-        for i in 0..5 {
-            let v = call(h, EE_SCREENS_SEPL_OP_EDIT_INT, [row.values[i], 0, 0], [0; 4]);
+        let caps = self.model.lock().player_resources[row.player]
+            .caps
+            .each_ref()
+            .map(|text| crate::screens::hud_direct::atoi(text.as_bytes()));
+        for (i, v) in caps.into_iter().enumerate() {
             player_set(h, player, EE_SCREENS_SEPL_PV_CAP, i as i32 + 2, v);
         }
-        if call(h, EE_SCREENS_SEPL_OP_APPLY_COLOR, [row.color, 0, 0], [player as i32, 0, 0, 0]) != 0 {
-            self.dirty.set(true);
+        let c = self.model.lock().player_identities[row.player].color as i32;
+        if call(h, EE_SCREENS_SEPL_OP_APPLY_COLOR, [0; 3], [player as i32, c, 0, 0]) != 0 {
+            self.model.lock().player_updates.redraw_minimap = true;
         }
-        let c = color(h, row.color);
         player_set(h, player, EE_SCREENS_SEPL_PV_OPTIONS_COLOR, 0, c);
-        let cpu = checked(h, row.cpu_only) as i32;
+        let flags = self.model.lock().player_checks[row.player];
+        let cpu = i32::from(flags.cpu_only);
         player_set(h, player, EE_SCREENS_SEPL_PV_OPTIONS_CPU, 0, cpu);
-        let engine = if row.engine != 0 {
-            let choice = selection(h, row.engine);
-            let count = crate::cp_engine::ee_cp_engine_choice_count() as u32;
-            if choice == NONE || choice >= count {
-                0
-            } else {
-                choice
-            }
-        } else {
-            0
-        };
-        if row.engine != 0 {
+        let engine = self.model.lock().player_engines[row.player].to_save();
+        if let Some(engine) = engine {
             player_set(h, player, EE_SCREENS_SEPL_PV_OPTIONS_ENGINE, 0, engine as i32);
         }
-        call(h, EE_SCREENS_SEPL_OP_NAME_FROM_EDIT, [row.name, 0, 0], [player as i32, 0, 0, 0]);
-        let los = checked(h, row.shared_los) as i32;
+        let name = self.model.lock().player_identities[row.player].name.clone();
+        h.set_player_name(player, &name);
+        let los = i32::from(flags.shared_los);
         player_set(h, player, EE_SCREENS_SEPL_PV_SHARED_LOS, 0, los);
-        let changed = call(h, EE_SCREENS_SEPL_OP_CIV_APPLY, [row.control, 0, 0], [player as i32, 0, 0, 0]) != 0;
+        let civ = self.model.lock().player_civs[row.player].clone();
+        let changed = h.apply_civilization(player, civ.to_save());
         if is_computer(h, player) {
             for k in 0..EE_SCREENS_SEPL_AI_COUNT {
-                let on = checked(h, row.ai[k]) as i32;
+                let on = i32::from(flags.ai[k]);
                 player_set(h, player, EE_SCREENS_SEPL_PV_AI, k as i32, on);
             }
-            let v = slider(h, row.slider);
+            let v = flags.citizens.value;
             player_set(h, player, EE_SCREENS_SEPL_PV_CITIZENS, 0, v);
-            if row.engine != 0 {
+            if let Some(engine) = engine {
                 call(h, EE_SCREENS_SEPL_OP_APPLY_ENGINE, [0; 3], [player as i32, engine as i32, 0, 0]);
             }
         }
@@ -1463,7 +1329,7 @@ impl Players {
     pub fn copy_first_to_all<H: SeplHost + ?Sized>(&self, h: &mut H) {
         let n = num_players(h);
         for i in 1..n.min(17) {
-            self.rows[i as usize].copy_from(h, &self.rows[0]);
+            self.rows[i as usize].copy_from(&self.rows[0], &self.model);
         }
     }
 
@@ -1476,7 +1342,7 @@ impl Players {
                 self.apply_row(h, i);
             }
         }
-        self.game.save(h);
+        self.save_options(h);
         call(h, EE_SCREENS_SEPL_OP_MINIMAP_RECOLOR, [0; 3], [0; 4]);
     }
 
@@ -1489,166 +1355,104 @@ impl Players {
     /// `FillTechLists`: both tech lists for the chosen player and the checked unit type (units, buildings, heroes,
     /// else technologies).
     pub fn fill_tech_lists<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        let mut which = 3;
-        for k in 0..3 {
-            if call(h, EE_SCREENS_SEPL_OP_RADIO_CHECKED, [self.type_buttons[k], 0, 0], [0; 4]) != 0 {
-                which = k as i32;
-                break;
-            }
-        }
-        let p = [self.tech_list, self.other_tech_list, self.player_selection];
-        call(h, EE_SCREENS_SEPL_OP_FILL_TECHS, p, [which, 0, 0, 0]);
+        self.update_lists(h, false);
     }
 
-    /// `RebuildTechLists`.
     pub fn rebuild_tech_lists<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        call(h, EE_SCREENS_SEPL_OP_REBUILD_TECHS, [self.tech_list, self.other_tech_list, 0], [0; 4]);
+        self.update_lists(h, true);
     }
 
-    /// `SelectPage`: the page's control groups enabled, its headers and rows shown; nothing if already there.
-    pub fn select_page<H: SeplHost + ?Sized>(&self, h: &mut H, page: u32) {
-        if self.page.get() == page {
-            return;
-        }
-        self.page.set(page);
-        let form = self.tabs[0];
-        match page {
-            EE_SCREENS_SEPL_PAGE1 | EE_SCREENS_SEPL_PAGE2 | EE_SCREENS_SEPL_AI_SETTINGS => {
-                group(h, form, 4, true);
-                group(h, form, 5, false);
-                group(h, form, 8, false);
-                display(h, self.player_selection, false);
-                self.show_headers(h, page);
-                let count = list_selection(h, self.max_player).wrapping_add(2);
-                self.show_rows(h, page, count);
+    fn update_lists<H: SeplHost + ?Sized>(&self, h: &mut H, rebuild: bool) {
+        let request = {
+            let model = self.model.lock();
+            tech::Request {
+                filter: model.tech_filter,
+                player: model.player_selector.index() as u32 + 1,
+                by_epoch: model.display_epochs,
+                rebuild: rebuild.then(|| model.tech_lists.clone()),
             }
-            EE_SCREENS_SEPL_TECH_TREE => {
-                group(h, form, 4, false);
-                group(h, form, 5, true);
-                group(h, form, 8, false);
-                display(h, self.player_selection, true);
-            }
-            EE_SCREENS_SEPL_OPTIONS => {
-                group(h, form, 4, false);
-                group(h, form, 5, false);
-                group(h, form, 8, true);
-                display(h, self.player_selection, false);
-            }
-            _ => {}
-        }
+        };
+        let lists = h.technology_lists(request);
+        self.model.lock().tech_lists = lists;
     }
 
-    /// The destructor: every control deleted in the original's order, the game page's among them.
-    pub fn destroy<H: SeplHost + ?Sized>(&self, h: &mut H) {
-        delete(h, self.title);
-        delete(h, self.max_players_label);
-        self.game.destroy(h);
-        let mut order: Vec<usize> = self.column_labels.to_vec();
-        order.extend(self.los_labels);
-        order.extend([self.start_epoch_label, self.end_epoch_label, self.player_label, self.max_player]);
-        order.push(self.civilization_label);
-        order.extend(self.tabs);
-        order.push(self.set_players);
-        order.extend([self.tech_player_label, self.unit_types_label, self.enable_label, self.disable_label]);
-        order.extend(self.type_buttons);
-        order.extend([self.tech_list, self.other_tech_list]);
-        order.extend(self.selects);
-        order.extend([self.all_players_label, self.display_epoch]);
-        order.extend(self.ai_labels);
-        for c in order {
-            delete(h, c);
-        }
-        for row in &self.rows {
-            let mut order = vec![row.title, row.start_epoch, row.end_epoch, row.name, row.color, row.control];
-            order.extend([row.cpu_only, row.shared_los, row.engine]);
-            order.extend(row.values);
-            order.extend(row.ai);
-            order.extend([row.slider, row.slider_label]);
-            for c in order {
-                delete(h, c);
+    /// Keep the last player headings and rows while Tech or Options is visible.
+    pub fn select_page<H: SeplHost + ?Sized>(&self, h: &mut H, page: PlayerPage) {
+        let count = {
+            let mut model = self.model.lock();
+            if model.player_page == page {
+                return;
             }
-        }
-    }
-
-    /// A player row's control by `EE_SCREENS_SEPL_ROW_*` (the editor gate's epoch step); 0 for none.
-    pub fn row_control(&self, row: u32, which: u32) -> usize {
-        match (self.rows.get(row as usize), which) {
-            (Some(r), EE_SCREENS_SEPL_ROW_START_EPOCH) => r.start_epoch,
-            (Some(r), EE_SCREENS_SEPL_ROW_END_EPOCH) => r.end_epoch,
-            _ => 0,
-        }
+            model.player_page = page;
+            model.player_selector.visible = page == PlayerPage::Tech;
+            if matches!(page, PlayerPage::Tech | PlayerPage::Options) {
+                return;
+            }
+            model.player_headings.page = page as u32;
+            model.player_counts.count()
+        };
+        self.show_rows(h, page as u32, count);
     }
 }
-
-/// A row's start and end epoch combo boxes (`ee_screens_sepl_row_control`).
-pub const EE_SCREENS_SEPL_ROW_START_EPOCH: u32 = 1;
-pub const EE_SCREENS_SEPL_ROW_END_EPOCH: u32 = 2;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-
-    /// A recording host: controls are handles from 1 with their records; a rectangle is its record's (right and
-    /// bottom one less than left + width and top + height, as `GERectangle(point, w, h)`); display modes, checks,
-    /// selections and sliders are kept; every other op is logged.
     #[derive(Default)]
     struct Rec {
-        made: Vec<EeScreensSeplCtl>,
-        mode: HashMap<usize, i32>,
-        on: HashMap<usize, bool>,
-        sel: HashMap<usize, u32>,
-        value: HashMap<usize, i32>,
         log: Vec<(u32, [usize; 3], [i32; 4])>,
         players: u32,
         computer: bool,
         current_epoch: i32,
+        engines: [i32; 17],
+        on_post: Option<std::sync::Arc<Players>>,
+        names: std::collections::HashMap<u32, Vec<u8>>,
     }
 
     impl SeplHost for Rec {
-        fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+        fn engine_count(&mut self) -> u32 {
+            5
+        }
+
+        fn player_name(&mut self, player: u32) -> Vec<u8> {
+            self.names.get(&player).cloned().unwrap_or_default()
+        }
+
+        fn set_player_name(&mut self, player: u32, name: &[u8]) {
+            self.names.insert(player, name.to_vec());
+        }
+
+        fn diplomacy_name(&mut self, player: u32) -> String {
+            format!("Player {player}")
+        }
+
+        fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
             match op {
-                EE_SCREENS_SEPL_OP_MAKE => {
-                    let c = unsafe { *(p[1] as *const EeScreensSeplCtl) };
-                    self.made.push(c);
-                    unsafe { *(p[0] as *mut usize) = self.made.len() };
+                EE_SCREENS_SEPL_OP_UNIT_LIMIT_RULES => {
+                    *i = [100, 1200, 500, 0];
                     0
                 }
-                EE_SCREENS_SEPL_OP_RECT => {
-                    let c = self.made[p[0] - 1];
-                    let h = if c.flags & EE_SCREENS_SEPL_FONT_HEIGHT != 0 { 16.0 + c.h } else { c.h.max(24.0) };
-                    *f = [c.x, c.y, c.x + c.w.max(100.0) - 1.0, c.y + h - 1.0];
-                    0
-                }
-                EE_SCREENS_SEPL_OP_SET_DISPLAY => {
-                    self.mode.insert(p[0], i[0]);
-                    0
-                }
-                EE_SCREENS_SEPL_OP_DISPLAY => *self.mode.get(&p[0]).unwrap_or(&1),
-                EE_SCREENS_SEPL_OP_SET_CHECKED => {
-                    self.on.insert(p[0], i[0] != 0);
-                    0
-                }
-                EE_SCREENS_SEPL_OP_CHECKED | EE_SCREENS_SEPL_OP_RADIO_CHECKED => {
-                    *self.on.get(&p[0]).unwrap_or(&false) as i32
-                }
-                EE_SCREENS_SEPL_OP_SET_SELECTION => {
-                    self.sel.insert(p[0], i[0] as u32);
-                    0
-                }
-                EE_SCREENS_SEPL_OP_COMBO_SELECTION | EE_SCREENS_SEPL_OP_LIST_SELECTION => {
-                    *self.sel.get(&p[0]).unwrap_or(&u32::MAX) as i32
-                }
-                EE_SCREENS_SEPL_OP_SET_SLIDER => {
-                    self.value.insert(p[0], i[0]);
-                    0
-                }
-                EE_SCREENS_SEPL_OP_SLIDER => *self.value.get(&p[0]).unwrap_or(&0),
                 EE_SCREENS_SEPL_OP_NUM_PLAYERS => self.players as i32,
                 EE_SCREENS_SEPL_OP_PLAYER_EXISTS => ((i[0] as u32) < self.players) as i32,
+                // Asymmetric on purpose, player 2 considers player 1 an enemy.
+                EE_SCREENS_SEPL_OP_ENEMY => i32::from(i[0] == 2 && i[1] == 1),
                 EE_SCREENS_SEPL_OP_IS_COMPUTER => self.computer as i32,
+                EE_SCREENS_SEPL_OP_PLAYER_GET if i[1] == EE_SCREENS_SEPL_PV_OPTIONS_ENGINE => {
+                    self.engines[i[0] as usize]
+                }
+                EE_SCREENS_SEPL_OP_PLAYER_SET if i[1] == EE_SCREENS_SEPL_PV_OPTIONS_ENGINE => {
+                    self.engines[i[0] as usize] = i[3];
+                    0
+                }
                 EE_SCREENS_SEPL_OP_PLAYER_GET if i[1] == EE_SCREENS_SEPL_PV_CURRENT_EPOCH => self.current_epoch,
                 EE_SCREENS_SEPL_OP_MAX_PLAYERS => 4,
+                EE_SCREENS_SEPL_OP_LOAD_THREAD => {
+                    if let Some(tab) = self.on_post.take() {
+                        tab.mark_changed(2, true);
+                    }
+                    self.log.push((op, p, *i));
+                    0
+                }
                 _ => {
                     self.log.push((op, p, *i));
                     0
@@ -1660,7 +1464,7 @@ mod tests {
     fn made() -> (Rec, Players, u32) {
         let mut h = Rec { players: 5, ..Default::default() };
         let mut index = 270;
-        let p = Players::new(&mut h, 99, 1000, &mut index);
+        let p = Players::new(&mut h, &mut index, Default::default());
         (h, p, index)
     }
 
@@ -1674,97 +1478,356 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_makes_its_controls_in_the_originals_order_and_ids() {
-        let (h, p, index) = made();
+    fn the_tab_reserves_the_original_ids_without_allocating_controls() {
+        let (_, p, index) = made();
         // 25 headers, the combo, Set All Players, row 0 (18), rows 1..16 (24 each), 5 tabs; 4 tech labels, 4 type
         // buttons, 2 lists, 4 arrows, the check box; 15 + 30 grid labels, 120 buttons, 2 titles, 6 labels, 2
         // sliders, 5 boxes
-        let count = 25 + 1 + 1 + 18 + 16 * 24 + 5 + 4 + 4 + 2 + 4 + 1 + 45 + 120 + 2 + 6 + 2 + 5;
-        assert_eq!(h.made.len(), count);
+        let player_controls = 1 + 1 + 18 + 16 * 24 + 5;
+        let count = 25 + player_controls + 4 + 4 + 2 + 4 + 1 + 45 + 120 + 2 + 6 + 2 + 5;
         assert_eq!(index, 270 + count as u32);
-        for (k, c) in h.made.iter().enumerate() {
-            assert_eq!(c.index, 270 + k as u32);
-        }
+        let headings = p.model.lock().player_headings;
+        let slots: Vec<_> = (270..index)
+            .filter(|&slot| {
+                if let Some(id) = headings.player_row_id(slot) {
+                    return civs::Civilization::row(id).is_none()
+                        && engine::EngineChoice::row(id).is_none()
+                        && epochs::EpochField::by_id(id).is_none()
+                        && PlayerCheck::by_id(id).is_none()
+                        && PlayerResource::by_id(id).is_none()
+                        && PlayerIdentity::title_row(id).is_none()
+                        && PlayerIdentity::name_row(id).is_none()
+                        && PlayerIdentity::color_row(id).is_none()
+                        && citizens_row(id).is_none()
+                        && citizens_row(id - 1).is_none();
+                }
+                false
+            })
+            .collect();
+        assert!(slots.is_empty(), "unmapped player slots {slots:?}");
         // the rows' ids from 400: row 0 takes 18, the others 24 (the title keeps 0x13d but takes an id)
-        assert_eq!(h.made[p.rows[0].values[0] - 1].id, 400);
-        assert_eq!(h.made[p.rows[1].values[0] - 1].id, 419);
-        assert_eq!(h.made[p.rows[1].title - 1].id, 0x13d);
-        assert_eq!(h.made[p.rows[1].name - 1].id, 427);
-        assert_eq!(h.made[p.rows[2].values[0] - 1].id, 443);
-        assert_eq!(h.made[p.rows[16].slider_label - 1].id, 418 + 16 * 24 - 1);
+        assert_eq!(PlayerResource::by_id(400).unwrap().row, 0);
+        assert_eq!(PlayerResource::by_id(419).unwrap().row, 1);
+        assert_eq!(PlayerIdentity::title_row(418), Some(1));
+        assert_eq!(PlayerIdentity::name_row(427), Some(1));
+        assert_eq!(PlayerResource::by_id(443).unwrap().row, 2);
+        assert_eq!(citizens_row(418 + 16 * 24 - 2), Some(16));
+        assert_eq!(citizens_row(418 + 16 * 24 - 1), None);
         // the game page's ids from 1200: 15 columns, 15 rows with names, then the grid
-        assert_eq!(h.made[p.game.column_labels[0] - 1].id, 1200);
-        assert_eq!(h.made[p.game.player_names[14] - 1].id, 1244);
-        assert_eq!(h.made[p.game.diplomacy[0] - 1].id, 1245);
-        assert_eq!(h.made[p.game.diplomacy[15] - 1].id, 1260);
-        assert_eq!(h.made[p.game.diplomacy[119] - 1].id, 1364);
-        let b = &h.made[p.game.diplomacy[15] - 1];
-        assert_eq!((b.x, b.y), (2.0 * 25.0 + 274.0, 25.0 + 125.0));
+        let grid = p.model.lock().diplomacy.clone();
+        let first = grid.first_slot.unwrap();
+        assert_eq!(grid.label_at(first - 45), Some(1200));
+        assert_eq!(grid.label_at(first - 1), Some(1244));
+        assert_eq!(grid.label_at(first), None);
+        assert_eq!(grid.control_at(first), Some(1245));
+        assert_eq!(grid.control_at(first + 15), Some(1260));
+        assert_eq!(grid.control_at(first + 119), Some(1364));
+        assert_eq!(grid.control_at(first + 120), None);
         // Build/Repair's header is the one in gU531930
-        assert_eq!(h.made[p.ai_labels[4] - 1].font, EE_SCREENS_SEPL_FONT_530);
-        // the tabs in the three page groups, each right of the one before, the first checked
-        let tab = &h.made[p.tabs[1] - 1];
-        assert_eq!(tab.groups, (1 << 4) | (1 << 5) | (1 << 8));
-        assert_eq!(tab.x, 100.0);
-        assert_eq!(h.made[p.tabs[0] - 1].extra[0], 1);
-        // the start epochs' events over their end epochs
-        let starts = h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_EVENT && e.2[1] == 1).count();
-        assert_eq!(starts, 17);
+        let headings = p.model.lock().player_headings;
+        assert_eq!(headings.by_id(0x17a).unwrap().font_height, 20);
+        assert_eq!(headings.at(first + 121).unwrap().id, 0x17b);
+        assert_eq!(headings.at(270 + 19).unwrap().font_height, 11);
+        assert_eq!(headings.by_id(0x145).unwrap(), headings.at(270 + 25 + player_controls as u32).unwrap());
+        assert!(headings.at(270 + 25).is_none());
+        for (i, page) in PlayerPage::ALL.into_iter().enumerate() {
+            assert_eq!(headings.tab_at(270 + 25 + player_controls as u32 - 5 + i as u32), Some(page));
+            assert_eq!(PlayerPage::from_id(page.id()), Some(page));
+        }
+        assert_eq!(PlayerPage::Options.string(), 20546);
+        assert_eq!(p.model.lock().player_epochs[0].end, 14);
     }
 
     #[test]
-    fn select_page_switches_groups_once() {
+    fn max_players_uses_world_limit_updates_rows_and_posts_the_count_including_gaia() {
+        let (mut h, tab, _) = made();
+        assert!(tab.model.lock().player_headings.is_max_players(295));
+        assert_eq!(tab.model.lock().player_counts.selection(), None);
+        tab.refresh(&mut h);
+        assert_eq!(tab.model.lock().player_counts.labels("Players"), ["2 Players", "3 Players", "4 Players"]);
+        assert_eq!(tab.player_count(), 3);
+        h.log.clear();
+        tab.choose_count(&mut h, 4);
+        tab.choose_count(&mut h, 5);
+        assert_eq!(tab.model.lock().player_counts.selection(), Some(2));
+        assert_eq!(tab.player_count(), 4);
+        let posts: Vec<_> =
+            h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_POST_PLAYER_COUNT).map(|e| e.2[0]).collect();
+        assert_eq!(posts, [5]);
+        tab.choose_count(&mut h, 2);
+        assert_eq!(tab.model.lock().player_counts.selection(), Some(0));
+    }
+
+    #[test]
+    fn switching_owner_updates_tech_lists_and_changing_player_count_resets_to_human() {
+        let (mut host, tab, _) = made();
+        tab.refresh(&mut host);
+        let selector = tab.model.lock().player_selector;
+        assert_eq!(
+            selector.labels(|id| if id == EE_SCREENS_SEPL_IDS_SE_HUMAN { "Human".into() } else { "Player".into() }),
+            ["Human", "Player 2", "Player 3"]
+        );
+        assert_eq!(selector.selected, None);
+        assert!(tab.model.lock().player_selector.select(0));
+        assert_eq!(tab.model.lock().player_selector.selected, None);
+        assert!(tab.model.lock().player_selector.select(2));
+        assert!(!tab.model.lock().player_selector.select(3));
+        tab.fill_tech_lists(&mut host);
+        assert_eq!(host.log.last().unwrap().2[1], 3);
+        tab.choose_count(&mut host, 2);
+        assert_eq!(tab.model.lock().player_selector.selected, None);
+        tab.fill_tech_lists(&mut host);
+        assert_eq!(host.log.last().unwrap().2[1], 1);
+    }
+
+    #[test]
+    fn transfer_arrows_use_inclusive_ranges_and_skip_empty_lists() {
+        let (_, tab, _) = made();
+        let headers = tab.model.lock().player_headings;
+        let first = headers.tech.unwrap() + 9;
+        assert!(headers.is_display_epochs(first + 5));
+        assert!(!headers.is_display_epochs(first + 4));
+        for (i, arrow) in TechArrow::ALL.into_iter().enumerate() {
+            assert_eq!(headers.tech_arrow_at(first + i as u32), Some(arrow));
+            assert_eq!(TechArrow::from_id(0x156 + i as u32), Some(arrow));
+            assert_eq!(arrow.moves_from_enabled(), i % 2 == 0);
+            assert_eq!(arrow.range(0, 0), None);
+            if i < 2 {
+                assert_eq!(arrow.range(8, 7), Some([7, 7]));
+                assert_eq!(arrow.range(8, -1), None);
+                assert_eq!(arrow.range(8, 8), None);
+            } else {
+                assert_eq!(arrow.range(5, -1), Some([0, 4]));
+            }
+        }
+        assert_eq!(headers.tech_arrow_at(first + 4), None);
+    }
+
+    #[test]
+    fn technology_filters_fill_both_lists_for_the_active_player() {
+        let (mut host, tab, _) = made();
+        let first = tab.model.lock().player_headings.tech.unwrap() + PlayerHeadings::TECH;
+        for (index, filter) in TechFilter::ALL.into_iter().enumerate() {
+            assert_eq!(TechFilter::from_id(0x14a + index as u32), Some(filter));
+            assert_eq!(tab.model.lock().player_headings.tech_filter_at(first + index as u32), Some(filter));
+            tab.model.lock().tech_filter = filter;
+            host.log.clear();
+            tab.fill_tech_lists(&mut host);
+            let call = host.log.last().unwrap();
+            assert_eq!(call.0, EE_SCREENS_SEPL_OP_FILL_TECHS);
+            assert_eq!(call.1, [0; 3]);
+            assert_eq!(call.2[0], index as i32);
+        }
+        assert_eq!(TechFilter::from_id(0x14e), None);
+    }
+
+    #[test]
+    fn select_page_switches_models_without_host_group_calls() {
         let (mut h, p, _) = made();
         h.log.clear();
-        p.select_page(&mut h, EE_SCREENS_SEPL_PAGE1);
+        p.select_page(&mut h, PlayerPage::Resources);
         assert!(h.log.is_empty(), "already on page 1");
-        p.select_page(&mut h, EE_SCREENS_SEPL_TECH_TREE);
-        let groups: Vec<[i32; 4]> = h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_GROUP).map(|e| e.2).collect();
-        assert_eq!(groups, vec![[4, 0, 0, 0], [5, 1, 0, 0], [8, 0, 0, 0]]);
-        assert_eq!(h.mode[&p.player_selection], EE_SCREENS_SEPL_SHOWN);
-        p.select_page(&mut h, EE_SCREENS_SEPL_PAGE2);
-        assert_eq!(h.mode[&p.civilization_label], EE_SCREENS_SEPL_SHOWN);
-        assert_eq!(h.mode[&p.title], EE_SCREENS_SEPL_HIDDEN);
-        assert_eq!(h.mode[&p.player_selection], EE_SCREENS_SEPL_HIDDEN);
+        p.select_page(&mut h, PlayerPage::Tech);
+        assert!(h.log.is_empty());
+        assert!(p.model.lock().player_selector.visible);
+        p.select_page(&mut h, PlayerPage::Options);
+        assert!(h.log.is_empty());
+        assert!(!p.model.lock().player_selector.visible);
+        p.select_page(&mut h, PlayerPage::Players);
+        let headings = p.model.lock().player_headings;
+        assert!(headings.by_id(0x13e).unwrap().shown);
+        assert!(!headings.by_id(0x12e).unwrap().shown);
+        assert!(headings.by_id(0x143).unwrap().shown);
+        p.select_page(&mut h, PlayerPage::Ai);
+        let headings = p.model.lock().player_headings;
+        assert!(!headings.by_id(0x13e).unwrap().shown);
+        assert!(headings.by_id(0x175).unwrap().shown);
+        p.enter(&mut h);
+        assert_eq!(p.model.lock().player_page, PlayerPage::Resources);
+        assert!(p.model.lock().player_headings.by_id(0x12e).unwrap().shown);
+        assert!(!p.model.lock().player_selector.visible);
     }
 
     #[test]
     fn rows_show_their_page_controls_by_player_kind() {
         let (mut h, p, _) = made();
         let r = p.rows[2];
-        r.show(&mut h, EE_SCREENS_SEPL_PAGE2, 2);
-        assert_eq!(h.mode[&r.shared_los], EE_SCREENS_SEPL_SHOWN);
-        assert_eq!(h.mode[&r.cpu_only], EE_SCREENS_SEPL_HIDDEN, "a human player has no CPU-only box");
-        r.show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, 2);
-        assert_eq!(h.mode[&r.ai[0]], EE_SCREENS_SEPL_HIDDEN);
+        r.show(&mut h, EE_SCREENS_SEPL_PAGE2, &p.model);
+        assert!(p.model.lock().player_checks[2].show_los);
+        assert!(!p.model.lock().player_checks[2].show_cpu, "a human player has no CPU-only box");
+        r.show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, &p.model);
+        assert!(!p.model.lock().player_checks[2].show_ai);
         h.computer = true;
-        r.show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, 2);
-        assert_eq!(h.mode[&r.ai[7]], EE_SCREENS_SEPL_SHOWN);
-        assert_eq!(h.mode[&r.slider_label], EE_SCREENS_SEPL_SHOWN);
+        r.show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, &p.model);
+        assert!(p.model.lock().player_checks[2].show_ai);
+        assert_eq!(p.model.lock().player_checks[2].citizens.rect, [570, 156, 685, 175]);
         // a row past the players: the AI settings shown (no player to ask)
         h.computer = false;
-        p.rows[9].show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, 9);
-        assert_eq!(h.mode[&p.rows[9].ai[0]], EE_SCREENS_SEPL_SHOWN);
+        p.rows[9].show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, &p.model);
+        assert!(p.model.lock().player_checks[9].show_ai);
+    }
+
+    #[test]
+    fn engine_selection_round_trips_without_resetting_unknown_or_hidden_choices() {
+        let (mut h, tab, _) = made();
+        let row = tab.rows[2];
+        h.computer = true;
+        h.engines[2] = 1;
+        row.load(&mut h, &tab.model);
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE2, &tab.model);
+        assert!(tab.model.lock().player_engines[2].shown);
+        tab.model.lock().player_engines[2].select(3);
+        tab.copy_first_to_all(&mut h);
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE1, &tab.model);
+        assert!(!tab.model.lock().player_engines[2].shown);
+        tab.apply_row(&mut h, 2);
+        assert_eq!(h.engines[2], 3);
+        assert!(h.log.contains(&(EE_SCREENS_SEPL_OP_APPLY_ENGINE, [0; 3], [2, 3, 0, 0])));
+        row.load(&mut h, &tab.model);
+        assert_eq!(tab.model.lock().player_engines[2].index(), 3);
+
+        h.log.clear();
+        h.engines[2] = 99;
+        row.load(&mut h, &tab.model);
+        tab.apply_row(&mut h, 2);
+        assert_eq!(h.engines[2], 99);
+        assert!(!h.log.iter().any(|e| e.0 == EE_SCREENS_SEPL_OP_APPLY_ENGINE));
+        tab.model.lock().player_engines[2].select(0);
+        tab.apply_row(&mut h, 2);
+        assert_eq!(h.engines[2], 0);
+
+        h.log.clear();
+        h.computer = false;
+        h.engines[2] = 4;
+        row.load(&mut h, &tab.model);
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE2, &tab.model);
+        assert!(!tab.model.lock().player_engines[2].shown);
+        tab.apply_row(&mut h, 2);
+        assert_eq!(h.engines[2], 4);
+        assert!(!h.log.iter().any(|e| e.0 == EE_SCREENS_SEPL_OP_APPLY_ENGINE));
+    }
+
+    #[test]
+    fn player_colors_wrap_both_ways_and_apply_the_selected_palette_index() {
+        let (mut h, tab, _) = made();
+        let row = tab.rows[2];
+        row.load(&mut h, &tab.model);
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE2, &tab.model);
+        {
+            let identity = &mut tab.model.lock().player_identities[2];
+            identity.set_color(15);
+            identity.cycle_color(false);
+            assert_eq!(identity.color, 0);
+            identity.cycle_color(true);
+            assert_eq!(identity.color, 15);
+            identity.cycle_color(true);
+        }
+        tab.copy_first_to_all(&mut h);
+        row.show(&mut h, EE_SCREENS_SEPL_AI_SETTINGS, &tab.model);
+        tab.apply_row(&mut h, 2);
+        assert!(h.log.contains(&(EE_SCREENS_SEPL_OP_APPLY_COLOR, [0; 3], [2, 14, 0, 0])));
+        assert!(h.log.contains(&(EE_SCREENS_SEPL_OP_PLAYER_SET, [0; 3], [2, EE_SCREENS_SEPL_PV_OPTIONS_COLOR, 0, 14])));
+        assert_eq!(PlayerIdentity::color_row(428), Some(1));
+        assert_eq!(PlayerIdentity::color_row(788), Some(16));
+        assert_eq!(PlayerIdentity::color_row(812), None);
+    }
+
+    #[test]
+    fn player_names_survive_page_changes_and_set_all_without_replacing_row_titles() {
+        let (mut h, tab, _) = made();
+        let row = tab.rows[2];
+        h.names.insert(2, vec![b'A', 0x81]);
+        row.load(&mut h, &tab.model);
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE2, &tab.model);
+        {
+            let state = tab.model.lock();
+            let identity = &state.player_identities[2];
+            assert!(identity.title_shown && identity.name_shown);
+            assert_eq!(&*identity.name, &[b'A', 0x81]);
+        }
+        tab.model.lock().player_identities[2].edit("é".repeat(51).as_bytes());
+        row.show(&mut h, EE_SCREENS_SEPL_PAGE1, &tab.model);
+        tab.copy_first_to_all(&mut h);
+        tab.apply_row(&mut h, 2);
+        assert_eq!(h.names[&2], "é".repeat(50).as_bytes());
+        let state = tab.model.lock();
+        assert!(state.player_identities[2].title_shown && !state.player_identities[2].name_shown);
+        assert_eq!(PlayerIdentity::title(2, |_| "Player".into()), "Player 2");
+        assert_eq!(PlayerIdentity::name_row(427 + 16 * 24), None);
+    }
+
+    #[test]
+    fn all_players_copies_ai_only_to_visible_computer_rows() {
+        let (mut host, tab, _) = made();
+        let all = PlayerCheck::by_id(409).unwrap();
+        let second = PlayerCheck::by_id(418 + 24 + 15).unwrap();
+        let mut state = tab.model.lock();
+        *all.value(&mut state.player_checks) = true;
+        state.player_slider(416).unwrap().set(78);
+        assert!(state.player_slider(417).is_none());
+        assert_eq!(state.player_slider(464).unwrap().rect, [570, 156, 685, 175]);
+        drop(state);
+        host.computer = true;
+        tab.rows[2].show(&mut host, EE_SCREENS_SEPL_AI_SETTINGS, &tab.model);
+        tab.copy_first_to_all(&mut host);
+        let state = tab.model.lock();
+        assert_eq!(second.state(&state.player_checks), (true, true));
+        assert!(!state.player_checks[1].ai[1]);
+        assert_eq!(state.player_checks[1].citizens.value, 0);
+        assert_eq!(state.player_checks[2].citizens.value, 78);
+        assert_eq!(state.player_checks[2].citizens.thumb(), [645, 156, 664, 175]);
+        assert_eq!(second.origin(), (232, 156));
+        assert_eq!(PlayerCheck::by_id(418 + 24 + 13), None);
+        assert_eq!(PlayerCheck::by_id(418 + 16 * 24 + 14), None);
+    }
+
+    #[test]
+    fn set_all_players_copies_visible_resources_to_current_players_only() {
+        let (mut host, tab, _) = made();
+        let headings = tab.model.lock().player_headings;
+        assert!(headings.is_set_all(270 + 26));
+        assert!(!headings.is_set_all(270 + 25));
+        let all = PlayerResource::by_id(400).unwrap();
+        all.edit(&mut tab.model.lock().player_resources, "0034");
+        for i in [1, 3, 4, 5] {
+            tab.rows[i].show(&mut host, EE_SCREENS_SEPL_PAGE1, &tab.model);
+        }
+        tab.copy_first_to_all(&mut host);
+        let state = tab.model.lock();
+        let read = |id| PlayerResource::by_id(id).unwrap().read(&state.player_resources);
+        assert_eq!(read(419), (true, "0034"));
+        assert_eq!(read(443), (false, "1000"));
+        assert_eq!(read(467), (true, "0034"));
+        assert_eq!(read(491), (true, "0034"));
+        assert_eq!(read(515), (true, "1000"));
+        assert_eq!(&*PlayerResource::text("76d5c4a99"), "7654");
+        assert_eq!(&*PlayerResource::text("12345678"), "123456");
+        assert_eq!(PlayerResource::by_id(405), None);
+        assert_eq!(PlayerResource::by_id(418), None);
+        assert_eq!(PlayerResource::by_id(419 + 16 * 24), None);
     }
 
     #[test]
     fn copy_from_fills_only_shown_controls_and_shifts_the_end_epoch() {
         let (mut h, p, _) = made();
         let (src, dst) = (p.rows[0], p.rows[3]);
-        h.sel.insert(src.start_epoch, 4);
-        h.sel.insert(src.end_epoch, 6);
-        h.sel.insert(dst.start_epoch, 1);
-        h.on.insert(src.ai[1], true);
-        h.value.insert(src.slider, 40);
-        h.mode.insert(dst.ai[1], EE_SCREENS_SEPL_HIDDEN);
+        p.model.lock().player_epochs[0].load(4, 10);
+        p.model.lock().player_epochs[3].load(1, 8);
+        p.model.lock().player_epochs[3].shown = true;
+        p.model.lock().player_checks[0].ai[1] = true;
+        p.model.lock().player_checks[0].citizens.set(40);
+        p.model.lock().player_resources[0].caps = ["0", "", "27", "045", "900000"].map(Into::into);
+        p.model.lock().player_resources[3].shown = true;
+        p.model.lock().player_checks[3].show_ai = false;
         h.log.clear();
-        dst.copy_from(&mut h, &src);
-        assert_eq!(h.sel[&dst.start_epoch], 4);
-        assert_eq!(h.sel[&dst.end_epoch], 6 - 1 + 4);
-        assert!(!h.on.get(&dst.ai[1]).copied().unwrap_or(false), "hidden: not copied");
-        assert_eq!(h.value[&dst.slider], 40);
-        let copies = h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_EDIT_COPY).count();
-        assert_eq!(copies, 5, "the caps (row 0 has no name)");
+        dst.copy_from(&src, &p.model);
+        // End index 6 in the source list starts at epoch 4. The destination's rebuilt list also starts at 4.
+        let range = p.model.lock().player_epochs[3];
+        assert_eq!((range.start, range.end, range.end_index()), (4, 10, 6));
+        assert!(!p.model.lock().player_checks[3].ai[1], "hidden: not copied");
+        assert_eq!(p.model.lock().player_checks[3].citizens.value, 0);
+        let state = p.model.lock();
+        assert_eq!(state.player_resources[3].caps, state.player_resources[0].caps);
     }
 
     #[test]
@@ -1773,8 +1836,8 @@ mod tests {
         p.mark_changed(2, false);
         p.mark_changed(5, true);
         p.mark_changed(5, false);
-        // no row's start epoch moved: none selected, the players' current epoch "none" too
-        h.current_epoch = -1;
+        // Every player starts in the same epoch as its unchanged row.
+        h.current_epoch = 0;
         h.log.clear();
         p.store(&mut h);
         let posts: Vec<[i32; 4]> =
@@ -1783,22 +1846,36 @@ mod tests {
             posts,
             vec![[406, 2, 0, 0], [406, 5, 0, 0], [403, 2, 0, 0], [403, 5, 1, 0], [407, 2, 0, 0], [407, 5, 0, 0]]
         );
-        assert!(p.changes.iter().all(|c| c.get() == (false, false)));
+        assert_eq!(p.model.lock().player_updates, PlayerUpdates::default());
+    }
+
+    #[test]
+    fn player_changes_posted_during_store_are_saved_for_the_next_batch() {
+        let (mut h, p, _) = made();
+        let players = std::sync::Arc::new(p);
+        players.mark_changed(2, false);
+        h.on_post = Some(players.clone());
+        players.store(&mut h);
+        assert_eq!(players.model.lock().player_updates.reloads[2], Some(true));
+        h.log.clear();
+        players.store(&mut h);
+        let posts: Vec<_> =
+            h.log.iter().filter(|entry| entry.0 == EE_SCREENS_SEPL_OP_LOAD_THREAD).map(|entry| entry.2).collect();
+        assert_eq!(posts, [[406, 2, 0, 0], [403, 2, 1, 0], [407, 2, 0, 0]]);
+        assert_eq!(players.model.lock().player_updates, PlayerUpdates::default());
     }
 
     #[test]
     fn a_moved_start_epoch_marks_the_player_for_a_reload() {
         let (mut h, p, _) = made();
-        h.sel.insert(p.rows[1].start_epoch, 2);
-        h.sel.insert(p.rows[1].end_epoch, 3);
-        h.sel.insert(p.rows[2].start_epoch, 0);
-        h.sel.insert(p.rows[2].end_epoch, 0);
+        p.model.lock().player_epochs[1].load(2, 5);
+        p.model.lock().player_epochs[2].load(0, 0);
         h.current_epoch = 0;
         h.log.clear();
         p.save_row(&mut h, 1);
         p.save_row(&mut h, 2);
-        assert_eq!(p.changes[1].get(), (true, true));
-        assert_eq!(p.changes[2].get(), (false, false));
+        assert_eq!(p.model.lock().player_updates.reloads[1], Some(true));
+        assert_eq!(p.model.lock().player_updates.reloads[2], None);
         let range = h.log.iter().find(|e| e.0 == EE_SCREENS_SEPL_OP_EPOCH_RANGE).unwrap().2;
         assert_eq!(range, [1, 2, 5, 0]);
     }
@@ -1806,33 +1883,105 @@ mod tests {
     #[test]
     fn the_grid_shows_the_pairs_of_the_players_and_the_limit_per_player() {
         let (mut h, p, _) = made();
-        h.value.insert(p.game.unit_limit, 1000);
         h.log.clear();
-        p.game.set_player_count(&mut h, 3);
-        assert_eq!(h.mode[&p.game.column_labels[1]], EE_SCREENS_SEPL_SHOWN);
-        assert_eq!(h.mode[&p.game.column_labels[2]], EE_SCREENS_SEPL_HIDDEN);
-        assert_eq!(h.mode[&p.game.row_labels[1]], EE_SCREENS_SEPL_SHOWN);
-        assert_eq!(h.mode[&p.game.row_labels[2]], EE_SCREENS_SEPL_HIDDEN);
+        p.load_options(&mut h);
+        let grid = p.model.lock().diplomacy.clone();
+        assert_eq!(grid.label(1201, 3), Some(("3".into(), true, [324, 100, 346, 122])));
+        assert_eq!(grid.label(1218, 3), Some(("Player 2".into(), true, [7, 150, 131, 172])));
+        assert!(!grid.label(1202, 3).unwrap().1);
+        assert!(!grid.label(1219, 3).unwrap().1);
+        assert_eq!(grid.stance(1245), Some(PairStance { allies: false, drawn: true }));
+        assert_eq!(grid.stance(1246), Some(PairStance { allies: true, drawn: true }));
         // (1, 2), (1, 3), (2, 3) shown; (1, 4), (2, 4), (3, 4) hidden
         for (k, shown) in [(0, true), (1, true), (2, false), (15, true), (16, false), (29, false)] {
-            assert_eq!(h.mode[&p.game.diplomacy[k]] == EE_SCREENS_SEPL_SHOWN, shown, "button {k}");
+            let (row, col) = DiplomacyGrid::position(DIPLOMACY_FIRST + k).unwrap();
+            let hit = DiplomacyGrid::hit(274 + (col as i32 - 1) * 25, 125 + (row as i32 - 1) * 25, 3);
+            assert_eq!(hit.is_some(), shown, "button {k}");
         }
-        let per = h.log.iter().find(|e| e.0 == EE_SCREENS_SEPL_OP_LABEL_NUMBER).unwrap().2;
-        assert_eq!(per, [333, 1, 0, 0]);
+        let mut model = p.model.lock();
+        model.game_options.population.set(1000);
+        assert_eq!(model.game_options.per_player(3), 333);
     }
 
     #[test]
-    fn destroy_deletes_every_control_once() {
-        let (mut h, p, _) = made();
+    fn diplomacy_pairs_toggle_save_both_ways_and_skip_gaps() {
+        let (mut h, tab, _) = made();
+        let mut grid = tab.model.lock().diplomacy.clone();
+        assert!(!grid.stance(1245).unwrap().drawn);
+        assert_eq!(grid.toggle(1245).unwrap().help(), 8600);
+        assert_eq!(grid.toggle(1245).unwrap().help(), 8601);
+        assert!(grid.stance(1245).unwrap().drawn);
+        assert!(grid.toggle(1365).is_none());
+        assert_eq!(DiplomacyGrid::hit(322, 125, 16), None);
+        assert_eq!(DiplomacyGrid::hit(299, 148, 16), None);
+        assert_eq!(DiplomacyGrid::hit(299, 150, 16), None);
+        for id in 1245..=1364 {
+            let (row, col) = DiplomacyGrid::position(id).unwrap();
+            assert_eq!(DiplomacyGrid::hit(274 + (col as i32 - 1) * 25, 125 + (row as i32 - 1) * 25, 16), Some(id));
+        }
+        grid.toggle(1260);
+        tab.model.lock().diplomacy = grid;
+        tab.save_options(&mut h);
+        let pairs: Vec<_> = h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_SET_STANCE).map(|e| e.2).collect();
+        assert_eq!(pairs.len(), 12);
+        assert!(pairs.contains(&[2, 3, 0, 0]) && pairs.contains(&[3, 2, 0, 0]));
+        assert!(pairs.contains(&[1, 2, 1, 0]) && pairs.contains(&[2, 1, 1, 0]));
+    }
+
+    #[test]
+    fn game_options_save_the_world_and_mirrored_game_settings() {
+        let (mut h, tab, index) = made();
+        {
+            let options = &mut tab.model.lock().game_options;
+            assert_eq!(options.control_at(index - 13), Some(0x15f));
+            assert_eq!(options.control_at(index - 1), Some(0x17c));
+            assert_eq!(options.control_at(index), None);
+            options.population.set(301);
+            assert_eq!(options.per_player(2), 150);
+            assert_eq!(options.per_player(0), 0);
+            options.wonders.set(9);
+            options.checks = [true, false, true, false, true];
+        }
         h.log.clear();
-        p.destroy(&mut h);
-        let mut deleted: Vec<usize> =
-            h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_DELETE).map(|e| e.1[0]).collect();
-        assert_eq!(deleted[0], p.title);
-        let n = deleted.len();
-        deleted.sort_unstable();
-        deleted.dedup();
-        assert_eq!(deleted.len(), n);
-        assert_eq!(n, h.made.len());
+        tab.save_options(&mut h);
+        let writes: std::collections::BTreeMap<_, _> =
+            h.log.iter().filter(|e| e.0 == EE_SCREENS_SEPL_OP_WORLD_SET).map(|e| (e.2[0], e.2[1])).collect();
+        for (key, value) in [
+            (EE_SCREENS_SEPL_WORLD_POPULATION, 301),
+            (EE_SCREENS_SEPL_WORLD_OPT_UNIT_LIMIT, 301),
+            (EE_SCREENS_SEPL_WORLD_WONDERS, 6),
+            (EE_SCREENS_SEPL_WORLD_OPT_WONDERS, 6),
+            (EE_SCREENS_SEPL_WORLD_VICTORY, 1),
+            (EE_SCREENS_SEPL_WORLD_OPT_VICTORY, 1),
+            (EE_SCREENS_SEPL_WORLD_TEAMS, 0),
+            (EE_SCREENS_SEPL_WORLD_OPT_TEAMS, 0),
+            (EE_SCREENS_SEPL_WORLD_CHEATS, 1),
+            (EE_SCREENS_SEPL_WORLD_OPT_CHEATS, 1),
+            (EE_SCREENS_SEPL_WORLD_IMPROVEMENTS, 0),
+            (EE_SCREENS_SEPL_WORLD_CARBON, 1),
+        ] {
+            assert_eq!(writes[&key], value);
+        }
+    }
+
+    #[test]
+    fn all_players_copies_civilization_only_to_visible_rows() {
+        let (mut h, p, _) = made();
+        let catalog = civs::Catalog {
+            entries: vec![("None".into(), vec![]), ("Greece".into(), b"greek".to_vec())].into(),
+            unknown: "Unknown".into(),
+        };
+        {
+            let mut state = p.model.lock();
+            for row in &mut state.player_civs {
+                row.load(catalog.clone(), b"");
+            }
+            state.player_civs[0].select(1);
+        }
+        p.rows[1].show(&mut h, EE_SCREENS_SEPL_PAGE2, &p.model);
+        p.copy_first_to_all(&mut h);
+        let state = p.model.lock();
+        assert_eq!(state.player_civs[1].to_save(), Some(b"greek".as_slice()));
+        assert_eq!(state.player_civs[2].to_save(), Some(b"".as_slice()));
     }
 }

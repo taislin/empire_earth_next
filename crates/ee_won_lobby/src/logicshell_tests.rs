@@ -8,12 +8,10 @@ use EeWonLogicShellKind as K;
 use EeWonLogicShellV as V;
 
 const KINDS: [K; 6] = [K::Account, K::Dialog, K::Init, K::Routing, K::Staging, K::Lan];
-const VIRTUALS: [V; 19] = [
+const VIRTUALS: [V; 17] = [
     V::KillHook,
     V::InitComponent,
     V::Reset,
-    V::HandleControlEvent,
-    V::HandleComponentEvent,
     V::HostGame,
     V::JoinGame,
     V::GetMyClient,
@@ -57,23 +55,10 @@ fn r(kind: K, v: V) -> Route {
 
 #[test]
 fn the_account_and_init_logics_virtuals() {
-    // AccountLogic: HandleControlEvent(id) and HandleComponentEvent(event, its type); InitComponent only looked the
-    // dialogs up; the rest LobbyLogic's empty virtuals
-    assert_eq!(r(K::Account, V::HandleControlEvent), Route::Logic(Lc::AcctControlId, 11, 0));
-    assert_eq!(r(K::Account, V::HandleComponentEvent), Route::Logic(Lc::AcctEvent, 11, 22));
-    // InitLogic: KillHook, HandleControlEvent(id), HandleComponentEvent(the type alone)
-    assert_eq!(r(K::Init, V::KillHook), Route::Logic(Lc::InitKillHook, 0, 0));
-    assert_eq!(r(K::Init, V::HandleControlEvent), Route::Logic(Lc::InitControlId, 11, 0));
-    assert_eq!(r(K::Init, V::HandleComponentEvent), Route::Logic(Lc::InitEvent, 22, 0));
-    for (kind, own) in [
-        (K::Account, &[V::HandleControlEvent, V::HandleComponentEvent][..]),
-        (K::Init, &[V::KillHook, V::HandleControlEvent, V::HandleComponentEvent][..]),
-    ] {
-        for v in VIRTUALS {
-            if !own.contains(&v) {
-                assert_eq!(r(kind, v), Route::Answer(0), "{kind:?} {v:?}");
-            }
-        }
+    for v in VIRTUALS {
+        assert_eq!(r(K::Account, v), Route::Answer(0));
+        let init = if v == V::KillHook { Route::Logic(Lc::InitKillHook, 0, 0) } else { Route::Answer(0) };
+        assert_eq!(r(K::Init, v), init);
     }
 }
 
@@ -93,8 +78,6 @@ fn the_routing_logics_virtuals() {
         (V::KillHook, Route::Answer(0)),
         (V::InitComponent, Route::Answer(0)),
         (V::Reset, Route::Routing(Rc::Reset, 0, 0)),
-        (V::HandleControlEvent, Route::Routing(Rc::ControlId, 11, 0)),
-        (V::HandleComponentEvent, Route::Routing(Rc::Event, 11, 22)),
         (V::HostGame, Route::Routing(Rc::HostGame, 11, 0)),
         (V::JoinGame, Route::Routing(Rc::JoinGame, 11, 0)),
         (V::GetMyClient, Route::Routing(Rc::MyClient, 0, 0)),
@@ -118,43 +101,18 @@ fn the_routing_logics_virtuals() {
 }
 
 #[test]
-fn the_staging_logics_virtuals_and_buttons() {
-    assert_eq!(staging_control(ID_HostGame as isize), 1);
-    assert_eq!(staging_control(ID_LeaveGame as isize), 2);
-    assert_eq!(staging_control(ID_Logout as isize), 3);
-    assert_eq!(staging_control(ID_StartGame as isize), 4);
-    assert_eq!(staging_control(ID_ShowLanScreen as isize), 0);
-    assert_eq!(staging_control(0), 0);
-    for (id, which) in [(ID_HostGame, 1), (ID_LeaveGame, 2), (ID_Logout, 3), (ID_StartGame, 4)] {
-        assert_eq!(
-            route(K::Staging, V::HandleControlEvent, id as isize, 0, 0, 0),
-            Route::Staging(Sc::Control, 0, 0, which, 0)
-        );
-    }
-    // another control: no call at all
-    assert_eq!(route(K::Staging, V::HandleControlEvent, ID_RefreshGameList as isize, 0, 0, 0), Route::Answer(0));
-    assert_eq!(r(K::Staging, V::HandleComponentEvent), Route::Staging(Sc::ComponentEvent, 11, 0, 22, 0));
+fn the_staging_logics_virtuals() {
     for v in VIRTUALS {
-        if v != V::HandleControlEvent && v != V::HandleComponentEvent {
-            assert_eq!(r(K::Staging, v), Route::Answer(0), "{v:?}");
-        }
+        assert_eq!(r(K::Staging, v), Route::Answer(0), "{v:?}");
     }
 }
 
 #[test]
-fn the_lan_logics_virtuals_and_commands() {
-    for (id, which) in [(ID_AddLANName, 1), (ID_ChangeLANBroadcast, 2), (ID_RefreshGameList, 3), (ID_ShowLanScreen, 4)]
-    {
-        assert_eq!(lan_control(id as isize), which);
-        assert_eq!(route(K::Lan, V::HandleControlEvent, id as isize, 0, 0, 0), Route::Lan(Nc::Control, 0, 0, which, 0));
-    }
-    assert_eq!(lan_control(ID_HostGame as isize), 0);
-    assert_eq!(route(K::Lan, V::HandleControlEvent, ID_HostGame as isize, 0, 0, 0), Route::Answer(0));
+fn the_lan_logics_virtuals() {
     let want = [
         (V::KillHook, Route::Answer(0)),
         (V::InitComponent, Route::Answer(0)),
         (V::Reset, Route::Answer(0)),
-        (V::HandleComponentEvent, Route::Lan(Nc::ComponentEvent, 11, 0, 22, 0)),
         (V::HostGame, Route::Lan(Nc::HostGame, 11, 0, 0, 0)),
         (V::JoinGame, Route::Lan(Nc::JoinGame, 11, 0, 0, 0)),
         (V::GetMyClient, Route::Lan(Nc::MyClient, 0, 0, 0, 0)),
@@ -173,7 +131,7 @@ fn the_lan_logics_virtuals_and_commands() {
         (V::Resume, Route::Answer(1)),
         (V::Logout, Route::Lan(Nc::Logout, 0, 0, 0, 0)),
     ];
-    assert_eq!(want.len() + 1, VIRTUALS.len());
+    assert_eq!(want.len(), VIRTUALS.len());
     for (v, w) in want {
         assert_eq!(r(K::Lan, v), w, "{v:?}");
     }
@@ -226,104 +184,10 @@ fn the_completions() {
 }
 
 #[test]
-fn the_dialogs_each_init_component_looked_up() {
-    let names =
-        |kind| dialogs(kind).iter().map(|r| (r.slot, r.kind, r.name.to_str().unwrap(), r.line)).collect::<Vec<_>>();
-    assert_eq!(names(K::Account), [(0, Dk::Credits, "CreditsDialog", 43), (1, Dk::Tou, "TOUDialog", 44)]);
-    assert_eq!(names(K::Init), [(0, Dk::ChooseAdapter, "ChooseNetworkAdapterDialog", 49)]);
-    // the lookups in the original's order; the slots in the members' order (Room 0x84 before Password 0x88)
-    assert_eq!(
-        names(K::Routing),
-        [
-            (0, Dk::AddFriend, "AddFriendDialog", 125),
-            (1, Dk::AdminAction, "AdminActionDialog", 126),
-            (2, Dk::BadUser, "BadUserDialog", 127),
-            (3, Dk::CreateRoom, "CreateRoomDialog", 128),
-            (5, Dk::Password, "PasswordDialog", 129),
-            (4, Dk::Room, "RoomDialog", 130),
-        ]
-    );
-    assert_eq!(names(K::Staging), [(0, Dk::CreateGame, "CreateGameDialog", 41)]);
-    assert_eq!(
-        names(K::Lan),
-        [
-            (0, Dk::DirectConnect, "DirectConnectDialog", 105),
-            (1, Dk::LanName, "LanNameDialog", 106),
-            (2, Dk::LanPort, "LanPortDialog", 107),
-            (3, Dk::Password, "PasswordDialog", 108),
-        ]
-    );
-    assert!(dialogs(K::Dialog).is_empty());
-    // the files a missing dialog's error names
-    assert!(dialogs(K::Account).iter().all(|r| r.file.to_str().unwrap().ends_with("\\WONLobby\\AccountLogic.cpp")));
-    assert!(dialogs(K::Init).iter().all(|r| r.file.to_str().unwrap().ends_with("\\WONLobby\\InitLogic.cpp")));
-    assert!(dialogs(K::Routing).iter().all(|r| r.file.to_str().unwrap().ends_with("\\WONLobby\\RoutingLogic.cpp")));
-    assert!(dialogs(K::Staging).iter().all(|r| r.file.to_str().unwrap() == "StagingLogic.cpp"));
-    assert!(dialogs(K::Lan).iter().all(|r| r.file.to_str().unwrap() == "LanLogic.cpp"));
-    // every slot within the shell's six, none twice in a kind
-    for kind in KINDS {
-        let mut slots: Vec<i32> = dialogs(kind).iter().map(|r| r.slot).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        assert_eq!(slots.len(), dialogs(kind).len());
-        assert!(slots.iter().all(|s| (0..6).contains(s)));
+fn routing_and_lan_init_do_not_need_dialogs_or_a_window() {
+    for kind in [K::Routing, K::Lan] {
+        assert_eq!(route(kind, V::InitComponent, 0, 0, 0, 0), Route::Answer(0));
     }
-}
-
-thread_local! {
-    static FOUND: std::cell::RefCell<Vec<(i32, Dk, String, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static THROW_AT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
-}
-
-fn find(
-    logic: *mut c_void,
-    config: *mut c_void,
-    slot: i32,
-    kind: Dk,
-    name: *const c_char,
-    _file: *const c_char,
-    line: i32,
-) -> isize {
-    assert_eq!(logic as usize, 0x1000);
-    assert_eq!(config as usize, 0x2000);
-    // SAFETY: the shell's NUL-ended static
-    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned();
-    FOUND.with(|f| f.borrow_mut().push((slot, kind, name, line)));
-    if THROW_AT.get() == slot {
-        EE_WON_LOBBY_THROWN
-    } else {
-        0
-    }
-}
-
-#[test]
-fn init_component_looks_the_dialogs_up_and_stops_at_a_throw() {
-    FOUND.with(|f| f.borrow_mut().clear());
-    THROW_AT.set(-1);
-    // the LAN kind's InitComponent has no call on the Rust object: a null object is not entered
-    // SAFETY: no object is entered (the route is an answer); the hook is the test's
-    let got = unsafe {
-        ee_won_logicshell_virtual(K::Lan, None, V::InitComponent, 0x2000, 0, 0, 0, 0x1000 as *mut c_void, Some(find))
-    };
-    assert_eq!(got, 0);
-    assert_eq!(FOUND.with(|f| f.borrow().len()), 4);
-    // the third lookup throws: the fourth is not made and the answer is the thrown mark
-    FOUND.with(|f| f.borrow_mut().clear());
-    THROW_AT.set(2);
-    // SAFETY: as above
-    let got = unsafe {
-        ee_won_logicshell_virtual(K::Lan, None, V::InitComponent, 0x2000, 0, 0, 0, 0x1000 as *mut c_void, Some(find))
-    };
-    assert_eq!(got, EE_WON_LOBBY_THROWN);
-    assert_eq!(FOUND.with(|f| f.borrow().iter().map(|x| x.0).collect::<Vec<_>>()), [0, 1, 2]);
-    // another virtual looks nothing up
-    FOUND.with(|f| f.borrow_mut().clear());
-    THROW_AT.set(-1);
-    // SAFETY: as above (Suspend of the LAN kind is an answer)
-    let got =
-        unsafe { ee_won_logicshell_virtual(K::Lan, None, V::Suspend, 0, 0, 0, 0, 0x1000 as *mut c_void, Some(find)) };
-    assert_eq!(got, 0);
-    assert!(FOUND.with(|f| f.borrow().is_empty()));
 }
 
 extern "C" fn untrack_never(_logic: *mut c_void, _op: *mut c_void) -> bool {
@@ -354,7 +218,4 @@ fn the_routes_as_numbers() {
     assert_eq!(route(K::Lan, V::Resume, 1, 2, 3, 4), Route::Answer(1));
     assert_eq!(done_route(K::Routing, D::RouteNotify, 21, 7), Some((Route::Routing(Rc::Notify, 21, 7), false)));
     assert_eq!(done_route(K::Account, D::RouteNotify, 21, 7), None);
-    let r = &dialogs(K::Routing)[4];
-    assert_eq!((r.slot, r.kind, r.line), (5, Dk::Password, 129));
-    assert!(dialogs(K::Routing).get(6).is_none());
 }

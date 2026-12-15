@@ -78,7 +78,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster { fog: 1, fog_value: 0.5, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -160,7 +160,6 @@ fn queued_on_it_draws_additively() {
             "transform 7 0 0",
             "scale 1.5",
             "ambient 0.5 0.5 0.5",
-            "prepare",
             "draw 1",
             "fog 1"
         ]

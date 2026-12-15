@@ -1,6 +1,29 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[test]
+fn only_current_optional_init_warnings_can_be_ignored() {
+    use crate::lanview::InitWarning;
+    let init = LogicRef::new(EeWonLogicKind::Init, std::ptr::null_mut(), None);
+    for error in [0, 2, 8, 0x10, 0x20, 5 | 8] {
+        init.errors.set(error);
+        assert_eq!(init.init_warning(), None);
+        assert!(!init.ignore_warning(InitWarning::NoConnection));
+        assert_eq!(init.errors.get(), error);
+    }
+    init.errors.set(5);
+    assert_eq!(init.init_warning(), Some(InitWarning::Both));
+    init.errors.set(1);
+    assert!(!init.ignore_warning(InitWarning::MissingAccountServer));
+    assert!(init.ignore_warning(InitWarning::NoConnection));
+    assert_eq!(init.ignored.get(), 1);
+    assert_eq!(init.init_warning(), None);
+    init.errors.set(4);
+    assert!(init.ignore_warning(InitWarning::MissingAccountServer));
+    assert_eq!(init.ignored.get(), 5);
+    assert!(!init.ignore_warning(InitWarning::MissingAccountServer));
+}
+
 // ---- the ping op's reply rules, without a host (the elapsed time answers 0)
 
 fn ping_op(id: u16, flags: u8) -> *mut EeWonPingOp {
@@ -237,6 +260,65 @@ fn host(obj: *mut c_void, op: Op, a: isize, b: isize, c: isize, d: isize) -> isi
     }
 }
 
+// The archive uses numeric widget events for three commands. Decode just those
+// here and use the same typed operations as the live account and network paths.
+fn replay_command(lg: &LogicRef, call: u32, a: isize, b: isize, c: isize) -> isize {
+    use EeWonLogicCall as C;
+    let command = match call {
+        2 => {
+            match b {
+                100037 => {
+                    let game = lg.op1(Op::EventGame, a);
+                    let details = lg.op1(Op::EventFlag, a) != 0;
+                    lg.ping_game(game, details, false);
+                }
+                100036 => {}
+                _ => panic!("unknown archived ping event {b}"),
+            }
+            return 0;
+        }
+        21 => {
+            if let Some(command) = Command::recorded(b) {
+                lg.account_command(a, command);
+            } else {
+                assert_eq!(b, 5);
+            }
+            return 0;
+        }
+        45 => {
+            match a {
+                100025 => lg.ignored.set(lg.ignored.get() | lg.errors.get()),
+                100045 => {}
+                7 => return 0,
+                _ => panic!("unknown archived init event {a}"),
+            }
+            lg.start(true);
+            return 0;
+        }
+        1 => C::PingInit,
+        3 => C::PingRecv,
+        4 => C::PingDone,
+        5 => C::PingNumToDo,
+        6 => C::PingGame,
+        7 => C::PingKill,
+        20 => C::AcctControl,
+        40 => C::InitInit,
+        41 => C::InitStart,
+        42 => C::InitKillHook,
+        43 => C::InitKillFirewall,
+        44 => C::InitControl,
+        46 => C::InitDns,
+        47 => C::InitDocument,
+        48 => C::InitPromotionImage,
+        49 => C::InitDirectory,
+        50 => C::InitVersion,
+        51 => C::InitAccept,
+        52 => C::InitFirewall,
+        _ => panic!("unknown archived logic call {call}"),
+    };
+    lg.call(command, a, b, c)
+}
+
 fn replay(lines: &[String]) {
     R.with(|r| *r.borrow_mut() = Replay { lines: lines.to_vec(), ..Replay::default() });
     let ping = LogicRef::new(EeWonLogicKind::Ping, 0x7100 as *mut c_void, Some(host));
@@ -297,8 +379,7 @@ fn replay(lines: &[String]) {
         let result: i64 = match what {
             0 => {
                 let a = if call == EeWonLogicCall::PingDone as u32 { pick(a) } else { a };
-                // SAFETY: the call's discriminant is the recorded one
-                unsafe { logic(call).call(std::mem::transmute::<u32, EeWonLogicCall>(call), a, b, c) as i64 }
+                replay_command(logic(call), call, a, b, c) as i64
             }
             1 => {
                 let h = pick(a);
@@ -370,4 +451,17 @@ fn the_golden_logics_replays() {
         }
     }
     assert!(sequences >= 60, "{sequences} sequences");
+}
+
+#[test]
+fn the_ops_after_the_removed_ones_keep_their_numbers() {
+    // the out-of-date question (200), the credits' and terms' dialogs (202..205) and the status wait (209) are asked
+    // and begun in the game now; the ops around them keep the numbers the hosts and goldens know
+    assert_eq!(EeWonLogicOp::MessageBoxRes as u32, 201);
+    assert_eq!(EeWonLogicOp::ShowCreateAccount as u32, 206);
+    assert_eq!(EeWonLogicOp::ShowLostUsername as u32, 208);
+    assert_eq!(EeWonLogicOp::OpSetNum as u32, 210);
+    assert_eq!(EeWonLogicOp::AuthSetPasswordOf as u32, 229);
+    assert_eq!(EeWonLogicOp::InitStatusText as u32, 259);
+    assert_eq!(EeWonLogicOp::RequestNew as u32, 292);
 }

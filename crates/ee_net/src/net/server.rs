@@ -161,21 +161,9 @@ pub trait ServerHost: QHost {
     /// Optional cleanup hook after broadcasting an exported message (used by golden replay tests).
     fn bytes_free(&self) {}
     /// `NEMessageManager` xfer send with raw block slice
-    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool {
-        self.mm(EeNetMmOp::XferSend, slot as usize, status as usize, data.as_ptr() as usize, data.len()) != 0
-    }
-    fn mm_file_read(&self, f: usize, buf: &mut [u8; 0x400]) -> Option<u32> {
-        let r = self.mm(EeNetMmOp::FileRead, f, buf.as_mut_ptr() as usize, 0, 0);
-        (r >= 0).then_some(r as u32)
-    }
-    fn mm_file_name(&self, f: usize) -> Vec<u8> {
-        let mut buf = [0u8; 512];
-        let n = self.mm(EeNetMmOp::FileName, f, buf.as_mut_ptr() as usize, buf.len(), 0);
-        if n <= 0 {
-            return Vec::new();
-        }
-        buf[..(n as usize).min(buf.len())].to_vec()
-    }
+    fn mm_xfer_send(&self, slot: u8, status: u8, data: &[u8]) -> bool;
+    fn mm_file_read(&self, f: usize, buf: &mut [u8; 0x400]) -> Option<u32>;
+    fn mm_file_name(&self, f: usize) -> Vec<u8>;
 
     // the C++ class's virtual members (the game's EEServer)
     fn boot_player(&self, slot: u8, was_booted: bool, game_is_exiting: bool);
@@ -534,10 +522,48 @@ impl Checks {
     }
 }
 
-/// A queued send-to-all-and-wait: the message (referenced), its answers' timeout and retries
-#[derive(Clone, Copy)]
+/// A freshly allocated game message with one reference. If no server accepts
+/// it or the server goes away before the next tick, the producer's release
+/// function disposes of the unsubmitted message.
+pub struct OwnedMessage(Msg, fn(Msg));
+
+impl OwnedMessage {
+    pub fn new(m: Msg, release: fn(Msg)) -> Self {
+        Self(m, release)
+    }
+}
+
+impl Drop for OwnedMessage {
+    fn drop(&mut self) {
+        (self.1)(self.0);
+    }
+}
+
+enum QueuedMessage {
+    Referenced(Msg),
+    Owned(OwnedMessage),
+}
+
+impl QueuedMessage {
+    fn id(&self) -> Msg {
+        match self {
+            Self::Referenced(m) => *m,
+            Self::Owned(m) => m.0,
+        }
+    }
+
+    /// The server host releases this reference after dispatch. The producer's
+    /// fallback destructor is only for messages that never reach dispatch.
+    fn into_host_reference(self) -> Msg {
+        let m = self.id();
+        core::mem::forget(self);
+        m
+    }
+}
+
+/// A queued send-to-all-and-wait: the message, its answers' timeout and retries
 struct S2aw {
-    m: Msg,
+    m: QueuedMessage,
     timeout: u32,
     retries: u32,
 }
@@ -1054,7 +1080,7 @@ impl<H: ServerHost> Server<H> {
         if self.host.server_receive_from(self.server(), &mut buf, &mut size, &mut index) != ERROR_OK {
             return;
         }
-        let m = self.host.msg_from_bytes(Some(&buf));
+        let m = buf.get(..size as usize).map_or(0, |data| self.host.msg_from_bytes(Some(data)));
         if m != 0 {
             self.host.msg_set_slot(m, true, index as u8);
             self.record(m);
@@ -1190,11 +1216,12 @@ impl<H: ServerHost> Server<H> {
             return;
         }
         if !self.processing_s2aw.load(SeqCst) {
-            if let Some(r) = self.with_s2aw(|q| q.first().copied()) {
-                self.host.msg_set_s2aw_id(r.m, self.current_ct.load(SeqCst));
-                self.mm().send_to_all_and_wait(r.m, r.timeout, r.retries);
-                self.host.msg_dereference(r.m);
-                self.with_s2aw(|q| q.remove(0));
+            let next = self.with_s2aw(|q| q.first().map(|r| (r.m.id(), r.timeout, r.retries)));
+            if let Some((m, timeout, retries)) = next {
+                self.host.msg_set_s2aw_id(m, self.current_ct.load(SeqCst));
+                self.mm().send_to_all_and_wait(m, timeout, retries);
+                let sent = self.with_s2aw(|q| q.remove(0));
+                self.host.msg_dereference(sent.m.into_host_reference());
                 self.processing_s2aw.store(true, SeqCst);
             }
         }
@@ -1300,8 +1327,15 @@ impl<H: ServerHost> Server<H> {
     pub fn send_to_all_and_wait(&self, m: Msg, timeout: u32, retries: u32) -> i32 {
         let _l = self.s2aw_lock.lock();
         self.host.msg_reference(m);
-        self.with_s2aw(|q| q.push(S2aw { m, timeout, retries }));
+        self.with_s2aw(|q| q.push(S2aw { m: QueuedMessage::Referenced(m), timeout, retries }));
         ERROR_OK
+    }
+
+    /// Transfer the original reference. The producer must never decrement a
+    /// non-atomic message count after the communication thread can dequeue it.
+    pub(crate) fn enqueue_owned(&self, message: OwnedMessage, timeout: u32, retries: u32) {
+        let _l = self.s2aw_lock.lock();
+        self.with_s2aw(|q| q.push(S2aw { m: QueuedMessage::Owned(message), timeout, retries }));
     }
 
     /// StartThreads: the main, send and transfer threads of a published server, started and named
@@ -1671,5 +1705,30 @@ impl<H: ServerHost> Server<H> {
             self.with_s2aw(|q| q.len())
         };
         (i, s)
+    }
+}
+
+#[cfg(test)]
+mod owned_message_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn transferred_reference_is_released_by_exactly_one_owner() {
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+        let message = || {
+            OwnedMessage::new(42, |m| {
+                assert_eq!(m, 42);
+                RELEASES.fetch_add(1, SeqCst);
+            })
+        };
+        crate::net::ffi_server::enqueue_owned(0, message(), 15000, 12);
+        assert_eq!(RELEASES.load(SeqCst), 1);
+        drop(QueuedMessage::Owned(message()));
+        assert_eq!(RELEASES.load(SeqCst), 2);
+        let queued = QueuedMessage::Owned(message());
+        assert_eq!(queued.id(), 42);
+        assert_eq!(queued.into_host_reference(), 42);
+        assert_eq!(RELEASES.load(SeqCst), 2);
     }
 }

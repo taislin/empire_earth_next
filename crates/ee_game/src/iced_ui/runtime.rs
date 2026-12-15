@@ -10,8 +10,8 @@ use super::mailbox::{mailbox, OpenedTexts, ScreenAction, ScreenMessage};
 use super::ui_db::UiDb;
 use super::{
     campaign, campaign_editor, campaign_scenario, chat_input, chat_log, civ_builder, civ_choice, custom_campaign,
-    debug_out, diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu,
-    modal_dialog, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings,
+    debug_out, debug_sound, diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby,
+    main_menu, modal_dialog, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings,
     single_player, splash, theme, won_dialogs, won_internet, won_staging, ScreenId,
 };
 
@@ -37,6 +37,7 @@ pub(super) enum Screen {
     CampaignScenario(Box<campaign_scenario::CampaignScenarioScreen>),
     CivChoice(Box<civ_choice::CivChoiceScreen>),
     ChatInput(Box<chat_input::ChatInputDialog>),
+    DebugSound(Box<debug_sound::Panel>),
     Splash(Box<splash::SplashScreen>),
     EditorSubscreens(Box<editor_subscreens::EditorSubscreensScreen>),
     CampaignEditor(Box<campaign_editor::CampaignEditorScreen>),
@@ -44,6 +45,7 @@ pub(super) enum Screen {
     LanLobby(Box<lan_lobby::LanLobbyScreen>),
     WonInternet(Box<won_internet::WonRootScreen>),
     WonDialogs(Box<won_dialogs::WonDialogsScreen>),
+    WonStartupError(won_dialogs::StartupError),
     WonStaging(Box<won_staging::WonStagingScreen>),
     ModalDialog(Box<modal_dialog::ModalDialogScreen>),
 }
@@ -75,13 +77,14 @@ impl Screen {
             Screen::CampaignScenario(_) => ScreenId::CampaignScenario,
             Screen::CivChoice(_) => ScreenId::CivChoice,
             Screen::ChatInput(_) => ScreenId::ChatInput,
+            Screen::DebugSound(_) => ScreenId::DebugSound,
             Screen::Splash(_) => ScreenId::Splash,
             Screen::EditorSubscreens(_) => ScreenId::EditorSubscreens,
             Screen::CampaignEditor(_) => ScreenId::CampaignEditor,
             Screen::EditorTriggers(_) => ScreenId::EditorTriggers,
             Screen::LanLobby(_) => ScreenId::LanLobby,
             Screen::WonInternet(_) => ScreenId::WonInternet,
-            Screen::WonDialogs(_) => ScreenId::WonDialogs,
+            Screen::WonDialogs(_) | Screen::WonStartupError(_) => ScreenId::WonDialogs,
             Screen::WonStaging(_) => ScreenId::WonStaging,
             Screen::ModalDialog(_) => ScreenId::ModalDialog,
         }
@@ -115,10 +118,12 @@ impl Screen {
             | Screen::ScenarioEditor(_)
             | Screen::CustomCampaign(_)
             | Screen::CivChoice(_)
+            | Screen::DebugSound(_)
             | Screen::ChatInput(_)
             | Screen::EditorSubscreens(_)
             | Screen::CampaignEditor(_)
             | Screen::EditorTriggers(_)
+            | Screen::WonStartupError(_)
             | Screen::WonDialogs(_)
             | Screen::ModalDialog(_) => Vec::new(),
         }
@@ -145,6 +150,7 @@ impl Screen {
             Screen::CustomCampaign(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CustomCampaign),
             Screen::CampaignScenario(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CampaignScenario),
             Screen::CivChoice(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CivChoice),
+            Screen::DebugSound(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::DebugSound),
             Screen::ChatInput(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::ChatInput),
             Screen::Splash(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::Splash),
             Screen::EditorSubscreens(e) => e.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorSubscreens),
@@ -152,6 +158,7 @@ impl Screen {
             Screen::EditorTriggers(et) => et.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorTriggers),
             Screen::LanLobby(l) => l.view::<ee_iced::Renderer>(size).map(ScreenMessage::LanLobby),
             Screen::WonInternet(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonInternet),
+            Screen::WonStartupError(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonDialogs),
             Screen::WonDialogs(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonDialogs),
             Screen::WonStaging(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonStaging),
             Screen::ModalDialog(m) => m.view::<ee_iced::Renderer>(size).map(ScreenMessage::ModalDialog),
@@ -166,6 +173,7 @@ impl Screen {
             Screen::ModalDialog(s) => s.set_render_scale(scale),
             Screen::CampaignScenario(s) => s.set_render_scale(scale),
             Screen::ChatInput(s) => s.set_render_scale(scale),
+            Screen::DebugSound(s) => s.set_render_scale(scale),
             Screen::ChatLog(s) => s.set_render_scale(scale),
             Screen::CivBuilder(s) => s.set_render_scale(scale),
             Screen::CivChoice(s) => s.set_render_scale(scale),
@@ -188,130 +196,84 @@ impl Screen {
         }
     }
 
+    /// How long the game's pointer has rested, for the screens whose help banners wait for it.
+    fn set_pointer_rest(&mut self, rested: std::time::Duration) {
+        match self {
+            Screen::MainMenu(s) => s.set_pointer_rest(rested),
+            Screen::SinglePlayer(s) => s.set_pointer_rest(rested),
+            Screen::GameTools(s) => s.set_pointer_rest(rested),
+            Screen::PostGame(s) => s.set_pointer_rest(rested),
+            Screen::CivBuilder(s) => s.set_pointer_rest(rested),
+            _ => {}
+        }
+    }
+
+    /// The help delay of the screens with a help banner (their forms' `mHelpTextTimeDelay`).
+    fn help_delay(&self) -> Option<super::theme::HelpDelay> {
+        match self {
+            Screen::MainMenu(_) => Some(main_menu::HELP_DELAY),
+            Screen::SinglePlayer(_) => Some(single_player::HELP_DELAY),
+            Screen::GameTools(_) => Some(game_tools::HELP_DELAY),
+            Screen::PostGame(_) => Some(post_game::HELP_DELAY),
+            Screen::CivBuilder(_) => Some(civ_builder::HELP_DELAY),
+            _ => None,
+        }
+    }
+
+    /// Whether the screen shows its hovered control's help banner, the pointer at rest over it for `rested`.
+    pub(super) fn help_shown(&self, rested: std::time::Duration) -> bool {
+        self.help_delay().and_then(|d| d.shown(self.help_key(), rested)).is_some()
+    }
+
+    /// The hovered control whose help banner waits, for the screens with one.
+    fn help_key(&self) -> Option<super::theme::HelpKey> {
+        match self {
+            Screen::MainMenu(s) => s.help_key(),
+            Screen::SinglePlayer(s) => s.help_key(),
+            Screen::GameTools(s) => s.help_key(),
+            Screen::PostGame(s) => s.help_key(),
+            Screen::CivBuilder(s) => s.help_key(),
+            _ => None,
+        }
+    }
+
+    /// A message to the screen: its actions (each domain's glue, `actions/`).
     fn update(&mut self, message: ScreenMessage) -> Vec<ScreenAction> {
+        use super::actions::{editor, in_game, lobby, menus, post_game, setup};
         match (self, message) {
-            (Screen::MainMenu(m), ScreenMessage::MainMenu(msg)) => {
-                m.update(msg).map(ScreenAction::Event).into_iter().collect()
+            (Screen::MainMenu(s), ScreenMessage::MainMenu(m)) => menus::main_menu(s, m),
+            (Screen::SinglePlayer(s), ScreenMessage::SinglePlayer(m)) => menus::single_player(s, m),
+            (Screen::Settings(s), ScreenMessage::Settings(m)) => menus::settings(s, m),
+            (Screen::Campaign(s), ScreenMessage::Campaign(m)) => menus::campaign(s, m),
+            (Screen::FilePicker(s), ScreenMessage::FilePicker(m)) => menus::file_picker(s, m),
+            (Screen::SaveGame(s), ScreenMessage::SaveGame(m)) => menus::save_game(s, m),
+            (Screen::ScenarioIntro(s), ScreenMessage::ScenarioIntro(m)) => menus::scenario_intro(s, m),
+            (Screen::CustomCampaign(s), ScreenMessage::CustomCampaign(m)) => menus::custom_campaign(s, m),
+            (Screen::CampaignScenario(s), ScreenMessage::CampaignScenario(m)) => menus::campaign_scenario(s, m),
+            (Screen::Splash(s), ScreenMessage::Splash(m)) => menus::splash(s, m),
+            (Screen::ModalDialog(s), ScreenMessage::ModalDialog(m)) => menus::modal_dialog(s, m),
+            (Screen::GameTools(s), ScreenMessage::GameTools(m)) => s.actions(m),
+            (Screen::RandomMap(s), ScreenMessage::RandomMap(m)) => setup::random_map(s, m),
+            (Screen::CivBuilder(s), ScreenMessage::CivBuilder(m)) => setup::civ_builder(s, m),
+            (Screen::CivChoice(s), ScreenMessage::CivChoice(m)) => setup::civ_choice(s, m),
+            (Screen::PauseMenu(s), ScreenMessage::PauseMenu(m)) => in_game::pause_menu(s, m),
+            (Screen::ChatLog(s), ScreenMessage::ChatLog(m)) => in_game::chat_log(s, m),
+            (Screen::Hud(s), ScreenMessage::Hud(m)) => in_game::hud(s, m),
+            (Screen::Diplomacy(s), ScreenMessage::Diplomacy(m)) => in_game::diplomacy(s, m),
+            (Screen::DebugSound(s), ScreenMessage::DebugSound(m)) => in_game::debug_sound(s, m),
+            (Screen::ChatInput(s), ScreenMessage::ChatInput(m)) => in_game::chat_input(s, m),
+            (Screen::PostGame(s), ScreenMessage::PostGame(m)) => post_game::post_game(s, m),
+            (Screen::ScenarioEditor(s), ScreenMessage::ScenarioEditor(m)) => editor::scenario_editor(s, m),
+            (Screen::EditorSubscreens(s), ScreenMessage::EditorSubscreens(m)) => editor::editor_subscreens(s, m),
+            (Screen::EditorTriggers(s), ScreenMessage::EditorTriggers(m)) => editor::editor_triggers(s, m),
+            (Screen::CampaignEditor(s), ScreenMessage::CampaignEditor(m)) => editor::campaign_editor(s, m),
+            (Screen::LanLobby(s), ScreenMessage::LanLobby(m)) => lobby::lan_lobby(s, m),
+            (Screen::WonInternet(s), ScreenMessage::WonInternet(m)) => lobby::won_internet(s, m),
+            (Screen::WonStartupError(_), ScreenMessage::WonDialogs(won_dialogs::Message::ErrorBack)) => {
+                vec![lobby::LobbyAction::WonDialogs(won_dialogs::Action::DismissDialog).into()]
             }
-            (Screen::SinglePlayer(s), ScreenMessage::SinglePlayer(msg)) => s
-                .update(msg)
-                .map(|a| match a {
-                    single_player::Action::Event(ev) => ScreenAction::Event(ev),
-                    single_player::Action::SetEditText { control, text } => ScreenAction::SetEditText { control, text },
-                })
-                .into_iter()
-                .collect(),
-            (Screen::Settings(s), ScreenMessage::Settings(msg)) => {
-                s.update(msg).into_iter().map(ScreenAction::Settings).collect()
-            }
-            (Screen::RandomMap(r), ScreenMessage::RandomMap(msg)) => r
-                .update(msg)
-                .map(|a| match a {
-                    random_map::Action::LobbyEvent { control, event } => ScreenAction::LobbyEvent { control, event },
-                    random_map::Action::LobbyCombo { control, selection, event } => {
-                        ScreenAction::LobbyCombo { control, selection, event }
-                    }
-                    random_map::Action::LobbyCheckbox { control, checked, event } => {
-                        ScreenAction::LobbyCheckbox { control, checked, event }
-                    }
-                })
-                .into_iter()
-                .collect(),
-            (Screen::Campaign(c), ScreenMessage::Campaign(msg)) => {
-                c.update(msg).map(ScreenAction::Event).into_iter().collect()
-            }
-            (Screen::FilePicker(f), ScreenMessage::FilePicker(msg)) => f
-                .update(msg)
-                .into_iter()
-                .map(|a| match a {
-                    file_picker::Action::Event(ev) => ScreenAction::SaveLoadEvent(ev),
-                    file_picker::Action::SelectLine { form, control, line } => {
-                        ScreenAction::ListSelect { form, control, line }
-                    }
-                    file_picker::Action::TriggerControl(control) => ScreenAction::TriggerFormControl(control),
-                })
-                .collect(),
-            (Screen::PauseMenu(p), ScreenMessage::PauseMenu(msg)) => {
-                p.update(msg).map(ScreenAction::PauseMenuEvent).into_iter().collect()
-            }
-            (Screen::ChatLog(c), ScreenMessage::ChatLog(msg)) => {
-                c.update(msg).map(ScreenAction::ChatEvent).into_iter().collect()
-            }
-            (Screen::PostGame(g), ScreenMessage::PostGame(msg)) => {
-                g.update(msg).map(ScreenAction::PostGameEvent).into_iter().collect()
-            }
-            (Screen::CivBuilder(c), ScreenMessage::CivBuilder(msg)) => {
-                let acts = c.update(msg).into_iter().map(ScreenAction::CivBuilder).collect();
-                let syncs = c.take_pending_scroll_syncs();
-                if !syncs.is_empty() {
-                    mailbox(|m| m.civ_scroll_outbox.extend(syncs));
-                }
-                acts
-            }
-            (Screen::Hud(h), ScreenMessage::Hud(msg)) => h.update(msg).map(ScreenAction::Hud).into_iter().collect(),
-            (Screen::SaveGame(s), ScreenMessage::SaveGame(msg)) => s
-                .update(msg)
-                .into_iter()
-                .map(|a| match a {
-                    save_game::Action::SetEditText { control, text } => ScreenAction::SetEditText { control, text },
-                    save_game::Action::SelectLine { form, control, line } => {
-                        ScreenAction::ListSelect { form, control, line }
-                    }
-                    save_game::Action::Event(ev) => ScreenAction::SaveLoadEvent(ev),
-                })
-                .collect(),
-            (Screen::GameTools(g), ScreenMessage::GameTools(msg)) => {
-                g.update(msg).map(ScreenAction::Event).into_iter().collect()
-            }
-            (Screen::ScenarioIntro(s), ScreenMessage::ScenarioIntro(msg)) => {
-                s.update(msg).map(ScreenAction::ScenarioIntroEvent).into_iter().collect()
-            }
-            (Screen::Diplomacy(d), ScreenMessage::Diplomacy(msg)) => {
-                d.update(msg).map(ScreenAction::Diplomacy).into_iter().collect()
-            }
-            (Screen::ScenarioEditor(se), ScreenMessage::ScenarioEditor(msg)) => {
-                se.update(msg).into_iter().map(ScreenAction::ScenarioEditor).collect()
-            }
-            (Screen::CustomCampaign(c), ScreenMessage::CustomCampaign(msg)) => {
-                c.update(msg).map(ScreenAction::CustomCampaign).into_iter().collect()
-            }
-            (Screen::CampaignScenario(c), ScreenMessage::CampaignScenario(msg)) => {
-                c.update(msg).map(ScreenAction::CampaignScenario).into_iter().collect()
-            }
-            (Screen::CivChoice(c), ScreenMessage::CivChoice(msg)) => {
-                c.update(msg).map(ScreenAction::CivChoice).into_iter().collect()
-            }
-            (Screen::ChatInput(c), ScreenMessage::ChatInput(msg)) => {
-                c.update(msg).into_iter().map(ScreenAction::ChatInput).collect()
-            }
-            (Screen::Splash(s), ScreenMessage::Splash(msg)) => {
-                s.update(msg);
-                Vec::new()
-            }
-            (Screen::EditorSubscreens(e), ScreenMessage::EditorSubscreens(msg)) => {
-                e.update(msg).into_iter().map(ScreenAction::EditorSubscreens).collect()
-            }
-            (Screen::CampaignEditor(c), ScreenMessage::CampaignEditor(msg)) => {
-                c.update(msg).into_iter().map(ScreenAction::CampaignEditor).collect()
-            }
-            (Screen::EditorTriggers(et), ScreenMessage::EditorTriggers(msg)) => {
-                et.update(msg).into_iter().map(ScreenAction::EditorTriggers).collect()
-            }
-            (Screen::LanLobby(l), ScreenMessage::LanLobby(msg)) => {
-                l.update(msg).into_iter().map(ScreenAction::LanLobby).collect()
-            }
-            (Screen::WonInternet(w), ScreenMessage::WonInternet(msg)) => {
-                w.update(msg).into_iter().map(ScreenAction::WonInternet).collect()
-            }
-            (Screen::WonDialogs(w), ScreenMessage::WonDialogs(msg)) => {
-                w.update(msg).into_iter().map(ScreenAction::WonDialogs).collect()
-            }
-            (Screen::WonStaging(w), ScreenMessage::WonStaging(msg)) => {
-                w.update(msg).into_iter().map(ScreenAction::WonStaging).collect()
-            }
-            (Screen::ModalDialog(m), ScreenMessage::ModalDialog(msg)) => {
-                m.update(msg).into_iter().map(ScreenAction::ModalDialog).collect()
-            }
+            (Screen::WonDialogs(s), ScreenMessage::WonDialogs(m)) => lobby::won_dialogs(s, m),
+            (Screen::WonStaging(s), ScreenMessage::WonStaging(m)) => lobby::won_staging(s, m),
             _ => Vec::new(),
         }
     }
@@ -355,6 +317,35 @@ pub(super) struct Runtime {
     modal_dialog_assets: Option<modal_dialog::Assets>,
     /// the screens up, bottom first (as the mailbox's stack)
     pub(super) layers: Vec<Screen>,
+    /// the hovered control and since when (the help banners' delay)
+    rest: PointerRest,
+}
+
+/// The control the game's pointer is over and since when: the help banners' delay counts from it, as the toolkit's
+/// form runs its help poll from `SetMouseOverControl` (`theme::HelpDelay`). Another control (or none), or a new top
+/// screen (the form under was deactivated, its mouse-over cleared), starts the wait again; moving within the control
+/// or pressing it does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PointerRest {
+    top: Option<ScreenId>,
+    over: Option<super::theme::HelpKey>,
+    since_ms: u64,
+}
+
+impl PointerRest {
+    /// The frame at `now_ms` (the platform's clock), `top` the top screen and `over` the control it hovers ->
+    /// how long the pointer has rested over that control.
+    pub(super) fn frame(
+        &mut self,
+        top: Option<ScreenId>,
+        over: Option<super::theme::HelpKey>,
+        now_ms: u64,
+    ) -> std::time::Duration {
+        if self.top != top || self.over != over {
+            *self = PointerRest { top, over, since_ms: now_ms };
+        }
+        std::time::Duration::from_millis(now_ms.saturating_sub(self.since_ms))
+    }
 }
 
 impl Runtime {
@@ -394,6 +385,7 @@ impl Runtime {
             ui_db: None,
             modal_dialog_assets: None,
             layers: Vec::new(),
+            rest: PointerRest::default(),
         }
     }
 
@@ -836,6 +828,12 @@ impl Runtime {
                 self.install(Screen::CivChoice(Box::new(civ_choice::CivChoiceScreen::new(assets, snap))));
                 Ok(())
             }
+            OpenedTexts::DebugSound(texts) => {
+                let db = self.ui_db().map_err(|e| (ScreenId::DebugSound, e))?;
+                let panel = debug_sound::Panel::load(&db, *texts).map_err(|e| (ScreenId::DebugSound, e))?;
+                self.install(Screen::DebugSound(Box::new(panel)));
+                Ok(())
+            }
             OpenedTexts::ChatInput(snap) => {
                 if let Some(Screen::ChatInput(c)) = self.layer_mut(ScreenId::ChatInput) {
                     c.set_snapshot(snap);
@@ -958,6 +956,10 @@ impl Runtime {
                 Ok(())
             }
             OpenedTexts::WonDialogs(snap) => {
+                if let won_dialogs::WonDialog::StartupError(error) = snap.dialog {
+                    self.install(Screen::WonStartupError(error));
+                    return Ok(());
+                }
                 if let Some(Screen::WonDialogs(w)) = self.layer_mut(ScreenId::WonDialogs) {
                     w.set_snapshot(*snap);
                     return Ok(());
@@ -1019,7 +1021,14 @@ impl Drop for Runtime {
 }
 
 thread_local! {
-    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    // Keep the screen assets off the static TLS block charged to every thread.
+    static RUNTIME: RefCell<Option<Box<Runtime>>> = const { RefCell::new(None) };
+}
+
+/// Drop the overlay while the graphics thread can still use wgpu's thread-local lock tracking.
+/// Waiting for TLS destruction lets wgpu's own state disappear before the overlay's buffers.
+pub(crate) fn release_graphics_runtime() {
+    drop(RUNTIME.take());
 }
 
 /// The top screen's clipboard on the graphics thread: what the UI thread read for a paste, and what the screen
@@ -1070,6 +1079,7 @@ pub fn draw_frame() {
         updated_won_dialogs,
         updated_won_staging,
         updated_modal_dialog,
+        sound_values,
     ) = mailbox(|m| {
         (
             m.stack.clone(),
@@ -1095,6 +1105,7 @@ pub fn draw_frame() {
             m.updated_won_dialogs.take(),
             m.updated_won_staging.take(),
             m.updated_modal_dialog.take(),
+            m.nav.model_of(super::FORM_DEBUG_SOUND).map(|model| model.sound_values),
         )
     });
     if stack.is_empty() {
@@ -1107,14 +1118,10 @@ pub fn draw_frame() {
         return;
     }
     RUNTIME.with_borrow_mut(|slot| {
-        let rt = slot.get_or_insert_with(Runtime::new);
+        let rt = slot.get_or_insert_with(|| Box::new(Runtime::new()));
         for texts in opened {
             if let Err((id, problem)) = rt.open(texts) {
-                debug_out(&format!(
-                    "iced: the {}'s pictures did not load ({problem}); the toolkit draws it\n",
-                    id.name()
-                ));
-                mailbox(|m| m.failed.insert(id));
+                debug_out(&format!("iced: failed to load pictures for {} ({problem}).\n", id.name()));
             }
         }
         if let Some(snap) = updated_rmap {
@@ -1261,6 +1268,11 @@ pub fn draw_frame() {
                 w.refresh_snapshot(*snap);
             }
         }
+        if let Some(values) = sound_values {
+            if let Some(Screen::DebugSound(panel)) = rt.layer_mut(ScreenId::DebugSound) {
+                panel.show_values(values);
+            }
+        }
         if let Some(snap) = updated_modal_dialog {
             if let Some(m) = rt.find_layer(|s| match s {
                 Screen::ModalDialog(x) => Some(x),
@@ -1286,7 +1298,31 @@ pub fn draw_frame() {
         for (key, handles) in preloads {
             rt.overlay.sync_preload(key, handles);
         }
+        let rested = rt.rest.frame(
+            stack.last().copied(),
+            rt.layers.last().and_then(Screen::help_key),
+            ee_base::plat_core::time::PlatTimeMilliseconds64(),
+        );
+        for screen in rt.layers.iter_mut() {
+            if let Screen::EditorSubscreens(editor) = screen {
+                if stack.last() != Some(&ScreenId::EditorSubscreens) {
+                    editor.cancel_tech_repeat();
+                }
+            }
+            screen.set_pointer_rest(rested);
+        }
+        let help_shown = rt.layers.last().is_some_and(|s| s.help_shown(rested));
+        let mut cancel_tech_repeat = false;
         for (event, at) in events {
+            // Captured or off-widget releases need not reach the transfer button's mouse area.
+            match &event {
+                Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left))
+                | Event::Window(iced_core::window::Event::Unfocused) => cancel_tech_repeat = true,
+                Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left)) => {
+                    cancel_tech_repeat = false
+                }
+                _ => {}
+            }
             match at {
                 Some(point) => rt.overlay.push_at([event], point),
                 None => rt.overlay.push(event),
@@ -1350,6 +1386,28 @@ pub fn draw_frame() {
                 _ => {}
             }
         }
+        // Draw the captured lasso above the world and below the panels and pointer.
+        #[cfg(not(test))]
+        {
+            let rect = if rt.layers.iter().any(|layer| matches!(layer, Screen::Hud(_))) {
+                super::hud_model::command_drag().draw();
+                super::hud_model::world_selection().outline()
+            } else if rt
+                .layers
+                .iter()
+                .any(|layer| matches!(layer, Screen::EditorTriggers(_) | Screen::ScenarioEditor(_)))
+            {
+                crate::screens::editor_form_ffi::draw_unit_command();
+                crate::screens::editor_form_ffi::editor_selection_box()
+            } else {
+                None
+            };
+            if let Some(rect) = rect {
+                let lines = ee_render::gfx::select::box_lines(&rect);
+                let segments = lines.points.map(|[a, b]| [a.x, a.y, b.x, b.y]);
+                crate::gamecpp::ro_models::record_selection_box(&segments);
+            }
+        }
         let (layers, overlay) = (&mut rt.layers, &mut rt.overlay);
         crate::rts::frame::overlay(&mut |t| {
             let target = ee_iced::Target {
@@ -1363,10 +1421,19 @@ pub fn draw_frame() {
             };
             // the frame's scale, handed to the screens before they lay out (no ambient state)
             let scale = target.scale();
-            for screen in layers.iter_mut() {
-                screen.set_render_scale(scale);
-            }
             logical_size = Size::new(t.logical.0 as f32, t.logical.1 as f32);
+            let top = layers.len().saturating_sub(1);
+            for (i, screen) in layers.iter_mut().enumerate() {
+                screen.set_render_scale(scale);
+                if let Screen::Hud(hud) = screen {
+                    hud.set_pointer(
+                        Point::new(pointer.x, pointer.y),
+                        i == top,
+                        logical_size,
+                        ee_base::plat_core::time::PlatTimeMilliseconds64(),
+                    );
+                }
+            }
             messages =
                 overlay.frame(&target, Point::new(pointer.x, pointer.y), bottom.backdrop(), &mut clipboard, |size| {
                     layers
@@ -1379,7 +1446,14 @@ pub fn draw_frame() {
         let text_focused = rt.overlay.text_focused();
         let focusable_bounds = rt.overlay.focusable_bounds().to_vec();
         let Some(screen) = rt.layers.last_mut() else { return };
-        let sent: Vec<ScreenAction> = messages.into_iter().flat_map(|m| screen.update(m)).collect();
+        let mut sent: Vec<ScreenAction> = messages.into_iter().flat_map(|m| screen.update(m)).collect();
+        if let Screen::EditorSubscreens(editor) = screen {
+            if cancel_tech_repeat {
+                editor.cancel_tech_repeat();
+            } else if let Some(step) = editor.repeat_tech_move(ee_base::plat_core::time::PlatTimeMilliseconds64()) {
+                sent.extend(screen.update(ScreenMessage::EditorSubscreens(step)));
+            }
+        }
         let hud_hit_rects = match screen {
             Screen::Hud(h) => h.hit_rects(logical_size),
             Screen::ScenarioEditor(se) => se.hit_rects(logical_size),
@@ -1387,11 +1461,20 @@ pub fn draw_frame() {
             Screen::EditorSubscreens(e) => e.hit_rects(logical_size),
             _ => Vec::new(),
         };
+        let lan_selection = match screen {
+            Screen::LanLobby(l) => {
+                let selected = l.snapshot().selected();
+                Some((selected.is_some(), selected.is_some_and(|g| g.joinable)))
+            }
+            _ => None,
+        };
         let drawn_top = stack.last().copied();
         let drawn: Vec<ScreenId> = rt.layers.iter().map(Screen::id).collect();
         mailbox(|m| {
             m.drawn = drawn;
             m.drawn_frames += 1;
+            m.help_shown = help_shown;
+            m.lan_selection = lan_selection;
             if m.stack.last().copied() == drawn_top {
                 m.outbox.extend(sent);
                 // Preserve synchronous focus update if a newer left-click arrived while this frame was drawing.
@@ -1410,4 +1493,29 @@ pub fn draw_frame() {
             }
         });
     });
+}
+
+#[test]
+fn graphics_shutdown_clears_the_runtime_even_if_called_twice() {
+    RUNTIME.set(Some(Box::new(Runtime::new())));
+    release_graphics_runtime();
+    RUNTIME.with_borrow(|slot| assert!(slot.is_none()));
+    release_graphics_runtime();
+    RUNTIME.with_borrow(|slot| assert!(slot.is_none()));
+}
+
+#[test]
+fn won_dialogs_startup_error_needs_no_skin_and_dismisses_through_the_lobby() {
+    use super::actions::LobbyAction;
+    let mut rt = Runtime::new();
+    let error =
+        won_dialogs::StartupError { title: "Lobby Error".into(), details: "Invalid resources".into(), ok: "Ok".into() };
+    let snap = won_dialogs::Snapshot { dialog: won_dialogs::WonDialog::StartupError(error), ..Default::default() };
+    rt.open_screen(OpenedTexts::WonDialogs(Box::new(snap))).unwrap();
+    assert!(rt.won_dialogs_assets.is_none());
+    let screen = rt.layer_mut(ScreenId::WonDialogs).unwrap();
+    assert_eq!(
+        screen.update(ScreenMessage::WonDialogs(won_dialogs::Message::ErrorBack)),
+        vec![ScreenAction::Lobby(LobbyAction::WonDialogs(won_dialogs::Action::DismissDialog))]
+    );
 }

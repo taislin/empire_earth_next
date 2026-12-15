@@ -33,13 +33,12 @@ pub trait BuildingHost {
     /// `unit->GetPosition(out)` (virtual); `EEGetUnitsNear(point, radius, out)`
     fn position(&mut self, unit: u64) -> [f32; 3];
     fn units_near(&mut self, point: [f32; 3], radius: f32) -> Vec<u64>;
-    /// `gUnitSetManager`'s set `set` contains the unit type; the player's `mEnemies[id] != 0`; a complex unit's
+    /// The player's enemy flag and a complex unit's
     /// `mNextPart` (`next`) or `mPreviousPart`
-    fn unit_set_contains(&mut self, unit_type: u32, set: i32) -> bool;
     fn enemy(&mut self, player: u64, other_id: i32) -> bool;
     fn part(&mut self, complex: u64, next: bool) -> u64;
-    /// A unit's `(hit_points, domains, unit_type, inner_collision_sphere)`.
-    fn gate_unit_info(&mut self, unit: u64) -> (i32, u8, u32, f32);
+    /// The occupant and its membership in the gate set.
+    fn gate_unit(&mut self, unit: u64) -> (EeUnitsUuUnit, bool);
 }
 
 /// the quarter of each side (0x4c8ef8) and the steps along the four sides (0x4c8f08)
@@ -51,7 +50,8 @@ const TERRAIN_SPACE: i32 = 12;
 const GATE_RANGE_BASE: f32 = 1.0;
 const GATE_SEARCH_RADIUS: f32 = 2.5;
 /// the unit set of the units a gate opens for (or against)
-const GATE_SET: i32 = 0x62;
+#[cfg(not(test))]
+pub(super) const GATE_SET: i32 = 0x62;
 const MOVEMENT_LAND: u8 = 2;
 
 /// `CountTerrainRun`: how many tiles of `terrain` follow (x, y) in steps of (dx, dy), up to `length` (the tiles'
@@ -291,16 +291,12 @@ pub fn enemies_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
         if found {
             break;
         }
-        let u = h.unit(other);
-        let (hit_points, _, unit_type, inner_sphere) = h.gate_unit_info(other);
-        if !h.unit_set_contains(unit_type, GATE_SET)
-            || !(hit_points > 0)
-            || me.player == u.player
-            || !h.enemy(u.player, me.player_id)
-        {
+        let (u, member) = h.gate_unit(other);
+        let Some(class) = u.class_fields.as_ref() else { continue };
+        if !member || u.unit.mHitPoints <= 0 || me.player == u.player || !h.enemy(u.player, me.player_id) {
             continue;
         }
-        found = near_gate(h, &pieces, &u, opening_range(inner_sphere));
+        found = near_gate(h, &pieces, &u, opening_range(class.mInnerCollisionSphere));
     }
     found
 }
@@ -315,23 +311,23 @@ pub fn passer_near<H: BuildingHost + ?Sized>(h: &mut H, unit: u64) -> bool {
         if found {
             break;
         }
-        let u = h.unit(other);
+        let (u, member) = h.gate_unit(other);
         let friend = u.player == me.player || !h.enemy(me.player, u.player_id);
-        let (hit_points, domains, unit_type, inner_sphere) = h.gate_unit_info(other);
-        if hit_points > 0 {
+        let Some(class) = u.class_fields.as_ref() else { continue };
+        if u.unit.mHitPoints > 0 {
             let passes = if friend {
                 if u.stats_max_velocity <= 0.0 {
                     found = false;
                     continue;
                 }
-                domains & MOVEMENT_LAND != 0
+                class.mDomains & MOVEMENT_LAND != 0
             } else {
-                h.unit_set_contains(unit_type, GATE_SET)
+                member
             };
             if passes {
                 // the complex unit's location (`GetComplexUnit()`: the unit itself for a complex one)
                 let c = if u.complex != 0 && u.complex != other { h.unit(u.complex) } else { u };
-                if near_gate(h, &pieces, &c, opening_range(inner_sphere)) {
+                if near_gate(h, &pieces, &c, opening_range(class.mInnerCollisionSphere)) {
                     found = true;
                     continue;
                 }

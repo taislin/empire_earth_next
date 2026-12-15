@@ -117,68 +117,6 @@ pub struct EeAppSettingsFields {
     pub mGameLog: i32,
     /// port: the audio device's name (empty: the system's default)
     pub mAudioDevice: [c_char; 128],
-    /// port: the main menu drawn by iced (config.yaml `ui_iced: main_menu`; docs/progress/iced-migration-plan.md)
-    pub mIcedMainMenu: bool,
-    /// port: the single player menu drawn by iced (config.yaml `ui_iced: single_player`)
-    pub mIcedSinglePlayer: bool,
-    /// port: the game settings screen drawn by iced (config.yaml `ui_iced: settings`)
-    pub mIcedSettings: bool,
-    /// port: the random map setup screen drawn by iced (config.yaml `ui_iced: random_map`)
-    pub mIcedRandomMap: bool,
-    /// port: the campaign picker screen drawn by iced (config.yaml `ui_iced: campaign`)
-    pub mIcedCampaign: bool,
-    /// port: the single-player load game screen drawn by iced (config.yaml `ui_iced: load_save`)
-    pub mIcedLoadSave: bool,
-    /// port: the scenario picker screen drawn by iced (config.yaml `ui_iced: scenario_picker`)
-    pub mIcedScenarioPicker: bool,
-    /// port: the in-game pause/options menu drawn by iced (config.yaml `ui_iced: pause_menu`)
-    pub mIcedPauseMenu: bool,
-    /// port: the in-game chat log dialog drawn by iced (config.yaml `ui_iced: chat_log`)
-    pub mIcedChatLog: bool,
-    /// port: the post-game summary screen drawn by iced (config.yaml `ui_iced: post_game`)
-    pub mIcedPostGame: bool,
-    /// port: the civilization builder screen drawn by iced (config.yaml `ui_iced: civ_builder`)
-    pub mIcedCivBuilder: bool,
-    /// port: the in-game HUD drawn by iced (config.yaml `ui_iced: hud`)
-    pub mIcedHud: bool,
-    /// port: the in-game save game dialog drawn by iced (config.yaml `ui_iced: save_game`)
-    pub mIcedSaveGame: bool,
-    /// port: the game tools menu drawn by iced (config.yaml `ui_iced: game_tools`)
-    pub mIcedGameTools: bool,
-    /// port: the scenario intro/briefing dialog drawn by iced (config.yaml `ui_iced: scenario_intro`)
-    pub mIcedScenarioIntro: bool,
-    /// port: the in-game diplomacy & tribute dialog drawn by iced (config.yaml `ui_iced: diplomacy`)
-    pub mIcedDiplomacy: bool,
-    /// port: the scenario editor main shell drawn by iced (config.yaml `ui_iced: scenario_editor`)
-    pub mIcedScenarioEditor: bool,
-    /// port: the custom campaign picker dialog drawn by iced (config.yaml `ui_iced: custom_campaign`)
-    pub mIcedCustomCampaign: bool,
-    /// port: the campaign scenario select screen drawn by iced (config.yaml `ui_iced: campaign_scenario`)
-    pub mIcedCampaignScenario: bool,
-    /// port: the predefined civilization choice screen drawn by iced (config.yaml `ui_iced: civ_choice`)
-    pub mIcedCivChoice: bool,
-    /// port: the in-game chat input popup dialog drawn by iced (config.yaml `ui_iced: chat_input`)
-    pub mIcedChatInput: bool,
-    /// port: the splash / loading screen drawn by iced (config.yaml `ui_iced: splash`)
-    pub mIcedSplash: bool,
-    /// port: the scenario editor sub-dialogs (Map/Players/Areas/Instructions/Groups/Tech) drawn by iced
-    /// (config.yaml `ui_iced: editor_subscreens`)
-    pub mIcedEditorSubscreens: bool,
-    /// port: the campaign editor screen (form 24) drawn by iced (config.yaml `ui_iced: campaign_editor`)
-    pub mIcedCampaignEditor: bool,
-    /// port: the scenario editor triggers/conditions/effects/actions sub-dialogs drawn by iced (config.yaml
-    /// `ui_iced: editor_triggers`)
-    pub mIcedEditorTriggers: bool,
-    /// port: the LAN lobby screen drawn by iced (config.yaml `ui_iced: lan_lobby`)
-    pub mIcedLanLobby: bool,
-    /// port: the WON Internet lobby & account screens drawn by iced (config.yaml `ui_iced: won_internet`)
-    pub mIcedWonInternet: bool,
-    /// port: the WON multiplayer dialogs drawn by iced (config.yaml `ui_iced: won_dialogs`)
-    pub mIcedWonDialogs: bool,
-    /// port: the multiplayer game staging room drawn by iced (config.yaml `ui_iced: won_staging`)
-    pub mIcedWonStaging: bool,
-    /// port: the generic modal dialog (`EEUIFError`) drawn by iced (config.yaml `ui_iced: modal_dialog`)
-    pub mIcedModalDialog: bool,
     /// port: explicit windowed client width in pixels (config.yaml `display: window_width`; 0 = auto 80% of display)
     pub mWindowWidth: i32,
     /// port: explicit windowed client height in pixels (config.yaml `display: window_height`; 0 = auto 80% of display)
@@ -276,36 +214,6 @@ impl Default for EeAppSettingsFields {
             mMaximumZoomOut: 200,
             mGameLog: 1,
             mAudioDevice: [0; 128],
-            mIcedMainMenu: false,
-            mIcedSinglePlayer: false,
-            mIcedSettings: false,
-            mIcedRandomMap: false,
-            mIcedCampaign: false,
-            mIcedLoadSave: false,
-            mIcedScenarioPicker: false,
-            mIcedPauseMenu: false,
-            mIcedChatLog: false,
-            mIcedPostGame: false,
-            mIcedCivBuilder: false,
-            mIcedHud: false,
-            mIcedSaveGame: false,
-            mIcedGameTools: false,
-            mIcedScenarioIntro: false,
-            mIcedDiplomacy: false,
-            mIcedScenarioEditor: false,
-            mIcedCustomCampaign: false,
-            mIcedCampaignScenario: false,
-            mIcedCivChoice: false,
-            mIcedChatInput: false,
-            mIcedSplash: false,
-            mIcedEditorSubscreens: false,
-            mIcedCampaignEditor: false,
-            mIcedEditorTriggers: false,
-            mIcedLanLobby: false,
-            mIcedWonInternet: false,
-            mIcedWonDialogs: false,
-            mIcedWonStaging: false,
-            mIcedModalDialog: false,
             mWindowWidth: 0,
             mWindowHeight: 0,
         }
@@ -503,36 +411,6 @@ fn setting_rows() -> Vec<Row> {
         flag("audio", "ambient_sounds", s_bool!(mAmbientSounds)),
         row("audio", "max_sounds", Percent, s_float!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
         flag("audio", "mute_in_background", s_bool!(mMuteInBackground)),
-        flag("ui_iced", "main_menu", s_bool!(mIcedMainMenu)),
-        flag("ui_iced", "single_player", s_bool!(mIcedSinglePlayer)),
-        flag("ui_iced", "settings", s_bool!(mIcedSettings)),
-        flag("ui_iced", "random_map", s_bool!(mIcedRandomMap)),
-        flag("ui_iced", "campaign", s_bool!(mIcedCampaign)),
-        flag("ui_iced", "load_save", s_bool!(mIcedLoadSave)),
-        flag("ui_iced", "scenario_picker", s_bool!(mIcedScenarioPicker)),
-        flag("ui_iced", "pause_menu", s_bool!(mIcedPauseMenu)),
-        flag("ui_iced", "chat_log", s_bool!(mIcedChatLog)),
-        flag("ui_iced", "post_game", s_bool!(mIcedPostGame)),
-        flag("ui_iced", "civ_builder", s_bool!(mIcedCivBuilder)),
-        flag("ui_iced", "hud", s_bool!(mIcedHud)),
-        flag("ui_iced", "save_game", s_bool!(mIcedSaveGame)),
-        flag("ui_iced", "game_tools", s_bool!(mIcedGameTools)),
-        flag("ui_iced", "scenario_intro", s_bool!(mIcedScenarioIntro)),
-        flag("ui_iced", "diplomacy", s_bool!(mIcedDiplomacy)),
-        flag("ui_iced", "scenario_editor", s_bool!(mIcedScenarioEditor)),
-        flag("ui_iced", "custom_campaign", s_bool!(mIcedCustomCampaign)),
-        flag("ui_iced", "campaign_scenario", s_bool!(mIcedCampaignScenario)),
-        flag("ui_iced", "civ_choice", s_bool!(mIcedCivChoice)),
-        flag("ui_iced", "chat_input", s_bool!(mIcedChatInput)),
-        flag("ui_iced", "splash", s_bool!(mIcedSplash)),
-        flag("ui_iced", "editor_subscreens", s_bool!(mIcedEditorSubscreens)),
-        flag("ui_iced", "campaign_editor", s_bool!(mIcedCampaignEditor)),
-        flag("ui_iced", "editor_triggers", s_bool!(mIcedEditorTriggers)),
-        flag("ui_iced", "lan_lobby", s_bool!(mIcedLanLobby)),
-        flag("ui_iced", "won_internet", s_bool!(mIcedWonInternet)),
-        flag("ui_iced", "won_dialogs", s_bool!(mIcedWonDialogs)),
-        flag("ui_iced", "won_staging", s_bool!(mIcedWonStaging)),
-        flag("ui_iced", "modal_dialog", s_bool!(mIcedModalDialog)),
         row("input", "mouse_sensitivity", Percent, s_float!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s_bool!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s_float!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
@@ -563,66 +441,56 @@ fn setting_rows() -> Vec<Row> {
     ]
 }
 
-/// The records a row's member lives in (the settings' or their defaults').
-#[derive(Clone, Copy)]
+/// Detached scalar members. Config and string callbacks may re-enter the
+/// preferences host, so row iteration must never hold a live settings borrow.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Records {
-    pub settings: *mut EeAppSettingsFields,
-    pub options: *mut EeAppOptionsFields,
+    pub settings: EeAppSettingsFields,
+    pub options: EeAppOptionsFields,
 }
 
 impl Records {
-    fn as_ref<'a>(self) -> (&'a EeAppSettingsFields, &'a EeAppOptionsFields) {
-        // SAFETY: the records are live for the call (the callers' contract)
-        unsafe { (&*self.settings, &*self.options) }
-    }
-    fn as_mut<'a>(self) -> (&'a mut EeAppSettingsFields, &'a mut EeAppOptionsFields) {
-        // SAFETY: the records are live and uniquely writable for the call (the callers' contract)
-        unsafe { (&mut *self.settings, &mut *self.options) }
-    }
-    fn long(self, f: Field) -> i32 {
-        let (s, o) = self.as_ref();
+    fn long(&self, f: Field) -> i32 {
+        let (s, o) = (&self.settings, &self.options);
         match f {
             Field::Long(get, _) => get(s, o),
             _ => unreachable!("long field expected"),
         }
     }
-    fn set_long(self, f: Field, v: i32) {
-        let (s, o) = self.as_mut();
+    fn set_long(&mut self, f: Field, v: i32) {
+        let (s, o) = (&mut self.settings, &mut self.options);
         match f {
             Field::Long(_, set) => set(s, o, v),
             _ => unreachable!("long field expected"),
         }
     }
-    fn float(self, f: Field) -> f32 {
-        let (s, o) = self.as_ref();
+    fn float(&self, f: Field) -> f32 {
+        let (s, o) = (&self.settings, &self.options);
         match f {
             Field::Float(get, _) => get(s, o),
             _ => unreachable!("float field expected"),
         }
     }
-    fn set_float(self, f: Field, v: f32) {
-        let (s, o) = self.as_mut();
+    fn set_float(&mut self, f: Field, v: f32) {
+        let (s, o) = (&mut self.settings, &mut self.options);
         match f {
             Field::Float(_, set) => set(s, o, v),
             _ => unreachable!("float field expected"),
         }
     }
-    fn flag(self, f: Field) -> bool {
-        let (s, o) = self.as_ref();
+    fn flag(&self, f: Field) -> bool {
+        let (s, o) = (&self.settings, &self.options);
         match f {
             Field::Bool(get, _) => get(s, o),
             _ => unreachable!("bool field expected"),
         }
     }
-    fn set_flag(self, f: Field, v: bool) {
-        let (s, o) = self.as_mut();
+    fn set_flag(&mut self, f: Field, v: bool) {
+        let (s, o) = (&mut self.settings, &mut self.options);
         match f {
             Field::Bool(_, set) => set(s, o, v),
             _ => unreachable!("bool field expected"),
         }
-    }
-    fn with_chars<R>(self, f: impl FnOnce(&mut [c_char; 128]) -> R) -> R {
-        f(&mut self.as_mut().0.mAudioDevice)
     }
 }
 
@@ -657,6 +525,12 @@ fn chars_text(c: &[c_char; 128]) -> Vec<u8> {
     c.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect()
 }
 
+/// A non-terminated device field ends at the record boundary. Invalid
+/// UTF-8 selects the system default, as it does for an empty name.
+pub(crate) fn audio_device_name(settings: &EeAppSettingsFields) -> String {
+    String::from_utf8(chars_text(&settings.mAudioDevice)).unwrap_or_default()
+}
+
 /// `snprintf(mAudioDevice, 128, "%s", text)`.
 fn set_chars(c: &mut [c_char; 128], text: &[u8]) {
     let n = text.iter().position(|&b| b == 0).unwrap_or(text.len()).min(127);
@@ -667,7 +541,7 @@ fn set_chars(c: &mut [c_char; 128], text: &[u8]) {
 }
 
 /// `EEWriteSetting`: one row's member written; whether it was.
-fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &Row) -> bool {
+fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: &Records, r: &Row) -> bool {
     match r.kind {
         Kind::Long => cfg.set_int(r.block, r.key, to_i32(rec.long(r.field))),
         Kind::Percent => {
@@ -684,7 +558,7 @@ fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &
             cfg.set_string(r.block, r.key, &v)
         }
         Kind::Chars => {
-            let v = rec.with_chars(|c| chars_text(c));
+            let v = chars_text(&rec.settings.mAudioDevice);
             cfg.set_string(r.block, r.key, &v)
         }
     }
@@ -692,7 +566,7 @@ fn write_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, r: &
 
 /// `EEReadSetting`: one row read into its member; a missing value (or one out of range) is the default's, written
 /// to the file.
-fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defaults: Records, r: &Row) {
+fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: &mut Records, defaults: &Records, r: &Row) {
     let read = match r.kind {
         Kind::Long | Kind::Percent => {
             let mut read = false;
@@ -748,9 +622,9 @@ fn read_row(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defau
             let v = cfg.get_string(r.block, r.key);
             let text = match &v {
                 Some(t) => t.clone(),
-                None => defaults.with_chars(|c| chars_text(c)),
+                None => chars_text(&defaults.settings.mAudioDevice),
             };
-            rec.with_chars(|c| set_chars(c, &text));
+            set_chars(&mut rec.settings.mAudioDevice, &text);
             v.is_some()
         }
     };
@@ -768,14 +642,20 @@ fn rows(game_options: bool) -> Vec<Row> {
 }
 
 /// `EEReadSettings`: every row of the settings (or, `game_options`, of the last game options) read.
-pub fn read(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, defaults: Records, game_options: bool) {
+pub fn read(
+    cfg: &mut dyn Config,
+    strings: &mut dyn Strings,
+    rec: &mut Records,
+    defaults: &Records,
+    game_options: bool,
+) {
     for r in rows(game_options) {
         read_row(cfg, strings, rec, defaults, &r);
     }
 }
 
 /// `EEWriteSettings`: every row written; the first failure (`kErrorNotFound`), else 0.
-pub fn write(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: Records, game_options: bool) -> i32 {
+pub fn write(cfg: &mut dyn Config, strings: &mut dyn Strings, rec: &Records, game_options: bool) -> i32 {
     let mut result = 0;
     for r in rows(game_options) {
         let ok = write_row(cfg, strings, rec, &r);

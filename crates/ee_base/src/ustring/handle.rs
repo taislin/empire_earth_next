@@ -10,11 +10,11 @@ use std::borrow::Cow;
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
-use crate::ustring::record::{text, EeUString};
+use crate::ustring::record::EeUString;
 use crate::ustring::wide::EeUWideString;
 
 fn blank() -> EeUString {
-    EeUString { string: ptr::null_mut(), length: 0, capacity: 0 }
+    EeUString { string: Box::default(), length: 0, capacity: 0 }
 }
 
 /// A C++ `UString` (lle/UString.h): its record's pointer.
@@ -48,21 +48,13 @@ impl EeUStringObj {
             None => Self::null(),
         }
     }
-    /// A handle to a fresh record no `ee_ustring_init*` has initialised yet (the target of one, or of a
-    /// substring / concatenation); freed by [`EeUStringObj::free`].
+    /// A handle with no buffer yet. Freed by [`EeUStringObj::free`].
     pub fn blank() -> Self {
         EeUStringObj { rec: Box::into_raw(Box::new(blank())) }
     }
     /// `UString(capacity)` (a local of the original's members; freed by [`EeUStringObj::free`]).
     pub fn with_capacity(capacity: u32) -> Self {
         EeUStringObj { rec: Box::into_raw(Box::new(EeUString::with_capacity(capacity))) }
-    }
-    /// The record (an `ee_ustring_*` call's argument).
-    pub fn us(&mut self) -> *mut EeUString {
-        self.rec
-    }
-    pub fn usc(&self) -> *const EeUString {
-        self.rec
     }
     /// Shared reference to the underlying record, or `None` for a null handle.
     pub fn as_record(&self) -> Option<&EeUString> {
@@ -76,7 +68,7 @@ impl EeUStringObj {
     }
     /// `operator const char*` (NULL for a NULL handle).
     pub fn string(&self) -> *mut c_char {
-        self.as_record().map_or(ptr::null_mut(), |r| r.string)
+        self.as_record().map_or(ptr::null_mut(), |r| r.as_ptr().cast_mut())
     }
     /// `GetLength()`.
     pub fn length(&self) -> u32 {
@@ -220,22 +212,6 @@ pub fn ee_ustring_new() -> *mut EeUString {
     Box::into_raw(Box::new(EeUString::new()))
 }
 
-/// `UString(const UString&)`.
-///
-/// # Safety
-/// `source` is a live record.
-pub unsafe fn ee_ustring_new_copy(source: *const EeUString) -> *mut EeUString {
-    Box::into_raw(Box::new((*source).clone_record()))
-}
-
-/// `UString(const char*)`.
-///
-/// # Safety
-/// `source` is a C string.
-pub unsafe fn ee_ustring_new_text(source: *const c_char) -> *mut EeUString {
-    Box::into_raw(Box::new(EeUString::from_bytes(text(source))))
-}
-
 /// `~UString()`: the buffer and the record freed (NULL: nothing).
 ///
 /// # Safety
@@ -244,32 +220,7 @@ pub unsafe fn ee_ustring_delete(s: *mut EeUString) {
     if s.is_null() {
         return;
     }
-    (*s).free_buffer();
     drop(Box::from_raw(s));
-}
-
-/// `operator const char*` (NULL for a NULL handle).
-///
-/// # Safety
-/// `s` is NULL or a live record.
-pub unsafe fn ee_ustring_text(s: *const EeUString) -> *const c_char {
-    if s.is_null() {
-        ptr::null()
-    } else {
-        (*s).string
-    }
-}
-
-/// `GetLength()`.
-///
-/// # Safety
-/// As [`ee_ustring_text`].
-pub unsafe fn ee_ustring_length(s: *const EeUString) -> u32 {
-    if s.is_null() {
-        0
-    } else {
-        (*s).length
-    }
 }
 
 #[cfg(test)]
@@ -290,10 +241,6 @@ mod tests {
 }
 
 // ------------------------------------------------------------------------------------------- UWideString
-
-fn blank_wide() -> EeUWideString {
-    EeUWideString { string: ptr::null_mut(), byte_length: 0, length: 0, capacity: 0 }
-}
 
 /// A C++ `UWideString` (lle/UWideString.h): its record's pointer.
 #[repr(C)]
@@ -343,7 +290,7 @@ impl EeUWideStringObj {
     }
     /// `operator const char*` (NULL for a NULL handle).
     pub fn string(&self) -> *mut c_char {
-        self.as_record().map_or(ptr::null_mut(), |r| r.string)
+        self.as_record().map_or(ptr::null_mut(), |r| r.as_ptr().cast_mut())
     }
     /// `GetLength()` (characters).
     pub fn length(&self) -> u32 {
@@ -416,10 +363,6 @@ impl EeUWideStringObj {
             r.clear();
         }
     }
-    /// The record (an `ee_uwstring_*` call's argument).
-    pub fn ws(&mut self) -> *mut EeUWideString {
-        self.rec
-    }
     /// `~UWideString()` of a handle Rust made (the record and its buffer freed; the handle NULL).
     ///
     /// # Safety
@@ -436,78 +379,20 @@ impl Default for EeUWideStringObj {
     }
 }
 
-/// A record to initialise (zeroed, no buffer): `UWideString(kUnset, ...)`'s, filled by an `ee_uwstring_*` call.
-pub fn ee_uwstring_blank() -> *mut EeUWideString {
-    Box::into_raw(Box::new(blank_wide()))
-}
-
 /// `UWideString()`.
 pub fn ee_uwstring_new() -> *mut EeUWideString {
     Box::into_raw(Box::new(EeUWideString::new()))
 }
 
-/// `UWideString(const UWideString&)`.
-///
-/// # Safety
-/// `source` is a live record.
-pub unsafe fn ee_uwstring_new_copy(source: *const EeUWideString) -> *mut EeUWideString {
-    Box::into_raw(Box::new((*source).clone_record()))
-}
-
-/// `UWideString(const char*)`.
-///
-/// # Safety
-/// `source` is a C string.
-pub unsafe fn ee_uwstring_new_text(source: *const c_char) -> *mut EeUWideString {
-    Box::into_raw(Box::new(EeUWideString::from_bytes(text(source))))
-}
-
 /// `~UWideString()`: the buffer and the record freed (NULL: nothing).
 ///
 /// # Safety
-/// `s` is NULL or a record from one of the makers above, not used again.
-pub unsafe fn ee_uwstring_delete(s: *mut EeUWideString) {
+/// `s` is NULL or a live, exclusively owned record.
+unsafe fn ee_uwstring_delete(s: *mut EeUWideString) {
     if s.is_null() {
         return;
     }
-    (*s).free_buffer();
     drop(Box::from_raw(s));
-}
-
-/// `operator const char*` (NULL for a NULL handle).
-///
-/// # Safety
-/// `s` is NULL or a live record.
-pub unsafe fn ee_uwstring_text(s: *const EeUWideString) -> *const c_char {
-    if s.is_null() {
-        ptr::null()
-    } else {
-        (*s).string
-    }
-}
-
-/// `GetLength()` (characters).
-///
-/// # Safety
-/// As [`ee_uwstring_text`].
-pub unsafe fn ee_uwstring_length(s: *const EeUWideString) -> u32 {
-    if s.is_null() {
-        0
-    } else {
-        (*s).length
-    }
-}
-
-/// `GetTCHARLength()` (bytes).
-///
-/// # Safety
-/// As [`ee_uwstring_text`].
-pub unsafe fn ee_uwstring_byte_length(s: *const EeUWideString) -> u32 {
-    if s.is_null() {
-        0
-    } else {
-        (*s).byte_length
-    }
 }
 
 #[cfg(test)]

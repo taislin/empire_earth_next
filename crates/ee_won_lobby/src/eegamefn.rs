@@ -130,14 +130,13 @@ impl EeWonEeGlue {
 mod tests {
     use super::super::{EeWonEeGlue, EeWonEeGlueOp as Op};
     use std::cell::RefCell;
-    use std::sync::atomic::Ordering;
 
     thread_local! {
         static LOG: RefCell<Vec<Op>> = const { RefCell::new(Vec::new()) };
     }
 
     // no network object, a published server, players 0..3 human (type 1), 4 a computer (type 2), the rest open
-    unsafe extern "C" fn host(op: Op, a: isize, _: isize, _: isize, _: isize, _: isize, _: isize) -> isize {
+    fn host(op: Op, a: isize, _: isize, _: isize, _: isize, _: isize, _: isize) -> isize {
         LOG.with(|l| l.borrow_mut().push(op));
         match op {
             Op::ServerPublished | Op::SierraOpen => 1,
@@ -165,8 +164,8 @@ mod tests {
 
     fn glue() -> EeWonEeGlue {
         let g = EeWonEeGlue::new();
-        let f: unsafe extern "C" fn(Op, isize, isize, isize, isize, isize, isize) -> isize = host;
-        g.host.store(f as usize, Ordering::Relaxed);
+        let f = host;
+        g.set_host(Some(f), None);
         g
     }
 

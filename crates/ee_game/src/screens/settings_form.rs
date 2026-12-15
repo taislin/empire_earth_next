@@ -49,19 +49,13 @@ pub const EE_SCREENS_OP_CHECKBOX: u32 = 0x122; // (control) -> UICheckBox::GetIs
 pub const EE_SCREENS_OP_SET_CHECKBOX: u32 = 0x123; // (control, checked) UICheckBox::SetChecked
 pub const EE_SCREENS_OP_RADIO: u32 = 0x124; // (control) -> UIRadioButton::GetIsChecked
 pub const EE_SCREENS_OP_CHECK_RADIO: u32 = 0x125; // (control) UIRadioButton::Check
-pub const EE_SCREENS_OP_RANGE: u32 = 0x126; // (control) -> UISlider::GetCurrentRangeValue
-pub const EE_SCREENS_OP_SET_RANGE: u32 = 0x127; // (control, value)
-pub const EE_SCREENS_OP_ENTITY_RANGE: u32 = 0x128; // -> the event's entity's range value (a slider)
 pub const EE_SCREENS_OP_COMBO_SELECT: u32 = 0x129; // (control, line) UIComboBox::SetCurrentSelection
-pub const EE_SCREENS_OP_LIST_SELECT: u32 = 0x12a; // (control, line) ChangeSelectionIndex(line, false, true)
 pub const EE_SCREENS_OP_COMBO_CLEAR: u32 = 0x12b; // (control) DeleteAllEntries
 pub const EE_SCREENS_OP_LIST_CLEAR: u32 = 0x12c; // (control)
-pub const EE_SCREENS_OP_RELEASE_MOUSE: u32 = 0x12d; // (control) ReleaseCapturedMouse
+#[cfg(test)] // The post-game golden replay still records this operation.
 pub const EE_SCREENS_OP_LABEL_NUMBER: u32 = 0x12e; // (control, value) UITextLabel::SetText(long)
-pub const EE_SCREENS_OP_ENTITY_ID: u32 = 0x12f; // -> the entity's GetId, u32::MAX for none
 pub const EE_SCREENS_OP_CONTROL_ID: u32 = 0x130; // (control) -> GetId
 pub const EE_SCREENS_OP_TRIGGER_HERE: u32 = 0x131; // (control, trigger, event) on the event's form
-pub const EE_SCREENS_OP_SLIDER_LABEL: u32 = 0x132; // (slider, label, off string or 0) a UIESliderChange
 pub const EE_SCREENS_OP_CLOSE_FORM: u32 = 0x133; // gUserInterface->CloseForm(NULL)
 pub const EE_SCREENS_OP_DISPLAY_CHANGED: u32 = 0x134; // gUserInterface->PostDisplayChanged(false)
 pub const EE_SCREENS_OP_RESIZE_MENU: u32 = 0x135; // ResizeGameScreen(EEMenuWidth(), EEMenuHeight(), true, false)
@@ -97,19 +91,16 @@ pub const EE_SCREENS_GAME_WINDOW_MODE: u32 = 0x15a; // the settings' window mode
 pub const EE_SCREENS_GAME_RASTERIZER_COUNT: u32 = 0x15c; // -> gDisplayRasterizers' size
 pub const EE_SCREENS_GAME_SCREEN_COUNT: u32 = 0x15d; // (rasterizer) -> its screens (0 past the list)
 /// Texts (ee_screenscpp_text / _put_text).
-pub const EE_SCREENS_TEXT_MUSIC_FILE: u32 = 0x20; // the event's form's music file name (put: sets it)
 pub const EE_SCREENS_TEXT_RASTERIZER_SETTING: u32 = 0x21; // (1: the defaults') "Rasterizer Name" (put: the settings')
 pub const EE_SCREENS_TEXT_AUDIO_DEVICE: u32 = 0x22; // (1: the defaults') "Audio Device" (put: the settings', 127 bytes)
 pub const EE_SCREENS_TEXT_DISPLAY_RASTERIZER: u32 = 0x23; // (index) gDisplayRasterizers' name
 pub const EE_SCREENS_TEXT_DISPLAY_SCREEN: u32 = 0x24; // (rasterizer << 16 | screen) a screen's name
 pub const EE_SCREENS_TEXT_RASTERIZER_NAME: u32 = 0x25; // (index) GERasterizer::GetRasterizer(index)->GetName()
 pub const EE_SCREENS_TEXT_LIST_DATA: u32 = 0x26; // (control << 16 | line) a list box's line
-pub const EE_SCREENS_TEXT_COMBO_DATA: u32 = 0x27; // (control << 16 | line) a combo box's list line
 pub const EE_SCREENS_TEXT_ADAPTERS: u32 = 0x28; // the network adapters, each ended by a 0 byte
 pub const EE_SCREENS_TEXT_OUTPUT_DEVICES: u32 = 0x29; // the output devices, each ended by a 0 byte
 pub const EE_SCREENS_TEXT_COMBO_APPEND: u32 = 0x2a; // put (control) AppendLine
 pub const EE_SCREENS_TEXT_COMBO_INSERT: u32 = 0x2b; // put (control << 16 | line) InsertLine
-pub const EE_SCREENS_TEXT_LIST_APPEND: u32 = 0x2c; // put (control) a list box's AppendLine
 pub const EE_SCREENS_TEXT_QUESTION: u32 = 0x2d; // put: DisplayQuestion(text, true, form, Restore Default's yes, NULL)
 
 // the form's controls, groups, triggers and strings (ee/EEUIManager.h, lle/UIControl.h, ee/EEStringIDs.h)
@@ -241,6 +232,10 @@ pub trait SettingsHost {
     fn list_append(&mut self, control: u32, text: &[u8]);
     fn combo_data(&mut self, control: u32, line: u32) -> Vec<u8>;
     fn list_data(&mut self, control: u32, line: u32) -> Vec<u8>;
+    /// Device names in the order used by Apply, excluding the system default at line zero.
+    fn output_devices(&mut self) -> Vec<Vec<u8>> {
+        split_list(&self.text(EE_SCREENS_TEXT_OUTPUT_DEVICES, 0))
+    }
     fn release_mouse(&mut self, control: u32);
     fn show(&mut self, control: u32, mode: u32);
     fn label_number(&mut self, control: u32, value: i32);

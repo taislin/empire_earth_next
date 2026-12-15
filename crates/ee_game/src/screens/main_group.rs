@@ -103,10 +103,6 @@ pub const EE_SCREENS_MGR_OP_QUEUE_KEY: u32 = 41;
 pub const EE_SCREENS_MGR_OP_BUTTON_TECH: u32 = 42;
 /// The status button a's `mCount += b`.
 pub const EE_SCREENS_MGR_OP_ADD_COUNT: u32 = 43;
-/// The group's form (`mOwner`, a = 0) or the UI manager's main game form (`gUIManager->mMainGameForm`, a = 1): the
-/// toolkit's ops on them are `hud_views`' (the FFI adapter's, below the trait).
-pub const EE_SCREENS_MGR_OP_FORMS: u32 = 44;
-
 /// The group's fields: `mMode`, `mHitPoints`, `mUnitID`, `mPreviousID`, `mL1C`, `mL20`, `mHasUnit`, `mReset`.
 pub const EE_SCREENS_MGR_FIELD_MODE: i64 = 0;
 pub const EE_SCREENS_MGR_FIELD_HIT_POINTS: i64 = 1;
@@ -126,16 +122,6 @@ pub const EE_SCREENS_MGR_BOX_QUEUE: i64 = 3;
 
 /// [`EE_SCREENS_MGR_OP_BUTTON_TECH`]'s answer for a command button.
 pub const EE_SCREENS_MGR_COMMAND: i64 = i64::MIN;
-
-/// The members `ee_screens_main_group_member` runs (its `which`; a the unit, or the button and control).
-pub const EE_SCREENS_MGR_DO_REFRESH: u32 = 1;
-pub const EE_SCREENS_MGR_DO_WANTS_REFRESH: u32 = 2;
-pub const EE_SCREENS_MGR_DO_SELECTED_UNIT: u32 = 3;
-pub const EE_SCREENS_MGR_DO_OPEN: u32 = 4;
-pub const EE_SCREENS_MGR_DO_SET_UNIT: u32 = 5;
-pub const EE_SCREENS_MGR_DO_COMMAND_BUTTON: u32 = 6;
-pub const EE_SCREENS_MGR_DO_SPECIAL_BUTTONS: u32 = 7;
-pub const EE_SCREENS_MGR_DO_UPDATE: u32 = 8;
 
 /// The cancel-mode button, the first research button (0x6e..0xce), the first command slot (0x4e), the airport's
 /// first timer button (0xd0).
@@ -171,22 +157,6 @@ pub trait GroupHost {
     fn set_field(&mut self, field: i64, value: i64) {
         self.op(EE_SCREENS_MGR_OP_SET_FIELD, field, value, 0);
     }
-}
-
-/// Runs the member `which` (`EE_SCREENS_MGR_DO_*`): the unit for `GetSelectedUnit`, `WantsRefresh`'s answer, else 0.
-pub fn member(h: &mut impl GroupHost, which: u32, a: i64, b: i64) -> i64 {
-    match which {
-        EE_SCREENS_MGR_DO_REFRESH => refresh(h),
-        EE_SCREENS_MGR_DO_WANTS_REFRESH => return wants_refresh(h) as i64,
-        EE_SCREENS_MGR_DO_SELECTED_UNIT => return selected_unit(h),
-        EE_SCREENS_MGR_DO_OPEN => open(h),
-        EE_SCREENS_MGR_DO_SET_UNIT => set_unit(h, a),
-        EE_SCREENS_MGR_DO_COMMAND_BUTTON => show_command_button(h, a, b),
-        EE_SCREENS_MGR_DO_SPECIAL_BUTTONS => show_special_buttons(h, a),
-        EE_SCREENS_MGR_DO_UPDATE => update(h, a),
-        _ => {}
-    }
-    0
 }
 
 /// `GetSelectedUnit` (0x268162): the first living selected unit (the last one when none lives), else none, else the
@@ -313,8 +283,8 @@ pub fn open(h: &mut impl GroupHost) {
 /// `ShowCommandButton` (0x2682ea) of the unit's command `button` on the status button `control`: the behaviour's or
 /// the formation's face for those two commands, shown; its hot key (always firing, pressing the button) added, with a
 /// Shift copy in the market's mode.
-pub fn show_command_button(h: &mut impl GroupHost, unit: i64, packed: i64) {
-    let (button, control) = (packed & 0xffff_ffff, packed >> 32);
+pub fn show_command_button(h: &mut impl GroupHost, unit: i64, button: u32, control: u32) {
+    let (button, control) = (i64::from(button), i64::from(control as i32));
     if h.a(EE_SCREENS_MGR_OP_BUTTON_OBJECT, button) == 0 {
         return;
     }

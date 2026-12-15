@@ -1,23 +1,26 @@
 //! The path manager's host operations on a unit, its goals and a request (the paths lane's round 1; were
 //! EEPathManager.cpp's host cases and `RequestUnitPaths`): a found graph path given to the unit (location goals) or
 //! to the request (its tiles and length), the request count, the path-done flag, the capture's unit facts and
-//! `ClampTile`. The C++ calls they make are one-statement shims: the units' `ee_units_wp_host` (waypoints.rs), the
-//! request's path and the map's closest tile EEPathManager.cpp's host cases below.
+//! `ClampTile`. Queue changes are complete before the class receives its action notification.
 
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-// (170 was the request's path set: request.rs)
-/// map `h1`'s `GetClosestTile` of the point of float bits (`i0`, `i1`) -> (`i0`, `i1`)
-pub const EE_PATH_CLOSEST_TILE: i32 = 171;
+pub(super) fn tile_center((x, y): (i32, i32)) -> ee_base::math::types::Ge3DPoint {
+    ee_base::math::types::Ge3DPoint { x: x as f32 + 0.5, y: y as f32 + 0.5, z: 0.0 }
+}
 
-/// `kGoalLocation`, `kGoalAttackUnit`; `kActionPrepareToMove`
-#[cfg_attr(test, allow(dead_code))]
+pub(super) fn clamp(map: &crate::world::Map, tile: (i32, i32)) -> (i32, i32) {
+    if map.tile(i64::from(tile.0), i64::from(tile.1)).is_some() {
+        tile
+    } else {
+        map.terrain.closest_tile_to_point(tile_center(tile))
+    }
+}
+
+/// `kGoalLocation`, `kGoalAttackUnit`
 const GOAL_LOCATION: u8 = 1;
-#[cfg_attr(test, allow(dead_code))]
 const GOAL_ATTACK_UNIT: u8 = 2;
-#[cfg_attr(test, allow(dead_code))]
-const ACTION_PREPARE_TO_MOVE: i64 = 8000;
 
 /// A found graph path's request part: the tiles from the goal's end (the path's last sub sector first) and the
 /// summed distance (`UMAbs` of each tile's offsets from the last, the start's offsets from it first).
@@ -50,6 +53,76 @@ pub fn unit_goal_count(n: usize) -> usize {
     (n as i64 - 2).max(0) as usize
 }
 
+fn complete_path(unit: &mut crate::world::Unit) {
+    unit.complex.mIsPathDone = true;
+    unit.complex.mBoundedPathTiles.clear();
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct UnitPath {
+    attack: bool,
+    forced: bool,
+}
+
+/// Mark the request even if the queue or tile prevents accepting the path.
+/// Release the unit and goal arena before any goal initialization or action callback.
+fn prepare_unit_path(world: &mut crate::World, unit: u64) -> Option<UnitPath> {
+    use crate::world::goal::GoalKind;
+    let u = world.units().get_by_handle(unit)?;
+    let on_tile = u.rts.mTile.is_some();
+    let queue = u.owned_goal_queue(0);
+    let queued = queue.map_or(0, |q| q.len());
+    let back = queue.and_then(|q| q.goals.last().copied());
+    let (attack, forced) = match u.complex.mGoalState.and_then(|id| world.goals_mut().get_mut(id)) {
+        Some(goal) => {
+            goal.b1d = true;
+            let forced = goal.kind != GOAL_LOCATION || matches!(&goal.state,GoalKind::Location(l) if l.forced_move);
+            (goal.kind == GOAL_ATTACK_UNIT && !goal.b1c, forced)
+        }
+        None => (false, true),
+    };
+    if !on_tile
+        || queued == 0
+        || (attack && queued <= 1)
+        || (!attack && crate::units::goals::auto_waypoint_in(world.goals(), back?))
+    {
+        return None;
+    }
+    Some(UnitPath { attack, forced })
+}
+
+/// A PMRQ record must describe one unit generation and its current goal.
+/// Snapshot these together after the waypoint callback has returned.
+#[derive(Debug, PartialEq)]
+pub(super) struct PathCapture {
+    pub done: bool,
+    pub requests: i32,
+    pub bounded: u32,
+    pub queued: u32,
+    pub kind: i32,
+    pub xy: (f32, f32),
+}
+
+pub(super) fn capture_facts_in(world: &crate::World, unit: u64) -> Option<PathCapture> {
+    let u = world.units().get_by_handle(unit)?;
+    let queued = u.owned_goal_queue(0).map_or(0, |queue| queue.len() as u32);
+    use crate::world::goal::{Goal, GoalKind};
+    let xy = match u.complex.mGoalState.and_then(|id| world.goals().get(id)) {
+        Some(Goal { kind: GOAL_LOCATION, state: GoalKind::Location(l), .. }) => (l.location[0], l.location[1]),
+        _ => (0.0, 0.0),
+    };
+    // No handle is -1 on the wire. A stale nonzero handle was encoded as 0.
+    let kind = u.complex.mGoalState.map_or(-1, |id| i32::from(world.goals().kind_id(id.to_raw()).0));
+    Some(PathCapture {
+        done: u.complex.mIsPathDone,
+        requests: u.complex.mNumPathRequests,
+        bounded: u.complex.mBoundedPathTiles.len() as u32,
+        queued,
+        kind,
+        xy,
+    })
+}
+
 #[cfg(not(test))]
 pub use game::*;
 
@@ -58,18 +131,9 @@ mod game {
 
     use super::*;
     use crate::astar::cm::EeAStarCmTable;
-    use crate::astar::pm::EePathIo;
-    use crate::astar::world_view::{read_unit, unit_id_in, unit_view, write_world};
-    use crate::units::goal_obj;
+    use crate::astar::world_view::{unit_id_in, write_world};
+    use crate::units::goals;
     use crate::units::waypoints as wp;
-    use crate::world::{UnitView, WorldRead};
-
-    type Raw<'a> = &'a mut dyn FnMut(i32, &mut EePathIo) -> i64;
-
-    fn token() -> WorldRead {
-        // SAFETY: the manager's calls run on the simulation thread, which holds the world
-        crate::astar::world_view::token()
-    }
 
     /// Sub sector `id`'s location (`GetPathSubSector(id)->GetLocation()`).
     fn sub_location(id: i32) -> (i32, i32) {
@@ -79,62 +143,34 @@ mod game {
         (l.x as i32, l.y as i32)
     }
 
-    fn goal_of(unit: u64) -> u64 {
-        let t = token();
-        unit_view(&t, unit).map_or(0, |u| u.goal_handle())
-    }
-
     /// `EEPathManager::RequestUnitPaths(unit, request, path, from)`: the found graph path's sub sector ids `path` (the
     /// goal's first) given to the unit as location goals (before a pending attack, or replacing its goal), or to the
     /// request as tiles.
     pub fn request_unit_paths(unit: u64, request: u64, path: &[i32], from: u64) {
         if unit != 0 {
-            let goal = goal_of(unit);
-            let kind = if goal != 0 { goal_obj::goal_kind_at(goal as usize) } else { 0 };
-            let location = goal != 0 && kind == GOAL_LOCATION;
-            if goal != 0 {
-                goal_obj::goal_set_b1d(goal, true);
-            }
-            let forced = !location || crate::units::location::get(goal).forced_move;
-            let queued = wp::host(wp::EE_UNITS_WP_QUEUE_LENGTH, unit, 0);
-            let attack = !location && goal != 0 && kind == GOAL_ATTACK_UNIT && !goal_obj::goal_b1c(goal);
-            if attack {
-                if queued <= 1 {
-                    return;
-                }
-            } else {
-                if queued == 0 {
-                    return;
-                }
-                let back = wp::host(wp::EE_UNITS_WP_QUEUE_BACK, unit, 0) as u64;
-                if goal_obj::goal_kind_at(back as usize) == GOAL_LOCATION
-                    && crate::units::location::get(back).auto_waypoint
-                {
-                    return;
-                }
-            }
-            let on_tile = read_unit(unit, |u| u.rts.mTile.is_some()).unwrap_or(false);
-            if path.len() > 1 && on_tile {
+            let Some(UnitPath { attack, forced }) = write_world(|world| prepare_unit_path(world, unit)) else {
+                return;
+            };
+            if path.len() > 1 {
                 let mut set = false;
                 for &id in &path[..unit_goal_count(path.len())] {
                     let tile = sub_location(id);
-                    let current = goal_of(unit);
-                    let arg = current != 0 && goal_obj::goal_b1c(current);
-                    let g = wp::new_auto_waypoint([tile.0 as f32 + 0.5, tile.1 as f32 + 0.5, 0.0], arg, forced);
+                    let g = wp::new_auto_waypoint(
+                        unit,
+                        wp::WaypointSource::Individual { forced },
+                        [tile.0 as f32 + 0.5, tile.1 as f32 + 0.5, 0.0],
+                    );
                     if !attack {
-                        wp::host(wp::EE_UNITS_WP_SET_GOAL, unit, g);
+                        goals::ee_units_unit_set_goal(unit, g, true, 0);
                         set = true;
                     } else {
-                        wp::host(wp::EE_UNITS_WP_INSERT_GOAL, unit, g);
-                        wp::host(wp::EE_UNITS_WP_REFRESH_GOALS, unit, 0);
-                        wp::host(wp::EE_UNITS_WP_REFRESH_ACTIVE_GOAL, unit, 0);
+                        goals::add_goal(unit, 0, 1, g);
+                        goals::refresh_both(unit);
                     }
                 }
-                wp::host(wp::EE_UNITS_WP_REFRESH_GOALS, unit, 0);
-                wp::host(wp::EE_UNITS_WP_REFRESH_ACTIVE_GOAL, unit, 0);
+                goals::refresh_both(unit);
                 if set {
-                    wp::host(wp::EE_UNITS_WP_START_ACTION, unit, ACTION_PREPARE_TO_MOVE as u64);
-                    wp::host(wp::EE_UNITS_WP_ACTION_CHANGED, unit, 0);
+                    wp::prepare_to_move(unit);
                 }
             }
         } else if request != 0 {
@@ -145,86 +181,101 @@ mod game {
         }
     }
 
-    fn count_request_id_in(w: &mut crate::World, id: crate::ids::UnitId) -> Option<(crate::ids::UnitId, bool, bool)> {
-        let u = w.units_mut().get_mut(id)?;
-        u.complex.mNumPathRequests = u.complex.mNumPathRequests.wrapping_add(1);
-        Some((id, u.complex.mIsDetachedFromAI, u.complex.mPreviousPart.is_some()))
+    /// Count every request, including detached units and parts omitted from the history.
+    pub fn count_request(unit: u64) -> bool {
+        write_world(|w| {
+            let Some(id) = unit_id_in(w, unit) else {
+                return false;
+            };
+            let Some(u) = w.units_mut().get_mut(id) else {
+                return false;
+            };
+            u.complex.mNumPathRequests = u.complex.mNumPathRequests.wrapping_add(1);
+            if u.complex.mIsDetachedFromAI || u.complex.mPreviousPart.is_some() {
+                return false;
+            }
+            let owner = u.rts.mPlayer;
+            let player = w.player_by_handle(crate::units::rec::player_handle_in(w, owner));
+            player.is_none_or(|p| !p.is_human() || p.raw_id() == 0)
+        })
     }
 
-    /// `EE_PATH_UNIT_COUNT_REQUEST`: the unit's request counted; whether it goes into the history (a computer
-    /// player's or player 0's, not detached from the AI, not a part).
-    pub fn count_request(unit: u64) -> i64 {
-        let Some((id, detached, has_prev_part)) =
-            write_world(|w| unit_id_in(w, unit).and_then(|id| count_request_id_in(w, id)))
-        else {
-            return 0;
-        };
-        let human = wp::host(wp::EE_UNITS_WP_IS_HUMAN, unit, 0) != 0;
-        if detached || has_prev_part {
-            return 0;
-        }
-        let t = token();
-        let Some(u) = UnitView::of_id(&t, id) else { return 0 };
-        let player_zero = u.player().is_some_and(|p| p.id() == 0);
-        i64::from(!human || player_zero)
-    }
-
-    fn path_done_in(w: &mut crate::World, id: crate::ids::UnitId) {
-        if let Some(u) = w.units_mut().get_mut(id) {
-            u.complex.mIsPathDone = true;
-        }
-    }
-
-    /// `EE_PATH_UNIT_PATH_DONE`: the path-done flag set, the bounded tiles dropped.
     pub fn path_done(unit: u64) {
         write_world(|w| {
-            if let Some(id) = unit_id_in(w, unit) {
-                path_done_in(w, id);
+            if let Some(u) = unit_id_in(w, unit).and_then(|id| w.units_mut().get_mut(id)) {
+                super::complete_path(u);
             }
-        });
-        wp::host(wp::EE_UNITS_WP_CLEAR_BOUNDED, unit, 0);
-    }
-
-    /// `EE_PATH_UNIT_CAPTURE` (TEST ONLY): whether the goal is a location goal and its place's float bits in
-    /// `io.i[1..3]`; the first goal queue's length.
-    pub fn capture_facts(unit: u64, io: &mut EePathIo) -> i64 {
-        let goal = goal_of(unit);
-        let location = goal != 0 && goal_obj::goal_kind_at(goal as usize) == GOAL_LOCATION;
-        io.i[0] = i64::from(location);
-        if location {
-            let at = crate::units::location::get(goal).location;
-            io.i[1] = i64::from(at[0].to_bits());
-            io.i[2] = i64::from(at[1].to_bits());
-        }
-        wp::host(wp::EE_UNITS_WP_QUEUE_LENGTH, unit, 0)
-    }
-
-    /// `ClampTile(map, tile)`: a tile off the map moved to the map's tile closest to its center (`map` 0: the
-    /// world's).
-    #[allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
-    pub fn clamp(raw: Raw<'_>, map: u64, x: i64, y: i64) -> (i64, i64) {
-        let (map, on) = crate::world::game_hooks::with_world(|w| {
-            let Some(m) = w.map() else { return (map, false) };
-            let h = if map != 0 { map } else { m.as_handle() };
-            (h, h == m.as_handle() && m.tile(x, y).is_some())
-        });
-        if on {
-            return (x, y);
-        }
-        let (fx, fy) = ((x as i32) as f32 + 0.5, (y as i32) as f32 + 0.5);
-        // the point (x, y, 0) as a GE3DPoint in i2.. (three floats); the C++ writes the tile's `long`s at i0, i1
-        let mut io = EePathIo::default();
-        io.h[1] = map;
-        io.i[2] = i64::from(fx.to_bits()) | (i64::from(fy.to_bits()) << 32);
-        raw(EE_PATH_CLOSEST_TILE, &mut io);
-        // the host wrote a `long` at the low 32 bits of i0 and i1
-        (i64::from(io.i[0] as i32), i64::from(io.i[1] as i32))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepting_a_path_marks_the_current_goal_even_when_rejected() {
+        use crate::units::goals::EeUnitsGoalQueue;
+        use crate::units::location::EeUnitsLocationGoal;
+        use crate::world::goal::GoalKind;
+        let mut world = crate::World::new();
+        let original = world.goals_mut().alloc(GOAL_LOCATION, false, 0);
+        let attack = world.goals_mut().alloc(GOAL_ATTACK_UNIT, false, 0);
+        let mut location = EeUnitsLocationGoal { location: [1.25, -2.5, 4.0], forced_move: true, ..Default::default() };
+        world.goals_mut().set_kind_state(original.to_raw(), GoalKind::Location(location));
+        let mut u = Box::new(crate::world::Unit::new(true));
+        u.complex.mGoalState = Some(original);
+        let (id, handle) = world.units_mut().insert(u, false);
+        assert_eq!(prepare_unit_path(&mut world, handle), None);
+        assert!(world.goals().get(original).unwrap().b1d);
+        let u = world.units_mut().get_mut(id).unwrap();
+        u.rts.mTile = Some(crate::ids::TilePos::new(0, 0));
+        u.push_owned_goal_queue(Box::new(EeUnitsGoalQueue {
+            unit: handle,
+            goals: vec![original.to_raw()],
+            ..Default::default()
+        }));
+        let captured = capture_facts_in(&world, handle).unwrap();
+        assert_eq!((captured.queued, captured.kind, captured.xy), (1, 1, (1.25, -2.5)));
+        assert_eq!(prepare_unit_path(&mut world, handle), Some(UnitPath { attack: false, forced: true }));
+        location.auto_waypoint = true;
+        world.goals_mut().set_kind_state(original.to_raw(), GoalKind::Location(location));
+        assert_eq!(prepare_unit_path(&mut world, handle), None);
+        world.units_mut().get_mut(id).unwrap().complex.mGoalState = Some(attack);
+        assert_eq!(prepare_unit_path(&mut world, handle), None);
+        world.units_mut().get_mut(id).unwrap().owned_goal_queue_mut(0).unwrap().goals.insert(0, attack.to_raw());
+        assert_eq!(prepare_unit_path(&mut world, handle), Some(UnitPath { attack: true, forced: true }));
+        let captured = capture_facts_in(&world, handle).unwrap();
+        assert_eq!((captured.queued, captured.kind, captured.xy), (2, 2, (0.0, 0.0)));
+        world.goals_mut().get_mut(attack).unwrap().b1c = true;
+        assert_eq!(prepare_unit_path(&mut world, handle), None);
+    }
+
+    #[test]
+    fn path_capture_keeps_absent_and_stale_goals_distinct() {
+        let mut world = crate::World::new();
+        let mut u = Box::new(crate::world::Unit::new(true));
+        u.complex.mIsPathDone = true;
+        u.complex.mNumPathRequests = -2;
+        u.complex.mBoundedPathTiles.push(Default::default());
+        let (id, handle) = world.units_mut().insert(u, false);
+        assert_eq!(capture_facts_in(&world, 0), None);
+        let facts = capture_facts_in(&world, handle).unwrap();
+        assert_eq!((facts.done, facts.requests, facts.bounded, facts.kind), (true, -2, 1, -1));
+        let other = crate::World::new().goals_mut().alloc(GOAL_LOCATION, false, 0);
+        world.units_mut().get_mut(id).unwrap().complex.mGoalState = Some(other);
+        assert_eq!(capture_facts_in(&world, handle).unwrap().kind, 0);
+    }
+
+    #[test]
+    fn completed_path_discards_its_bounded_tiles() {
+        let mut u = crate::world::Unit::new(true);
+        u.complex.mIsPathDone = false;
+        u.complex.mBoundedPathTiles.push(Default::default());
+        complete_path(&mut u);
+        assert!(u.complex.mIsPathDone);
+        assert!(u.complex.mBoundedPathTiles.is_empty());
+    }
 
     #[test]
     fn the_request_path_is_last_first_with_the_distances_from_the_last() {

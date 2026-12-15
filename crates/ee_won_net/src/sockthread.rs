@@ -343,7 +343,7 @@ static API_SOCKET_HOOKS: crate::apicore::EeWonApiHooks = crate::apicore::EeWonAp
 
 /// The core's socket thread table (`WONAPICore`'s): the library's own socket thread, [`EeWonApiSocketThread`].
 /// A socket thread set on a core with this table (`ee_won_api_set_socket_thread`) must be one it made.
-pub fn ee_won_api_socket_hooks() -> *const crate::apicore::EeWonApiHooks {
+pub fn ee_won_api_socket_hooks() -> &'static crate::apicore::EeWonApiHooks {
     &API_SOCKET_HOOKS
 }
 

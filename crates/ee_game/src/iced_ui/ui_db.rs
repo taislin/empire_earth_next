@@ -49,6 +49,21 @@ pub struct ControlRecord {
     pub alignment: i32,
     pub fit_rect_to_text: bool,
     pub text_rgb: [u8; 3],
+    /// `mIsVisible`, `mStartChecked`.
+    pub visible: bool,
+    pub start_checked: bool,
+    /// A slider's `mStartRange`, `mEndRange`, `mCurrentRange`.
+    pub range: [i32; 3],
+    /// `mStringTableBegin`, `mStringTableEnd`: the control's strings (0: none).
+    pub strings: [i32; 2],
+}
+
+/// A control event (`dbuicontrolevents`): its control's row, its event id (`mEventID`), its trigger (`mEventType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlEvent {
+    pub control_row: u32,
+    pub event_id: u32,
+    pub trigger: u32,
 }
 
 /// The UI database's forms, fonts and controls.
@@ -61,6 +76,7 @@ pub struct UiDb {
     control_ids: HashMap<String, usize>,
     by_form_index: HashMap<(u32, u32), usize>,
     by_row: HashMap<u32, usize>,
+    control_events: Vec<ControlEvent>,
 }
 
 /// A compiled table's records (the `Count` container: the row count, then the records).
@@ -149,8 +165,25 @@ impl UiDb {
                 alignment: field(t, rec, "mTextAlignment")? as i32,
                 fit_rect_to_text: field(t, rec, "mFitRectToText")? != 0,
                 text_rgb: [color("mTextForegroundRed")?, color("mTextForegroundGreen")?, color("mTextForegroundBlue")?],
+                visible: field(t, rec, "mIsVisible")? != 0,
+                start_checked: field(t, rec, "mStartChecked")? != 0,
+                range: [
+                    field(t, rec, "mStartRange")? as i32,
+                    field(t, rec, "mEndRange")? as i32,
+                    field(t, rec, "mCurrentRange")? as i32,
+                ],
+                strings: [field(t, rec, "mStringTableBegin")? as i32, field(t, rec, "mStringTableEnd")? as i32],
             };
             rows.push(c);
+        }
+
+        let (t, bytes) = compiled("dbuicontrolevents")?;
+        for rec in records(t, &bytes)? {
+            db.control_events.push(ControlEvent {
+                control_row: field(t, rec, "mOwnerID")?,
+                event_id: field(t, rec, "mEventID")?,
+                trigger: field(t, rec, "mEventType")?,
+            });
         }
 
         let ids = |content: &mut Content, name: &str| -> Result<HashMap<String, u32>, String> {
@@ -221,6 +254,29 @@ impl UiDb {
             .ok_or_else(|| format!("dbuicontrols: form {form} has no control {index}"))
     }
 
+    /// All database controls, including rows without a live toolkit form.
+    #[cfg(test)]
+    pub(crate) fn controls(&self) -> &[ControlRecord] {
+        &self.controls
+    }
+
+    /// Form `form`'s control records (each with its `mFormIndex`).
+    pub fn controls_of(&self, form: u32) -> impl Iterator<Item = &ControlRecord> {
+        self.controls.iter().filter(move |c| c.form == form)
+    }
+
+    /// The control record in row `row` of `dbuicontrols`.
+    pub fn control_row(&self, row: u32) -> Option<&ControlRecord> {
+        self.by_row.get(&row).map(|&i| &self.controls[i])
+    }
+
+    /// The control events of form `form`'s control `index`.
+    pub fn control_events_at(&self, form: u32, index: u32) -> impl Iterator<Item = &ControlEvent> + '_ {
+        self.control_events
+            .iter()
+            .filter(move |e| self.control_row(e.control_row).is_some_and(|c| c.form == form && c.form_index == index))
+    }
+
     /// The font of the control record in row `row` (a template a control added past the database copies:
     /// `UIControlsTable::AddControlLike`).
     pub fn row_font(&self, row: u32) -> Result<ControlFont, String> {
@@ -237,7 +293,7 @@ impl UiDb {
         let spec = self.fonts.get(&c.font).filter(|_| c.font > 0)?;
         let scale = if !c.scale_to_control {
             FontScale::Table
-        } else if ee_ui::font_scales_to_window(c.control_type, c.control_type == CB_LIST_BOX) {
+        } else if ee_base::plat_ui::control::font_scales_to_window(c.control_type, c.control_type == CB_LIST_BOX) {
             FontScale::Window
         } else {
             FontScale::Control
@@ -300,7 +356,7 @@ impl ScreenFonts {
 
 /// `kDbControlCBListBox`: the civilization builder's bonus lists, whose font `CreateUserDefinedControl` scales to
 /// the window.
-const CB_LIST_BOX: u32 = ee_ui::ids::UIDbControlType::kDbControlCBListBox as u32;
+const CB_LIST_BOX: u32 = ee_base::plat_ui::control::UIDbControlType::kDbControlCBListBox as u32;
 
 #[cfg(test)]
 #[path = "ui_db_tests.rs"]

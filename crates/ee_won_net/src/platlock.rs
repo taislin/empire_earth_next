@@ -56,15 +56,6 @@ impl Held {
             unsafe { plat::PlatMutexUnlock(self.0) };
         }
     }
-
-    /// `AutoCrit::Enter` after a `leave`: held again.
-    pub(crate) fn enter(&mut self) {
-        if !self.1 && !self.0.is_null() {
-            // SAFETY: as `new`
-            unsafe { plat::PlatMutexLock(self.0) };
-            self.1 = true;
-        }
-    }
 }
 
 impl Drop for Held {

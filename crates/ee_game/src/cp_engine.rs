@@ -6,6 +6,8 @@
 //! stays with the computer player (EECPNext.cpp).
 
 use std::sync::OnceLock;
+mod modules;
+pub(crate) use modules::lua_modules;
 
 use ee_sim::ai::json;
 use ee_sim::ai::manifest::{self, Entry};
@@ -33,38 +35,6 @@ const CHOICE_RANDOM: u64 = 1;
 const CHOICE_FIRST_AI: u64 = 2;
 /// The manifest's entries past this are not offered to the resolve (`kEECPMaxAIs`).
 const MAX_AIS: usize = 64;
-
-/// An AI of the manifest as C++ reads it (`EECPAIEntry`): the texts point into the process's manifest.
-#[derive(Clone, Copy, Debug)]
-pub struct EeCpAiEntry {
-    /// `[a-z0-9_]+`, unique
-    pub id: *const u8,
-    pub id_len: usize,
-    /// the lobby's text (UTF-8)
-    pub name: *const u8,
-    pub name_len: usize,
-    /// the Lua module (dots are folders under Data/ai)
-    pub script: *const u8,
-    pub script_len: usize,
-    /// the lobby's Random may pick it
-    pub random: bool,
-    /// "sees_all"
-    pub sees_all: bool,
-    /// "fills_garrison"
-    pub fills_garrison: bool,
-    /// "classic": the lobby's Classic plays it (the first so marked)
-    pub classic: bool,
-}
-
-// SAFETY: the entries point into the manifest, read once and never changed or freed
-unsafe impl Send for EeCpAiEntry {}
-// SAFETY: as above
-unsafe impl Sync for EeCpAiEntry {}
-
-struct Ais {
-    entries: Vec<Entry>,
-    c: Vec<EeCpAiEntry>,
-}
 
 // ---- the platform: the game's file paths, folder walk, environment
 
@@ -137,24 +107,12 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
 /// `EECPEngineLog`'s line of an already formatted text (`%s`: up to its first NUL, cut at 899 bytes as the C++'s
 /// 900-byte buffer): "EE-AI engine <text>" to the debug output, the game log when one is open, EE-SIM's stderr.
 pub fn log(text: &[u8]) {
-    let text = &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())];
-    let text = &text[..text.len().min(899)];
-    let mut line = cat(&[b"EE-AI engine ", text, b"\n"]);
-    line.push(0);
-    // `ESDebugOut("%s", text)`: the Error System's filters and the debugger
-    #[cfg(not(test))]
-    crate::gamecpp::h(crate::gamecpp::O::DuDebugOut, 0, &[line.as_ptr() as usize as i64]);
-    if crate::game_log::ee_game_log_on() {
-        crate::game_log::log_line_bytes(&line[..line.len() - 1]);
-    }
-    line.pop();
-    if ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
-        use std::io::Write;
-        let mut e = std::io::stderr().lock();
-        let _ = e.write_all(b"SIM ");
-        let _ = e.write_all(&line);
-        let _ = e.flush();
-    }
+    // The manifest may be loaded from a menu before a player is assigned.
+    let shared = crate::sim_world::shared();
+    ee_sim::ai::manifest::write_engine_log(&shared.log, text, |_line| {
+        #[cfg(not(test))]
+        ee_base::error::debug_out(_line);
+    });
 }
 
 // ---- the manifest
@@ -230,32 +188,15 @@ fn cs(text: &[u8]) -> &[u8] {
     &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]
 }
 
-fn ais() -> &'static Ais {
-    static AIS: OnceLock<Ais> = OnceLock::new();
-    AIS.get_or_init(|| {
-        let entries = read_manifest();
-        let c = entries
-            .iter()
-            .map(|e| EeCpAiEntry {
-                id: e.id.as_ptr(),
-                id_len: e.id.len(),
-                name: e.name.as_ptr(),
-                name_len: e.name.len(),
-                script: e.script.as_ptr(),
-                script_len: e.script.len(),
-                random: e.random,
-                sees_all: e.sees_all,
-                fills_garrison: e.fills_garrison,
-                classic: e.classic,
-            })
-            .collect();
-        Ais { entries, c }
-    })
+/// Keep the parsed records themselves for the lifetime of the process.
+pub(crate) fn ais() -> &'static [Entry] {
+    static AIS: OnceLock<Vec<Entry>> = OnceLock::new();
+    AIS.get_or_init(read_manifest)
 }
 
 /// `EECPClassicAI`: the manifest's first AI marked "classic".
 pub fn classic() -> Option<usize> {
-    ais().entries.iter().position(|a| a.classic)
+    ais().iter().position(|a| a.classic)
 }
 
 /// `EECPAIByChoice`: choice 0 the "classic" AI, 2 + k the entry k; None for random or out of range.
@@ -264,17 +205,17 @@ pub fn by_choice(choice: u64) -> Option<usize> {
         return classic();
     }
     let k = choice.checked_sub(CHOICE_FIRST_AI)? as usize;
-    (k < ais().entries.len()).then_some(k)
+    (k < ais().len()).then_some(k)
 }
 
 /// `EECPAIByID`
 pub fn by_id(id: &[u8]) -> Option<usize> {
-    ais().entries.iter().position(|a| a.id == id)
+    manifest::find_id(ais(), id)
 }
 
 /// Safe manifest entry lookup by index.
 pub fn entry_at(k: usize) -> Option<&'static Entry> {
-    ais().entries.get(k)
+    ais().get(k)
 }
 
 /// Safe manifest entry lookup by id.
@@ -294,7 +235,7 @@ pub fn classic_entry() -> Option<&'static Entry> {
 
 /// `EECPEngineChoiceText`'s AI branch: the manifest entry a choice names, its lobby text (the id when it has none).
 pub fn choice_name(choice: u64) -> Option<Vec<u8>> {
-    by_choice(choice).and_then(|k| ais().entries.get(k)).map(|e| e.name.clone())
+    by_choice(choice).and_then(|k| ais().get(k)).map(|e| e.name.clone())
 }
 
 /// `EECPChoiceByName`: classic and random need no manifest (it is read at its first use).
@@ -303,46 +244,18 @@ pub fn choice_by_name(name: &[u8]) -> i64 {
     if choice == CHOICE_CLASSIC as i64 || choice == CHOICE_RANDOM as i64 {
         return choice;
     }
-    let ids: Vec<&[u8]> = ais().entries.iter().map(|a| a.id.as_slice()).collect();
+    let ids: Vec<&[u8]> = ais().iter().map(|a| a.id.as_slice()).collect();
     seat::choice_by_name(name, &ids)
-}
-
-fn entry_ptr(k: Option<usize>) -> *const EeCpAiEntry {
-    k.map_or(std::ptr::null(), |k| &ais().c[k] as *const EeCpAiEntry)
 }
 
 /// `EECPEngineChoiceCount`: 2 + the manifest's entries.
 pub fn ee_cp_engine_choice_count() -> u64 {
-    CHOICE_FIRST_AI + ais().entries.len() as u64
+    CHOICE_FIRST_AI + ais().len() as u64
 }
 
 /// The manifest's AI ids in order (EE-SIM's list of ids).
 pub fn engine_ids() -> Vec<String> {
-    ais().entries.iter().map(|e| String::from_utf8_lossy(&e.id).into_owned()).collect()
-}
-
-/// `EECPAIByChoice` (NULL: random or out of range; choice 0: the "classic" AI, NULL when the manifest marks none).
-pub fn ee_cp_engine_by_choice(choice: u64) -> *const EeCpAiEntry {
-    entry_ptr(by_choice(choice))
-}
-
-/// [`ee_cp_engine_by_choice`] as an address (the screens' `tt_engine_ai`).
-pub fn engine_by_choice_addr(choice: u64) -> usize {
-    ee_cp_engine_by_choice(choice) as usize
-}
-
-/// `EECPClassicAI` (NULL: none).
-pub fn ee_cp_engine_classic() -> *const EeCpAiEntry {
-    entry_ptr(classic())
-}
-
-/// `EECPAIByID` (NULL: not in the manifest).
-///
-/// # Safety
-/// `id` points to `len` bytes.
-pub unsafe fn ee_cp_engine_by_id(id: *const u8, len: usize) -> *const EeCpAiEntry {
-    let id = if id.is_null() || len == 0 { &[][..] } else { std::slice::from_raw_parts(id, len) };
-    entry_ptr(by_id(id))
+    ais().iter().map(|e| String::from_utf8_lossy(&e.id).into_owned()).collect()
 }
 
 // ---- the folder's hash
@@ -459,7 +372,7 @@ fn overrides() -> &'static [i64] {
 /// `EECPEngineResolve`: the choice a computer player of lobby slot `slot` plays with (seat.rs).
 pub fn ee_cp_engine_resolve(choice: u64, seed: u64, slot: u64, player_id: u64) -> u64 {
     let o = overrides();
-    let random: Vec<bool> = ais().entries.iter().take(MAX_AIS).map(|a| a.random).collect();
+    let random: Vec<bool> = ais().iter().take(MAX_AIS).map(|a| a.random).collect();
     seat::resolve(choice, seed, slot, player_id, o, &random)
 }
 
@@ -469,6 +382,17 @@ mod tests {
 
     fn entry(id: &str, random: bool) -> Entry {
         Entry { id: id.as_bytes().to_vec(), random, ..Default::default() }
+    }
+
+    #[test]
+    fn saved_ai_ids_match_whole_manifest_ids() {
+        use ee_sim::ai::manifest::find_id;
+        let entries = [entry("boom", false), entry("boom_2", true)];
+        assert_eq!(find_id(&entries, b"boom_2"), Some(1));
+        assert_eq!(find_id(&entries, b"boom"), Some(0));
+        assert_eq!(find_id(&entries, b"boom\0suffix"), None);
+        assert_eq!(find_id(&entries, b"BOOM"), None);
+        assert_eq!(find_id(&entries, b""), None);
     }
 
     #[test]

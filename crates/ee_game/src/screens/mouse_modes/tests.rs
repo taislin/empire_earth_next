@@ -50,7 +50,7 @@ fn gate_from(t: &[&str]) -> EeScreensBuildGateFields {
 
 fn gate_of(g: [i32; 6]) -> EeScreensBuildGateFields {
     EeScreensBuildGateFields {
-        unit_class: core::ptr::null_mut(),
+        unit_class: 0,
         tile_x: g[0],
         tile_y: g[1],
         technology: g[2],
@@ -147,17 +147,15 @@ fn replays_the_golden() {
                 calls += 1;
             }
             "W" => {
-                let mut wall = wall_of(&t[4..]);
-                // SAFETY: the record lives through the call
-                wall_update(&mut host, &unsafe { Rec::new(&mut wall) }, x, y);
-                assert_eq!(wall, wall_of(&end[1..]), "{line}");
+                let wall = Placement::new(wall_of(&t[4..]));
+                wall_update(&mut host, &wall, x, y);
+                assert_eq!(wall.snapshot(), wall_of(&end[1..]), "{line}");
                 placements += 1;
             }
             _ => {
-                let mut gate = gate_from(&t[4..]);
-                // SAFETY: as the wall's
-                gate_update(&mut host, &unsafe { Rec::new(&mut gate) }, x, y);
-                assert_eq!(gate, gate_from(&end[1..]), "{line}");
+                let gate = Placement::new(gate_from(&t[4..]));
+                gate_update(&mut host, &gate, x, y);
+                assert_eq!(gate.snapshot(), gate_from(&end[1..]), "{line}");
                 placements += 1;
             }
         }
@@ -321,4 +319,16 @@ fn update_mouse_runs_the_hack_the_controls_then_the_mode_read_after_them() {
     assert_eq!(update_mouse(&mut h), 0);
     assert_eq!(h.log.iter().filter(|o| o.0 == EE_SCREENS_MF_OP_MD_MOUSE_AT).count(), 2);
     assert_eq!(*h.log.last().unwrap(), (EE_SCREENS_MF_OP_MD_MOUSE_AT, 0, 0));
+}
+
+#[test]
+fn nested_placement_updates_release_the_lock_before_callbacks() {
+    let wall = Placement::new(EeScreensBuildWallFields::new(false));
+    let call = wall.clone();
+    wall.get(|before| {
+        call.set(|w| w.state = 1);
+        assert_eq!(before.state, 0);
+    });
+    assert_eq!(wall.snapshot().state, 1);
+    assert_eq!(wall.editor_tab(), None);
 }

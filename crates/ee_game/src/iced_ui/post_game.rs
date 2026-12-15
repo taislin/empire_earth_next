@@ -3,7 +3,7 @@
 //! badges and Time Line series checkboxes, proportional stat bars with gold-star leaders, Next Graph cycling,
 //! and the Exit button (`EE_SCREENS_PGS_EXIT`).
 //!
-//! All tab switches, checkbox toggles, Next Graph presses, and Exit dispatch through `screens::post_game::dispatch`
+//! All tab switches, checkbox toggles, Next Graph presses, and Exit dispatch through `screens::post_game::dispatch_model`
 //! over `PostGameHost`, keeping preferences (`mLastOpenPostGameStatsPage`), campaign progression, and stats reports
 //! identical to the toolkit form.
 
@@ -13,15 +13,18 @@ use iced_core::widget::{tree, Widget};
 use iced_core::{mouse, renderer, Background, Border, Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{container, image, Space, Stack};
 
-use super::theme::{self, ControlSkins, DESIGN};
+use super::theme::{self, ControlSkins, BEVEL_DARK, BEVEL_LIGHT, DESIGN};
 use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::menus::EE_SCREENS_TEXT_STRING;
 use crate::screens::post_game::{
-    EeScreensPgsHistory, EeScreensPgsRecord, PostGameHost, EE_SCREENS_GAME_PGS_PAGE, EE_SCREENS_OP_PGS_POINT,
-    EE_SCREENS_OP_PGS_POINT_COUNT, EE_SCREENS_OP_PGS_SERIES_COUNT, EE_SCREENS_PGS_CHECKED, EE_SCREENS_PGS_EXIT,
-    EE_SCREENS_PGS_NEXT_GRAPH, EE_SCREENS_PGS_TAB, EE_SCREENS_PGS_UNCHECKED, EE_SCREENS_TEXT_PGS_NAME,
+    EeScreensPgsHistory, EeScreensPgsRecord, HistoryGraphs, PostGameHost, EE_SCREENS_GAME_PGS_PAGE,
+    EE_SCREENS_PGS_CHECKED, EE_SCREENS_PGS_EXIT, EE_SCREENS_PGS_NEXT_GRAPH, EE_SCREENS_PGS_TAB,
+    EE_SCREENS_PGS_UNCHECKED, EE_SCREENS_TEXT_PGS_NAME, TIMELINE_GRAPH_IDS,
 };
+
+/// The help banner's delay (`dbuiforms.csv` post_game_summary_screen: `mHelpTextTimeDelay` 800).
+pub const HELP_DELAY: theme::HelpDelay = theme::HelpDelay::ms(800);
 
 /// Panel rectangles (`dbuiback.csv`: `post_game_summary_graph_bg`) and control rectangles (`dbuicontrols.csv`).
 const MAIN_PANEL_RECT: [f32; 4] = [0.029325513, 0.08604954, 0.9814272, 0.9322034];
@@ -65,9 +68,6 @@ const IDS_NA: u32 = 31281;
 const IDS_EPOCH_FIRST: u32 = 31261;
 const IDS_STAT_SERIES_FIRST: u32 = 31200;
 
-/// The three Time Line graphs cycled by `Next Graph` in `screens::post_game` (`0x17` Total Population,
-/// `0x0d` Military Units, `0x0e` Citizens).
-const TIMELINE_GRAPH_IDS: [u32; 3] = [0x17, 0x0d, 0x0e];
 const TIMELINE_GRAPH_COUNT: usize = TIMELINE_GRAPH_IDS.len();
 const GRAPH_GRID_DIVISIONS: (u32, u32) = (15, 10);
 const GRAPH_TEXT_SPACING: f32 = 5.0;
@@ -75,10 +75,6 @@ const GRAPH_BG_COLOR: Color = Color::from_rgba8(100, 100, 20, 0.5);
 const GRAPH_GRID_COLOR: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.25);
 const BAR_OPACITY: f32 = 0.38;
 const EPOCH_BAR_OPACITY_ODD: f32 = 0.19;
-/// Toolkit 1px sunken bevel border colours (`UIBar` / `UIRadioButton` with `border = 1`).
-const BEVEL_DARK: Color = Color::from_rgb8(89, 101, 100);
-const BEVEL_LIGHT: Color = Color::from_rgb8(176, 194, 193);
-
 /// Active post-game summary tab (1-based page indices 1..=7 match `screens::post_game`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -272,6 +268,7 @@ impl PlayerStats {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Texts {
     pub victory: bool,
+    pub is_scenario: bool,
     pub initial_tab: Tab,
     pub main_title_prefix: String,
     pub spaced_dash: String,
@@ -297,25 +294,6 @@ fn read_str(host: &mut impl PostGameHost, id: u32) -> String {
     host.text(EE_SCREENS_TEXT_STRING, id).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
-fn read_graph_series(host: &mut impl PostGameHost, graph_id: u32, player_count: u32) -> Vec<Vec<(i32, i32)>> {
-    let series_count = host.call(EE_SCREENS_OP_PGS_SERIES_COUNT, graph_id, 0, 0, 0);
-    (0..player_count)
-        .map(|s| {
-            if s >= series_count {
-                return Vec::new();
-            }
-            let n = host.call(EE_SCREENS_OP_PGS_POINT_COUNT, graph_id, s, 0, 0);
-            (0..n)
-                .map(|j| {
-                    let x = host.call(EE_SCREENS_OP_PGS_POINT, graph_id, s, j, 0) as i32;
-                    let y = host.call(EE_SCREENS_OP_PGS_POINT, graph_id, s, j, 1) as i32;
-                    (x, y)
-                })
-                .collect()
-        })
-        .collect()
-}
-
 fn format_epoch_time(ms: u32) -> String {
     let hours = ms / 3_600_000;
     let minutes = (ms % 3_600_000) / 60_000;
@@ -338,10 +316,7 @@ impl Texts {
             if history.current_record >= 0 { host.record(history.current_record as u32).result } else { 0 };
         let victory = current_result == 1;
         let page = host.call(EE_SCREENS_GAME_PGS_PAGE, 0, 0, 0, 0);
-        let mut initial_tab = Tab::from_page(page);
-        if initial_tab == Tab::Economy && history.is_scenario {
-            initial_tab = Tab::Summary;
-        }
+        let initial_tab = Tab::from_page(history.summary_page(page));
 
         let main_title_prefix = read_str(host, IDS_POST_GAME_STATISTICS);
         let spaced_dash = read_str(host, IDS_SPACED_DASH);
@@ -388,9 +363,8 @@ impl Texts {
         let epoch_labels: Vec<String> =
             (0..epoch_count).map(|i| read_str(host, IDS_EPOCH_FIRST + first_epoch + i)).collect();
 
-        let epoch_series = read_graph_series(host, 0x0c, count);
-        for (p_idx, player) in players.iter_mut().enumerate() {
-            let pts = epoch_series.get(p_idx).map(Vec::as_slice).unwrap_or(&[]);
+        let graphs = HistoryGraphs::read(host, count);
+        for (player, pts) in players.iter_mut().zip(graphs.epochs) {
             player.epoch_times = (0..epoch_count)
                 .map(|i| {
                     let target = (first_epoch + i) as i32;
@@ -400,17 +374,18 @@ impl Texts {
         }
 
         let timeline_graphs: Vec<TimelineGraph> = TIMELINE_GRAPH_IDS
-            .iter()
-            .map(|&gid| {
+            .into_iter()
+            .zip(graphs.timeline)
+            .map(|(gid, series)| {
                 let name = read_str(host, IDS_STAT_SERIES_FIRST + gid);
                 let title = if over_time.is_empty() { name } else { format!("{name} {over_time}") };
-                let series = read_graph_series(host, gid, count);
                 TimelineGraph { title, series }
             })
             .collect();
 
         Texts {
             victory,
+            is_scenario: history.is_scenario,
             initial_tab,
             main_title_prefix,
             spaced_dash,
@@ -483,6 +458,8 @@ pub struct PostGameScreen {
     player_enabled: [bool; MAX_PLAYERS],
     graph_index: usize,
     help: Option<String>,
+    /// the pointer's rest (the help banner's delay)
+    pointer_rest: std::time::Duration,
     /// The toolkit's fonts for the labels (`toolkit_text`).
     fonts: FontCache,
 }
@@ -499,6 +476,15 @@ const CTL_EXIT: u32 = 33;
 const CTL_TAB_FIRST: u32 = 34;
 const CTL_NEXT_GRAPH: u32 = 42;
 const CTL_MAIN_TITLE: u32 = 43;
+
+/// Fixture and simulator clicks use the same tab order as the rendered summary.
+pub(super) fn control_event(control: u32) -> Option<u32> {
+    match control {
+        CTL_EXIT => Some(EE_SCREENS_PGS_EXIT),
+        CTL_NEXT_GRAPH => Some(EE_SCREENS_PGS_NEXT_GRAPH),
+        _ => TABS.get(control.checked_sub(CTL_TAB_FIRST)? as usize).map(|def| def.tab.event()),
+    }
+}
 const SUMMARY_TITLES: [u32; 5] = [435, 436, 437, 438, 439];
 const MILITARY_TITLES: [u32; 6] = [44, 45, 46, 47, 48, 49];
 const ECONOMY_TITLES: [u32; 7] = [146, 147, 148, 149, 150, 151, 152];
@@ -672,14 +658,13 @@ impl<R: UiRenderer> Widget<Message, iced_core::Theme, R> for LineGraphPlot {
             Background::Color(GRAPH_BG_COLOR),
         );
 
-        // 15x10 grid lines (`ee_ui::graph::draw_grid`, white at opacity 0.25 over inclusive `UiRect`)
+        // The original 15×10 grid uses white at 25% opacity over inclusive bounds.
         let ui_w = (bounds.width - 1.0).max(1.0);
         let ui_h = (bounds.height - 1.0).max(1.0);
         let (cols, rows) = self.divisions;
         if cols > 0 {
-            let step_x = ui_w / cols as f32;
-            for c in 0..=cols {
-                let x = (bounds.x + c as f32 * step_x).round();
+            for x in ee_iced::graph::grid_positions(bounds.x, ui_w, cols) {
+                let x = x.round();
                 renderer.fill_quad(
                     renderer::Quad {
                         bounds: Rectangle { x, y: bounds.y, width: 1.0, height: bounds.height },
@@ -691,9 +676,8 @@ impl<R: UiRenderer> Widget<Message, iced_core::Theme, R> for LineGraphPlot {
             }
         }
         if rows > 0 {
-            let step_y = ui_h / rows as f32;
-            for r in 0..=rows {
-                let y = (bounds.y + r as f32 * step_y).round();
+            for y in ee_iced::graph::grid_positions(bounds.y, ui_h, rows) {
+                let y = y.round();
                 renderer.fill_quad(
                     renderer::Quad {
                         bounds: Rectangle { x: bounds.x, y, width: bounds.width, height: 1.0 },
@@ -759,8 +743,21 @@ fn player_row_y(i: usize) -> (f32, f32) {
     (top, top + 0.0261)
 }
 
-pub(crate) fn tab_rect(def: &TabDef, size: Size) -> Rectangle {
-    theme::scale_frac_rect(def.rect, size)
+/// The scenario layout in the original `HideTabs` moves the top row over the three bottom tabs.
+fn tab_rect(def: &TabDef, size: Size, is_scenario: bool) -> Option<Rectangle> {
+    let mut rect = def.rect;
+    if is_scenario {
+        let column = match def.tab {
+            Tab::Economy => return None,
+            Tab::Summary => Tab::TimeLine,
+            Tab::Military => Tab::Epoch,
+            Tab::Society => Tab::Misc,
+            other => other,
+        };
+        rect[0] = TABS[column.index()].rect[0];
+        rect[2] = TABS[column.index()].rect[2];
+    }
+    Some(theme::scale_frac_rect(rect, size))
 }
 
 pub(crate) fn player_checkbox_rect(i: usize, size: Size) -> Rectangle {
@@ -771,6 +768,22 @@ pub(crate) fn player_checkbox_rect(i: usize, size: Size) -> Rectangle {
 impl PostGameScreen {
     /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
     /// depends on it.
+    /// How long the game's pointer has rested (the runtime's, each frame): the help banner waits for
+    /// [`HELP_DELAY`].
+    pub fn set_pointer_rest(&mut self, rested: std::time::Duration) {
+        self.pointer_rest = rested;
+    }
+
+    /// The hovered control whose help waits (the runtime's help delay): its help text names it.
+    pub fn help_key(&self) -> Option<theme::HelpKey> {
+        use std::hash::{Hash, Hasher};
+        self.help.as_ref().map(|h| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            h.hash(&mut hasher);
+            hasher.finish()
+        })
+    }
+
     pub fn set_render_scale(&mut self, scale: f32) {
         self.fonts.set_render_scale(scale);
     }
@@ -789,6 +802,7 @@ impl PostGameScreen {
             player_enabled: [true; MAX_PLAYERS],
             graph_index: 0,
             help: None,
+            pointer_rest: std::time::Duration::ZERO,
             fonts: FontCache::default(),
         }
     }
@@ -815,6 +829,7 @@ impl PostGameScreen {
     /// Processes a widget message; returns the `screens::post_game` event code to dispatch on the UI thread.
     pub fn update(&mut self, message: Message) -> Option<u32> {
         match message {
+            Message::SelectTab(Tab::Economy) if self.texts.is_scenario => None,
             Message::SelectTab(tab) => {
                 self.active_tab = tab;
                 self.help = None;
@@ -966,7 +981,7 @@ impl PostGameScreen {
         }
     }
 
-    /// Draws the Time Line tab's 2D line graph (`UILineGraph` / `ee_ui::graph`) and `Next Graph` button.
+    /// Draws the Time Line tab's 2D line graph and `Next Graph` button.
     fn push_timeline_graph<'a, R: UiRenderer + 'static>(
         &self,
         layers: &mut Vec<Element<'a, Message, R>>,
@@ -1017,7 +1032,7 @@ impl PostGameScreen {
             max_y = min_y + 1;
         }
 
-        // Layout inside `GRAPH_RECT` matching `ee_ui::graph::copy_layout` (`TEXT_SPACING = 5.0`, `tahoma_10`).
+        // The original graph uses Tahoma 10 and a five-pixel text gap inside GRAPH_RECT.
         let graph_font = {
             let f = self.font(CTL_GRAPH);
             self.fonts.get(f.face, f.px, f.bold)
@@ -1076,7 +1091,7 @@ impl PostGameScreen {
         };
         layers.push(theme::place(plot_widget, plot.x, plot.y, Length::Fixed(plot.width), Length::Fixed(plot.height)));
 
-        // X-axis and Y-axis grid values (`ee_ui::graph::draw_grid_text`)
+        // X-axis and Y-axis grid values
         let (cols, rows) = GRAPH_GRID_DIVISIONS;
         let plot_ui_w = (plot.width - 1.0).max(1.0);
         let plot_ui_h = (plot.height - 1.0).max(1.0);
@@ -1244,13 +1259,13 @@ impl PostGameScreen {
             .on_press(Message::Exit);
         layers.push(theme::place(exit_btn, er.x, er.y, Length::Fixed(er.width), Length::Fixed(er.height)));
 
-        // Seven tab radio buttons (`pgs_tab_*`, controls 34..=40 in exact toolkit control order)
+        // Tab radio buttons (`pgs_tab_*`, controls 34..=40 in exact toolkit control order)
         let mut tab_skin = self.assets.controls.radio.clone();
         tab_skin.text_size = 15.0 * sy;
         tab_skin.icon_size = 23.0 * sy;
         tab_skin.gap = 6.0 * sx;
         for (idx, def) in TABS.iter().enumerate() {
-            let r = tab_rect(def, size);
+            let Some(r) = tab_rect(def, size, self.texts.is_scenario) else { continue };
             let selected = self.active_tab == def.tab;
             let tab_fill =
                 container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
@@ -1415,7 +1430,7 @@ impl PostGameScreen {
         }
 
         // Hover tooltip banner
-        if let Some(help) = self.help.as_deref().filter(|h| !h.is_empty()) {
+        if let Some(help) = HELP_DELAY.shown(self.help.as_deref(), self.pointer_rest).filter(|h| !h.is_empty()) {
             layers.push(theme::place(
                 theme::help_banner(help, sx, sy),
                 0.0,

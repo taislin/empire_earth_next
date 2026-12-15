@@ -8,31 +8,15 @@
 
 use std::mem::{offset_of, size_of};
 
-use ee_base::ustring::{ee_ustring_delete, ee_ustring_new, EeUString, EeUStringObj};
+use super::graphic_effects::GraphicEffects;
+use ee_base::ustring::{EeUString, EeUStringObj};
+use std::sync::Arc;
 
 use crate::ids::ClassId;
 use crate::world::heads::UnitClassHead;
 use crate::world::unit_class_fields::{
     AiScriptHandle, EeUnitsUnitClassFields, EeUnitsUnitClassLinks, GraphicEffectHandle, EE_UNIT_CLASS_EFFECTS,
 };
-
-/// Takes the per-unit-type tech media info table out of [`World`](crate::World) so
-/// `EETechTree::BuildUnitClassInfo` can populate it without holding a `World` borrow across host callbacks.
-pub fn tech_class_info_take() -> std::collections::BTreeMap<i32, crate::tech::nodes::UnitClassInfo> {
-    crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.tech_class_info))
-}
-
-/// Stores the populated per-unit-type tech media info table back into [`World`](crate::World).
-pub fn tech_class_info_set(table: std::collections::BTreeMap<i32, crate::tech::nodes::UnitClassInfo>) {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.tech_class_info = table;
-    });
-}
-
-/// Clones the tech media info entry for `unit_type`, if present (`EETechTree::IsLatestEffect`).
-pub fn tech_class_info_get(unit_type: i32) -> Option<crate::tech::nodes::UnitClassInfo> {
-    crate::world::game_hooks::with_world(|w| w.tech_class_info.get(&unit_type).cloned())
-}
 
 /// Owned simulation unit class, stored in [`World`](crate::world::World)'s [`UnitClassTable`].
 ///
@@ -47,16 +31,13 @@ pub struct UnitClass {
     pub fields: EeUnitsUnitClassFields,
     /// Media, graphic effect, AI script, physics model, and related-class pointers.
     pub links: EeUnitsUnitClassLinks,
-    /// Transitional `UString` record address for `mAIScriptName` (stored as `usize` for `Send + Sync`).
-    ai_script_name_rec: usize,
-    /// Transitional `UString` record address for `mName` (stored as `usize` for `Send + Sync`).
-    name_rec: usize,
+    /// Owned strings keep the pointer-sized slots of the legacy class prefix.
+    ai_script_name_rec: Box<EeUString>,
+    name_rec: Box<EeUString>,
     /// Transitional `(begin, end, cap)` mirror of `research_technologies` for screen readers.
     research_begin: usize,
     research_end: usize,
     research_cap: usize,
-    /// Whether this class's media is currently loaded.
-    pub is_media_loaded: bool,
     // ---- Pure-Rust owned fields ----
     /// Typed table id (`ClassId(mUnitType)`).
     pub id: ClassId,
@@ -80,37 +61,27 @@ const _: () = {
     );
     assert!(offset_of!(UnitClass, name_rec) == offset_of!(UnitClass, ai_script_name_rec) + size_of::<EeUStringObj>());
     assert!(offset_of!(UnitClass, research_begin) == offset_of!(UnitClass, name_rec) + size_of::<EeUStringObj>());
-    assert!(offset_of!(UnitClass, is_media_loaded) == offset_of!(UnitClass, research_begin) + 3 * size_of::<usize>());
+    assert!(offset_of!(UnitClass, research_cap) == offset_of!(UnitClass, research_begin) + 2 * size_of::<usize>());
 };
 
 impl std::fmt::Debug for UnitClass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UnitClass")
-            .field("id", &self.id)
-            .field("name", &self.name_text)
-            .field("is_media_loaded", &self.is_media_loaded)
-            .finish_non_exhaustive()
+        f.debug_struct("UnitClass").field("id", &self.id).field("name", &self.name_text).finish_non_exhaustive()
     }
 }
 
 impl UnitClass {
-    /// Byte offset of the transitional `mName` (`EeUStringObj`) field for screen code.
-    pub const NAME_REC_OFFSET: usize = offset_of!(UnitClass, name_rec);
-
     /// Allocates a fresh zero-initialized `UnitClass` on the heap.
     pub fn new() -> Box<Self> {
-        let ai_script_name_rec = ee_ustring_new() as usize;
-        let name_rec = ee_ustring_new() as usize;
         Box::new(Self {
             _head_pad: [0; 2],
             fields: EeUnitsUnitClassFields::default(),
             links: EeUnitsUnitClassLinks::default(),
-            ai_script_name_rec,
-            name_rec,
+            ai_script_name_rec: Box::default(),
+            name_rec: Box::default(),
             research_begin: 0,
             research_end: 0,
             research_cap: 0,
-            is_media_loaded: false,
             id: ClassId::new(0),
             research_technologies: Vec::new(),
             ai_script_name_text: String::new(),
@@ -122,18 +93,6 @@ impl UnitClass {
     /// Stable address of this `Box<UnitClass>` for transitional handle callers.
     pub fn as_handle(&self) -> u64 {
         std::ptr::from_ref(self) as usize as u64
-    }
-
-    /// Address of the transitional `mName` (`EeUStringObj`) field.
-    #[inline]
-    pub fn name_rec_addr(&self) -> usize {
-        std::ptr::addr_of!(self.name_rec) as usize
-    }
-
-    /// Handle of `mProjectileClass` (0: none).
-    #[inline]
-    pub fn projectile_class_handle(&self) -> u64 {
-        class_id_to_handle(self.links.mProjectileClass)
     }
 
     /// `GetEffects()[i]` (the class's i-th `EEGraphicEffect*`, `i < 29`; 0: none).
@@ -157,36 +116,24 @@ impl UnitClass {
         &self.ai_script_name_text
     }
 
-    pub fn name_ustring(&self) -> *mut EeUString {
-        std::ptr::with_exposed_provenance_mut(self.name_rec)
+    pub fn name_ustring(&self) -> &EeUString {
+        &self.name_rec
     }
 
-    fn ai_script_name_ustring(&self) -> *mut EeUString {
-        std::ptr::with_exposed_provenance_mut(self.ai_script_name_rec)
-    }
-
-    fn assign_owned_ustring(&mut self, is_name: bool, raw: &[u8]) {
+    fn assign_owned_ustring(record: &mut EeUString, raw: &[u8]) -> String {
         let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        let ptr = if is_name { self.name_ustring() } else { self.ai_script_name_ustring() };
-        // SAFETY: `self.name_rec` and `self.ai_script_name_rec` are allocated by `ee_ustring_new()` in
-        // `UnitClass::new()` and exclusively owned by `self` until `Drop`.
-        unsafe { &mut *ptr }.assign_bytes(&raw[..len]);
-        let text = String::from_utf8_lossy(&raw[..len]).into_owned();
-        if is_name {
-            self.name_text = text;
-        } else {
-            self.ai_script_name_text = text;
-        }
+        record.assign_bytes(&raw[..len]);
+        String::from_utf8_lossy(&raw[..len]).into_owned()
     }
 
     /// Sets `mName` and `name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_name_bytes(&mut self, raw: &[u8]) {
-        self.assign_owned_ustring(true, raw);
+        self.name_text = Self::assign_owned_ustring(&mut self.name_rec, raw);
     }
 
     /// Sets `mAIScriptName` and `ai_script_name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_ai_script_name_bytes(&mut self, raw: &[u8]) {
-        self.assign_owned_ustring(false, raw);
+        self.ai_script_name_text = Self::assign_owned_ustring(&mut self.ai_script_name_rec, raw);
     }
 
     /// Length of `mAIScriptName`.
@@ -242,14 +189,13 @@ impl UnitClass {
     }
 
     /// Releases the class's referenced graphic effects and clears AI script and related links.
-    pub fn release_effects_and_links(&mut self) {
+    fn release_effects_and_links(&mut self, effects: &GraphicEffects) {
         for i in 0..EE_UNIT_CLASS_EFFECTS {
             let slot = self.links.effect_slot(i);
             let eff = *slot;
             if !eff.is_null() {
-                // SAFETY: each effect pointer was referenced during class construction.
-                unsafe { ee_base::util::refcount::release(eff.as_ptr().cast()) };
                 *slot = GraphicEffectHandle::NONE;
+                effects.release(eff.raw());
             }
         }
         self.links.mAIScript = AiScriptHandle::NONE;
@@ -259,25 +205,18 @@ impl UnitClass {
     }
 }
 
-impl Drop for UnitClass {
-    fn drop(&mut self) {
-        // SAFETY: both handles were created with `ee_ustring_new` and are owned by `self`.
-        unsafe {
-            if self.name_rec != 0 {
-                ee_ustring_delete(self.name_ustring());
-                self.name_rec = 0;
-            }
-            if self.ai_script_name_rec != 0 {
-                ee_ustring_delete(self.ai_script_name_ustring());
-                self.ai_script_name_rec = 0;
-            }
-        }
-    }
-}
-
 /// Owned table of all unit classes in [`World`](crate::world::World), indexed by [`ClassId`].
 #[derive(Default, Debug)]
 pub struct UnitClassTable {
+    /// Database family multipliers survive class slot allocation and teardown.
+    /// The family loader and database shutdown replace them explicitly.
+    pub(crate) damage: crate::combat::damage_table::DamageTables,
+    /// Set membership depends on class families. The set database is loaded
+    /// independently and survives class slot allocation and teardown.
+    pub(crate) unit_sets: crate::app::unit_sets::UnitSetTable,
+    /// The same registry that retained each non-null slot during construction.
+    /// Teardown may hold the world borrow and must not consult a different session.
+    effects: Arc<GraphicEffects>,
     slots: Vec<Option<Box<UnitClass>>>,
     /// O(1) reverse map from stable `Box<UnitClass>` handle (`u64`) to its registered [`ClassId`].
     handle_to_id: std::collections::HashMap<u64, ClassId>,
@@ -288,7 +227,24 @@ pub struct UnitClassTable {
     sorted_types: Vec<ClassId>,
 }
 
+impl Drop for UnitClassTable {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl UnitClassTable {
+    pub(super) fn with_effects(effects: Arc<GraphicEffects>) -> Self {
+        let mut table = Self::new();
+        table.effects = effects;
+        table
+    }
+
+    /// The multiplier for an attack against a unit family, or zero outside the database.
+    pub fn damage_factor(&self, family: i32, ammo: i32) -> f32 {
+        self.damage.factor(family, ammo)
+    }
+
     /// Creates an empty unit-class table.
     pub fn new() -> Self {
         Self::default()
@@ -308,6 +264,17 @@ impl UnitClassTable {
         handle
     }
 
+    /// A newly constructed class only exists in the pending list. Read its
+    /// type before moving the box into the indexed table and publishing it.
+    pub(crate) fn register_pending(&mut self, handle: u64) {
+        let Some(class) = self.pending.iter().find(|class| class.as_handle() == handle) else { return };
+        let id = ClassId::new(class.fields.mUnitType as u16);
+        if id.index() < self.slots.len() {
+            self.set_slot(id, handle);
+            self.push_sorted_type(id);
+        }
+    }
+
     /// Registers a class (previously allocated via [`alloc_pending`]) into slot `id`, or
     /// releases slot `id` when `handle == 0`.
     pub fn set_slot(&mut self, id: ClassId, handle: u64) {
@@ -318,7 +285,7 @@ impl UnitClassTable {
         if handle == 0 {
             if let Some(mut old) = self.slots[idx].take() {
                 self.handle_to_id.remove(&old.as_handle());
-                old.release_effects_and_links();
+                old.release_effects_and_links(&self.effects);
             }
             return;
         }
@@ -328,7 +295,7 @@ impl UnitClassTable {
             let addr = cls.as_handle() as usize;
             if let Some(mut old) = self.slots[idx].replace(cls) {
                 self.handle_to_id.remove(&old.as_handle());
-                old.release_effects_and_links();
+                old.release_effects_and_links(&self.effects);
             }
             self.handle_to_id.insert(addr as u64, id);
         }
@@ -342,8 +309,9 @@ impl UnitClassTable {
         }
         cls.id = id;
         let handle = cls.as_handle();
-        if let Some(old) = self.slots[idx].replace(cls) {
+        if let Some(mut old) = self.slots[idx].replace(cls) {
             self.handle_to_id.remove(&old.as_handle());
+            old.release_effects_and_links(&self.effects);
         }
         self.handle_to_id.insert(handle, id);
         handle
@@ -364,9 +332,13 @@ impl UnitClassTable {
         self.slots.get(id.index()).and_then(|s| s.as_deref())
     }
 
+    pub(crate) fn at(&self, index: usize) -> Option<&UnitClass> {
+        self.slots.get(index).and_then(Option::as_deref)
+    }
+
     /// Returns the transitional `u64` handle at `index`, or `None` if empty or out of bounds.
     pub fn handle_at(&self, index: usize) -> Option<u64> {
-        self.slots.get(index).and_then(|s| s.as_deref()).map(UnitClass::as_handle)
+        self.at(index).map(UnitClass::as_handle)
     }
 
     /// Mutably looks up a class by [`ClassId`].
@@ -435,40 +407,16 @@ impl UnitClassTable {
     pub fn clear(&mut self) {
         for slot in &mut self.slots {
             if let Some(mut cls) = slot.take() {
-                cls.release_effects_and_links();
+                cls.release_effects_and_links(&self.effects);
             }
         }
         self.slots.clear();
         self.handle_to_id.clear();
         for mut cls in self.pending.drain(..) {
-            cls.release_effects_and_links();
+            cls.release_effects_and_links(&self.effects);
         }
         self.sorted_types.clear();
     }
-}
-
-/// Transitional reader: number of slots in the active unit-class table (`EEUnitClassCount()`).
-pub fn class_table_len() -> usize {
-    crate::world::game_hooks::with_world(|w| w.unit_classes().len())
-}
-
-/// Transitional reader: handle at `index` in the active unit-class table (`None` if empty or out of bounds).
-pub fn class_handle_at(index: usize) -> Option<u64> {
-    crate::world::game_hooks::with_world(|w| w.unit_classes().handle_at(index))
-}
-
-/// Transitional reader: resolves an `Option<ClassId>` to its class handle (`0` if `None` or absent).
-#[inline]
-pub fn class_id_to_handle(id: Option<ClassId>) -> u64 {
-    id.and_then(|c| class_handle_at(c.index())).unwrap_or(0)
-}
-
-/// Transitional reader: looks up the [`ClassId`] of a registered class handle (`0` -> `None`).
-pub fn class_id_of_handle(handle: u64) -> Option<ClassId> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| w.unit_classes().id_of_handle(handle))
 }
 
 /// TEST ONLY: installs `classes` (slot `i` = `classes[i]`) as the World's unit-class table, through the World lock as
@@ -505,6 +453,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn name_records_keep_original_bytes_and_independent_text() {
+        let mut class = UnitClass::new();
+        class.set_name_bytes(b"A\xff\0unused");
+        class.set_ai_script_name_bytes(b"worker\0unused");
+        assert_eq!(class.name_ustring().as_bytes(), b"A\xff");
+        assert_eq!(class.name_str(), "A�");
+        assert_eq!(class.ai_script_name_str(), "worker");
+        class.set_name_bytes(b"");
+        assert!(class.name_ustring().as_bytes().is_empty());
+        assert_eq!(class.ai_script_name_rec.as_bytes(), b"worker");
+    }
+
+    #[test]
+    fn class_teardown_releases_each_detached_effect_in_its_own_session() {
+        let mut world = crate::World::new();
+        let effects = world.shared.graphic_effects.clone();
+        effects.replace(vec![Some(super::super::graphic_effects::EffectRow {
+            fields: ee_data::tables::EeDataGraphicEffectFields { mKind: 23, ..Default::default() },
+            object: 0,
+            linked: [u32::MAX; 3],
+        })]);
+        let effect = effects.get(0);
+        let table = world.unit_classes_mut();
+        table.assign_slots(2);
+        let id = ClassId::new(1);
+        let first = table.alloc_pending();
+        let pending = table.alloc_pending();
+        for handle in [first, pending] {
+            let unit = table.by_handle_mut(handle).unwrap();
+            for slot in [0, EE_UNIT_CLASS_EFFECTS - 1] {
+                effects.retain(effect);
+                *unit.links.effect_slot(slot) = GraphicEffectHandle::from_raw(effect);
+            }
+        }
+        table.set_slot(id, first);
+        effects.replace(vec![]);
+        table.insert(id, UnitClass::new());
+        assert_eq!(effects.read(effect, |r| r.fields.mKind), Some(23));
+        table.clear();
+        assert!(effects.read(effect, |_| ()).is_none());
+        table.clear();
+    }
+
+    #[test]
     fn unit_class_table_insert_lookup_and_clear() {
         let mut table = UnitClassTable::new();
         table.assign_slots(10);
@@ -533,5 +525,31 @@ mod tests {
         table.clear();
         assert!(table.is_empty());
         assert_eq!(table.len(), 0);
+    }
+
+    #[test]
+    fn class_ref_resolves_shared_class_ids_independently_across_worlds() {
+        use crate::units::rec::ClassRef;
+
+        let mut first = crate::World::new();
+        let mut second = crate::World::new();
+        let id = ClassId::new(4);
+
+        let mut a = UnitClass::new();
+        a.fields.mUnitType = 17;
+        a.set_name_bytes(b"Alpha\0");
+        let handle_a = first.unit_classes_mut().insert(id, a);
+
+        let mut b = UnitClass::new();
+        b.fields.mUnitType = 42;
+        b.set_name_bytes(b"Bravo\0");
+        let handle_b = second.unit_classes_mut().insert(id, b);
+
+        assert_eq!(ClassRef::Slot(id).resolve(&first).unwrap().name_str(), "Alpha");
+        assert_eq!(ClassRef::Slot(id).resolve(&second).unwrap().name_str(), "Bravo");
+        assert_eq!(ClassRef::Handle(handle_a).resolve(&first).unwrap().fields.mUnitType, 17);
+        assert_eq!(ClassRef::Handle(handle_b).resolve(&second).unwrap().fields.mUnitType, 42);
+        assert!(ClassRef::Handle(handle_a).resolve(&second).is_none());
+        assert!(ClassRef::Handle(handle_b).resolve(&first).is_none());
     }
 }

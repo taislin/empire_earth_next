@@ -14,10 +14,19 @@ use crate::sound::mixerobj::{self, spim};
 use crate::sound::objects;
 use crate::sound::sys;
 
+/// A retained search source. A lookup can finish on the old path during SetPath.
+#[cfg(not(test))]
+pub type SoundPath = Option<Arc<dyn Fn(&str) -> Option<FileSpec> + Send + Sync>>;
+
+/// The original reference-count trace addresses mock paths by index.
+#[cfg(test)]
+pub type SoundPath = usize;
+
 /// The manager.
 pub struct EeSoundManager {
     state: Mutex<SoundManager>,
-    path: AtomicUsize,
+    menu_music: Mutex<super::menu_music::State>,
+    path: Mutex<SoundPath>,
     mixer: usize,
     thread: AtomicUsize,
     finished: AtomicUsize,
@@ -74,10 +83,17 @@ fn get_manager(m: usize) -> Option<Arc<EeSoundManager>> {
     managers().get(m.wrapping_sub(1)).and_then(|o| o.clone())
 }
 
+pub(super) fn with_menu_music(m: usize, f: impl FnOnce(&mut super::menu_music::State)) {
+    if let Some(manager) = get_manager(m) {
+        let mut state = manager.menu_music.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut state);
+    }
+}
+
 /// The objects as the decisions see them: the nodes and samples (Rust's), the manager's mixer and sound path.
 struct Objects {
     mixer: usize,
-    path: usize,
+    path: SoundPath,
 }
 
 impl Objects {
@@ -138,9 +154,13 @@ impl Host for Objects {
     fn sample_rate(&self, s: Sample) -> u32 {
         objects::ee_sound_sample_rate(s.0)
     }
-    fn sample_load(&mut self, file: FileSpec) -> Sample {
+    fn sample_load(&mut self, file: &mut FileSpec) -> Sample {
         let s = objects::sample_new();
-        objects::ee_sound_sample_load_wave_data(s, file.0);
+        #[cfg(not(test))]
+        let spec = file.as_mut_ptr() as usize;
+        #[cfg(test)]
+        let spec = file.0;
+        objects::ee_sound_sample_load_wave_data(s, spec);
         Sample(s)
     }
     fn sample_duplicate(&mut self, s: Sample) -> Option<Sample> {
@@ -154,15 +174,25 @@ impl Host for Objects {
         }
     }
     fn find_file(&mut self, name: &[u8]) -> Option<FileSpec> {
-        if self.path == 0 {
-            return None;
+        let name = std::str::from_utf8(name).ok()?;
+        #[cfg(not(test))]
+        {
+            self.path.as_ref()?(name)
         }
-        let name_str = std::str::from_utf8(name).ok()?;
-        let f = sys::ee_soundcpp_find_file(self.path, name_str);
-        (f != 0).then_some(FileSpec(f))
+        #[cfg(test)]
+        {
+            if self.path == 0 {
+                return None;
+            }
+            let f = sys::ee_soundcpp_find_file(self.path, name);
+            (f != 0).then_some(FileSpec(f))
+        }
     }
     fn file_delete(&mut self, f: FileSpec) {
-        sys::ee_soundcpp_file_delete(f.0)
+        #[cfg(test)]
+        sys::ee_soundcpp_file_delete(f.0);
+        #[cfg(not(test))]
+        drop(f);
     }
     fn stop_channel(&mut self, channel: u32) {
         self.spim().stop_channel.expect("SPIMStopChannel")(channel);
@@ -199,7 +229,11 @@ impl EeSoundManager {
     /// The decisions under the manager's lock (taken by the caller where the C++ took it).
     fn run<R>(&self, f: impl FnOnce(&mut SoundManager, &mut Objects) -> R) -> R {
         let mut guard = self.state.try_lock().expect("ee_sound: the sound manager was re-entered");
-        let mut h = Objects { mixer: self.mixer, path: self.path.load(Ordering::SeqCst) };
+        #[cfg(not(test))]
+        let path = self.path.lock().unwrap().clone();
+        #[cfg(test)]
+        let path = *self.path.lock().unwrap();
+        let mut h = Objects { mixer: self.mixer, path };
         f(&mut guard, &mut h)
     }
 
@@ -210,7 +244,7 @@ impl EeSoundManager {
 
 /// The host for the node-only calls (they touch the node and its sample, not the manager's mixer or path).
 fn node_objects() -> Objects {
-    Objects { mixer: 0, path: 0 }
+    Objects { mixer: 0, path: SoundPath::default() }
 }
 
 fn node_handle(n: Option<Node>) -> usize {
@@ -219,10 +253,11 @@ fn node_handle(n: Option<Node>) -> usize {
 
 /// `SESoundManager::Create(path, mixer, categoryCount, channelCount)`: the pool lock, the path reference, the
 /// channel count (from the mixer when 0), the manager's lock, its two events and the scavenger thread.
-pub fn ee_sound_manager_new(path: usize, mixer: usize, category_count: u32, channel_count: u32) -> usize {
+pub fn ee_sound_manager_new(path: SoundPath, mixer: usize, category_count: u32, channel_count: u32) -> usize {
     sys::verify(mixer != 0, b"inMixer != NULL\0", 204);
     sys::verify(category_count > 0, b"inCategoryCount > 0\0", 205);
     objects::create_pool_lock();
+    #[cfg(test)]
     if path != 0 {
         sys::ee_soundcpp_path_reference(path);
     }
@@ -232,7 +267,8 @@ pub fn ee_sound_manager_new(path: usize, mixer: usize, category_count: u32, chan
     let lock = sys::ee_ts_section_new();
     let mgr = Arc::new(EeSoundManager {
         state: Mutex::new(state),
-        path: AtomicUsize::new(path),
+        menu_music: Mutex::default(),
+        path: Mutex::new(path),
         mixer,
         thread: AtomicUsize::new(0),
         finished: AtomicUsize::new(0),
@@ -280,6 +316,7 @@ pub fn ee_sound_manager_new(path: usize, mixer: usize, category_count: u32, chan
 /// instance dropped, every sample and category deleted, the mixer's channels stopped and destroyed; the path
 /// dereferenced.
 pub fn ee_sound_manager_free(m: usize) {
+    super::menu_music::release(m);
     let Some(me) = managers().get_mut(m.wrapping_sub(1)).and_then(Option::take) else {
         return;
     };
@@ -293,8 +330,10 @@ pub fn ee_sound_manager_free(m: usize) {
     sys::ee_ts_event_free(exit);
     sys::ee_ts_section_free(me.lock);
     me.run(|s, h| s.destroy(h));
-    let path = me.path.load(Ordering::SeqCst);
+    #[cfg(test)]
+    let path = *me.path.lock().unwrap();
     drop(me);
+    #[cfg(test)]
     if path != 0 {
         sys::ee_soundcpp_path_dereference(path);
     }
@@ -526,22 +565,27 @@ pub fn ee_sound_manager_set_max_channels(m: usize, count: u32) -> i32 {
 }
 
 /// `SetPath`: the old path dereferenced, the new one referenced.
-pub fn ee_sound_manager_set_path(m: usize, path: usize) {
+pub fn ee_sound_manager_set_path(m: usize, path: SoundPath) {
     let Some(me) = get_manager(m) else {
         return;
     };
-    let old = me.path.swap(path, Ordering::SeqCst);
+    let old = std::mem::replace(&mut *me.path.lock().unwrap(), path);
+    #[cfg(not(test))]
+    drop(old);
+    #[cfg(test)]
     if old != 0 {
         sys::ee_soundcpp_path_dereference(old);
     }
+    #[cfg(test)]
     if path != 0 {
         sys::ee_soundcpp_path_reference(path);
     }
 }
 
 /// `GetPath`.
+#[cfg(test)]
 pub fn ee_sound_manager_path(m: usize) -> usize {
-    get_manager(m).map_or(0, |me| me.path.load(Ordering::SeqCst))
+    get_manager(m).map_or(0, |me| *me.path.lock().unwrap())
 }
 
 /// `SetVolume(id)`, `SetPan(id)`, `SetPitch(id)`, `SetSoundParameters(id)`: under the lock.

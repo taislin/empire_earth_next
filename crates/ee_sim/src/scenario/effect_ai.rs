@@ -8,11 +8,9 @@
 
 use std::sync::Mutex;
 
-use crate::scenario::effect::{
-    area_point, count, evaluate, exists, players, tile, unit_at, w, EE_SCENARIO_WORLD_PLAYER_IS_HUMAN,
-};
+use crate::scenario::effect::{area_point, count, evaluate, exists, players, tile, unit_at};
 use crate::scenario::fields::EeScenarioEffectFields;
-use crate::scenario::host::Host;
+use crate::scenario::host::EffectHost;
 
 /// One of a computer player's scenario military targets: the tile, and whether it is an attack (else a defend) target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,10 +40,10 @@ pub fn ai_targets(player: u32) -> Vec<(i32, i32, bool)> {
 }
 
 /// Build Object: nothing (the computer players' C++ attack groups are gone).
-pub fn build_object<H: Host>(_h: &mut H, _e: &EeScenarioEffectFields) {}
+pub fn build_object<H: EffectHost>(_h: &mut H, _e: &EeScenarioEffectFields) {}
 
 /// Create AI Military Group: nothing (the computer players' C++ attack groups are gone).
-pub fn create_ai_military_group<H: Host>(_h: &mut H, _e: &EeScenarioEffectFields) {}
+pub fn create_ai_military_group<H: EffectHost>(_h: &mut H, _e: &EeScenarioEffectFields) {}
 
 /// Adds one target for `player` (the effect's add, without the player resolution): the sim's `--scen-target` test
 /// seam (upstream `scentarget`'s add). A target already on the list is not added twice.
@@ -59,7 +57,7 @@ pub fn add_target(player: u32, x: i32, y: i32, attack: bool) {
 /// Modify AI Military Target: the selected computer players' attack or defend list gets the effect's target (a unit's
 /// tile, or an area's middle) added, or the same target removed when the effect is an "off". Nothing is stored for a
 /// human seat or a target that no longer resolves.
-pub fn modify_ai_military_target<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
+pub fn modify_ai_military_target<H: EffectHost>(h: &mut H, e: &EeScenarioEffectFields) {
     let (x, y) = if e.mUsesTargetArea {
         match area_point(h, e.mTargetArea) {
             Some((x, y, _)) => (x as i32, y as i32),
@@ -82,7 +80,7 @@ pub fn modify_ai_military_target<H: Host>(h: &mut H, e: &EeScenarioEffectFields)
     };
     let mut targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     for &p in &players(h, e.mPlayer) {
-        if p < 1 || w(h, EE_SCENARIO_WORLD_PLAYER_IS_HUMAN, &[p as i64]) != 0 {
+        if p < 1 || h.player_is_human(p) {
             continue;
         }
         let player = p as u32;

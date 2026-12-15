@@ -196,6 +196,8 @@ About 980 raw `lua_*`/`luaL_*` calls in `ee_sim/src/ai` (`units_bind.rs` 3,502 l
 
 ### E. The game loop, the window and the UI (one project)
 
+> **Implementation update, 2026-12-12.** The [iced migration](progress/iced-phase3-plan.md#post-deletion-checkpoint-and-e1-handoff) removed the old lobby loop. The [winit implementation and verification](progress/winit-loop-audit.md#desktop-implementation) describe how the game keeps its fixed-tick physics owner and routes redraw requests to the graphics thread.
+
 Do E1 to E3 together: the old WON lobby's nested loop disappears with the old UI, so inverting the loop first would
 mean rewriting code that is about to be deleted.
 

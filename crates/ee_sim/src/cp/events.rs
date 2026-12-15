@@ -54,28 +54,56 @@ pub const EE_CP_FAVORITE_SEA: i32 = 1;
 pub const EE_CP_FAVORITE_AIR: i32 = 2;
 pub const EE_CP_FAVORITE_SPACE: i32 = 3;
 
+/// Retirement needs every human seat. Population scaling skips the roster
+/// when a rival has enough wonders or the game is a deathmatch.
+pub enum HumanRoster {
+    Retirement,
+    Population { player: u32, deathmatch: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PopulationPolicy {
+    KeepCap,
+    OwnLimit,
+    Humans(Vec<u64>),
+}
+
+impl HumanRoster {
+    pub(super) fn resolve(
+        self,
+        fields: &EeCpFields,
+        rival_has_wonders: impl FnOnce(u32) -> bool,
+        humans: impl FnOnce() -> Vec<u64>,
+    ) -> PopulationPolicy {
+        if let Self::Population { player, deathmatch } = self {
+            if fields.mIgnoreOthers {
+                return PopulationPolicy::KeepCap;
+            }
+            if rival_has_wonders(player) || deathmatch {
+                return PopulationPolicy::OwnLimit;
+            }
+        }
+        PopulationPolicy::Humans(humans())
+    }
+}
+
 /// The player's world beyond the placement's.
 pub trait PlayerHost: PlaceHost {
     /// the computer player's record
-    fn fields(&mut self) -> &mut EeCpFields;
+    fn with_fields<R>(&mut self, f: impl FnOnce(&mut EeCpFields) -> R) -> R;
     /// `gCPBehaviors[i].mFloatValue`
     fn behavior_float(&mut self, i: i32) -> f32;
     /// `EEPlayer::GetPopulationLimit(0)`, `IsDeathmatch()`, `EECPCheatOn(player, cheat)`
     fn base_population_limit(&mut self) -> i32;
     fn is_deathmatch(&mut self) -> bool;
     fn cheat_on(&mut self, cheat: i32) -> bool;
-    /// `gWorld.GetNumTeams()`, team `i`'s `mVictoryCondition->HasEnoughWonders()`, `ContainsPlayer(id)`
-    fn num_teams(&mut self) -> u32;
-    fn team_has_wonders(&mut self, team: u32) -> bool;
-    fn team_contains(&mut self, team: u32, player: u32) -> bool;
-    /// `gWorld.GetNumPlayers()`; player `i`'s `IsHuman()` (None: no player), `GetTotalPopulation(true, true)`, the
-    /// player (`gWorld.GetPlayer(i)`)
-    fn num_players(&mut self) -> u32;
-    /// `gWorld.mNumPlayers`
-    fn num_world_players(&mut self) -> u32;
-    fn player_human(&mut self, i: u32) -> Option<bool>;
-    fn player_population(&mut self, i: u32) -> i32;
-    fn player_handle_at(&mut self, i: u32) -> u64;
+    /// Loading a saved game skips unit retirement, including the cheat check.
+    fn retirement_epoch(&mut self) -> Option<i32> {
+        Some(self.epoch())
+    }
+    /// The ignore flag, rival wonders and seats are read together. An empty roster still participates.
+    fn human_players(&mut self, roster: HumanRoster) -> PopulationPolicy;
+    fn player_population(&mut self, player: u64) -> i32;
     /// the id of `GetPathAreaAt(tile)` (0: none); `GetContinentAt(unit)`
     fn path_area_id(&mut self, t: Tile) -> u16;
     fn unit_continent_at(&mut self, unit: u64) -> u64;
@@ -92,9 +120,9 @@ pub trait PlayerHost: PlaceHost {
     fn center_set_active(&mut self, center: u64, active: bool);
     /// `std::sort(mResourceCenters, EECPCenterDistanceLess(tile))`
     fn centers_sort(&mut self, from: Tile);
-    /// class `i` for a favourite of `kind` in `epoch`: `gUnitClassTable[i] != NULL && mIsEnabled` and the favourite
-    /// screener's `Screen`; Some((mAIKind, mUnitType)) when it passes
-    fn favorite_candidate(&mut self, class: u32, kind: i32, epoch: i32) -> Option<(i32, i32)>;
+    /// Enabled classes passing the favourite screener, in class-table order.
+    /// Each pair is (mAIKind, mUnitType).
+    fn favorite_candidates(&mut self, kind: i32, epoch: i32) -> Vec<(i32, i32)>;
     /// `mFavoriteTypeHistory.push_back(make_pair(type, epoch))`
     fn history_push(&mut self, unit_type: u32, epoch: i32);
     /// `EEIsEpochID(id)`
@@ -112,11 +140,11 @@ pub trait PlayerHost: PlaceHost {
 }
 
 fn rec<H: PlayerHost + ?Sized, R>(h: &mut H, f: impl FnOnce(&EeCpFields) -> R) -> R {
-    f(h.fields())
+    h.with_fields(|fields| f(fields))
 }
 
 fn rec_mut<H: PlayerHost + ?Sized>(h: &mut H, f: impl FnOnce(&mut EeCpFields)) {
-    f(h.fields())
+    h.with_fields(f)
 }
 
 /// `WorkOutPopulation`: the cap is the own limit when another team wins by wonders or in a deathmatch, else the
@@ -125,48 +153,28 @@ pub fn work_out_population<H: PlayerHost + ?Sized>(h: &mut H) {
     let other_weight = h.behavior_float(CP_BEHAVIOR_POP_OTHER);
     let own_weight = h.behavior_float(CP_BEHAVIOR_POP_OWN);
     let own = h.base_population_limit();
-    let mut found = false;
     let mut max = 0;
     let deathmatch = h.is_deathmatch();
-    if rec(h, |f| f.mIgnoreOthers) {
-        return;
-    }
-    let mut i = 0;
-    while i < h.num_teams() {
-        if found {
-            break;
-        }
-        let id = h.player_id();
-        found = h.team_has_wonders(i) && !h.team_contains(i, id);
-        i += 1;
-    }
-    let cap = if !found && !deathmatch {
-        let mut j = 1;
-        while j < h.num_players() {
-            if h.player_human(j) == Some(true) {
-                let mut count = h.player_population(j);
-                if count >= own {
-                    count = own;
-                }
-                if max <= count {
-                    max = count;
-                }
+    let player = h.player_id();
+    let cap = match h.human_players(HumanRoster::Population { player, deathmatch }) {
+        PopulationPolicy::KeepCap => return,
+        PopulationPolicy::OwnLimit => own,
+        PopulationPolicy::Humans(humans) => {
+            for player in humans {
+                max = max.max(h.player_population(player).min(own));
             }
-            j += 1;
+            if !h.cheat_on(CP_CHEAT_POP_BAND) {
+                max = own;
+            }
+            let mut cap =
+                float_to_long((own as f32 * own_weight + max as f32 * other_weight) / (own_weight + other_weight));
+            let adjustment = rec(h, |f| f.pop_limit_adjustment());
+            cap = float_to_long(adjustment * cap as f32);
+            if cap > own {
+                cap = own;
+            }
+            cap
         }
-        if !h.cheat_on(CP_CHEAT_POP_BAND) {
-            max = own;
-        }
-        let mut cap =
-            float_to_long((own as f32 * own_weight + max as f32 * other_weight) / (own_weight + other_weight));
-        let adjustment = rec(h, |f| f.pop_limit_adjustment());
-        cap = float_to_long(adjustment * cap as f32);
-        if cap > own {
-            cap = own;
-        }
-        cap
-    } else {
-        own
     };
     rec_mut(h, |f| f.mPopulationCap = cap as _);
 }
@@ -195,11 +203,16 @@ pub fn object_region<H: PlayerHost + ?Sized>(h: &mut H, unit: u64) -> u16 {
 /// `GetObjectsToGroup`: nature's stone, gold, iron and forage reachable from the town centre (all on island and planet
 /// maps), and the number of fish.
 pub fn objects_to_group<H: PlayerHost + ?Sized>(h: &mut H) -> (Vec<u64>, i32) {
-    let any = h.has_map() && {
-        let flags = h.map_flags();
-        flags & CP_MAP_ISLANDS == CP_MAP_ISLANDS || flags & CP_MAP_PLANETS == CP_MAP_PLANETS
-    };
+    let flags = h.map_flags().unwrap_or_default();
     let town = h.town();
+    resources_near_town(h, town, water_map(flags))
+}
+
+fn water_map(flags: u32) -> bool {
+    flags & CP_MAP_ISLANDS == CP_MAP_ISLANDS || flags & CP_MAP_PLANETS == CP_MAP_PLANETS
+}
+
+fn resources_near_town<H: PlayerHost + ?Sized>(h: &mut H, town: Tile, any: bool) -> (Vec<u64>, i32) {
     let mut out = Vec::new();
     let mut count = 0;
     for u in h.nature_units().unwrap_or_default() {
@@ -236,14 +249,13 @@ pub fn objects_to_group<H: PlayerHost + ?Sized>(h: &mut H) -> (Vec<u64>, i32) {
 /// fishes.
 pub fn regroup<H: PlayerHost + ?Sized>(h: &mut H) {
     let range = h.drop_off_distance();
-    let has_map = h.has_map();
-    let flags = if has_map { h.map_flags() } else { 0 };
-    let water = has_map && (flags & CP_MAP_ISLANDS == CP_MAP_ISLANDS || flags & CP_MAP_PLANETS == CP_MAP_PLANETS);
+    let flags = h.map_flags().unwrap_or_default();
+    let water = water_map(flags);
     let town = h.town();
     if !h.has_player0() || town[0] == CP_NO_TILE || town[1] == CP_NO_TILE {
         return;
     }
-    let (units, count) = objects_to_group(h);
+    let (units, count) = resources_near_town(h, town, water);
     for u in units {
         let mut found = false;
         for c in h.centers() {
@@ -296,7 +308,7 @@ pub fn regroup<H: PlayerHost + ?Sized>(h: &mut H) {
             });
         h.center_set_active(c, active);
     }
-    let fishing = count >= 10 && has_map && flags & CP_MAP_ISLANDS == CP_MAP_ISLANDS;
+    let fishing = count >= 10 && flags & CP_MAP_ISLANDS == CP_MAP_ISLANDS;
     rec_mut(h, |f| f.mUsesFishing = fishing);
 }
 
@@ -392,10 +404,7 @@ pub fn update_groups<H: PlayerHost + ?Sized>(h: &mut H) {
 pub fn choose_favorite<H: PlayerHost + ?Sized>(h: &mut H, kind: i32) {
     let epoch = h.epoch();
     let mut lines: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-    for i in 0..h.class_count() {
-        let Some((ai_kind, unit_type)) = h.favorite_candidate(i, kind, epoch) else {
-            continue;
-        };
+    for (ai_kind, unit_type) in h.favorite_candidates(kind, epoch) {
         if let Some(list) = lines.get_mut(&ai_kind) {
             list.push(unit_type);
         } else if ai_kind != CP_AI_KIND_NONE {
@@ -536,18 +545,11 @@ pub fn choose_civilization<H: PlaceHost + ?Sized>(
 /// `EECPRetireObsoleteUnits`: from the Atomic Age (WW I) on, with the retire cheat, the player's living obsolete
 /// units of the retired types that no human player sees are killed.
 pub fn retire_obsolete_units<H: PlayerHost + ?Sized>(h: &mut H) {
-    let epoch = h.epoch();
+    let Some(epoch) = h.retirement_epoch() else { return };
     if !h.cheat_on(CP_CHEAT_RETIRE) || epoch < CP_EPOCH_WW1 {
         return;
     }
-    let mut humans = Vec::new();
-    let mut i = h.num_world_players() as i64 - 1;
-    while i > 0 {
-        if h.player_human(i as u32) == Some(true) {
-            humans.push(h.player_handle_at(i as u32));
-        }
-        i -= 1;
-    }
+    let PopulationPolicy::Humans(humans) = h.human_players(HumanRoster::Retirement) else { return };
     if humans.is_empty() {
         return;
     }
@@ -561,13 +563,7 @@ pub fn retire_obsolete_units<H: PlayerHost + ?Sized>(h: &mut H) {
         if !CP_RETIRED_TYPES.contains(&ci.unit_type) {
             continue;
         }
-        let mut found = ci.hit_points > 0;
-        let mut k = humans.len() as i64 - 1;
-        while k >= 0 && found {
-            found = !h.seen_by(c, humans[k as usize]);
-            k -= 1;
-        }
-        if found {
+        if ci.hit_points > 0 && !humans.iter().any(|&player| h.seen_by(c, player)) {
             doomed.push(c);
         }
     }

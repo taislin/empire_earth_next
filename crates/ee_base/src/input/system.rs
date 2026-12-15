@@ -1,8 +1,5 @@
-//! `Input System.cpp`'s entry points in Rust (LLE lane round 7): `ISInitialize`'s devices and objects, `ISShutdown`
-//! (registered with the engine's shutdown list, ee_util), and the members that read the clock (`TMGetTime`,
-//! ee_time) or the window's relative pointer mode (`PlatMouseSetRelative`: DirectInput's exclusive mouse). C++ keeps
-//! the key names' resource strings and the exported globals, whose addresses `ee_input_initialize` takes so that the
-//! shutdown clears them.
+//! Input device startup and shutdown. The platform owns the active window.
+//! Headless sessions skip relative pointer mode entirely.
 //!
 //! The order of every call is the original's: the delay, the shutdown registration, the devices, the keyboard
 //! (resumed at the clock's time), the window's pointer into relative mode and out again around the mouse's creation
@@ -12,25 +9,25 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::ffi::*;
-use std::ffi::{c_int, c_void, CString};
+use std::ffi::{c_int, CString};
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 #[cfg(not(test))]
-use crate::plat_sdl::exports::PlatMouseSetRelative;
+use crate::plat_winit::exports::PlatMouseSetRelative;
 
 /// The test build's window layer: records the calls.
 #[cfg(test)]
-pub(crate) static RELATIVE_CALLS: std::sync::Mutex<Vec<(usize, c_int)>> = std::sync::Mutex::new(Vec::new());
+pub(crate) static RELATIVE_CALLS: std::sync::Mutex<Vec<c_int>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
 #[allow(non_snake_case)]
-fn PlatMouseSetRelative(window: *mut c_void, relative: c_int) -> c_int {
-    RELATIVE_CALLS.lock().unwrap().push((window as usize, relative));
+fn PlatMouseSetRelative(relative: c_int) -> c_int {
+    RELATIVE_CALLS.lock().unwrap().push(relative);
     0
 }
 
-/// The game window (`PlatWindow*`), whose pointer is in relative mode while the mouse is resumed.
-static MOUSE_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+/// Relative mode applies only to the platform's current game window.
+static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
 /// The system keyboard and mouse pointers (NULL outside ISInitialize..ISShutdown).
 static KEYBOARD_GLOBAL: AtomicPtr<EeInputKeyboard> = AtomicPtr::new(ptr::null_mut());
 static MOUSE_GLOBAL: AtomicPtr<EeInputMouse> = AtomicPtr::new(ptr::null_mut());
@@ -46,17 +43,8 @@ pub fn system_mouse() -> *const EeInputMouse {
 }
 
 fn set_relative(relative: c_int) {
-    let window = MOUSE_WINDOW.load(Ordering::Acquire);
-    if !window.is_null() {
-        #[cfg(not(test))]
-        // SAFETY: the window outlives the Input System (ISShutdown runs before the window goes)
-        unsafe {
-            PlatMouseSetRelative(window.cast(), relative);
-        }
-        #[cfg(test)]
-        {
-            PlatMouseSetRelative(window.cast(), relative);
-        }
+    if HAS_WINDOW.load(Ordering::Acquire) {
+        PlatMouseSetRelative(relative);
     }
 }
 
@@ -82,11 +70,8 @@ pub fn key_names(first_id: u32) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// `ISInitialize(instance, window, resources, first_id, delay)`: initializes the system keyboard and mouse.
-///
-/// # Safety
-/// `window` is NULL or a live `PlatWindow*` that outlives the Input System.
-pub unsafe fn initialize_globals(window: *mut c_void, has_names: bool, first_id: u32, delay: u32) -> i32 {
+/// Initialize the keyboard and mouse, optionally enabling window capture.
+pub fn initialize_globals(has_window: bool, has_names: bool, first_id: u32, delay: u32) -> i32 {
     let owned: Option<Vec<CString>> = has_names.then(|| {
         key_names(first_id).into_iter().map(|bytes| CString::from_vec_with_nul(bytes).unwrap_or_default()).collect()
     });
@@ -94,7 +79,7 @@ pub unsafe fn initialize_globals(window: *mut c_void, has_names: bool, first_id:
     crate::util::system::register_shutdown_fn(ee_input_shutdown);
     ee_input_system_init();
     KEYBOARD_GLOBAL.store(keyboard_create(owned.as_deref(), now()).cast_mut(), Ordering::Release);
-    MOUSE_WINDOW.store(window, Ordering::Release);
+    HAS_WINDOW.store(has_window, Ordering::Release);
     set_relative(1);
     MOUSE_GLOBAL.store(ee_input_mouse_create().cast_mut(), Ordering::Release);
     set_relative(0);
@@ -114,7 +99,7 @@ pub fn ee_input_shutdown(_forced: bool) {
         ee_input_keyboard_suspend(keyboard);
         ee_input_keyboard_destroy(keyboard);
     }
-    MOUSE_WINDOW.store(ptr::null_mut(), Ordering::Release);
+    HAS_WINDOW.store(false, Ordering::Release);
     ee_input_system_shutdown();
 }
 

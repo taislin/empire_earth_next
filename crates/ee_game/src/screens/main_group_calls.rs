@@ -2,15 +2,16 @@
 //! in `User Interface Thread/EEUIFMGMainGroup.cpp`): its host (`ee_screenscpp_main_group`'s ops that the records
 //! and the views do not answer), `ShowCommands` (the panel's buttons for the selected unit; the layout itself is
 //! `command_panel.rs`'), the hot keys of a status button (`EEMainGroupHotKey`) and the hot key event's
-//! `ProcessEvent`. `group` is an `EEUIFMGMainGroup*`, units are `EEUnit*`, buttons `EEUIFMGStatusButton*`.
+//! `ProcessEvent`. `group` is a command panel key, units are `EEUnit*`, buttons are HUD slots.
 
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts to the shims' `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
+use crate::iced_ui::hud_model::bind_command;
 use crate::screens::command_panel::*;
 use crate::screens::game_cpp::{Cpp, EeScreensShimText, EeScreensShimULongOut};
 use crate::screens::main_group::*;
-use crate::screens::status_button_calls;
+use crate::screens::status_button::{CommandTarget, Research};
 use crate::screens::ui_ids::EEMainGameControl;
 
 /// `kMainGameActionButton1`: the stop button's control.
@@ -22,15 +23,11 @@ pub(crate) const EE_SCREENS_MGC_TIMED_RALLIES: [u32; 3] = [
     EEMainGameControl::kMainGameTimedBomberRally as u32,
     EEMainGameControl::kMainGameTimedAtomicBomberRally as u32,
 ];
-/// `kMainGameUnitIconBar`.
-pub(crate) const EE_SCREENS_MGC_UNIT_ICON_BAR: u32 = EEMainGameControl::kMainGameUnitIconBar as u32;
 
 /// One host op of the group (0 for an op the host does not know, as the C++'s).
 pub(crate) fn call(c: &mut impl Cpp, group: usize, op: u32, a: i64, b: i64, cc: i64) -> i64 {
     match op {
-        EE_SCREENS_MGR_OP_FORMS => return if a == 0 { c.mg_owner(group) } else { c.mg_main_form() } as i64,
         EE_SCREENS_MGR_OP_WORLD_UNIT => return c.mg_world_unit(a as u32) as i64,
-        EE_SCREENS_MGR_OP_PLAYER_UNIT => return c.mg_player_unit(a as u32) as i64,
         EE_SCREENS_MGR_OP_CLOAK => {
             if a == 0 {
                 c.mg_remove_cloak(b as usize)
@@ -44,21 +41,18 @@ pub(crate) fn call(c: &mut impl Cpp, group: usize, op: u32, a: i64, b: i64, cc: 
             EE_SCREENS_MGR_BOX_HIDE => c.mg_box_hide(group),
             _ => c.mg_box_queued(group, b as usize),
         },
-        EE_SCREENS_MGR_OP_BOX_BIND => c.mg_box_bind(group, a as u32, b as u32),
-        EE_SCREENS_MGR_OP_BOX_PAIR => c.mg_box_pair(group, a as u32),
-        EE_SCREENS_MGR_OP_ICON_BAR => {
-            let bar = c.mg_control(group, EE_SCREENS_MGC_UNIT_ICON_BAR);
-            if bar != 0 {
-                c.mg_icon_bar_update(bar);
-            }
+        // Open verifies the database slots. The HUD binds these through its status box writers.
+        EE_SCREENS_MGR_OP_BOX_BIND => debug_assert!(crate::iced_ui::hud_model::owns_control(b as u32)),
+        EE_SCREENS_MGR_OP_BOX_PAIR => {
+            let slot = crate::iced_ui::hud::CTL_UPGRADE_FIRST + a as u32;
+            debug_assert!(crate::iced_ui::hud_model::owns_control(slot));
         }
-        EE_SCREENS_MGR_OP_SHOW_COMMANDS => {
-            show_commands(c, group, a as usize, |which, unit, b| member(group, which, unit, b))
+        EE_SCREENS_MGR_OP_ICON_BAR => {
+            c.hud_icon_bar_update();
         }
         EE_SCREENS_MGR_OP_BUTTON_OBJECT => return (c.mg_button_object(a as u32) != 0) as i64,
         EE_SCREENS_MGR_OP_SET_COMMAND => {
-            let button = c.mg_button(group, a as u32);
-            status_button_calls::set_command(c, button, b as u32);
+            bind_command(a as u32, CommandTarget::Button(b as u32));
         }
         EE_SCREENS_MGR_OP_BEHAVIOR => {
             for k in [0, 1, 2, 5] {
@@ -73,7 +67,7 @@ pub(crate) fn call(c: &mut impl Cpp, group: usize, op: u32, a: i64, b: i64, cc: 
         EE_SCREENS_MGR_OP_HAS_HOT_KEY => return c.mg_object_has_hot_key(a as u32) as i64,
         EE_SCREENS_MGR_OP_HOT_KEY => {
             let key = c.mg_object_hot_key(a as u32);
-            let button = c.mg_button(group, cc as u32);
+            let button = cc as usize;
             hot_key(c, group, key, button, b);
         }
         EE_SCREENS_MGR_OP_TIME_LEFT => return c.mg_time_left(a as usize, b),
@@ -130,24 +124,24 @@ pub(crate) fn hot_key_event(c: &mut impl Cpp, button: usize, pressed: bool) {
     if button == 0 {
         return;
     }
+    let fire = crate::iced_ui::hud_model::command_hot_key(button as u32, pressed);
     if pressed {
-        c.mg_button_hot_key_down(button);
         c.mg_saved_groups_reset();
-    } else {
-        status_button_calls::hot_key_up(c, button);
+    } else if fire {
+        #[cfg(not(test))]
+        crate::iced_ui::hud_model::dispatch_command(button as u32, false, c.sbt_shift());
     }
 }
 
 /// `EEUIFMGMainGroup::ShowCommands`: the command and research buttons of the player's selected unit (civ power
 /// buttons, the class's commands, its available techs with hot keys, the airport's timers); all hidden for others.
-/// `member` is the group's own member call (`ee_screens_main_group_member`: which, unit, b).
-pub(crate) fn show_commands(c: &mut impl Cpp, group: usize, unit: usize, mut member: impl FnMut(u32, usize, i64)) {
+/// Nested command and timer updates use the same panel host as the refresh.
+pub(crate) fn show_commands(c: &mut impl Cpp, group: usize, unit: usize, host: &mut impl GroupHost) {
     let complex = if unit != 0 { c.mg_unit_complex(unit) } else { 0 };
     c.mg_remove_hot_keys(group);
+    crate::iced_ui::hud_model::clear_commands();
     for control in (0x6e..0xce).chain(0x4e..0x57) {
         c.mg_hide(group, control);
-        let button = c.mg_button(group, control);
-        status_button_calls::release(c, button);
     }
     for control in EE_SCREENS_MGC_TIMED_RALLIES {
         c.mg_hide(group, control);
@@ -215,20 +209,21 @@ pub(crate) fn show_commands(c: &mut impl Cpp, group: usize, unit: usize, mut mem
     let capacity = 8 + 2 + 9 + research.len() + 1;
     for entry in panel_buttons(&view, &research).into_iter().take(capacity) {
         if entry.kind == EE_SCREENS_PANEL_COMMAND {
-            let b = entry.button as i64 | (entry.control as i64) << 32;
-            member(EE_SCREENS_MGR_DO_COMMAND_BUTTON, unit, b);
+            show_command_button(host, unit as i64, entry.button, entry.control);
         } else if entry.kind == EE_SCREENS_PANEL_STOP {
-            let button = c.mg_button(group, EE_SCREENS_MGC_ACTION_BUTTON1);
-            status_button_calls::set_command(c, button, 3);
+            bind_command(EE_SCREENS_MGC_ACTION_BUTTON1, CommandTarget::Button(3));
             c.mg_show(group, EE_SCREENS_MGC_ACTION_BUTTON1);
         } else {
             let m = entry.research as usize;
             let node = nodes[m];
             let control = entry.control as u32;
-            let button = c.mg_button(group, control);
+            let button = control as usize;
             let technology = c.mg_research_tech(unit, m as i64);
             let (kind, id) = (c.mg_unit_class_type(unit), c.mg_unit_id(unit));
-            status_button_calls::set_tech(c, button, technology, kind, id);
+            bind_command(
+                control,
+                CommandTarget::Research(Research { technology: technology as i32, unit_id: id, unit_type: kind }),
+            );
             c.mg_show(group, control);
             if c.sbt_node_hot_key(node) != 0 {
                 for how in [0, 2, 1] {
@@ -239,25 +234,7 @@ pub(crate) fn show_commands(c: &mut impl Cpp, group: usize, unit: usize, mut mem
         }
     }
     if c.mg_complex_airport(complex) {
-        member(EE_SCREENS_MGR_DO_SPECIAL_BUTTONS, unit, 0);
-    }
-}
-
-/// The group's member `which` (`ee_screens_main_group_member`; none in a test binary).
-fn member(group: usize, which: u32, unit: usize, b: i64) {
-    #[cfg(not(test))]
-    crate::screens::main_group_ffi::ee_screens_main_group_member(group as *mut _, which, unit as *mut _, b);
-    #[cfg(test)]
-    let _ = (group, which, unit, b);
-}
-
-#[cfg(not(test))]
-pub(crate) mod ffi {
-    use crate::screens::game_cpp::Ffi;
-
-    /// `EEUIFMGMainGroup::ShowCommands(unit)`.
-    pub fn ee_screens_mg_show_commands(group: usize, unit: usize) {
-        super::show_commands(&mut Ffi, group, unit, |which, unit, b| super::member(group, which, unit, b))
+        show_special_buttons(host, unit as i64);
     }
 }
 

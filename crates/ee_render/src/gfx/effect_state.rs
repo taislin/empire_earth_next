@@ -691,14 +691,18 @@ pub fn save_plume<F: EffectFile>(r: &EeGfxEffectRecord, f: &mut F) -> i32 {
 
 // ---- the effects' random generator
 
-/// The effects' generator is one for the process: the tests that draw from it take turns.
+/// A test that seeds or observes a sequence holds this for the whole sequence.
+/// Other tests may draw indirectly through effect creation or updates. Each
+/// draw takes the same lock, reentrantly inside the owning test.
 #[cfg(test)]
-pub(crate) static RANDOM_TESTS: Mutex<()> = Mutex::new(());
+pub(crate) static RANDOM_TESTS: parking_lot::ReentrantMutex<()> = parking_lot::const_reentrant_mutex(());
 
 /// `EEEffect.cpp`'s `URandom` (default seed: 1; never reseeded, not saved).
 static RANDOM: Mutex<URandom> = Mutex::new(URandom { seed: 1 });
 
 fn with_random<T>(f: impl FnOnce(&mut URandom) -> T) -> T {
+    #[cfg(test)]
+    let _turn = RANDOM_TESTS.lock();
     let mut g = RANDOM.lock().unwrap_or_else(|e| e.into_inner());
     f(&mut g)
 }
@@ -2323,7 +2327,7 @@ mod tests {
 
     #[test]
     fn decals_lie_level_or_hide_and_save() {
-        let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = RANDOM_TESTS.lock();
         set_random_seed(777);
         let mut check = URandom { seed: 777 };
         let n = EeGfxAmbientNew { start_size: 1.0, size: 3.0, int_param1: 2, flag1: true };
@@ -2436,7 +2440,7 @@ mod tests {
 
     #[test]
     fn the_emitter_moves_bursts_and_saves() {
-        let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = RANDOM_TESTS.lock();
         let mut r = EeGfxEffectRecord::new(0x3a);
         r.transformation.m[0][3] = 3.0;
         r.emitter.velocity = Ge3DPoint { x: 1.0, y: 0.0, z: 0.0 };
@@ -2603,7 +2607,7 @@ mod tests {
     // the generator is global: one test walks every smoke kind in turn
     #[test]
     fn the_smoke_generators_step_draw_and_place_in_the_original_s_order() {
-        let _turn = RANDOM_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = RANDOM_TESTS.lock();
         set_random_seed(12345);
         let mut check = URandom { seed: 12345 };
         // a point generator: puffs once its interval passes, ends after its duration

@@ -1,78 +1,40 @@
-//! The attack, attack-ground and heal goals' trigger tests and steps, and the shots' trigger tests (R5b.2, sixth
-//! round): `EEUGAttackUnit`, `EEUGAttackGround`, `EEUGHealUnit::EvaluateCondition` and `Step`;
-//! `EEUCProjectile`, `EEUCMissile`, `EEUCTorpedo::EvaluateCondition`.
-//!
-//! A trigger test reads the unit, its goal and the goal's target. The C++ gathers the plain reads into
-//! [`EeCombatConditionIn`] (side-effect free, null-safe: a missing target leaves its fields 0); the other reads (the
-//! line of sight, the seen, reach, facing, wall and path tests, the base class's test, the impact tests) are lazy:
-//! each is a host call made only where and when the original makes it, and its answer is logged into the record in
-//! order. The outcome is the result and an action the C++ applies (the shot's new attack goal).
-//!
-//! A step is a plan of world operations the C++ host executes as they are issued (the physics action, the facing
-//! test, the animation, the shot or the reload timer's random draw, the path): every operation and its answer is
-//! logged in order into [`EeCombatStepIn`], so that a capture of the record shows the plan and the C++ order.
-
-/// `EEUGAttackUnit`.
-pub const EE_COMBAT_GOAL_ATTACK_UNIT: i32 = 0;
-/// `EEUGAttackGround`.
-pub const EE_COMBAT_GOAL_ATTACK_GROUND: i32 = 1;
-/// `EEUGHealUnit`.
-pub const EE_COMBAT_GOAL_HEAL: i32 = 2;
-/// `EEUCProjectile` (and `EEUCBomb`, which shares its test).
-pub const EE_COMBAT_GOAL_PROJECTILE: i32 = 3;
-/// `EEUCMissile`.
-pub const EE_COMBAT_GOAL_MISSILE: i32 = 4;
-/// `EEUCTorpedo` (its other triggers go to `EEUCMissile`'s test, a separate call: [`EE_COMBAT_READ_BASE`]).
-pub const EE_COMBAT_GOAL_TORPEDO: i32 = 5;
-
-// ---- the lazy reads of a trigger test (EeCombatRead::code); the value is 0/1, or an f32's bits where noted
-
-/// `inUnit->GetLineOfSight()` (f32).
-pub const EE_COMBAT_READ_LINE_OF_SIGHT: i32 = 1;
-/// `EEIsInRangeToHit(inUnit, mTarget)`.
-pub const EE_COMBAT_READ_IN_RANGE_TO_HIT: i32 = 2;
-/// `inUnit->IsInReach(mTarget)`.
-pub const EE_COMBAT_READ_IN_REACH: i32 = 3;
-/// `EEIsSeenBy(mTarget, inUnit->mPlayer, false)` (attack); `true` as the last argument (heal).
-pub const EE_COMBAT_READ_SEEN: i32 = 4;
-/// `FacesTarget(inUnit, mTarget, true)`.
-pub const EE_COMBAT_READ_FACES_ARCH: i32 = 5;
-/// `FacesTarget(inUnit, mTarget, false)`.
-pub const EE_COMBAT_READ_FACES: i32 = 6;
-/// `FacesTarget(inUnit, mTarget->mComplexUnit, true)` (the moving test).
-pub const EE_COMBAT_READ_FACES_MOVING: i32 = 7;
-/// `inUnit->DistanceSquaredToUnit(mTarget)` (f32).
-pub const EE_COMBAT_READ_DISTANCE_SQUARED: i32 = 8;
-/// `inUnit->IsOnTileBorderingTarget(mTarget)`.
-pub const EE_COMBAT_READ_BORDERING: i32 = 9;
-/// `EEIsLineToUnitBlocked(inUnit, mTarget, ...)`.
-pub const EE_COMBAT_READ_LINE_BLOCKED: i32 = 10;
-/// `EEUGAttackUnit::IsGateClosed`.
-pub const EE_COMBAT_READ_GATE_CLOSED: i32 = 11;
-/// `EEUGAttackUnit::IsStillReachable` (it may make the unit ignore the target).
-pub const EE_COMBAT_READ_STILL_REACHABLE: i32 = 12;
-/// `EEIsEnemyWithinRange(inUnit)`.
-pub const EE_COMBAT_READ_ENEMY_IN_RANGE: i32 = 13;
-/// The base class's test of the event (the value is its `long` result): `EEUGLocation::EvaluateCondition` (heal),
-/// `EEUnitClass::EvaluateCondition` (projectile, missile), `EEUCMissile::EvaluateCondition` (torpedo).
-pub const EE_COMBAT_READ_BASE: i32 = 14;
-/// `inUnit->CanReachTile(UMFloor(x), UMFloor(y))` of the attack-ground location.
-pub const EE_COMBAT_READ_CAN_REACH_TILE: i32 = 15;
-/// `FacesPoint(inUnit, location, true)` of the attack-ground location.
-pub const EE_COMBAT_READ_FACES_POINT: i32 = 16;
-/// `EEUGHealUnit::IsInRange(inUnit, mTarget)`.
-pub const EE_COMBAT_READ_HEAL_IN_RANGE: i32 = 17;
-/// `mTarget->IsRepairable()`.
-pub const EE_COMBAT_READ_REPAIRABLE: i32 = 18;
-/// `FindImpactUnit(inUnit)` found a unit (the C++ keeps it).
-pub const EE_COMBAT_READ_IMPACT_UNIT: i32 = 19;
-/// `EEUUGetIsUnitClassTargetable(inUnit, <the impact unit>->GetUnitClass())`.
-pub const EE_COMBAT_READ_TARGETABLE: i32 = 20;
-/// `CheckGroundImpact(inUnit)` (it may set an attack-ground goal).
-pub const EE_COMBAT_READ_GROUND_IMPACT: i32 = 21;
-/// `CheckWaterImpact(inUnit)` (it may set an attack-ground goal).
-pub const EE_COMBAT_READ_WATER_IMPACT: i32 = 22;
-
+//! Combat triggers and steps with stable CBTC and CBGS capture tags.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatGoal {
+    AttackUnit = 0,
+    AttackGround = 1,
+    Heal = 2,
+    Projectile = 3,
+    Missile = 4,
+    Torpedo = 5,
+}
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    LineOfSight = 1,
+    InRangeToHit = 2,
+    InReach = 3,
+    Seen = 4,
+    FacesArch = 5,
+    Faces = 6,
+    FacesMoving = 7,
+    DistanceSquared = 8,
+    Bordering = 9,
+    LineBlocked = 10,
+    GateClosed = 11,
+    StillReachable = 12,
+    EnemyInRange = 13,
+    Base = 14,
+    CanReachTile = 15,
+    FacesPoint = 16,
+    HealInRange = 17,
+    Repairable = 18,
+    ImpactUnit = 19,
+    Targetable = 20,
+    GroundImpact = 21,
+    WaterImpact = 22,
+}
 /// No action.
 pub const EE_COMBAT_CONDITION_NONE: i32 = 0;
 /// `inUnit->SetGoal(new EEUGAttackUnit(inUnit, <the impact unit>, false, false), 0, 0)`.
@@ -82,18 +44,18 @@ pub const EE_COMBAT_CONDITION_ATTACK_IMPACT_UNIT: i32 = 1;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatRead {
-    /// `EE_COMBAT_READ_*`
+    /// Capture tag
     pub code: i32,
     /// 0/1, the `long` result, or an f32's bits
     pub value: u32,
 }
 
-/// A trigger test's reads (the capture's CBTC layout). The C++ fills everything above `reads`; the test logs its
+/// A trigger test's reads (the capture's CBTC layout). The store fills everything above `reads`; the test logs its
 /// lazy reads.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCombatConditionIn {
-    /// `EE_COMBAT_GOAL_*`
+    /// Capture tag
     pub kind: i32,
     pub event: u32,
     pub unit_id: u32,
@@ -168,53 +130,40 @@ pub struct EeCombatConditionOut {
     pub action: i32,
 }
 
-// ---- the step's operations (EeCombatStepOp::op); a read's answer is in `value`
-
-/// `inUnit->SetCurrentPhysicsAction(arg)`.
-pub const EE_COMBAT_STEP_PHYSICS_ACTION: i32 = 1;
-/// read: `FacesTarget(inUnit, mTarget, false)`.
-pub const EE_COMBAT_STEP_FACES: i32 = 2;
-/// read: `inUnit->mAnimation`.
-pub const EE_COMBAT_STEP_ANIMATION: i32 = 3;
-/// `inUnit->SetAnimation(arg, -1, 0)`.
-pub const EE_COMBAT_STEP_SET_ANIMATION: i32 = 4;
-/// `inUnit->DropPath()`.
-pub const EE_COMBAT_STEP_DROP_PATH: i32 = 5;
-/// `EEUGAttackUnit::RetargetGatePart(inUnit)`.
-pub const EE_COMBAT_STEP_RETARGET_GATE: i32 = 6;
-/// read: `EEGetAttackFrameSet(inUnit)`.
-pub const EE_COMBAT_STEP_ATTACK_FRAME_SET: i32 = 7;
-/// read: `inUnit->GetModel()->mSound1Frames[arg]`.
-pub const EE_COMBAT_STEP_SOUND_FRAME: i32 = 8;
-/// read: `inUnit->mPhysicalModel.GetFrame()`.
-pub const EE_COMBAT_STEP_FRAME: i32 = 9;
-/// `inUnit->mUnitClass->FireShot(inUnit)`.
-pub const EE_COMBAT_STEP_FIRE_SHOT: i32 = 10;
-/// `inUnit->SetRandomReloadTimer(arg)` (a physics random draw).
-pub const EE_COMBAT_STEP_RELOAD_TIMER: i32 = 11;
-/// `inUnit->SetTargetSearchTimer(arg)`.
-pub const EE_COMBAT_STEP_SEARCH_TIMER: i32 = 12;
-/// the goal's `SetPathAttempts(arg)`.
-pub const EE_COMBAT_STEP_PATH_ATTEMPTS: i32 = 13;
-/// read: `inUnit->mIsFiringHigh`.
-pub const EE_COMBAT_STEP_FIRING_HIGH: i32 = 14;
-
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    PhysicsAction = 1,
+    Faces = 2,
+    Animation = 3,
+    SetAnimation = 4,
+    DropPath = 5,
+    RetargetGate = 6,
+    AttackFrameSet = 7,
+    SoundFrame = 8,
+    Frame = 9,
+    FireShot = 10,
+    ReloadTimer = 11,
+    SearchTimer = 12,
+    PathAttempts = 13,
+    FiringHigh = 14,
+}
 /// One operation of a step, its argument and (a read) its answer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatStepOp {
-    /// `EE_COMBAT_STEP_*`
+    /// Capture tag
     pub op: i32,
     pub arg: i32,
     pub value: i32,
 }
 
-/// A goal step's reads and its plan (the capture's CBGS layout). The C++ fills everything above `count`; the step
+/// A goal step's reads and its plan (the capture's CBGS layout). The store fills everything above `count`; the step
 /// logs its operations.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeCombatStepIn {
-    /// `EE_COMBAT_GOAL_ATTACK_UNIT`, `_ATTACK_GROUND` or `_HEAL`
+    /// CombatGoal capture tag
     pub kind: i32,
     /// the unit's command's `mType` (0 without one)
     pub command: u32,
@@ -287,52 +236,78 @@ const GOAL_ATTACK_UNIT: i32 = 2;
 const FAMILY_BUILDING: u32 = 3;
 const OFF_MAP: i32 = -10000;
 const TURNING_ANIMATION: i32 = 0xd;
-const HIGH_FIRING_ANIMATION: i32 = 8;
+pub(super) const HIGH_FIRING_ANIMATION: i32 = 8;
 
-/// The lazy reads of a trigger test.
-pub trait ConditionHost {
-    /// The answer to `EE_COMBAT_READ_*`: 0/1, the `long` result, or an f32's bits.
-    fn read(&mut self, code: i32) -> u32;
+pub(super) trait Triggers {
+    fn line_of_sight(&mut self) -> f32;
+    fn in_range_to_hit(&mut self) -> bool;
+    fn in_reach(&mut self) -> bool;
+    fn seen(&mut self) -> bool;
+    fn faces_arch(&mut self) -> bool;
+    fn faces(&mut self) -> bool;
+    fn faces_moving(&mut self) -> bool;
+    fn distance_squared(&mut self) -> f32;
+    fn bordering(&mut self) -> bool;
+    fn line_blocked(&mut self) -> bool;
+    fn gate_closed(&mut self) -> bool;
+    fn still_reachable(&mut self) -> bool;
+    fn enemy_in_range(&mut self) -> bool;
+    fn base(&mut self) -> i32;
+    fn can_reach_tile(&mut self) -> bool;
+    fn faces_point(&mut self) -> bool;
+    fn heal_in_range(&mut self) -> bool;
+    fn repairable(&mut self) -> bool;
+    fn impact_unit(&mut self) -> bool;
+    fn targetable(&mut self) -> bool;
+    fn ground_impact(&mut self) -> bool;
+    fn water_impact(&mut self) -> bool;
 }
-
 /// The record and the host: every lazy read goes through here, logged in order.
-struct Reads<'a, H: ConditionHost> {
+struct Reads<'a, H: Triggers> {
     rec: &'a mut EeCombatConditionIn,
-    host: H,
+    host: &'a mut H,
 }
 
-impl<H: ConditionHost> Reads<'_, H> {
-    fn read(&mut self, code: i32) -> u32 {
-        let value = self.host.read(code);
+impl<H: Triggers> Reads<'_, H> {
+    fn record(&mut self, tag: Read, value: u32) {
+        let code = tag as i32;
         if let Ok(at) = usize::try_from(self.rec.reads) {
             if let Some(slot) = self.rec.log.get_mut(at) {
                 *slot = EeCombatRead { code, value };
             }
         }
         self.rec.reads = self.rec.reads.wrapping_add(1);
+    }
+    fn flag(&mut self, tag: Read, test: impl FnOnce(&mut H) -> bool) -> bool {
+        let answer = test(self.host);
+        self.record(tag, u32::from(answer));
+        answer
+    }
+    fn float(&mut self, tag: Read, measure: impl FnOnce(&mut H) -> f32) -> f32 {
+        let value = measure(self.host);
+        self.record(tag, value.to_bits());
         value
     }
-
-    fn flag(&mut self, code: i32) -> bool {
-        self.read(code) != 0
-    }
-
-    fn float(&mut self, code: i32) -> f32 {
-        f32::from_bits(self.read(code))
+    fn base(&mut self) -> i32 {
+        let result = self.host.base();
+        self.record(Read::Base, result as u32);
+        result
     }
 }
 
-/// A trigger test of `rec.kind` on `rec.event`, its lazy reads made through `host` and logged into `rec`.
-pub fn condition(rec: &mut EeCombatConditionIn, host: impl ConditionHost) -> EeCombatConditionOut {
+pub(super) fn condition(
+    kind: CombatGoal,
+    rec: &mut EeCombatConditionIn,
+    host: &mut impl Triggers,
+) -> EeCombatConditionOut {
     let mut r = Reads { rec, host };
-    match r.rec.kind {
-        EE_COMBAT_GOAL_ATTACK_UNIT => goal_out(attack_unit(&mut r)),
-        EE_COMBAT_GOAL_ATTACK_GROUND => goal_out(attack_ground(&mut r)),
-        EE_COMBAT_GOAL_HEAL => goal_out(heal(&mut r)),
-        EE_COMBAT_GOAL_PROJECTILE => shot(&mut r, false),
-        EE_COMBAT_GOAL_MISSILE => shot(&mut r, true),
-        EE_COMBAT_GOAL_TORPEDO => torpedo(&mut r),
-        _ => EeCombatConditionOut::default(),
+    match kind {
+        CombatGoal::AttackUnit => goal_out(attack_unit(&mut r)),
+        CombatGoal::AttackGround => goal_out(attack_ground(&mut r)),
+        CombatGoal::Heal => goal_out(heal(&mut r)),
+        CombatGoal::Projectile => shot(&mut r, false),
+        CombatGoal::Missile => shot(&mut r, true),
+        CombatGoal::Torpedo => torpedo(&mut r),
     }
 }
 
@@ -346,7 +321,7 @@ fn goal_base(event: u32) -> bool {
 }
 
 /// `EEUGAttackUnit::EvaluateCondition`.
-fn attack_unit<H: ConditionHost>(r: &mut Reads<'_, H>) -> bool {
+fn attack_unit<H: Triggers>(r: &mut Reads<'_, H>) -> bool {
     let i = *r.rec;
     match i.event {
         // a living target falls through to the hidden test (the original's switch)
@@ -355,39 +330,41 @@ fn attack_unit<H: ConditionHost>(r: &mut Reads<'_, H>) -> bool {
         T_UNIT_NOT_ON_MAP => i.target_tile[0] == OFF_MAP,
         T_UNIT_IN_WEAPON_RANGE => {
             if i.convert != 0 && i.crusader != 0 {
-                r.flag(EE_COMBAT_READ_IN_RANGE_TO_HIT)
+                r.flag(Read::InRangeToHit, H::in_range_to_hit)
             } else {
-                r.flag(EE_COMBAT_READ_IN_REACH)
+                r.flag(Read::InReach, H::in_reach)
             }
         }
         T_ENEMY_UNIT_NO_LONGER_VISIBLE => {
-            (i.human != 0 || i.range > r.float(EE_COMBAT_READ_LINE_OF_SIGHT)) && !r.flag(EE_COMBAT_READ_SEEN)
+            (i.human != 0 || i.range > r.float(Read::LineOfSight, H::line_of_sight)) && !r.flag(Read::Seen, H::seen)
         }
-        T_ENEMY_UNIT_INSIDE_FIRING_ARCH => r.flag(EE_COMBAT_READ_FACES_ARCH),
+        T_ENEMY_UNIT_INSIDE_FIRING_ARCH => r.flag(Read::FacesArch, H::faces_arch),
         T_ENEMY_UNIT_LEFT_LOS => {
-            let minimum = r.float(EE_COMBAT_READ_LINE_OF_SIGHT);
+            let minimum = r.float(Read::LineOfSight, H::line_of_sight);
             if i.range > minimum {
-                !r.flag(EE_COMBAT_READ_SEEN)
+                !r.flag(Read::Seen, H::seen)
             } else {
-                r.float(EE_COMBAT_READ_DISTANCE_SQUARED) > minimum * minimum
+                r.float(Read::DistanceSquared, H::distance_squared) > minimum * minimum
             }
         }
-        T_ENEMY_UNIT_MOVING => i.target_complex != 0 && i.target_velocity > 0.0 && !r.flag(EE_COMBAT_READ_FACES_MOVING),
-        T_FACING_ENEMY_UNIT => r.flag(EE_COMBAT_READ_FACES),
+        T_ENEMY_UNIT_MOVING => {
+            i.target_complex != 0 && i.target_velocity > 0.0 && !r.flag(Read::FacesMoving, H::faces_moving)
+        }
+        T_FACING_ENEMY_UNIT => r.flag(Read::Faces, H::faces),
         T_READY_TO_FIRE_AGAIN => i.reload_timer >= i.reload_time,
-        T_UNIT_ON_TILE_BORDERING_TARGET => r.flag(EE_COMBAT_READ_BORDERING),
+        T_UNIT_ON_TILE_BORDERING_TARGET => r.flag(Read::Bordering, H::bordering),
         T_ATTACKER_IS_RANGED_UNIT => i.range > 1.0,
         T_TARGET_IS_NOT_DEFENSIVE_BUILDING => {
             i.has_target != 0 && i.target_land_building != 0 && i.target_attack == 0.0
         }
-        T_BLOCKED_BY_WALL => i.fire_over_walls == 0 && r.flag(EE_COMBAT_READ_LINE_BLOCKED),
+        T_BLOCKED_BY_WALL => i.fire_over_walls == 0 && r.flag(Read::LineBlocked, H::line_blocked),
         T_ENEMY_IS_BUILDING => i.target_family == FAMILY_BUILDING,
         T_CEASE_FIRE => !(i.target_same_player == 0 && i.target_enemy != 0) && i.herd == 0,
         T_ENEMY_UNIT_MOVED => i.target_tile != i.goal_tile,
-        T_TARGET_IS_SPECIAL_ENEMY => r.flag(EE_COMBAT_READ_GATE_CLOSED),
+        T_TARGET_IS_SPECIAL_ENEMY => r.flag(Read::GateClosed, H::gate_closed),
         T_ENEMY_UNIT_HAS_NOT_MOVED_ONE_TILE => i.target_tile == i.goal_tile,
-        T_ENEMY_UNIT_REACHABLE => r.flag(EE_COMBAT_READ_STILL_REACHABLE),
-        T_ENEMY_UNIT_IN_LOS => r.flag(EE_COMBAT_READ_ENEMY_IN_RANGE),
+        T_ENEMY_UNIT_REACHABLE => r.flag(Read::StillReachable, H::still_reachable),
+        T_ENEMY_UNIT_IN_LOS => r.flag(Read::EnemyInRange, H::enemy_in_range),
         event => goal_base(event),
     }
 }
@@ -403,11 +380,11 @@ fn undetectable(i: &EeCombatConditionIn) -> bool {
 }
 
 /// `EEUGAttackGround::EvaluateCondition`.
-fn attack_ground<H: ConditionHost>(r: &mut Reads<'_, H>) -> bool {
+fn attack_ground<H: Triggers>(r: &mut Reads<'_, H>) -> bool {
     let i = *r.rec;
     match i.event {
-        T_LOCATION_IN_WEAPON_RANGE => r.flag(EE_COMBAT_READ_CAN_REACH_TILE),
-        T_LOCATION_INSIDE_FIRING_ARCH => r.flag(EE_COMBAT_READ_FACES_POINT),
+        T_LOCATION_IN_WEAPON_RANGE => r.flag(Read::CanReachTile, H::can_reach_tile),
+        T_LOCATION_INSIDE_FIRING_ARCH => r.flag(Read::FacesPoint, H::faces_point),
         T_ATTACKER_IS_RANGED_UNIT => i.range > 1.0,
         T_READY_TO_FIRE_AGAIN => i.reload_timer == 0,
         T_FLY_OFF_MAP_AFTER_ATTACK => i.paratrooper_bomber != 0,
@@ -416,33 +393,33 @@ fn attack_ground<H: ConditionHost>(r: &mut Reads<'_, H>) -> bool {
 }
 
 /// `EEUGHealUnit::EvaluateCondition`.
-fn heal<H: ConditionHost>(r: &mut Reads<'_, H>) -> bool {
+fn heal<H: Triggers>(r: &mut Reads<'_, H>) -> bool {
     let i = *r.rec;
     match i.event {
-        T_HEALEE_NO_LONGER_VISIBLE => !(i.human == 0 || r.flag(EE_COMBAT_READ_SEEN)),
+        T_HEALEE_NO_LONGER_VISIBLE => !(i.human == 0 || r.flag(Read::Seen, H::seen)),
         T_HEALEE_DESTROYED => i.target_hp <= 0,
-        T_FACING_HEALEE => r.flag(EE_COMBAT_READ_FACES),
+        T_FACING_HEALEE => r.flag(Read::Faces, H::faces),
         T_GOAL_IS_HEAL => true,
-        T_HEALEE_IN_HEALING_RANGE => r.flag(EE_COMBAT_READ_HEAL_IN_RANGE),
+        T_HEALEE_IN_HEALING_RANGE => r.flag(Read::HealInRange, H::heal_in_range),
         T_TARGET_NEEDS_HEALING => {
             // the original divides the hit points as floats (a `long` over a `long` promoted to float)
-            r.flag(EE_COMBAT_READ_REPAIRABLE)
+            r.flag(Read::Repairable, H::repairable)
                 && i.target_hp as f32 / i.target_max_hp as f32 <= i.heal_threshold
                 && (i.target_same_player != 0 || i.target_enemy_of == 0)
         }
-        _ => r.flag(EE_COMBAT_READ_BASE),
+        _ => r.base() != 0,
     }
 }
 
 /// `EEUCProjectile::EvaluateCondition` (`missile` false) and `EEUCMissile::EvaluateCondition`.
-fn shot<H: ConditionHost>(r: &mut Reads<'_, H>, missile: bool) -> EeCombatConditionOut {
+fn shot<H: Triggers>(r: &mut Reads<'_, H>, missile: bool) -> EeCombatConditionOut {
     let i = *r.rec;
     let mut action = EE_COMBAT_CONDITION_NONE;
     let flag = match i.event {
         T_PROJECTILE_HIT_UNIT => {
-            if r.flag(EE_COMBAT_READ_IMPACT_UNIT) {
+            if r.flag(Read::ImpactUnit, H::impact_unit) {
                 // the missile attacks whatever it hit; the projectile only a unit its class may target
-                if missile || r.flag(EE_COMBAT_READ_TARGETABLE) {
+                if missile || r.flag(Read::Targetable, H::targetable) {
                     action = EE_COMBAT_CONDITION_ATTACK_IMPACT_UNIT;
                 }
                 true
@@ -452,112 +429,139 @@ fn shot<H: ConditionHost>(r: &mut Reads<'_, H>, missile: bool) -> EeCombatCondit
             }
         }
         T_DYING_ANIMATION_FINISHED | T_RESOURCES_ROTTED_AWAY | T_UNIT_ROTTED_AWAY => {
-            i.goal_kind == GOAL_ATTACK_UNIT || r.flag(EE_COMBAT_READ_BASE)
+            i.goal_kind == GOAL_ATTACK_UNIT || r.base() != 0
         }
         T_FLIGHT_TIME_ALARM if !missile => i.flight_time >= i.flight_time_max,
-        T_PROJECTILE_HIT_GROUND => r.flag(EE_COMBAT_READ_GROUND_IMPACT),
+        T_PROJECTILE_HIT_GROUND => r.flag(Read::GroundImpact, H::ground_impact),
         T_UNIT_TARGET_NO_LONGER_VALID => {
             i.goal_kind == GOAL_ATTACK_UNIT && (i.target_hp < 1 || (i.target_complex != 0 && i.target_container != 0))
         }
-        T_PROJECTILE_HIT_WATER => r.flag(EE_COMBAT_READ_WATER_IMPACT),
+        T_PROJECTILE_HIT_WATER => r.flag(Read::WaterImpact, H::water_impact),
         T_NEW_TARGET_SELECTED => true,
         T_UNIT_HIT_SPACE if missile => false,
         // the base class's test, its `long` returned as it is
-        _ => return EeCombatConditionOut { result: r.read(EE_COMBAT_READ_BASE) as i32, action },
+        _ => return EeCombatConditionOut { result: r.base(), action },
     };
     EeCombatConditionOut { result: i32::from(flag), action }
 }
 
 /// `EEUCTorpedo::EvaluateCondition` (the other triggers: `EEUCMissile`'s test, a host read).
-fn torpedo<H: ConditionHost>(r: &mut Reads<'_, H>) -> EeCombatConditionOut {
+fn torpedo<H: Triggers>(r: &mut Reads<'_, H>) -> EeCombatConditionOut {
     let result = match r.rec.event {
-        T_PROJECTILE_HIT_GROUND => i32::from(r.flag(EE_COMBAT_READ_GROUND_IMPACT)),
+        T_PROJECTILE_HIT_GROUND => i32::from(r.flag(Read::GroundImpact, H::ground_impact)),
         T_PROJECTILE_HIT_WATER => 0,
-        _ => r.read(EE_COMBAT_READ_BASE) as i32,
+        _ => r.base(),
     };
     EeCombatConditionOut { result, action: EE_COMBAT_CONDITION_NONE }
 }
 
 // ---- the steps
 
-/// The world operations of a step.
-pub trait StepHost {
-    /// Executes `EE_COMBAT_STEP_*` with its argument; a read returns its answer, an action 0.
-    fn op(&mut self, op: i32, arg: i32) -> i32;
+#[derive(Clone, Copy)]
+pub(super) enum ShotSource {
+    Unit,
+    Ground { over_walls: bool },
 }
-
-struct Plan<'a, H: StepHost> {
+pub(super) trait Actions {
+    fn physics_action(&mut self, arg: i32);
+    fn faces(&mut self) -> bool;
+    fn animation(&mut self) -> i32;
+    fn set_animation(&mut self, arg: i32);
+    fn drop_path(&mut self);
+    fn retarget_gate(&mut self);
+    fn shot_frames(&mut self, source: ShotSource) -> (i32, i32);
+    fn frame(&mut self) -> i32;
+    fn fire_shot(&mut self);
+    fn reload_timer(&mut self, arg: i32);
+    fn search_timer(&mut self, arg: i32);
+    fn path_attempts(&mut self, arg: i32);
+}
+struct Plan<'a, H: Actions> {
     rec: &'a mut EeCombatStepIn,
-    host: H,
+    host: &'a mut H,
 }
-
-impl<H: StepHost> Plan<'_, H> {
-    fn issue(&mut self, op: i32, arg: i32, read: bool) -> i32 {
-        let answer = self.host.op(op, arg);
-        let value = if read { answer } else { 0 };
+impl<H: Actions> Plan<'_, H> {
+    fn log(&mut self, tag: Step, arg: i32, value: i32) {
+        let op = tag as i32;
         if let Ok(at) = usize::try_from(self.rec.count) {
             if let Some(slot) = self.rec.log.get_mut(at) {
                 *slot = EeCombatStepOp { op, arg, value };
             }
         }
         self.rec.count = self.rec.count.wrapping_add(1);
-        value
     }
-
-    fn act(&mut self, op: i32, arg: i32) {
-        self.issue(op, arg, false);
+    fn stop(&mut self) {
+        self.host.physics_action(1);
+        self.log(Step::PhysicsAction, 1, 0);
     }
-
-    fn read(&mut self, op: i32, arg: i32) -> i32 {
-        self.issue(op, arg, true)
+    fn drop_path(&mut self) {
+        self.host.drop_path();
+        self.log(Step::DropPath, 0, 0);
     }
-
-    /// The facing branch: turn (animation 0xd) until the unit faces the target, without a path.
+    fn set_animation(&mut self, set: i32) {
+        self.host.set_animation(set);
+        self.log(Step::SetAnimation, set, 0);
+    }
     fn face(&mut self) {
-        self.act(EE_COMBAT_STEP_PHYSICS_ACTION, 1);
-        if self.read(EE_COMBAT_STEP_FACES, 0) == 0 && self.read(EE_COMBAT_STEP_ANIMATION, 0) != TURNING_ANIMATION {
-            self.act(EE_COMBAT_STEP_SET_ANIMATION, TURNING_ANIMATION);
+        self.stop();
+        let faces = self.host.faces();
+        self.log(Step::Faces, 0, faces.into());
+        if !faces {
+            let animation = self.host.animation();
+            self.log(Step::Animation, 0, animation);
+            if animation != TURNING_ANIMATION {
+                self.set_animation(TURNING_ANIMATION);
+            }
         }
-        self.act(EE_COMBAT_STEP_DROP_PATH, 0);
+        self.drop_path();
     }
-
-    /// The attack branch after the set is chosen: the shot on the set's sound frame (read after the animation is
-    /// set), else a random reload timer; the search timer, the path and the path attempts reset.
-    fn fire(&mut self, set: i32) {
-        let frame = self.read(EE_COMBAT_STEP_SOUND_FRAME, set);
-        self.act(EE_COMBAT_STEP_SET_ANIMATION, set);
-        if frame == self.read(EE_COMBAT_STEP_FRAME, 0) {
-            self.act(EE_COMBAT_STEP_FIRE_SHOT, 0);
+    fn fire(&mut self, source: ShotSource) {
+        let (set, sound) = self.host.shot_frames(source);
+        match source {
+            ShotSource::Unit => self.log(Step::AttackFrameSet, 0, set),
+            ShotSource::Ground { over_walls: true } => {
+                self.log(Step::FiringHigh, 0, (set == HIGH_FIRING_ANIMATION).into())
+            }
+            ShotSource::Ground { over_walls: false } => {}
+        }
+        self.log(Step::SoundFrame, set, sound);
+        self.set_animation(set);
+        let frame = self.host.frame();
+        self.log(Step::Frame, 0, frame);
+        if sound == frame {
+            self.host.fire_shot();
+            self.log(Step::FireShot, 0, 0);
         } else {
             let reload = self.rec.reload_time;
-            self.act(EE_COMBAT_STEP_RELOAD_TIMER, reload);
+            self.host.reload_timer(reload);
+            self.log(Step::ReloadTimer, reload, 0);
         }
-        self.act(EE_COMBAT_STEP_SEARCH_TIMER, 0);
-        self.act(EE_COMBAT_STEP_DROP_PATH, 0);
-        self.act(EE_COMBAT_STEP_PATH_ATTEMPTS, 0);
+        self.host.search_timer(0);
+        self.log(Step::SearchTimer, 0, 0);
+        self.drop_path();
+        self.host.path_attempts(0);
+        self.log(Step::PathAttempts, 0, 0);
     }
 }
-
-/// A goal's step on `rec.command`: its operations issued to `host` in the original's order and logged into `rec`.
-pub fn step(rec: &mut EeCombatStepIn, host: impl StepHost) {
+pub(super) fn step(kind: CombatGoal, rec: &mut EeCombatStepIn, host: &mut impl Actions) {
     let mut p = Plan { rec, host };
-    let (kind, command) = (p.rec.kind, p.rec.command);
-    match (kind, command) {
-        (EE_COMBAT_GOAL_ATTACK_UNIT, A_CHANGE_TARGET_FOR_SPECIAL_ENEMY) => p.act(EE_COMBAT_STEP_RETARGET_GATE, 0),
-        (EE_COMBAT_GOAL_ATTACK_UNIT, A_FACE_ENEMY_UNIT) | (EE_COMBAT_GOAL_HEAL, A_TURN_TO_FACE_HEALEE) => p.face(),
-        (EE_COMBAT_GOAL_ATTACK_UNIT, A_ATTACK_ENEMY_UNIT) => {
-            p.act(EE_COMBAT_STEP_PHYSICS_ACTION, 1);
-            let set = p.read(EE_COMBAT_STEP_ATTACK_FRAME_SET, 0);
-            p.fire(set);
+    match (kind, p.rec.command) {
+        (CombatGoal::AttackUnit, A_CHANGE_TARGET_FOR_SPECIAL_ENEMY) => {
+            p.host.retarget_gate();
+            p.log(Step::RetargetGate, 0, 0);
         }
-        (EE_COMBAT_GOAL_ATTACK_GROUND, A_FACE_LOCATION) => {
-            p.act(EE_COMBAT_STEP_PHYSICS_ACTION, 1);
-            p.act(EE_COMBAT_STEP_DROP_PATH, 0);
+        (CombatGoal::AttackUnit, A_FACE_ENEMY_UNIT) | (CombatGoal::Heal, A_TURN_TO_FACE_HEALEE) => p.face(),
+        (CombatGoal::AttackUnit, A_ATTACK_ENEMY_UNIT) => {
+            p.stop();
+            p.fire(ShotSource::Unit);
         }
-        (EE_COMBAT_GOAL_ATTACK_GROUND, A_ATTACK_ENEMY_UNIT | A_ATTACK_LOCATION) => {
-            p.act(EE_COMBAT_STEP_PHYSICS_ACTION, 1);
-            let high = p.rec.fire_over_walls != 0 && p.read(EE_COMBAT_STEP_FIRING_HIGH, 0) != 0;
-            p.fire(if high { HIGH_FIRING_ANIMATION } else { 0 });
+        (CombatGoal::AttackGround, A_FACE_LOCATION) => {
+            p.stop();
+            p.drop_path();
+        }
+        (CombatGoal::AttackGround, A_ATTACK_ENEMY_UNIT | A_ATTACK_LOCATION) => {
+            p.stop();
+            p.fire(ShotSource::Ground { over_walls: p.rec.fire_over_walls != 0 });
         }
         _ => {}
     }

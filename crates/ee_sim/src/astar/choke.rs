@@ -150,9 +150,8 @@ pub fn build_grids(
     }
 }
 
-/// The pass's grids while its flood fills run (the C++ globals `gEEAIChokeTileKinds`, `gEEAIChokeTileSerials`,
-/// `gEEAIChokeTileFlags` before): built by `ee_astar_choke_grids_build`, read by the fill's view
-/// (`world_view.rs`'s `choke_tile`) and by the C++ loop that starts the fills, freed by `ee_astar_choke_grids_free`.
+/// Classification and smoothing results owned by one choke fill. The outer
+/// scan and the flood callbacks read the same immutable grids.
 #[derive(Debug)]
 pub(crate) struct Grids {
     kinds: Vec<i32>,
@@ -160,36 +159,18 @@ pub(crate) struct Grids {
     flags: Vec<u8>,
 }
 
-/// A flagged tile at `index` that is not an area's own: its area serial (the choke fill's start and its view's
-/// `IsChokeTile`); None otherwise or without grids.
-pub(crate) fn grid_choke_tile(index: i32) -> Option<u32> {
-    let i = usize::try_from(index).ok()?;
-    crate::world::game_hooks::with_world(|w| {
-        let g = w.choke_grids.as_ref()?;
-        (*g.flags.get(i)? != 0 && *g.kinds.get(i)? != KIND_AREA).then(|| g.serials[i])
-    })
-}
+impl Grids {
+    pub(crate) fn build(size: i32, passes: i32, infos: &[EeChokeTileInfo]) -> Self {
+        let n = (size.max(0) as usize) * (size.max(0) as usize);
+        let mut grids = Self { kinds: vec![0; n], serials: vec![0; n], flags: vec![0; n] };
+        build_grids(size, passes, infos, &mut grids.kinds, &mut grids.serials, &mut grids.flags);
+        grids
+    }
 
-/// `EEAIBuildChokePoints` up to its flood fills: classifies the tiles (`infos` by `x * size + y`) and smooths
-/// `passes - 1` times into the pass's grids, which stay until `ee_astar_choke_grids_free`.
-pub fn ee_astar_choke_grids_build(size: i32, passes: i32, infos: &[EeChokeTileInfo]) {
-    let n = (size.max(0) as usize) * (size.max(0) as usize);
-    let mut g = Grids { kinds: vec![0; n], serials: vec![0; n], flags: vec![0; n] };
-    build_grids(size, passes, infos, &mut g.kinds, &mut g.serials, &mut g.flags);
-    crate::world::game_hooks::with_world_mut(|w| w.choke_grids = Some(g));
-}
-
-/// `IsChokeTile(index)` of the pass's grids: a flagged tile that is not an area's own; `*serial` its area serial
-/// (0 when it is not one).
-pub fn ee_astar_choke_grids_tile(index: i32, serial: &mut u32) -> bool {
-    let s = grid_choke_tile(index);
-    *serial = s.unwrap_or(0);
-    s.is_some()
-}
-
-/// Frees the pass's grids.
-pub fn ee_astar_choke_grids_free() {
-    crate::world::game_hooks::with_world_mut(|w| w.choke_grids = None);
+    pub(crate) fn choke_tile(&self, index: i32) -> Option<u32> {
+        let i = usize::try_from(index).ok()?;
+        (*self.flags.get(i)? != 0 && *self.kinds.get(i)? != KIND_AREA).then(|| self.serials[i])
+    }
 }
 
 #[cfg(test)]
@@ -402,32 +383,25 @@ mod tests {
     }
 
     #[test]
-    fn the_held_grids_answer_the_choke_tiles_until_freed() {
+    fn the_choke_grids_are_local_to_one_fill() {
         // a 3 x 3 map: every tile land but the corners' area tiles
         let land = EeChokeTileInfo { tile: true, category: 1, continent_serial: 3, ..Default::default() };
         let mut infos = [land; 9];
         infos[0] = EeChokeTileInfo { tile: true, category: 2, continent_serial: 4, ..Default::default() };
         infos[8] = EeChokeTileInfo { tile: true, category: 2, continent_serial: 6, ..Default::default() };
-        ee_astar_choke_grids_build(3, 1, &infos);
-        // one pass: nothing smoothed, nothing flagged
+        let mut grids = Grids::build(3, 1, &infos);
+        let other = Grids::build(3, 1, &infos);
+        // A single pass does no smoothing.
         for i in 0..9 {
-            assert_eq!(grid_choke_tile(i), None);
+            assert_eq!(grids.choke_tile(i), None);
         }
-        let mut serial = 7u32;
-        assert!(!ee_astar_choke_grids_tile(0, &mut serial));
-        assert_eq!(serial, 0);
-        assert_eq!(grid_choke_tile(-1), None);
-        assert_eq!(grid_choke_tile(9), None);
-        // a flagged land tile is a choke tile with its serial
-        crate::world::game_hooks::with_world_mut(|w| {
-            let g = w.choke_grids.as_mut().unwrap();
-            g.flags[4] = 1;
-            g.serials[4] = 9;
-            g.flags[0] = 1;
-        });
-        assert_eq!(grid_choke_tile(4), Some(9));
-        assert_eq!(grid_choke_tile(0), None, "an area's own tile is never a choke tile");
-        ee_astar_choke_grids_free();
-        assert_eq!(grid_choke_tile(4), None);
+        assert_eq!(grids.choke_tile(-1), None);
+        assert_eq!(grids.choke_tile(9), None);
+        grids.flags[4] = 1;
+        grids.serials[4] = 9;
+        grids.flags[0] = 1;
+        assert_eq!(grids.choke_tile(4), Some(9));
+        assert_eq!(grids.choke_tile(0), None, "an area's own tile is never a choke tile");
+        assert_eq!(other.choke_tile(4), None);
     }
 }

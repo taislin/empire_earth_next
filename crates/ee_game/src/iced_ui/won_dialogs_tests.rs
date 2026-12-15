@@ -28,6 +28,19 @@ fn screen(dialog: WonDialog) -> WonDialogsScreen {
     WonDialogsScreen::new(Assets::synthetic(), english(), dialog)
 }
 
+#[test]
+fn initialization_error_is_dismissible_even_without_lobby_assets() {
+    theme::load_test_fonts();
+    let error = StartupError { title: "Lobby Error".into(), details: "Missing configuration".into(), ok: "Ok".into() };
+    let mut ui =
+        Simulator::<_, Theme, Cpu>::with_size(Settings::default(), SIZE_800X600, error.view::<Cpu>(SIZE_800X600));
+    ui.find("Lobby Error").expect("title");
+    ui.find("Missing configuration").expect("init error");
+    check_golden(&mut ui, "won_dialog_startup_error_800x600");
+    ui.click("Ok").expect("dismiss");
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Message::ErrorBack]);
+}
+
 fn sim(s: &WonDialogsScreen) -> Simulator<'_, Message, Theme, Cpu> {
     Simulator::with_size(Settings::default(), SIZE_800X600, s.view::<Cpu>(SIZE_800X600))
 }
@@ -173,6 +186,12 @@ fn choose_network_adapter_ordering_unknown_fallback_and_selection() {
     assert_eq!(dlg.adapters[1].display_name(&t), "eth0");
     // Initial selection matches local_host
     assert_eq!(dlg.selected_address(), 0xC0A8_0105);
+
+    let mut missing = ChooseNetworkAdapterDialog::from_lobby(dlg.adapters.clone(), None);
+    missing.local_host = 7;
+    assert_eq!(missing.selected_address(), 7);
+    let mut unchanged = screen(WonDialog::ChooseNetworkAdapter(missing));
+    assert_eq!(unchanged.update(Message::AdapterConfirm), vec![Action::DismissDialog]);
 
     let mut s = screen(WonDialog::ChooseNetworkAdapter(dlg));
     s.update(Message::AdapterSelect(0));
@@ -417,6 +436,39 @@ fn simulator_password_and_add_friend_and_probes() {
 }
 
 #[test]
+fn adapter_scroll_reaches_the_last_interface_without_reordering() {
+    use iced_core::{mouse, Event};
+
+    theme::load_test_fonts();
+    let long_name = "Virtual Ethernet interface ".repeat(8);
+    let mut adapters: Vec<_> = (1..=14)
+        .rev()
+        .map(|n| NetworkAdapterEntry { host: n, name: format!("NIC {n}"), ip_text: format!("10.0.0.{n}") })
+        .collect();
+    adapters[0].name = long_name.clone();
+    let mut s = screen(WonDialog::ChooseNetworkAdapter(ChooseNetworkAdapterDialog::from_lobby(adapters, Some(0))));
+    let keys = probe_keys(&s);
+    assert!(keys.contains(&"won_adapter_row_0"));
+    assert!(!keys.contains(&"won_adapter_row_13"), "offscreen rows cannot be clicked");
+    assert!(keys.contains(&"won_adapter_ok"));
+    let mut ui = Simulator::<_, Theme, Cpu>::with_size(Settings::default(), DESIGN, s.view::<Cpu>(DESIGN));
+    let name = ui.find(long_name.as_str()).expect("long first name").bounds();
+    let ip = ui.find("10.0.0.14").expect("first IP").bounds();
+    assert!(name.x + name.width <= ip.x);
+    assert_eq!(name.height, ip.height, "name must stay on one line");
+    assert!(ui.find("NIC 1").unwrap().visible_bounds().is_none());
+    ui.point_at(ip.center());
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -20.0 } })]);
+    assert!(ui.find("NIC 1").unwrap().visible_bounds().is_some());
+    ui.click("NIC 1").expect("last adapter");
+    ui.click("Activate").expect("activate the scrolled selection");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages, [Message::AdapterSelect(13), Message::AdapterConfirm]);
+    assert!(s.update(Message::AdapterSelect(13)).is_empty());
+    assert_eq!(s.update(Message::AdapterConfirm), [Action::SelectNetworkAdapter(1)]);
+}
+
+#[test]
 fn simulator_choose_network_adapter_and_probes() {
     theme::load_test_fonts();
     let dlg = ChooseNetworkAdapterDialog::new(
@@ -608,6 +660,7 @@ fn pixels_message_boxes_and_prompts_golden_hashes() {
             "won_dialog_confirm",
             WonDialog::Confirm(ConfirmDialog::yes_no("Leave Game", "Do you want to dissolve this game?")),
         ),
+        ("won_dialog_create_game", WonDialog::CreateGame { internet: true, form: CreateGame::default() }),
         ("won_dialog_status", WonDialog::Status(StatusDialog::new("Joining Game", "Connecting to the game...", true))),
         ("won_dialog_password", WonDialog::Password(PasswordDialog::new("This game requires a password."))),
         ("won_dialog_lan_name", WonDialog::LanName(LanNameDialog::new("lanhost"))),
@@ -657,4 +710,66 @@ fn the_port_prompt_stands_where_the_lobby_lays_it_out() {
     assert_eq!((ok.x, ok.y, ok.width, ok.height.round()), (left + 43.0, top + 122.0, 100.0, 29.0));
     let cancel = at("won_lan_port_cancel");
     assert_eq!((cancel.x, cancel.y), (left + 159.0, top + 122.0));
+}
+
+#[test]
+fn host_form_tracks_access_skill_password_and_input_limits() {
+    theme::load_test_fonts();
+    let mut s = screen(WonDialog::CreateGame { internet: true, form: CreateGame::default() });
+    let keys = probe_keys(&s);
+    for key in ["won_create_name", "won_create_skill", "won_create_invite", "won_create_ask", "won_create_cancel"] {
+        assert!(keys.contains(&key), "{key}");
+    }
+    assert!(!keys.contains(&"won_create_password"));
+    assert!(s.update(Message::ConfirmGame).is_empty());
+    s.update(Message::GameNameChanged("名".repeat(81)));
+    s.update(Message::ToggleGameSkills);
+    assert!(probe_keys(&s).contains(&"won_skill_expert"));
+    let mut ui = sim(&s);
+    ui.click("Expert").expect("skill menu");
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::SelectGameSkill(4)]);
+    s.update(Message::SelectGameSkill(4));
+    assert!(!probe_keys(&s).contains(&"won_skill_expert"));
+    s.update(Message::GameAccessChanged(GameAccess::Password));
+    assert!(probe_keys(&s).contains(&"won_create_password"));
+    assert!(s.update(Message::ConfirmGame).is_empty());
+    s.update(Message::GamePasswordChanged("p".repeat(33)));
+    assert_eq!(
+        s.update(Message::ConfirmGame),
+        vec![Action::CreateGame(CreateGame {
+            name: "名".repeat(80),
+            access: GameAccess::Password,
+            password: "p".repeat(32),
+            skill: 4,
+        })]
+    );
+    s.update(Message::SelectGameSkill(0));
+    s.update(Message::GameAccessChanged(GameAccess::AskToJoin));
+    assert!(!probe_keys(&s).contains(&"won_create_password"));
+    assert_eq!(
+        s.update(Message::ConfirmGame),
+        vec![Action::CreateGame(CreateGame {
+            name: "名".repeat(80),
+            access: GameAccess::AskToJoin,
+            password: String::new(),
+            skill: 0,
+        })]
+    );
+    assert_eq!(s.update(Message::CancelGame), vec![Action::DismissDialog]);
+}
+
+#[test]
+fn host_dialog_simulator_submits_and_restricts_internet_choices() {
+    theme::load_test_fonts();
+    let form = CreateGame { name: "Game".into(), ..Default::default() };
+    let mut s = screen(WonDialog::CreateGame { internet: false, form: form.clone() });
+    let keys = probe_keys(&s);
+    assert!(!keys.contains(&"won_create_invite") && !keys.contains(&"won_create_ask"));
+    s.update(Message::GameAccessChanged(GameAccess::InviteOnly));
+    let mut ui = sim(&s);
+    ui.find("Host Game...").expect("host title");
+    ui.click("Create Game").expect("create button");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages, [Message::ConfirmGame]);
+    assert_eq!(s.update(Message::ConfirmGame), vec![Action::CreateGame(form)]);
 }

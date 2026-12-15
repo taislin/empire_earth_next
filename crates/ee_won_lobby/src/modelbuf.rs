@@ -15,6 +15,7 @@
 
 use std::ffi::c_void;
 
+use ee_won_core::text::WonText;
 use ee_won_net::buffer::{EeWonReadBuffer, EeWonWriteBuffer};
 
 /// The host's ops: each one statement.
@@ -554,8 +555,8 @@ pub(crate) fn read_le(rb: isize, n: u64) -> Option<i64> {
     Some(i64::from_le_bytes(v))
 }
 
-/// `ReadWString(text, 2)` as a new `GUIStringData*` with one reference, or None past the end.
-pub(crate) fn read_wstring_held(rb: isize) -> Option<isize> {
+/// `ReadWString(text, 2)`, or None past the end.
+pub(crate) fn read_wstring(rb: isize) -> Option<WonText> {
     let r = reader(rb);
     let mut len = 0u32;
     // SAFETY: `r` is a live `EeWonReadBuffer`
@@ -570,13 +571,7 @@ pub(crate) fn read_wstring_held(rb: isize) -> Option<isize> {
     for &chunk in bytes.as_chunks::<2>().0 {
         units.push(u32::from(u16::from_le_bytes(chunk)));
     }
-    Some(ee_won_gui::guistrobj::gstr_from_units(&units) as isize)
-}
-
-/// A held text (`HeldText(GUIString&)`): the GUIString's data with a reference more.
-fn held_text(gstring: *mut c_void) -> isize {
-    // SAFETY: a live GUIString: one pointer to its data
-    crate::lobbytext::held(unsafe { *(gstring as *const *mut ee_won_gui::guistrobj::EeWonGstr) })
+    Some(WonText::from_units(&units))
 }
 
 /// EELobbyGame's text of a refused join (`EELobbyStatusString`, EELobbyGameHost.cpp's until WON lobby/net 43): its
@@ -586,10 +581,9 @@ fn ee_status_text(status: isize) -> isize {
         1 => c"gEELobbyGameStatus_NotInSavedGame",
         2 => c"gEELobbyGameStatus_InvalidVersion",
         3 => c"gEELobbyGameStatus_CorruptBinaries",
-        _ => return crate::lobbytext::held(ee_won_gui::guistrobj::ee_won_gstr_empty()),
+        _ => return crate::lobbytext::held_empty(),
     };
-    // SAFETY: a name of the table
-    held_text(crate::eeresource::named(name))
+    crate::lobbytext::held_gstring(crate::eeresource::named(name) as isize)
 }
 
 /// A hook's read (the Rust game's, None for the base's `plain`): THREW when it threw, else `f` of its answer.
@@ -629,7 +623,7 @@ fn append_to(wb: isize, bytes: &[u8]) {
 fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
     use crate::eegame::EeWonEeGameCall as G;
     use crate::lobbyconf::{num_of, EeWonLobbyConfNum as N};
-    use crate::modelobj::{self as mo, EeWonModelCall as MC, EeWonModelCursor, EeWonModelField as MF};
+    use crate::modelobj::{self as mo, EeWonModelCall as MC, EeWonModelCursor, EeWonModelField as MF, ModelText};
     if let Some(r) = crate::lobbytext::buf_op(op, a, b) {
         return r;
     }
@@ -692,14 +686,14 @@ fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
             0
         }
         Op::InProgress => ok(mo::get(obj, MF::GameInProgress) != 0),
-        Op::HasPassword => ok(crate::lobbytext::len(mo::get(obj, MF::GamePassword)) != 0),
+        Op::HasPassword => ok(!mo::text(obj, ModelText::GamePassword).is_empty()),
         Op::InviteOnly => ok(mo::get(obj, MF::GameInviteOnly) != 0),
         Op::AskToJoin => ok(mo::get(obj, MF::GameAskToJoin) != 0),
         Op::Skill => long(mo::get(obj, MF::GameSkill)),
         Op::NumPlayers => long(mo::get(obj, MF::GameNumPlayers)),
         Op::MaxPlayers => long(mo::get(obj, MF::GameOpenSlots)),
         Op::NameUtf16 => {
-            let bytes = utf16le(&crate::lobbytext::units(mo::get(obj, MF::GameName)));
+            let bytes = utf16le(mo::text(obj, ModelText::GameName).units());
             // SAFETY: the sink is the caller's Vec
             // SAFETY: `a` is `&mut Vec<u8>` from `write_summary`
             unsafe { (*(a as *mut Vec<u8>)).extend_from_slice(&bytes) };
@@ -709,7 +703,12 @@ fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
             mo::ee_hook(obj, G::WriteSummaryHook, a, 0);
             0
         }
-        Op::StoreSummary => mo::call(obj, MC::GameStoreSummary, a, b, 0),
+        Op::StoreSummary => {
+            // SAFETY: `a` is read_summary's live summary
+            let summary = unsafe { &*(a as *const EeWonGameSummary) };
+            mo::store_summary(obj, summary, crate::lobbytext::won_text(b));
+            0
+        }
         Op::ReadSummaryHook => hook_read(mo::ee_hook(obj, G::ReadSummaryHook, a, 0), 1, |v| (v != 0) as isize),
         Op::ReadDetailsHook => hook_read(mo::ee_hook(obj, G::ReadDetailsHook, a, 0), 1, |v| (v != 0) as isize),
         Op::SetHaveDetails => {
@@ -730,7 +729,7 @@ fn game_op(obj: isize, op: Op, a: isize, b: isize, c: isize) -> isize {
         }
         Op::ListCount => mo::call(a, MC::ListCount, 0, 0, 0),
         Op::ListAt => mo::call(a, MC::ListAt, b, 0, 0),
-        Op::ClientSameName => ok(crate::lobbytext::equal(mo::get(a, MF::ClientName), mo::get(b, MF::ClientName))),
+        Op::ClientSameName => ok(mo::text(a, ModelText::ClientName) == mo::text(b, ModelText::ClientName)),
         Op::PlayerCreate => mo::new_player(obj),
         Op::ClientSetPlayer => {
             mo::set(a, MF::ClientPlayer, b);

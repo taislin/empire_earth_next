@@ -136,32 +136,37 @@ pub fn export(class_id: u32, m: &Outgoing<'_>, out: &mut [u8]) -> u32 {
     }
 }
 
-/// `ImportMessage`: the header and the members the class's import reads from `data` (a received message: the
-/// original's imports take no length, so `data` may be the received buffer's unbounded view).
+/// Decode trusted fixtures with a diagnostic naming the failing layout.
 pub fn import<'a, S: Source + ?Sized>(class_id: u32, data: &'a S) -> Imported<'a> {
+    try_import(class_id, data).unwrap_or_else(|e| panic!("ee_netmsg: {}: {:?}", class(class_id).name, e))
+}
+
+/// Decode a received message. Check counted strings here as the span decoder
+/// reads only their length prefix. Callers can then allocate the record once
+/// the complete fixed portion and all variable members are available.
+pub fn try_import<'a, S: Source + ?Sized>(class_id: u32, data: &'a S) -> Result<Imported<'a>, codec::Error> {
     let c = class(class_id);
     let mut spans: Vec<Span> = Vec::with_capacity(c.fields.len());
-    let header = match codec::decode(c, data, &mut spans) {
-        Ok(h) => h,
-        Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
-    };
-    let wire = |span: &Span, name| match data.bytes(span.offset, span.len, name) {
-        Ok(b) => b,
-        Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
-    };
+    let header = codec::decode(c, data, &mut spans)?;
+    let wire = |span: &Span, name| data.bytes(span.offset, span.len, name);
     let members = c
         .fields
         .iter()
         .zip(&spans)
-        .map(|(f, span)| match f.kind {
-            Kind::WStr => Incoming::Str { offset: span.offset, len: span.len },
-            Kind::Records8(_) | Kind::Records32(_) => Incoming::Records { offset: span.offset, count: span.count },
-            Kind::Inputs => Incoming::Inputs { offset: span.offset, count: span.count },
-            Kind::Blob => Incoming::Blob { offset: span.offset, bytes: wire(span, f.name) },
-            _ => Incoming::Fixed(wire(span, f.name)),
+        .map(|(f, span)| {
+            Ok(match f.kind {
+                Kind::WStr => {
+                    data.bytes(span.offset, span.len.checked_add(4).ok_or(codec::Error::Short(f.name))?, f.name)?;
+                    Incoming::Str { offset: span.offset, len: span.len }
+                }
+                Kind::Records8(_) | Kind::Records32(_) => Incoming::Records { offset: span.offset, count: span.count },
+                Kind::Inputs => Incoming::Inputs { offset: span.offset, count: span.count },
+                Kind::Blob => Incoming::Blob { offset: span.offset, bytes: wire(span, f.name)? },
+                _ => Incoming::Fixed(wire(span, f.name)?),
+            })
         })
-        .collect();
-    Imported { header, members }
+        .collect::<Result<_, codec::Error>>()?;
+    Ok(Imported { header, members })
 }
 
 /// `NEMPlayerInput::ImportMessage`'s walk: `count` inputs from the count byte on, `build` making each in turn at its

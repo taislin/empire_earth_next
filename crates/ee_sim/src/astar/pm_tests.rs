@@ -1,6 +1,7 @@
 //! The path manager over a fake host: the queues, the pools, the budgets, the cancels, the saved game's layouts.
 
 use super::*;
+use crate::astar::world_view::write_world;
 use std::collections::HashMap;
 
 /// A machine of the fake host: it runs `runs` more times before it is done, `steps` per run.
@@ -17,23 +18,51 @@ struct FakeMachine {
     deleted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    TileRun,
+    GraphRun,
+    TileRelease,
+    GraphRelease,
+    ApplyGraph,
+}
 /// The fake world: units by id (pointer = id + 0x1000), machines by handle (>= 0x100), the calls in order.
 #[derive(Default)]
-struct Fake {
+pub(in crate::astar) struct Fake {
+    short_runs: usize,
+    snaps: usize,
+    pending: Vec<u64>,
+    capture: bool,
+    pub(in crate::astar) records: Vec<Vec<u8>>,
+    pub(in crate::astar) location: (f32, f32),
+    pub(in crate::astar) dropped: u32,
+    pub(in crate::astar) unit_ops: u32,
+
     machines: HashMap<u64, FakeMachine>,
     next: u64,
-    log: Vec<(i32, u64, i64)>,
+    log: Vec<Event>,
+    calls: usize,
     refs: HashMap<u64, i64>,
     runs_per_search: i64,
     steps: i64,
     time: i64,
-    waypoints: i64,
+    waypoints: Vec<EePathPoint>,
     short_done: bool,
+    cancel_on: Option<(Event, u64)>,
 }
 
 const UNIT: u64 = 0x1000;
 
+use crate::astar::{
+    continent_grid::EePoint,
+    path_splice::{EePathBounds, EePathPoint},
+};
+type Tile = (i32, i32);
 impl Fake {
+    pub(in crate::astar) fn capture(waypoints: Vec<EePathPoint>, location: (f32, f32)) -> Self {
+        Self { capture: true, waypoints, location, ..Default::default() }
+    }
+
     fn new(runs: i64, steps: i64) -> Fake {
         Fake { next: 0x100, runs_per_search: runs, steps, ..Fake::default() }
     }
@@ -44,102 +73,45 @@ impl Fake {
         self.machines.insert(self.next, m);
         self.next
     }
-    fn count(&self, op: i32) -> usize {
-        self.log.iter().filter(|e| e.0 == op).count()
+    fn count(&self, event: Event) -> usize {
+        self.log.iter().filter(|&&e| e == event).count()
     }
-}
-
-impl PathHost for Fake {
-    fn call(&mut self, op: i32, io: &mut EePathIo) -> i64 {
-        self.log.push((op, io.h[0], io.i[0]));
-        let h = io.h[0];
-        match op {
-            EE_PATH_UNIT_ID => (h - UNIT) as i64,
-            EE_PATH_UNIT_RESOLVE | EE_PATH_WORLD_UNIT => io.i[0] + UNIT as i64,
-            EE_PATH_UNIT_REFERENCE | EE_PATH_REQUEST_REFERENCE => {
-                *self.refs.entry(h).or_default() += 1;
-                0
-            }
-            EE_PATH_UNIT_DEREFERENCE | EE_PATH_REQUEST_DEREFERENCE => {
-                *self.refs.entry(h).or_default() -= 1;
-                0
-            }
-            EE_PATH_GAME_TIME => self.time,
-            EE_PATH_SUB_SECTORS => 9,
-            EE_PATH_MAP => 0x77,
-            EE_PATH_CLAMP => 0,
-            EE_PATH_PM_NEW => self.machine(false) as i64,
-            EE_PATH_GM_NEW => self.machine(true) as i64,
-            EE_PATH_PM_DELETE | EE_PATH_GM_DELETE => {
-                self.machines.get_mut(&h).unwrap().deleted = true;
-                0
-            }
-            EE_PATH_PM_MAP => 0x77,
-            EE_PATH_GM_COUNT => 10,
-            EE_PATH_PM_TYPE | EE_PATH_GM_TYPE => {
-                self.machines.get_mut(&h).unwrap().kind = io.i[0];
-                0
-            }
-            EE_PATH_TM_RUN | EE_PATH_GM_RUN => {
-                let m = self.machines.get_mut(&h).unwrap();
-                m.runs -= 1;
-                m.found = m.runs > 0;
-                m.found as i64
-            }
-            EE_PATH_TM_SET_REV_LIMIT | EE_PATH_GM_SET_REV_LIMIT => {
-                self.machines.get_mut(&h).unwrap().rev_limit = io.i[0];
-                0
-            }
-            EE_PATH_TM_REV_LIMIT | EE_PATH_GM_REV_LIMIT => self.machines[&h].rev_limit,
-            EE_PATH_TM_STEPS | EE_PATH_GM_STEPS => self.machines[&h].steps,
-            EE_PATH_TM_FOUND | EE_PATH_GM_FOUND => self.machines[&h].found as i64,
-            EE_PATH_PM_RELEASE | EE_PATH_GM_RELEASE | EE_PATH_PM_RESET | EE_PATH_GM_RESET => {
-                let runs = self.runs_per_search;
-                let m = self.machines.get_mut(&h).unwrap();
-                m.found = false;
-                m.runs = runs;
-                0
-            }
-            EE_PATH_PM_START => {
-                self.machines.get_mut(&h).unwrap().rev_limit = io.i[4];
-                self.machines.get_mut(&h).unwrap().max_revs = io.i[5];
-                0
-            }
-            EE_PATH_GM_START => {
-                if io.i[5] == 0 {
-                    self.machines.get_mut(&h).unwrap().rev_limit = 0xf;
-                }
-                0
-            }
-            EE_PATH_SET_MAX_REVS => {
-                self.machines.get_mut(&h).unwrap().max_revs = io.i[1];
-                0
-            }
-            EE_PATH_PATH_REVS | EE_PATH_GRAPH_REVS => {
-                io.i[0] = 10;
-                io.i[1] = 1;
-                io.i[2] = EE_PATH_NO_UNIT as i64;
-                0
-            }
-            EE_PATH_UNIT_PLAYER => 1,
-            EE_PATH_UNIT_WAYPOINTS => self.waypoints,
-            EE_PATH_UNIT_PATH_TYPE => 1,
-            EE_PATH_UNIT_COUNT_REQUEST => 1,
-            // the short search's goal took the nearest tile and accepted it (pm_bounded.rs try_short_path)
-            crate::astar::pm_bounded::EE_PATH_TM_FLAGS => {
-                if self.short_done {
-                    3
-                } else {
-                    0
-                }
-            }
-            EE_PATH_REQUEST_NEW => 0x5000 + io.i[0],
-            EE_PATH_HAS_MAP | EE_PATH_PM_LOAD => 1,
-            _ => 0,
+    fn note(&mut self, event: Event) {
+        self.log.push(event);
+        if self.cancel_on.is_some_and(|(trigger, _)| trigger == event) {
+            let (_, unit) = self.cancel_on.take().unwrap();
+            with_manager(|manager, _| manager.cancel_paths(self, unit, true)).unwrap();
         }
     }
+    fn run(&mut self, h: u64, event: Event) -> bool {
+        self.note(event);
+        let m = self.machines.get_mut(&h).unwrap();
+        m.runs -= 1;
+        m.found = m.runs > 0;
+        m.found
+    }
+    fn reset(&mut self, h: u64) {
+        let m = self.machines.get_mut(&h).unwrap();
+        m.found = false;
+        m.runs = self.runs_per_search;
+    }
+    fn progress(&self, h: u64) -> (i64, bool) {
+        let m = &self.machines[&h];
+        (m.steps, m.found)
+    }
 }
-
+impl PathHost for Fake {
+    fn endpoints(&self, map: u64, tiles: [(i32, i32); 2]) -> Endpoints {
+        Endpoints { map: if map == 0 { 0x77 } else { map }, tiles }
+    }
+    fn clock(&self) -> PathClock {
+        PathClock { time: self.time as u32, ..Default::default() }
+    }
+    fn world_unit(&self, id: u32) -> u64 {
+        unit(u64::from(id))
+    }
+    fn unit_stranded(&mut self, _unit: u64) {}
+}
 fn unit(id: u64) -> u64 {
     UNIT + id
 }
@@ -160,17 +132,17 @@ fn tile_search_runs_until_done() {
     assert_eq!(host.refs[&unit(7)], 1);
     // the history counts the request at its unclamped goal; the short search ran first
     assert_eq!(m.record.history.len(), 1);
-    assert_eq!(host.count(crate::astar::pm_bounded::EE_PATH_BM_RUN), 1);
+    assert_eq!(host.short_runs, 1);
     assert!(!m.is_path_done(&mut host, unit(7)));
     assert_eq!(m.path_goal(&mut host, unit(7)), Some((5, 6)));
-    m.update(&mut host);
+    m.update(&mut host, &crate::astar::cm_passes::Fixture);
     // the second run is still running: the step limit grew from 0xf to 0x10, back in the queue
     let mach = m.node(m.paths[0]).path_machine;
     assert_eq!(host.machines[&mach].rev_limit, 0x10);
-    m.update(&mut host);
+    m.update(&mut host, &crate::astar::cm_passes::Fixture);
     assert!(m.paths.is_empty());
     // the short search's result and the tile search's: each snaps the unit's last waypoint
-    assert_eq!(host.count(crate::astar::pm_bounded::EE_PATH_UNIT_SNAP), 2);
+    assert_eq!(host.snaps, 2);
     assert_eq!(host.refs[&unit(7)], 0);
     assert_eq!(m.spare_paths.len(), 1);
     assert!(m.is_path_done(&mut host, unit(7)));
@@ -188,7 +160,7 @@ fn update_spends_32_steps() {
         m.request_unit_path(&mut host, unit(id), (0, 0), (id as i32, 0), false, -1, false, 0, false);
     }
     let first: Vec<u32> = m.paths.iter().copied().collect();
-    m.update(&mut host);
+    m.update(&mut host, &crate::astar::cm_passes::Fixture);
     // four runs of 10 steps: the first four moved to the back in order
     let after: Vec<u32> = m.paths.iter().copied().collect();
     assert_eq!(after, [first[4], first[0], first[1], first[2], first[3]]);
@@ -211,9 +183,9 @@ fn short_path_settles() {
     let mach = m.node(m.paths[0]).path_machine;
     assert_eq!(host.machines[&mach].rev_limit, -1);
     // a start of -10000 asks nothing
-    let calls = host.log.len();
+    let calls = host.calls;
     m.request_unit_path(&mut host, unit(1), (-10000, 0), (2, 2), true, -1, false, 0, false);
-    assert_eq!(host.log.len(), calls);
+    assert_eq!(host.calls, calls);
 }
 
 /// A request's graph search: queued with its request referenced, cancelled by the request, completed at once.
@@ -223,10 +195,11 @@ fn graph_requests() {
     let mut m = PathManager::default();
     let r =
         m.request_path(&mut host, 2, (0, 0), (9, 9), crate::astar::request::EePathAsgFlags::default(), 1, -1, 0, false);
-    assert_eq!(r, 0x5000);
+    assert_ne!(r, 0);
+    assert_eq!(request::record(r).r.id, 0);
     assert_eq!(m.next_request_id, 1);
     assert_eq!(m.auto_paths.len(), 1);
-    assert_eq!(host.refs[&r], 1);
+    assert_eq!(request::references(r), Some(2));
     // a node without a unit: `HasAutoPath(NULL)` sees it, as the C++'s handle compare did
     assert!(m.has_auto_path(&mut host, 0));
     assert!(!m.has_auto_path(&mut host, unit(3)));
@@ -234,15 +207,18 @@ fn graph_requests() {
         m.request_path(&mut host, 2, (0, 0), (8, 8), crate::astar::request::EePathAsgFlags::default(), 1, -1, 0, false);
     m.complete_auto_path(&mut host, r2);
     assert_eq!(m.auto_paths.len(), 1);
-    assert_eq!(host.count(EE_PATH_REQUEST_UNIT_PATHS), 1);
+    assert_eq!(host.count(Event::ApplyGraph), 1);
     m.cancel_auto_path_request(&mut host, r);
     assert!(m.auto_paths.is_empty());
     assert_eq!(m.spare_graphs.len(), 2);
     // the released nodes keep their requests until reused (the pool's)
-    assert_eq!(host.refs[&r], 1);
+    assert_eq!(request::references(r), Some(2));
     m.reset(&mut host);
-    assert_eq!(host.refs[&r], 0);
-    assert_eq!(host.refs[&r2], 0);
+    for handle in [r, r2] {
+        assert_eq!(request::references(handle), Some(1));
+        request::dereference(handle);
+        assert_eq!(request::references(handle), None);
+    }
     assert_eq!(m.next_request_id, 0);
 }
 
@@ -271,7 +247,7 @@ fn pending_last_first() {
     m.pending.push(Pending { unit: 5, x: 2, y: 2 });
     m.request_pending_paths(&mut host);
     assert!(m.pending.is_empty());
-    let units: Vec<u64> = host.log.iter().filter(|e| e.0 == EE_PATH_PENDING_UNIT).map(|e| e.1).collect();
+    let units = host.pending;
     assert_eq!(units, [unit(5), unit(4)]);
 }
 
@@ -285,7 +261,7 @@ fn region_updates() {
     assert!(m.updating_regions);
     assert_eq!(m.next_region_time, 501);
     host.time = 501;
-    m.update(&mut host);
+    m.update(&mut host, &crate::astar::cm_passes::Fixture);
     // the fake's rebuild answers 0: not done, again in 0.1 s
     assert!(m.updating_regions);
     assert_eq!(m.next_region_time, 601);
@@ -379,4 +355,498 @@ fn loaded_searches_go_first() {
     assert_eq!(m.paths.len(), 2);
     assert_eq!(m.node(m.paths[0]).unit, 2);
     assert_eq!(m.node(m.paths[0]).tile, (7, 7));
+}
+
+#[test]
+fn loaded_owner_can_enqueue_while_the_graph_queue_resolves() {
+    install_for_test();
+    let fixups = read_world(|world| world.shared.fixups.clone());
+    request::queue_resolve(None);
+    fixups.after_load(
+        crate::world::game_hooks::LoadPhase::Restore,
+        Box::new(|| {
+            call(PathCall::AddPending { unit: 3, tile: (1, 2) });
+        }),
+    );
+    crate::astar::request::await_request(
+        27,
+        Box::new(|handle| {
+            assert_eq!(handle, 0);
+            let before = with_manager(|m, _| m.pending.len());
+            assert_eq!(before, Some(1));
+            call(PathCall::AddPending { unit: 4, tile: (5, 6) });
+            request::await_request(
+                28,
+                Box::new(|handle| {
+                    assert_eq!(handle, 0);
+                    call(PathCall::AddPending { unit: 5, tile: (7, 8) });
+                }),
+            );
+        }),
+    );
+    crate::World::new().shared.fixups.run(|_| unreachable!());
+    assert_eq!(with_manager(|m, _| m.pending.len()), Some(0));
+    fixups.run(|_| unreachable!());
+    let pending = with_manager(|m, _| m.pending.iter().map(|p| (p.unit, p.x, p.y)).collect::<Vec<_>>()).unwrap();
+    assert_eq!(pending, vec![(3, 1, 2), (4, 5, 6)]);
+    // Both the graph reader and its owner scheduled the first resolution.
+    // The request registered from inside it must wait for the next tick.
+    fixups.run(|_| unreachable!());
+    assert_eq!(with_manager(|m, _| m.pending.last().copied()), Some(Some(Pending { unit: 5, x: 7, y: 8 })));
+}
+
+#[test]
+fn nested_manager_calls_restore_the_queues_on_unwind() {
+    install_for_test();
+    let result = std::panic::catch_unwind(|| {
+        with_manager(|m, _| {
+            m.lcc = 7;
+            m.during_callback(|| {
+                with_manager(|inner, _| {
+                    assert_eq!(inner.lcc, 7);
+                    inner.lcc = 13;
+                    panic!("host unwound");
+                });
+            });
+        });
+    });
+    assert!(result.is_err());
+    assert_eq!(with_manager(|m, _| m.lcc), Some(13));
+}
+
+#[test]
+fn cancelling_the_running_search_leaves_the_next_unit_queued() {
+    install_for_test();
+    for graph in [false, true] {
+        with_manager(|m, _| {
+            let mut host = Fake::new(3, 32);
+            for id in [7, 8] {
+                m.request_unit_path(&mut host, unit(id), (0, 0), (3, 4), true, -1, graph, 0, false);
+            }
+            let before = m.queued();
+            assert_eq!(before.len(), 2);
+            let (run, release) =
+                if graph { (Event::GraphRun, Event::GraphRelease) } else { (Event::TileRun, Event::TileRelease) };
+            host.cancel_on = Some((run, unit(7)));
+            m.update(&mut host, &crate::astar::cm_passes::Fixture);
+            assert!(host.cancel_on.is_none());
+            assert_eq!(m.queued(), [before[1]]);
+            assert_eq!(host.count(release), 1);
+            assert_eq!(host.refs[&unit(7)], 0);
+            assert_eq!(host.refs[&unit(8)], 1);
+            m.reset(&mut host);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn cancellation_during_release_does_not_free_a_machine_twice() {
+    install_for_test();
+    with_manager(|m, _| {
+        let mut host = Fake::new(3, 32);
+        for id in [7, 8] {
+            m.request_unit_path(&mut host, unit(id), (0, 0), (3, 4), true, -1, false, 0, false);
+        }
+        let before = m.queued();
+        host.cancel_on = Some((Event::TileRelease, unit(7)));
+        m.cancel_paths(&mut host, unit(7), false);
+        assert_eq!(host.count(Event::TileRelease), 1);
+        assert_eq!(m.queued(), [before[1]]);
+        assert_eq!(m.spare_paths.len(), 1);
+        assert_eq!(m.free.len(), 1);
+    })
+    .unwrap();
+}
+
+fn install_for_test() {
+    write_world(|world| install(world, test_services().closest_tile));
+}
+
+#[test]
+fn two_worlds_install_independent_path_queues_and_keep_their_first_service() {
+    let mut first = crate::World::new();
+    let mut second = crate::World::new();
+    install(&mut first, test_services().closest_tile);
+    let slot = first.path_manager.as_ref().unwrap().slot.clone();
+    install(&mut first, test_services().closest_tile);
+    install(&mut second, test_services().closest_tile);
+    let a = first.path_manager.as_ref().unwrap();
+    let b = second.path_manager.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&slot, &a.slot));
+    assert!(!Arc::ptr_eq(&slot, &b.slot));
+    assert!(Arc::ptr_eq(&a.services.recording, &first.shared.recording));
+    assert!(Arc::ptr_eq(&b.services.recording, &second.shared.recording));
+}
+
+fn test_services() -> PathServices {
+    PathServices { recording: Default::default(), closest_tile: |_, _| panic!("unexpected tile lookup") }
+}
+
+#[test]
+fn bounded_searches_use_the_manager_session_recording() {
+    install_for_test();
+    let recording = read_world(|world| world.shared.recording.clone());
+    let unrelated = crate::World::new();
+    with_path_host(|services| {
+        assert!(std::sync::Arc::ptr_eq(&recording, &services.recording));
+        assert!(!std::sync::Arc::ptr_eq(&unrelated.shared.recording, &services.recording));
+    })
+    .unwrap();
+}
+
+#[test]
+fn alternate_map_clamp_calls_back_outside_the_world_borrow() {
+    let services = PathServices {
+        recording: Default::default(),
+        closest_tile: |map, point| {
+            assert_eq!(map, 0x7000);
+            let second = read_world(|world| world.reported_missing_path_unit);
+            assert_eq!((point.x, point.y, point.z), if second { (7.5, 8.5, 0.0) } else { (-1.5, 4.5, 0.0) });
+            write_world(|world| world.reported_missing_path_unit = true);
+            if second {
+                (4, 5)
+            } else {
+                (-7, 9)
+            }
+        },
+    };
+    assert_eq!(services.endpoints(0x7000, [(-2, 4), (7, 8)]), Endpoints { map: 0x7000, tiles: [(-7, 9), (4, 5)] });
+    assert!(read_world(|world| world.reported_missing_path_unit));
+}
+
+#[test]
+fn request_endpoints_resolve_the_current_map_before_clamping() {
+    let services = test_services();
+    let tiles = [(1, 2), (2, 3)];
+    assert_eq!(services.endpoints(0, tiles), Endpoints { map: 0, tiles });
+    let mut map = Box::new(crate::world::Map::new(1.0));
+    map.rts.mSize = 4;
+    map.rts.mU19561C = 4;
+    map.reserve_tiles(16);
+    map.reset_grid(16);
+    for (x, y) in tiles {
+        let (idx, _) = map.take_next_tile(2.5).unwrap();
+        map.set_grid_slot(x as usize, y as usize, Some(idx));
+    }
+    let handle = write_world(|world| world.install_map(map));
+    assert_eq!(services.endpoints(0, tiles), Endpoints { map: handle, tiles });
+    assert_eq!(services.endpoints(handle, tiles), Endpoints { map: handle, tiles });
+    write_world(|world| world.remove_map(handle));
+}
+
+impl crate::astar::path_search::Bounded for Fake {
+    fn prepare_bounded(&mut self, _: u64) -> u64 {
+        self.calls += 1;
+        0
+    }
+    fn free_bounded(&mut self) {
+        self.calls += 1;
+    }
+    fn bounded_kind(&mut self, _: i64) {
+        self.calls += 1;
+    }
+    fn bounded_modifier(&mut self, _: u64) {
+        self.calls += 1;
+    }
+    fn bounded_unit(&mut self, _: u64) {
+        self.calls += 1;
+    }
+    fn bounded_endpoints(&mut self, _: Tile, _: Tile) {
+        self.calls += 1;
+    }
+    fn bounded_limit(&mut self, _: i32) {
+        self.calls += 1;
+    }
+    fn bounded_max(&mut self) -> i32 {
+        self.calls += 1;
+        0
+    }
+    fn set_bounds(&mut self, _: &EePathBounds) {
+        self.calls += 1;
+    }
+    fn run_bounded(&mut self) {
+        self.calls += 1;
+        self.short_runs += 1;
+    }
+    fn bounded_tile(&mut self) -> Tile {
+        self.calls += 1;
+        (0, 0)
+    }
+    fn reset_bounded(&mut self) {
+        self.calls += 1;
+    }
+    fn bounded_path(&mut self, _: bool) -> (Vec<EePoint>, Vec<EePoint>) {
+        self.calls += 1;
+        (Vec::new(), Vec::new())
+    }
+    fn start_bounded(&mut self, _: u64, _: i32, _: Tile, _: Tile) {
+        self.calls += 1;
+    }
+    fn release_bounded_modifier(&mut self) {
+        self.calls += 1;
+    }
+    fn run_detour(&mut self, _: u64, _: i32, _: Tile, _: Tile) -> bool {
+        self.calls += 1;
+        false
+    }
+    fn detour_points(&mut self) -> Vec<EePathPoint> {
+        self.calls += 1;
+        Vec::new()
+    }
+    fn tile_points(&mut self, _: u64) -> Vec<EePathPoint> {
+        self.calls += 1;
+        Vec::new()
+    }
+    fn tile_flags(&mut self, _: u64) -> (bool, bool) {
+        self.calls += 1;
+        (self.short_done, self.short_done)
+    }
+    fn tile_kind(&mut self, _: u64) -> i64 {
+        self.calls += 1;
+        0
+    }
+}
+
+impl crate::astar::pm_host::PathUnits for Fake {
+    fn path_unit_id(&mut self, unit: u64) -> u32 {
+        self.calls += 1;
+        (unit - UNIT) as u32
+    }
+    fn resolve_unit(&mut self, id: u32) -> u64 {
+        self.calls += 1;
+        UNIT + u64::from(id)
+    }
+    fn unit_reference(&mut self, unit: u64, add: bool) {
+        self.calls += 1;
+        *self.refs.entry(unit).or_default() += if add { 1 } else { -1 };
+    }
+    fn rebuild_regions(&mut self, _: &dyn crate::world::game_hooks::GameWorld) -> bool {
+        self.calls += 1;
+        false
+    }
+    fn sub_sectors(&mut self) -> i64 {
+        self.calls += 1;
+        9
+    }
+    fn has_sector(&mut self, _: i32) -> bool {
+        self.calls += 1;
+        false
+    }
+    fn current_map(&mut self) -> u64 {
+        self.calls += 1;
+        0x77
+    }
+    fn map_extent(&mut self, _: u64) -> i32 {
+        self.calls += 1;
+        0
+    }
+    fn recording(&mut self) -> bool {
+        self.calls += 1;
+        self.capture
+    }
+    fn commit_record(&mut self, tag: u32, bytes: &[u8]) {
+        self.calls += 1;
+        assert_eq!(tag, 0x5053_4d50);
+        self.records.push(bytes.to_vec());
+    }
+    fn unit_location(&mut self, _: u64) -> (f32, f32) {
+        self.calls += 1;
+        self.location
+    }
+    fn unit_tile(&mut self, _: u64) -> Tile {
+        self.calls += 1;
+        (0, 0)
+    }
+    fn unit_player(&mut self, _: u64) -> i64 {
+        self.calls += 1;
+        1
+    }
+    fn path_type(&mut self, _: u64) -> i64 {
+        self.calls += 1;
+        1
+    }
+    fn path_budget(&mut self, _: u64, _: Tile, _: Tile) -> i32 {
+        self.calls += 1;
+        crate::astar::path_splice::path_revs(10, true, true)
+    }
+    fn waypoint_count(&mut self, _: u64) -> usize {
+        self.calls += 1;
+        self.waypoints.len()
+    }
+    fn waypoints(&mut self, _: u64) -> Vec<EePathPoint> {
+        self.calls += 1;
+        self.waypoints.clone()
+    }
+    fn goal_tile(&mut self, _: u64) -> Option<Tile> {
+        self.calls += 1;
+        None
+    }
+    fn drop_path(&mut self, _: u64) {
+        self.calls += 1;
+        self.dropped += 1;
+        self.waypoints.clear();
+    }
+    fn take_path(&mut self, _: u64, _: &[EePathPoint], _: bool) {
+        self.calls += 1;
+        self.unit_ops += 1;
+    }
+    fn snap_path(&mut self, _: u64, _: bool) {
+        self.calls += 1;
+        self.unit_ops += 1;
+        self.snaps += 1;
+    }
+    fn auto_path(&mut self, _: u64) -> Option<(Tile, Tile)> {
+        self.calls += 1;
+        None
+    }
+    fn pending_path(&mut self, unit: u64) -> (Tile, bool) {
+        self.calls += 1;
+        self.pending.push(unit);
+        ((0, 0), false)
+    }
+    fn count_request(&mut self, _: u64) -> bool {
+        self.calls += 1;
+        true
+    }
+    fn path_done(&mut self, _: u64) {
+        self.calls += 1;
+        self.unit_ops += 1;
+    }
+}
+impl crate::astar::path_search::TileMachines for Fake {
+    fn new_tile(&mut self, _: u64) -> u64 {
+        self.calls += 1;
+        self.machine(false)
+    }
+    fn delete_tile(&mut self, h: u64) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().deleted = true;
+    }
+    fn tile_map(&mut self, _: u64) -> u64 {
+        self.calls += 1;
+        0x77
+    }
+    fn set_tile_kind(&mut self, h: u64, kind: i64) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().kind = kind;
+    }
+    fn run_tile(&mut self, h: u64) -> bool {
+        self.calls += 1;
+        self.run(h, Event::TileRun)
+    }
+    fn tile_progress(&mut self, h: u64) -> (i64, bool) {
+        self.calls += 1;
+        self.progress(h)
+    }
+    fn tile_limit(&mut self, h: u64) -> i32 {
+        self.calls += 1;
+        self.machines[&h].rev_limit as i32
+    }
+    fn set_tile_limit(&mut self, h: u64, limit: i32) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().rev_limit = limit.into();
+    }
+    fn reset_tile(&mut self, h: u64) {
+        self.calls += 1;
+        self.reset(h);
+    }
+    fn release_tile(&mut self, h: u64, _: bool) {
+        self.calls += 1;
+        self.note(Event::TileRelease);
+        self.reset(h);
+    }
+    fn start_tile(&mut self, h: u64, args: TileStart) {
+        let TileStart { limit, max_revs, .. } = args;
+        self.calls += 1;
+        let m = self.machines.get_mut(&h).unwrap();
+        m.rev_limit = limit.into();
+        m.max_revs = max_revs.into();
+    }
+    fn save_tile(&mut self, _: u64, _: &mut EePathSavedMachine, _: &mut EePathSavedLists) -> bool {
+        self.calls += 1;
+        false
+    }
+    fn load_tile(&mut self, _: u64, _: u64, _: &EePathSavedMachine, _: &EePathSavedLists) -> bool {
+        self.calls += 1;
+        true
+    }
+}
+impl crate::astar::graph_search::GraphMachines for Fake {
+    fn new_graph(&mut self, _: i32, _: i32) -> u64 {
+        self.calls += 1;
+        self.machine(true)
+    }
+    fn delete_graph(&mut self, h: u64) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().deleted = true;
+    }
+    fn graph_count(&mut self, _: u64) -> i64 {
+        self.calls += 1;
+        10
+    }
+    fn set_graph_kind(&mut self, h: u64, kind: i64) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().kind = kind;
+    }
+    fn run_graph(&mut self, h: u64) -> bool {
+        self.calls += 1;
+        self.run(h, Event::GraphRun)
+    }
+    fn graph_progress(&mut self, h: u64) -> (i64, bool) {
+        self.calls += 1;
+        self.progress(h)
+    }
+    fn graph_limit(&mut self, h: u64) -> i32 {
+        self.calls += 1;
+        self.machines[&h].rev_limit as i32
+    }
+    fn set_graph_limit(&mut self, h: u64, limit: i32) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().rev_limit = limit.into();
+    }
+    fn reset_graph(&mut self, h: u64) {
+        self.calls += 1;
+        self.reset(h);
+    }
+    fn release_graph(&mut self, h: u64, _: bool) {
+        self.calls += 1;
+        self.note(Event::GraphRelease);
+        self.reset(h);
+    }
+    fn start_graph(&mut self, h: u64, args: GraphStart) -> [Tile; 2] {
+        self.calls += 1;
+        if !args.unlimited {
+            self.machines.get_mut(&h).unwrap().rev_limit = 0xf;
+        }
+        args.tiles
+    }
+    fn graph_budget(&mut self, _: u64, _: [Tile; 2]) -> (i32, bool, u32) {
+        self.calls += 1;
+        (10, true, EE_PATH_NO_UNIT)
+    }
+    fn graph_max_revs(&mut self, h: u64, revs: i32) {
+        self.calls += 1;
+        self.machines.get_mut(&h).unwrap().max_revs = revs.into();
+    }
+    fn apply_graph(&mut self, _: u64, _: GraphTarget) -> bool {
+        self.calls += 1;
+        self.note(Event::ApplyGraph);
+        false
+    }
+    fn save_graph(&mut self, _: u64, _: &mut EePathSavedGraph, _: &mut Vec<u8>) -> bool {
+        self.calls += 1;
+        false
+    }
+    fn load_graph(
+        &mut self,
+        _: u64,
+        _: Option<&crate::astar::modifier_obj::Modifier>,
+        _: u64,
+        _: &EePathSavedGraph,
+        _: &[u8],
+    ) -> bool {
+        self.calls += 1;
+        false
+    }
 }

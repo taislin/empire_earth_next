@@ -26,6 +26,7 @@
 pub mod beam;
 pub mod camera;
 pub mod capture;
+pub mod draw_list;
 pub mod effect_2d;
 #[cfg(test)]
 mod effect_2d_mock;
@@ -78,7 +79,8 @@ pub mod ffi_manager;
 pub mod ffi_mesh;
 pub mod ffi_scene;
 pub mod fill;
-pub mod geffect_table;
+#[cfg(test)]
+pub(crate) mod geffect_table;
 pub mod goal_markers;
 pub mod gobj_media;
 #[cfg(test)]

@@ -6,12 +6,11 @@
 
 use std::ffi::c_void;
 
-use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeRectangle, GeTransformation};
+use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeTransformation};
 
 use crate::ge::viewport::GeViewport;
 use crate::gfx::effect_batch;
 use crate::gfx::minimap::{self, EeGfxMiniMapView};
-use crate::gfx::mouse::{self};
 use crate::gfx::raster::{EeGfxRaster, EeGfxTexture};
 use crate::gfx::terrain::{self};
 use crate::gfx::units::{self};
@@ -27,11 +26,6 @@ pub struct EeGfxGround {
     pub valid_point: unsafe fn(context: *mut c_void, x: f32, y: f32) -> bool,
     /// `GetMeshZ(x, y)`
     pub mesh_z: unsafe fn(context: *mut c_void, x: f32, y: f32) -> f32,
-}
-
-/// `RTSMouse::ClampPosition`: `position` kept inside `bounds`.
-pub fn ee_gfx_mouse_clamp(position: &mut Ge2DPoint, bounds: &GeRectangle) {
-    *position = mouse::clamp_position(*position, bounds);
 }
 
 /// `GetScreenPoint` (`EEROUnits.cpp`): `point` to window coordinates in the game view `viewport`.
@@ -82,17 +76,17 @@ pub fn ee_gfx_effect_batches_begin(texture: EeGfxTexture) {
 }
 
 /// `FlushEffectBatches`: what the ground batch and then the camera batch still hold, drawn.
-pub fn ee_gfx_effect_batches_flush(mut raster: &EeGfxRaster) {
-    effect_batch::flush_all(&mut raster)
+pub fn ee_gfx_effect_batches_flush(raster: &EeGfxRaster) {
+    effect_batch::BatchRecorder::new(raster).flush_all()
 }
 
 /// `CreatePlaneModels`, `ReleasePlaneModels` (the shared plane models).
-pub fn ee_gfx_effect_planes_create(mut raster: &EeGfxRaster) {
-    effect_batch::create_planes(&mut raster)
+pub fn ee_gfx_effect_planes_create(raster: &EeGfxRaster) {
+    raster.drawn(false, effect_batch::create_planes)
 }
 
-pub fn ee_gfx_effect_planes_release(mut raster: &EeGfxRaster) {
-    effect_batch::release_planes(&mut raster)
+pub fn ee_gfx_effect_planes_release(raster: &EeGfxRaster) {
+    raster.drawn(false, effect_batch::release_planes)
 }
 
 // ---- the box selection (select.rs, EEUICSelectUnits.cpp)

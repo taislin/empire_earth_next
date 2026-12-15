@@ -1,8 +1,7 @@
-//! `GELight` whole in Rust: the C++ class holds an [`EeGeLight`] by value (its only member, so a `GELight*` is an
-//! `EeGeLight*`) and every member forwards here; the DX7 rasterizer reads the record directly
-//! (`dx7::rastobj` `light_params`).
+//! `GELight` whole in Rust: the scene's light record (its setters' arithmetic); its slot's light for the renderer is
+//! [`EeGeLight::scene_light`] (`renderer::lights`).
 
-use crate::dx7::raster::LightParams;
+use crate::renderer::lights::SceneLight;
 use ee_base::math::types::GeVector;
 
 /// `GELight`'s members.
@@ -90,17 +89,9 @@ impl EeGeLight {
         self.computed_color = self.color.map(|c| c * intensity);
     }
 
-    /// The fields the DX7 rasterizer's `AddLight`/`UpdateLight` read (`c_ulong` is u32 on Windows only).
-    #[allow(clippy::unnecessary_cast)]
-    pub fn params(&self) -> LightParams {
-        LightParams {
-            location: self.location,
-            direction: self.direction,
-            computed_color: self.computed_color,
-            style: self.style as u32,
-            attenuation: [self.attenuation0, self.attenuation1, self.attenuation2],
-            range: self.range,
-        }
+    /// The light `AddLight`/`UpdateLight` put in its slot (its style, computed colour and direction).
+    pub fn scene_light(&self) -> SceneLight {
+        SceneLight::new(self.style, self.computed_color, self.direction)
     }
 }
 
@@ -168,7 +159,7 @@ mod tests {
         let mut b = EeGeLight::new();
         b.assign(&a);
         assert_eq!((b.intensity, b.style, b.computed_color, b.range_squared), (0.5, 3, [1.0; 3], 0.0));
-        let p = a.params();
-        assert_eq!((p.style, p.computed_color, p.attenuation), (3, [0.5; 3], [1.0, 0.0, 0.0]));
+        let s = a.scene_light();
+        assert_eq!((s.kind, s.diffuse), (crate::renderer::terrain::LIGHT_DIRECTIONAL, [0.5; 3]));
     }
 }

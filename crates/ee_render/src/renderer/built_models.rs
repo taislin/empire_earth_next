@@ -14,6 +14,7 @@
 //! bounding radii reach the effects' saved state (EFST), so they must be the GE model's to the bit.
 
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox};
+use ee_sim::geom::collision::{CollisionFrame, CollisionMaterial, CollisionModel, CollisionModelId, CollisionStore};
 use ee_sim::world::unit::ModelVolumes;
 
 use crate::ge::model_geom;
@@ -75,8 +76,22 @@ struct BuiltMaterial {
     vertex_length: u32,
 }
 
+/// Each farm mesh owns one registration, including the independently replaced crop child.
+#[derive(Debug)]
+struct FarmCollision {
+    store: CollisionStore,
+    id: CollisionModelId,
+    revision: u64,
+}
+
+impl Drop for FarmCollision {
+    fn drop(&mut self) {
+        self.store.remove(self.id);
+    }
+}
+
 /// A model built in Rust (see the module's documentation).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct BuiltModel {
     /// the name it was made with (its meshes' key; a sub-model has its parent's)
     name: Vec<u8>,
@@ -102,6 +117,9 @@ pub struct BuiltModel {
     revision: u64,
     /// a root's entry in the model store and the revision it was built at
     synced: Option<(ModelId, u64)>,
+    collision: Option<FarmCollision>,
+    /// what the last kept scroll of each texture axis changed (u, v), put back by its restore
+    kept: [Vec<f32>; 2],
 }
 
 impl BuiltModel {
@@ -122,6 +140,8 @@ impl BuiltModel {
             draw: ModelDrawState::default(),
             revision: 0,
             synced: None,
+            collision: None,
+            kept: [Vec::new(), Vec::new()],
         }
     }
 
@@ -375,14 +395,67 @@ impl BuiltModels {
     /// `GetCenter()`, `GetBoundingRadius(0)` and `GetBoundingBox(0)` (None for a stale model).
     pub fn bounding_volumes(&self, id: BuiltModelId) -> Option<ModelVolumes> {
         let m = self.models.get(id)?;
-        Some(ModelVolumes { center: m.center, radius: m.radius, bbox: m.bounds })
+        Some(ModelVolumes {
+            collision_model: m.collision.as_ref().map_or(CollisionModelId::NULL, |c| c.id),
+            center: m.center,
+            radius: m.radius,
+            bbox: m.bounds,
+        })
     }
 
-    /// Every vertex's texture coordinate `axis` moved by `delta`; the old values.
-    pub fn scroll(&mut self, id: BuiltModelId, axis: TexAxis, delta: f32) -> Vec<f32> {
+    /// The farm used to attach its generated model to the unit. Preserve both the
+    /// ground triangles and the current swaying crop geometry for the physical walk.
+    pub(crate) fn farm_volumes(&mut self, id: BuiltModelId, store: &CollisionStore) -> Option<ModelVolumes> {
+        self.sync_collision(id, store)?;
+        self.bounding_volumes(id)
+    }
+
+    fn sync_collision(&mut self, id: BuiltModelId, store: &CollisionStore) -> Option<CollisionModelId> {
+        let m = self.models.get(id)?;
+        if let Some(c) = &m.collision {
+            if c.revision == m.revision && c.store.shares_storage(store) && store.contains(c.id) {
+                return Some(c.id);
+            }
+        }
+        let subs = m.subs.clone();
+        let sub_models = subs.into_iter().flatten().filter_map(|sub| self.sync_collision(sub, store)).collect();
+        let m = self.models.get_mut(id)?;
+        let model = CollisionModel {
+            has_parent: m.parent.is_some(),
+            center: m.center,
+            lod_count: 1,
+            materials: vec![CollisionMaterial {
+                vertex_start: m.material.vertex_start,
+                lod_ranges: vec![(m.material.polygon_start, m.material.polygon_length)],
+            }],
+            lod_indices: vec![m.indices.clone()],
+            vertex_arrays: vec![m.points()],
+            frames: vec![CollisionFrame {
+                internal_transform: ee_base::math::types::GeTransformation::IDENTITY,
+                radius: m.radius,
+                bbox: m.bounds,
+                vertex_slot: Some(0),
+            }],
+            sub_models,
+        };
+        if let Some(c) = &mut m.collision {
+            if c.store.shares_storage(store) {
+                c.id = store.insert_or_replace(c.id, model);
+                c.revision = m.revision;
+                return Some(c.id);
+            }
+        }
+        let id = store.insert_or_replace(CollisionModelId::NULL, model);
+        m.collision = Some(FarmCollision { store: store.shared(), id, revision: m.revision });
+        Some(id)
+    }
+
+    /// Every vertex's texture coordinate `axis` moved by `delta`; with `keep`, the old values kept for
+    /// [`Self::restore`].
+    pub fn scroll(&mut self, id: BuiltModelId, axis: TexAxis, delta: f32, keep: bool) {
         let which = axis.index();
-        let Some(m) = self.models.get_mut(id) else { return Vec::new() };
-        let kept = m
+        let Some(m) = self.models.get_mut(id) else { return };
+        let old = m
             .vertices
             .iter_mut()
             .map(|v| {
@@ -391,15 +464,17 @@ impl BuiltModels {
                 old
             })
             .collect();
+        if keep {
+            m.kept[which] = old;
+        }
         self.changed(id);
-        kept
     }
 
-    /// The texture coordinates `axis` put back to `kept`.
-    pub fn restore(&mut self, id: BuiltModelId, axis: TexAxis, kept: &[f32]) {
+    /// The texture coordinates `axis` put back to what the last kept [`Self::scroll`] changed.
+    pub fn restore(&mut self, id: BuiltModelId, axis: TexAxis) {
         let which = axis.index();
         let Some(m) = self.models.get_mut(id) else { return };
-        for (v, &k) in m.vertices.iter_mut().zip(kept) {
+        for (v, &k) in m.vertices.iter_mut().zip(&m.kept[which]) {
             v.uv[which] = k;
         }
         self.changed(id);
@@ -520,6 +595,7 @@ impl BuiltModels {
         Some(BuiltView {
             name: String::from_utf8_lossy(&m.name).into_owned(),
             points: m.points(),
+            uvs: m.vertices.iter().map(|v| v.uv).collect(),
             normals: m
                 .vertices
                 .iter()
@@ -552,6 +628,7 @@ impl BuiltModels {
 pub struct BuiltView {
     pub name: String,
     pub points: Vec<Ge3DPoint>,
+    pub uvs: Vec<[f32; 2]>,
     pub normals: Vec<ee_base::math::types::GeVector>,
     pub opacities: Vec<f32>,
     pub triangles: Vec<[u32; 3]>,

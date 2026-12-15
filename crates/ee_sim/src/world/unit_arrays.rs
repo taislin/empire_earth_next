@@ -3,18 +3,6 @@
 
 use super::unit_fields::EeUnitsComplexUnitFields;
 
-/// Borrows `count` initialized elements starting at `addr` (empty if `addr == 0` or `count == 0`).
-///
-/// # Safety
-/// `addr` is 0 or the exposed address of `count` initialized `T`s that stay live and unwritten for `'a`.
-pub(crate) unsafe fn slice_at<'a, T>(addr: usize, count: usize) -> &'a [T] {
-    if addr == 0 || count == 0 {
-        return &[];
-    }
-    // SAFETY: caller guarantees `count` initialized `T`s at `addr` for `'a`.
-    unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(addr), count) }
-}
-
 /// Mutably borrows a single initialized `T` at non-zero `addr`.
 ///
 /// # Safety

@@ -45,8 +45,6 @@ struct Shared {
     threads: Mutex<HashMap<usize, JoinHandle<()>>>,
     /// a thread found the Rust off the record: every waiter gives up
     failed: AtomicBool,
-    /// the bytes the record handed the Rust (a message's data), keyed by handle `((idx + 1) << 16) + off`
-    buffers: Mutex<Vec<Vec<u8>>>,
     /// the client (the virtual ProcessLocalUserInput is its own)
     client: Mutex<Option<Weak<Client<Replay>>>>,
 }
@@ -108,16 +106,6 @@ impl Replay {
     }
     fn num(&self, args: String) -> i64 {
         self.op(args).parse().unwrap()
-    }
-    fn keep(&self, bytes: Vec<u8>) -> usize {
-        let mut bufs = self.0.buffers.lock().unwrap();
-        bufs.push(bytes);
-        bufs.len() << 16
-    }
-    fn read_kept(&self, handle: usize) -> Vec<u8> {
-        let idx = (handle >> 16) - 1;
-        let off = handle & 0xffff;
-        self.0.buffers.lock().unwrap()[idx][off..].to_vec()
     }
     fn client(&self) -> Arc<Client<Replay>> {
         self.0.client.lock().unwrap().as_ref().unwrap().upgrade().unwrap()
@@ -319,10 +307,6 @@ impl ClientHost for Replay {
     }
     fn msg_get(&self, m: Msg, i: u32) -> usize {
         let a = self.op(format!("c20 m{m} {i}"));
-        // a block: its bytes ("x" and their hex), kept for the client to read
-        if let Some(h) = a.strip_prefix('x') {
-            return self.keep(unhex(h));
-        }
         a.parse::<i64>().unwrap() as usize
     }
     fn msg_new(&self, message_type: u8, values: &[u32]) -> Msg {
@@ -343,13 +327,12 @@ impl ClientHost for Replay {
     fn bytes_free(&self) {
         self.num("c24".into());
     }
-    fn msg_xfer_head(&self, _m: Msg, data: usize) -> (u32, u32) {
-        let bytes = self.read_kept(data);
-        (u32::from_le_bytes(bytes[0..4].try_into().unwrap()), u32::from_le_bytes(bytes[4..8].try_into().unwrap()))
+    fn msg_xfer_data(&self, m: Msg) -> Vec<u8> {
+        let block = self.op(format!("c20 m{m} 2"));
+        unhex(block.strip_prefix('x').expect("transfer data field"))
     }
-    fn fsfile_write(&self, f: FileH, data: usize, size: u32, written: &mut u32) -> i32 {
-        let bytes = self.read_kept(data);
-        let a = self.op(format!("c25 f{f} {} {written}", hex(&bytes[..size as usize])));
+    fn fsfile_write(&self, f: FileH, data: &[u8], written: &mut u32) -> i32 {
+        let a = self.op(format!("c25 f{f} {} {written}", hex(data)));
         let (r, w) = a.split_once(' ').unwrap();
         *written = w.parse().unwrap();
         r.parse().unwrap()
@@ -363,10 +346,8 @@ impl ClientHost for Replay {
     fn fsfile_free(&self, f: FileH) {
         self.num(format!("c28 f{f}"));
     }
-    fn create_xfer_file(&self, name: usize, size: u32) -> FileH {
-        let bytes = self.read_kept(name);
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        let name = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    fn create_xfer_file(&self, name: &[u8], size: u32) -> FileH {
+        let name = String::from_utf8_lossy(name);
         id(&self.op(format!("c29 {name} {size}")))
     }
     fn is_playback_recording_session(&self) -> bool {
@@ -443,7 +424,6 @@ fn replay(lines: Vec<String>) {
         turn: Condvar::new(),
         threads: Mutex::new(HashMap::new()),
         failed: AtomicBool::new(false),
-        buffers: Mutex::new(Vec::new()),
         client: Mutex::new(None),
     }));
     ME.with(|m| m.set(0));

@@ -14,6 +14,7 @@ use crate::combat::flight::{
 };
 use crate::combat::{arc, EeCombatArcIn, EeCombatArcOut};
 use crate::units::ag_fields::EeUnitsActiveGroupFields;
+use crate::units::pm::Rates;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 
 /// The capture tags (`EE_COMBAT_TAG`: the four characters, little-endian).
@@ -25,36 +26,18 @@ const TAG_HOME: u32 = u32::from_le_bytes(*b"CBMH");
 
 /// The unit's reads and writes the steps make (the game's: pm_host.rs).
 pub trait FlightHost {
-    /// `mPhysicalModel.GetLocation().mMatrix`, row by row
-    fn location(&mut self, obj: u64) -> [f32; 16];
-    /// `mInitialContactLocation = p`
-    fn set_contact_location(&mut self, obj: u64, p: [f32; 3]);
-    /// `mFlightTime`
-    fn flight_time(&mut self, obj: u64) -> i32;
-    /// `mUnitClass->mAcceleration` (the projectile's gravity)
-    fn class_gravity(&mut self, obj: u64) -> f32;
-    /// `mOrientation`: yaw, pitch, roll
-    fn orientation(&mut self, obj: u64) -> [f32; 3];
-    /// `mUnitClass->mUnitType == kUnitTypeMeteor`
-    fn is_meteor(&mut self, obj: u64) -> bool;
-    /// `GetMaxVelocity()` (its active group's when it moves together)
-    fn max_velocity(&mut self, obj: u64) -> f32;
-    /// `mPlayer->mUnitClassUpgrades[the launcher's (else its own) class's type]->mLaunchSpeed`
-    fn launch_speed(&mut self, obj: u64, launcher: bool) -> f32;
-    /// `mProjectileStart`
-    fn projectile_start(&mut self, obj: u64) -> [f32; 3];
-    /// `gPhysics->mTickSeconds`
-    fn tick_seconds(&mut self) -> f32;
+    /// Copy the current position to the initial contact and return the flight time.
+    fn begin_flight(&mut self, obj: u64) -> i32;
+    /// Save the contact position before reading the launch parameters.
+    fn launch_arc(&mut self, obj: u64) -> EeCombatArcIn;
+    fn launch_origin(&mut self, obj: u64) -> ([f32; 3], f32);
+    fn projectile_motion(&mut self, obj: u64) -> EeCombatFlightIn;
+    /// Commit the missile velocity before publishing its flight record.
+    fn move_missile(&mut self, obj: u64, target: Option<[f32; 3]>) -> (EeCombatFlightIn, EeCombatFlightOut);
     /// `gWorld.mMap->GetGroundPoint(p, ground)`'s z
     fn ground_z(&mut self, p: [f32; 3]) -> f32;
-    /// `mVelocity`
-    fn velocity(&mut self, obj: u64) -> f32;
-    /// `mStats->GetMaxVelocity()`, `GetAcceleration()`, `GetMaxAngularVelocity()`
-    fn stats(&mut self, obj: u64) -> [f32; 3];
     /// `EECombatFindDropLocation(unit, NULL, target)`'s target
     fn drop_target(&mut self, obj: u64) -> [f32; 3];
-    /// `SetVelocity(v)`
-    fn set_velocity(&mut self, obj: u64, v: f32);
     /// `EEUpdateUnitTile(&matrix, unit, &x, &y)`
     fn update_tile(&mut self, obj: u64, m: &[f32; 16]);
     /// `EECombatCapture(tag, in, out)`: a record of the two byte ranges while the capture runs
@@ -78,6 +61,17 @@ fn position(m: &[f32; 16]) -> [f32; 3] {
     [m[3], m[7], m[11]]
 }
 
+/// Meteor speed replaces the launch speeds. For other classes the launcher's
+/// speed takes precedence, except at or below the threshold (and for NaN).
+pub(super) fn launch_speeds(input: &mut EeCombatArcIn, mut speed: impl FnMut(bool) -> f32) {
+    if input.meteor == 0 {
+        input.launcher_speed = speed(true);
+        if !(input.launcher_speed > 0.001f32) {
+            input.own_speed = speed(false);
+        }
+    }
+}
+
 /// `EECombatArc(in)`: the arc and its CBPA record.
 fn combat_arc<H: FlightHost + ?Sized>(h: &mut H, input: &EeCombatArcIn) -> EeCombatArcOut {
     let out = arc(input);
@@ -88,33 +82,15 @@ fn combat_arc<H: FlightHost + ?Sized>(h: &mut H, input: &EeCombatArcIn) -> EeCom
 /// `EEPMProjectile::Step0`: the launched projectile on its ballistic arc from the launch point for its flight time so
 /// far, nose along the arc (a meteor straight at its top speed, without gravity).
 pub fn projectile_step0<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
-    let location = h.location(obj);
-    h.set_contact_location(obj, position(&location));
-    let mut input = EeCombatArcIn {
-        flight_time_ms: h.flight_time(obj),
-        gravity: h.class_gravity(obj),
-        pitch: h.orientation(obj)[1],
-        ..Default::default()
-    };
-    input.meteor = i32::from(h.is_meteor(obj));
-    if input.meteor != 0 {
-        input.max_velocity = h.max_velocity(obj);
-    } else {
-        input.launcher_speed = h.launch_speed(obj, true);
-        if !(input.launcher_speed > 0.001f32) {
-            // read only for the fallback
-            input.own_speed = h.launch_speed(obj, false);
-        }
-    }
+    let input = h.launch_arc(obj);
+    launch_projectile(h, obj, input);
+}
+
+pub(super) fn launch_projectile<H: FlightHost + ?Sized>(h: &mut H, obj: u64, input: EeCombatArcIn) {
     let arc = combat_arc(h, &input);
-    let flight = EeCombatFlightIn {
-        start: h.projectile_start(obj),
-        yaw: h.orientation(obj)[0],
-        move_y: arc.move_y,
-        move_z: arc.move_z,
-        pitch: arc.pitch,
-        ..Default::default()
-    };
+    let (start, yaw) = h.launch_origin(obj);
+    let flight =
+        EeCombatFlightIn { start, yaw, move_y: arc.move_y, move_z: arc.move_z, pitch: arc.pitch, ..Default::default() };
     let out = projectile_launch(&flight);
     capture(h, TAG_LAUNCH, &flight, &out);
     h.update_tile(obj, &out.matrix);
@@ -123,17 +99,10 @@ pub fn projectile_step0<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
 /// `EEPMProjectile::Step2`: a tick along the heading, the nose pulled down by the class's gravity; only at or below
 /// height 0 and above the ground point (read only at or below height 0).
 pub fn projectile_step2<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
-    let location = h.location(obj);
-    let mut input = EeCombatFlightIn {
-        location,
-        gravity: h.class_gravity(obj),
-        step: h.tick_seconds(),
-        speed: h.velocity(obj),
-        ..Default::default()
-    };
-    if !(location[11] > 0.0f32) {
+    let mut input = h.projectile_motion(obj);
+    if !(input.location[11] > 0.0f32) {
         input.ground_read = 1;
-        input.ground_z = h.ground_z(position(&location));
+        input.ground_z = h.ground_z(position(&input.location));
     }
     let out: EeCombatFlightOut = projectile_step(&input);
     capture(h, TAG_PROJECTILE_STEP, &input, &out);
@@ -143,100 +112,179 @@ pub fn projectile_step2<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
     h.update_tile(obj, &out.matrix);
 }
 
-/// `EEPMMissile::Accelerate`: faster along its heading (capped at its top speed), moved by one tick.
-fn missile_accelerate_step<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
-    let location = h.location(obj);
-    let step = h.tick_seconds();
-    let speed = h.velocity(obj);
-    let [max_speed, accel, _] = h.stats(obj);
-    let input = EeCombatFlightIn { location, step, speed, max_speed, accel, ..Default::default() };
-    let out = missile_accelerate(&input);
-    h.set_velocity(obj, out.speed);
-    capture(h, TAG_ACCELERATE, &input, &out);
-    h.update_tile(obj, &out.matrix);
-}
-
-/// `EEPMMissile::Home`: turned toward its drop target by at most its turn rate a tick, slowed the further it points
-/// off target, moved by one tick.
-fn missile_home_step<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
-    let target = h.drop_target(obj);
-    let location = h.location(obj);
-    let step = h.tick_seconds();
-    let speed = h.velocity(obj);
-    let [max_speed, accel, max_angular] = h.stats(obj);
-    let input = EeCombatFlightIn { location, target, step, speed, max_speed, accel, max_angular, ..Default::default() };
-    let out = missile_home(&input);
-    h.set_velocity(obj, out.speed);
-    capture(h, TAG_HOME, &input, &out);
-    h.update_tile(obj, &out.matrix);
-}
-
-/// `EEPMMissile::Step0`: the missile's position as its contact point, then straight on while its boost time lasts,
-/// else homing on its target.
-pub fn missile_step0<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
-    let location = h.location(obj);
-    h.set_contact_location(obj, position(&location));
-    if h.flight_time(obj) > 0 {
-        missile_accelerate_step(h, obj);
+fn advance(mut input: EeCombatFlightIn, target: Option<[f32; 3]>) -> (EeCombatFlightIn, EeCombatFlightOut) {
+    let out = if let Some(target) = target {
+        input.target = target;
+        missile_home(&input)
     } else {
-        missile_home_step(h, obj);
+        // Boost captures have a zero turn rate.
+        input.max_angular = 0.;
+        missile_accelerate(&input)
+    };
+    (input, out)
+}
+
+impl crate::units::step::UnitStep<'_> {
+    pub(super) fn begin_flight(&mut self) -> i32 {
+        let Some(u) = self.key.and_then(|id| self.world.units_mut().get_mut(id)) else { return 0 };
+        let m = &u.physical_model.location.m;
+        u.complex.mInitialContactLocation = ee_base::math::types::Ge3DPoint::new(m[0][3], m[1][3], m[2][3]);
+        u.complex.mFlightTime
     }
-}
 
-// ---- the trample's minimum squared distance (world table entry 79, set with the models; was `gPhysicsModelsF`)
-
-static TRAMPLE_MIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f00_0000);
-
-/// The trample's minimum squared distance (0.5 until the models are made).
-pub fn trample_min() -> f32 {
-    f32::from_bits(TRAMPLE_MIN.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// `EEInitPhysicsModels`: the world table's trample minimum.
-pub fn ee_units_pm_set_trample_min(value: f32) {
-    TRAMPLE_MIN.store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-
-// ---- the unit's group-aware rates (`EEComplexUnit::GetMaxVelocity` .. and `EEActiveGroup::Get*(unit)`)
-
-/// `GetMaxVelocity()`
-pub const EE_UNITS_PM_RATE_MAX_VELOCITY: i32 = 0;
-/// `GetAcceleration()`
-pub const EE_UNITS_PM_RATE_ACCELERATION: i32 = 1;
-/// `GetInverseAcceleration()`
-pub const EE_UNITS_PM_RATE_INVERSE_ACCELERATION: i32 = 2;
-/// `GetAngularAcceleration()`
-pub const EE_UNITS_PM_RATE_ANGULAR_ACCELERATION: i32 = 3;
-/// `GetMaxAngularVelocity()`
-pub const EE_UNITS_PM_RATE_MAX_ANGULAR_VELOCITY: i32 = 4;
-/// `GetInverseAngularAcceleration()`
-pub const EE_UNITS_PM_RATE_INVERSE_ANGULAR_ACCELERATION: i32 = 5;
-
-/// The unit's rate `which`: its active group's when the group moves together, else its stats'.
-pub fn rate(group: Option<&EeUnitsActiveGroupFields>, stats: &EeUnitsUnitClassUpgradeFields, which: i32) -> f32 {
-    let together = group.filter(|g| g.mMovesTogether);
-    match which {
-        EE_UNITS_PM_RATE_MAX_VELOCITY => together.map_or(stats.mMaxVelocity, |g| g.mSpeed),
-        EE_UNITS_PM_RATE_ACCELERATION => together.map_or(stats.mAcceleration, |g| g.mAcceleration),
-        EE_UNITS_PM_RATE_INVERSE_ACCELERATION => {
-            together.map_or(stats.mInverseAcceleration, |g| g.mInverseAcceleration)
+    pub(super) fn launch_arc(mut self) -> EeCombatArcIn {
+        const UNIT_TYPE_METEOR: u32 = 0x325;
+        let time = self.begin_flight();
+        let world = &*self.world;
+        let Some(u) = self.key.and_then(|id| world.units().get(id)) else { return EeCombatArcIn::default() };
+        let class = u.unit.mUnitClass.and_then(|class| world.class(class));
+        let meteor = class.is_some_and(|c| c.fields.mUnitType == UNIT_TYPE_METEOR);
+        let mut input = EeCombatArcIn {
+            flight_time_ms: time,
+            gravity: class.map_or(0., |c| c.fields.mAcceleration),
+            pitch: u.complex.mOrientation.pitch,
+            meteor: meteor.into(),
+            ..Default::default()
+        };
+        if meteor {
+            input.max_velocity = rates_in(world, u).linear.max;
         }
-        EE_UNITS_PM_RATE_ANGULAR_ACCELERATION => together.map_or(stats.mAngularAcceleration, |g| g.mTurnAcceleration),
-        EE_UNITS_PM_RATE_MAX_ANGULAR_VELOCITY => together.map_or(stats.mMaxAngularVelocity, |g| g.mTurnSpeed),
-        _ => together.map_or(stats.mInverseAngularAcceleration, |g| g.mInverseTurnAcceleration),
+        let launch_speed = |launcher: bool| {
+            let cid = if launcher { u.complex.mLauncherClass } else { u.unit.mUnitClass }?;
+            let ty = world.class(cid)?.fields.mUnitType as usize;
+            let owner = world.player(u.rts.mPlayer?)?;
+            let upgrade = *owner.objects.upgrades.get(ty)?;
+            Some(world.upgrade(upgrade)?.fields.mLaunchSpeed)
+        };
+        launch_speeds(&mut input, |launcher| launch_speed(launcher).unwrap_or(0.));
+        input
+    }
+    /// Target lookup can reenter simulation. Only read the motion and commit
+    /// its resulting velocity here, once the target has been resolved.
+    pub(super) fn move_missile(self, seconds: f32, target: Option<[f32; 3]>) -> (EeCombatFlightIn, EeCombatFlightOut) {
+        let mut input = EeCombatFlightIn { step: seconds, ..Default::default() };
+        let Some(key) = self.key else { return advance(input, target) };
+        let unit = self.world.units().get(key).expect("resolved missile");
+        input.location = std::array::from_fn(|i| unit.physical_model.location.m[i / 4][i % 4]);
+        input.speed = unit.complex.mVelocity;
+        let bc = if let Some(stats) = unit.unit.mStats.and_then(|s| self.world.upgrade(s.raw_u64())) {
+            input.max_speed = stats.fields.mMaxVelocity;
+            input.accel = stats.fields.mAcceleration;
+            input.max_angular = stats.fields.mMaxAngularVelocity;
+            stats.fields.mBC
+        } else {
+            0.
+        };
+        let (input, out) = advance(input, target);
+        let unit = self.world.units_mut().get_mut(key).expect("resolved missile");
+        crate::units::cu_inline::set_velocity(&mut unit.complex, bc, out.speed);
+        (input, out)
     }
 }
 
-/// The live unit's rate `which` (`EEComplexUnit::GetMaxAngularVelocity` ..: `mActiveGroup`'s record, `mStats`'s).
-#[cfg(not(test))]
-pub fn unit_rate(unit: u64, which: i32) -> f32 {
-    crate::units::rec::with_read(|t| {
-        let Some(u) = crate::units::rec::unit_view(t, unit) else { return 0.0 };
-        let Some(stats) = u.stats() else { return 0.0 };
-        let group = u.active_group_handle();
-        let group_fields = (group != 0).then(|| crate::units::group_obj::active_group_fields(group));
-        rate(group_fields.as_ref(), &stats.upgrade().fields, which)
-    })
+/// `EEPMMissile::Step0`: boost straight ahead while the flight timer is
+/// positive, then turn toward the drop point before each tile update.
+pub fn missile_step0<H: FlightHost + ?Sized>(h: &mut H, obj: u64) {
+    let time = h.begin_flight(obj);
+    launch_missile(h, obj, time);
+}
+
+pub(super) fn launch_missile<H: FlightHost + ?Sized>(h: &mut H, obj: u64, time: i32) {
+    let (tag, target) = if time > 0 { (TAG_ACCELERATE, None) } else { (TAG_HOME, Some(h.drop_target(obj))) };
+    let (input, out) = h.move_missile(obj, target);
+    capture(h, tag, &input, &out);
+    h.update_tile(obj, &out.matrix);
+}
+
+/// Trample distance squared comes from row 79. Before the table loads the model uses 0.5.
+pub fn trample_min() -> f32 {
+    ee_data::tables::world_entry(ee_data::world_constants::EEWorldConstant::kWorldTrampleMinDistanceSquared as u32)
+        .map_or(0.5, |entry| entry.mFloatValue)
+}
+
+/// Use one source for both axes, preserving the precomputed inverses.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MotionRates {
+    pub linear: Rates,
+    pub angular: Rates,
+}
+
+impl MotionRates {
+    fn from_stats(group: Option<&EeUnitsActiveGroupFields>, stats: &EeUnitsUnitClassUpgradeFields) -> Self {
+        if let Some(g) = group.filter(|g| g.mMovesTogether) {
+            Self {
+                linear: Rates { max: g.mSpeed, accel: g.mAcceleration, inverse_accel: g.mInverseAcceleration },
+                angular: Rates {
+                    max: g.mTurnSpeed,
+                    accel: g.mTurnAcceleration,
+                    inverse_accel: g.mInverseTurnAcceleration,
+                },
+            }
+        } else {
+            Self {
+                linear: Rates {
+                    max: stats.mMaxVelocity,
+                    accel: stats.mAcceleration,
+                    inverse_accel: stats.mInverseAcceleration,
+                },
+                angular: Rates {
+                    max: stats.mMaxAngularVelocity,
+                    accel: stats.mAngularAcceleration,
+                    inverse_accel: stats.mInverseAngularAcceleration,
+                },
+            }
+        }
+    }
+}
+
+/// Group membership can change between decisions. Resolve it once per decision.
+pub(crate) fn rates_in(w: &crate::World, u: &crate::world::Unit) -> MotionRates {
+    let Some(stats) = u.unit.mStats.and_then(|id| w.upgrade(id.raw_u64())) else { return MotionRates::default() };
+    let group = u.complex.mActiveGroup.and_then(|id| w.groups().get(id)).map(|g| &g.fields);
+    MotionRates::from_stats(group, &stats.fields)
+}
+
+pub(super) fn turn_input_in(
+    w: &crate::World,
+    u: &crate::world::Unit,
+    cls: Option<&crate::world::UnitClass>,
+    facing: bool,
+) -> crate::units::physics::EeUnitsTurnIn {
+    let Rates { accel, max, inverse_accel } = rates_in(w, u).angular;
+    let class = cls.filter(|_| facing);
+    crate::units::physics::EeUnitsTurnIn {
+        accel,
+        max,
+        inverse_accel,
+        rate: u.complex.mAngularVelocity.yaw,
+        use_facing: u8::from(facing),
+        broadside: u8::from(class.is_some_and(|c| c.fields.mFiresBroadside)),
+        facing_offset: class.map_or(0., |c| c.fields.mFacingOffset),
+        ..Default::default()
+    }
+}
+
+pub(super) fn speed_input_in(
+    w: &crate::World,
+    u: &crate::world::Unit,
+    cls: Option<&crate::world::UnitClass>,
+    helicopter: bool,
+) -> crate::units::physics::EeUnitsSpeedIn {
+    let Rates { max: max_speed, accel, inverse_accel } = rates_in(w, u).linear;
+    let path = u.waypoints.as_deref();
+    let waypoints = path.map_or(0, |p| p.len() as i32);
+    let path_length = path.filter(|_| waypoints >= 2).and_then(|p| p.path_start()).map_or(0., |(_, len)| len);
+    crate::units::physics::EeUnitsSpeedIn {
+        speed: u.complex.mVelocity,
+        max_speed,
+        accel,
+        inverse_accel,
+        yaw_rate: u.complex.mAngularVelocity.yaw,
+        slope_penalty: cls.filter(|_| !helicopter).map_or(0., |c| c.fields.mSlopeSpeedPenalty),
+        waypoints,
+        path_length,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -267,59 +315,70 @@ mod tests {
     }
 
     impl FlightHost for Unit {
-        fn location(&mut self, _: u64) -> [f32; 16] {
-            self.location
-        }
-        fn set_contact_location(&mut self, _: u64, p: [f32; 3]) {
-            self.contact = Some(p);
-        }
-        fn flight_time(&mut self, _: u64) -> i32 {
+        fn begin_flight(&mut self, _: u64) -> i32 {
+            self.contact = Some(position(&self.location));
             self.flight_time
         }
-        fn class_gravity(&mut self, _: u64) -> f32 {
-            self.gravity
+        fn launch_arc(&mut self, obj: u64) -> EeCombatArcIn {
+            let time = self.begin_flight(obj);
+            let mut input = EeCombatArcIn {
+                flight_time_ms: time,
+                gravity: self.gravity,
+                pitch: self.orientation[1],
+                meteor: self.meteor.into(),
+                ..Default::default()
+            };
+            if self.meteor {
+                self.log.push("max_velocity".into());
+                input.max_velocity = self.max_velocity;
+            }
+            launch_speeds(&mut input, |launcher| {
+                self.log.push(format!("launch {launcher}"));
+                if launcher {
+                    self.launcher
+                } else {
+                    self.own
+                }
+            });
+            input
         }
-        fn orientation(&mut self, _: u64) -> [f32; 3] {
-            self.orientation
+        fn launch_origin(&mut self, _: u64) -> ([f32; 3], f32) {
+            (self.start, self.orientation[0])
         }
-        fn is_meteor(&mut self, _: u64) -> bool {
-            self.meteor
-        }
-        fn max_velocity(&mut self, _: u64) -> f32 {
-            self.log.push("max_velocity".into());
-            self.max_velocity
-        }
-        fn launch_speed(&mut self, _: u64, launcher: bool) -> f32 {
-            self.log.push(format!("launch {launcher}"));
-            if launcher {
-                self.launcher
-            } else {
-                self.own
+        fn projectile_motion(&mut self, _: u64) -> EeCombatFlightIn {
+            EeCombatFlightIn {
+                location: self.location,
+                gravity: self.gravity,
+                step: self.tick,
+                speed: self.velocity,
+                ..Default::default()
             }
         }
-        fn projectile_start(&mut self, _: u64) -> [f32; 3] {
-            self.start
-        }
-        fn tick_seconds(&mut self) -> f32 {
-            self.tick
+        fn move_missile(&mut self, _: u64, target: Option<[f32; 3]>) -> (EeCombatFlightIn, EeCombatFlightOut) {
+            let [max_speed, accel, max_angular] = self.stats;
+            let (input, out) = advance(
+                EeCombatFlightIn {
+                    location: self.location,
+                    step: self.tick,
+                    speed: self.velocity,
+                    max_speed,
+                    accel,
+                    max_angular,
+                    ..Default::default()
+                },
+                target,
+            );
+            self.log.push(format!("velocity {}", out.speed));
+            self.velocity = out.speed;
+            (input, out)
         }
         fn ground_z(&mut self, _: [f32; 3]) -> f32 {
             self.log.push("ground".into());
             self.ground
         }
-        fn velocity(&mut self, _: u64) -> f32 {
-            self.velocity
-        }
-        fn stats(&mut self, _: u64) -> [f32; 3] {
-            self.stats
-        }
         fn drop_target(&mut self, _: u64) -> [f32; 3] {
             self.log.push("drop".into());
             self.target
-        }
-        fn set_velocity(&mut self, _: u64, v: f32) {
-            self.log.push(format!("velocity {v}"));
-            self.velocity = v;
         }
         fn update_tile(&mut self, _: u64, m: &[f32; 16]) {
             self.log.push("tile".into());
@@ -377,6 +436,30 @@ mod tests {
     }
 
     #[test]
+    fn speed_fallback_keeps_the_launcher_bits_and_queries_own_speed_only_when_needed() {
+        for speed in [0.001f32, f32::from_bits(0x7fc01234), 0.002] {
+            let mut input = EeCombatArcIn::default();
+            let mut reads = Vec::new();
+            launch_speeds(&mut input, |launcher| {
+                reads.push(launcher);
+                if launcher {
+                    speed
+                } else {
+                    20.
+                }
+            });
+            assert_eq!(input.launcher_speed.to_bits(), speed.to_bits());
+            if speed > 0.001 {
+                assert_eq!(reads, [true]);
+                assert_eq!(input.own_speed, 0.);
+            } else {
+                assert_eq!(reads, [true, false]);
+                assert_eq!(input.own_speed, 20.);
+            }
+        }
+    }
+
+    #[test]
     fn a_meteor_reads_its_top_speed_and_no_launch_speed() {
         let mut u = Unit { meteor: true, max_velocity: 30.0, ..Default::default() };
         projectile_step0(&mut u, 1);
@@ -427,8 +510,93 @@ mod tests {
     }
 
     #[test]
+    fn launch_arc_snapshots_contact_and_launch_data_before_capture() {
+        use crate::units::step::UnitStep;
+        let mut world = crate::World::new();
+        let mut u = Box::new(crate::world::Unit::new(true));
+        let class = crate::ids::ClassId::new(3);
+        let mut record = crate::world::UnitClass::new();
+        record.fields.mAcceleration = 2.5;
+        record.fields.mUnitType = 0x325;
+        world.unit_classes_mut().insert(class, record);
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
+        stats.fields.mMaxVelocity = 12.;
+        u.unit.mStats = crate::ids::StatsHandle::from_u64(world.register_upgrade(stats));
+        u.unit.mUnitClass = Some(class);
+        u.complex.mFlightTime = -7;
+        u.complex.mOrientation.pitch = -0.75;
+        u.physical_model.location.m[2][3] = 4.;
+        let (id, handle) = world.units_mut().insert(u, true);
+        let arc = UnitStep::new(&mut world, handle, false).launch_arc();
+        assert_eq!(
+            (arc.meteor, arc.max_velocity, arc.gravity, arc.pitch, arc.flight_time_ms),
+            (1, 12., 2.5, -0.75, -7)
+        );
+        assert_eq!(world.units().get(id).unwrap().complex.mInitialContactLocation.z, 4.);
+    }
+
+    #[test]
+    fn boost_commits_the_velocity_and_upgrade_floor_together() {
+        use crate::units::step::UnitStep;
+        let mut world = crate::World::new();
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
+        stats.fields.mAcceleration = 8.;
+        stats.fields.mMaxVelocity = 7.;
+        stats.fields.mMaxAngularVelocity = 3.;
+        stats.fields.mBC = 5.;
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.unit.mStats = crate::ids::StatsHandle::from_u64(world.register_upgrade(stats));
+        unit.complex.mVelocity = 1.;
+        unit.physical_model.location.m[0][3] = 12.;
+        let (id, handle) = world.units_mut().insert(unit, true);
+        let (input, out) = UnitStep::new(&mut world, handle, false).move_missile(0.25, None);
+        assert_eq!([input.speed, input.location[3], input.max_angular, out.speed], [1., 12., 0., 3.]);
+        let u = world.units().get(id).unwrap();
+        assert_eq!([u.complex.mVelocity, u.complex.mF21C], [3., 5.]);
+        world.units_mut().remove(id);
+        let (input, _) = UnitStep::new(&mut world, handle, false).move_missile(0.25, None);
+        assert_eq!([input.step, input.speed], [0.25, 0.]);
+    }
+
+    #[test]
     fn the_trample_minimum_starts_at_a_half() {
         assert_eq!(trample_min(), 0.5);
+    }
+
+    #[test]
+    fn rate_snapshot_follows_group_membership_and_missing_stats() {
+        let mut world = crate::World::new();
+        let mut unit = crate::world::Unit::new(true);
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
+        stats.fields.mMaxVelocity = 7.;
+        stats.fields.mAcceleration = 8.;
+        stats.fields.mInverseAcceleration = 9.;
+        stats.fields.mAngularAcceleration = 1.;
+        stats.fields.mMaxAngularVelocity = 2.;
+        stats.fields.mInverseAngularAcceleration = 3.;
+        let h = world.register_upgrade(stats);
+        unit.unit.mStats = crate::ids::StatsHandle::from_u64(h);
+        let mut group = crate::world::Group::default();
+        group.fields.mMovesTogether = true;
+        group.fields.mSpeed = 10.;
+        group.fields.mAcceleration = 11.;
+        group.fields.mInverseAcceleration = 12.;
+        group.fields.mTurnAcceleration = 4.;
+        group.fields.mTurnSpeed = 5.;
+        group.fields.mInverseTurnAcceleration = 6.;
+        let gid = world.groups_mut().alloc(group);
+        unit.complex.mActiveGroup = Some(gid);
+        let turn = turn_input_in(&world, &unit, None, false);
+        assert_eq!([turn.accel, turn.max, turn.inverse_accel], [4., 5., 6.]);
+        let speed = speed_input_in(&world, &unit, None, false);
+        assert_eq!([speed.max_speed, speed.accel, speed.inverse_accel], [10., 11., 12.]);
+        world.groups_mut().remove(gid).unwrap();
+        let turn = turn_input_in(&world, &unit, None, false);
+        assert_eq!([turn.accel, turn.max, turn.inverse_accel], [1., 2., 3.]);
+        let speed = speed_input_in(&world, &unit, None, false);
+        assert_eq!([speed.max_speed, speed.accel, speed.inverse_accel], [7., 8., 9.]);
+        world.remove_upgrade(h).unwrap();
+        assert_eq!(rates_in(&world, &unit), MotionRates::default());
     }
 
     #[test]
@@ -451,13 +619,19 @@ mod tests {
             mInverseTurnAcceleration: 16.0,
             ..Default::default()
         };
-        for which in 0..6 {
-            assert_eq!(rate(None, &stats, which), (which + 1) as f32);
-            assert_eq!(rate(Some(&group), &stats, which), (which + 1) as f32);
-        }
+        let solo = MotionRates {
+            linear: Rates { max: 1., accel: 2., inverse_accel: 3. },
+            angular: Rates { accel: 4., max: 5., inverse_accel: 6. },
+        };
+        assert_eq!(MotionRates::from_stats(None, &stats), solo);
+        assert_eq!(MotionRates::from_stats(Some(&group), &stats), solo);
         group.mMovesTogether = true;
-        for which in 0..6 {
-            assert_eq!(rate(Some(&group), &stats, which), (which + 11) as f32);
-        }
+        assert_eq!(
+            MotionRates::from_stats(Some(&group), &stats),
+            MotionRates {
+                linear: Rates { max: 11., accel: 12., inverse_accel: 13. },
+                angular: Rates { accel: 14., max: 15., inverse_accel: 16. },
+            }
+        );
     }
 }

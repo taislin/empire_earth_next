@@ -12,6 +12,9 @@ use crate::screens::menus::{
     EE_SCREENS_EDITORS_SCENARIO_EDITOR,
 };
 
+/// The help banner's delay (`dbuiforms.csv` game_tools_menu: `mHelpTextTimeDelay` 800).
+pub const HELP_DELAY: theme::HelpDelay = theme::HelpDelay::ms(800);
+
 /// One menu button: probe key, label string ID, help string ID, screen event, and fractional rectangle (`dbuicontrols.csv`).
 struct ButtonDef {
     key: &'static str,
@@ -57,6 +60,13 @@ const BUTTONS: [ButtonDef; 4] = [
         rect: [0.30498534, 0.8305085, 0.69501466, 0.9387223],
     },
 ];
+
+/// The screen event of form 9's control `control` (the buttons are controls 1..=4; the fixture's `click 9 n`,
+/// EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    let n = control.checked_sub(1)?;
+    BUTTONS.get(n as usize).map(|b| b.event)
+}
 
 /// Messages produced by the Game Tools menu widgets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +126,8 @@ pub struct GameTools {
     assets: Assets,
     texts: Texts,
     help: Option<usize>,
+    /// the pointer's rest (the help banner's delay)
+    pointer_rest: std::time::Duration,
 }
 
 #[cfg(test)]
@@ -129,8 +141,19 @@ impl GameTools {
         self.assets.preload_images()
     }
 
+    /// How long the game's pointer has rested (the runtime's, each frame): the help banner waits for
+    /// [`HELP_DELAY`].
+    pub fn set_pointer_rest(&mut self, rested: std::time::Duration) {
+        self.pointer_rest = rested;
+    }
+
+    /// The hovered button whose help waits (the runtime's help delay).
+    pub fn help_key(&self) -> Option<theme::HelpKey> {
+        self.help.map(|n| n as theme::HelpKey)
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> GameTools {
-        GameTools { assets, texts, help: None }
+        GameTools { assets, texts, help: None, pointer_rest: std::time::Duration::ZERO }
     }
 
     /// Refreshes localized texts when form 9 (re)opens.
@@ -154,6 +177,11 @@ impl GameTools {
                 None
             }
         }
+    }
+
+    /// The runtime's glue: a message's actions (the buttons are menu events, `screens::menus::dispatch`).
+    pub(super) fn actions(&mut self, message: Message) -> Vec<super::actions::ScreenAction> {
+        super::actions::sent(self.update(message).map(super::actions::MenuAction::Event))
     }
 
     /// Lays out form 9 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
@@ -194,7 +222,8 @@ impl GameTools {
         }
 
         // Tooltip banner (`game_tools_menu_tool_tips`, control 5)
-        if let Some(help) = self.help.and_then(|n| self.texts.helps.get(n)).filter(|h| !h.is_empty()) {
+        let help = HELP_DELAY.shown(self.help, self.pointer_rest);
+        if let Some(help) = help.and_then(|n| self.texts.helps.get(n)).filter(|h| !h.is_empty()) {
             layers.push(theme::place(
                 theme::help_banner(help, sx, sy),
                 0.0,

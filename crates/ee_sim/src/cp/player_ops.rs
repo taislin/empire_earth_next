@@ -9,6 +9,80 @@
 // the constants the game glue (player_game.rs, absent from a test binary) reads
 #![cfg_attr(test, allow(dead_code))]
 
+/// Commit the completed seat and release its deferred kill list together.
+/// Inactive seats, and profiled seats whose lists were already cleared
+/// before diagnostic output, advance only the cursor.
+pub(crate) fn finish_turn(
+    active: Option<&mut super::fields::EeCpFields>,
+    mut cursor: crate::units::world_save::SavedSchedule,
+    seats: usize,
+    interval: u32,
+    time: u32,
+) -> crate::units::world_save::SavedSchedule {
+    if let Some(fields) = active {
+        fields.lists_mut().kill.clear();
+    }
+    cursor.next_player += 1;
+    if cursor.next_player as usize == seats {
+        cursor.next_player = 0;
+    }
+    cursor.next_time = interval.wrapping_add(time);
+    cursor
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BaseTile {
+    pub handle: u64,
+    pub id: u32,
+    pub tile: (i32, i32),
+}
+
+/// Bases eligible for SendToNearestBase, in the roster order used for
+/// both the capture and the tie-breaking input to MSVC sort.
+pub(super) fn base_tiles(world: &crate::World, owner: crate::world::PlayerView<'_>, base: i32) -> Vec<BaseTile> {
+    owner
+        .units_in(world)
+        .filter(|u| u.class_in(world).is_some_and(|c| c.unit_type() as u32 == base as u32))
+        .map(|u| BaseTile { handle: u.handle(), id: u.id(), tile: (u.rts_fields().mTileX, u.rts_fields().mTileY) })
+        .collect()
+}
+
+/// The transport is detached even if the queue was missing. Relink only
+/// after a successful insertion and its goal owner callback.
+pub(super) struct ReturnToBase {
+    pub unit: u64,
+    pub queued: bool,
+}
+impl crate::units::player::PlayerMutation for ReturnToBase {
+    type Output = ();
+    fn apply_in(self, world: &mut crate::World) {
+        if self.queued {
+            crate::units::goals::refresh_both_in(world, self.unit);
+        }
+        let Some(id) = super::unit_id_in(world, self.unit) else { return };
+        let Some(unit) = world.units_mut().get_mut(id) else { return };
+        if unit.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT {
+            detach_unit(&mut unit.complex);
+        }
+    }
+}
+
+/// A held unit keeps its AI detachment. Both kinds leave their active group
+/// after the borrow ends. The generation here predates transport callbacks.
+pub(super) fn finish_idle(world: &mut crate::World, id: crate::ids::UnitId, held: bool) -> Option<crate::ids::GroupId> {
+    let unit = world.units_mut().get_mut(id)?;
+    if !held && unit.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT {
+        unit.complex.mIsDetachedFromAI = false;
+    }
+    crate::world::UnitView::from_world_id(world, id)?.active_group_id()
+}
+
+/// `DetachUnitFromAI` on an already resolved complex unit.
+pub(crate) fn detach_unit(unit: &mut crate::world::unit_fields::EeUnitsComplexUnitFields) {
+    unit.mIsDetachedFromAI = true;
+    unit.mAIState = 290008;
+}
+
 /// CPEV's method ids (TEST ONLY; ee/EECPPlaceCapture.h had them as `kCpev*`).
 pub(crate) mod cpev {
     pub(crate) const WORK_OUT_POPULATION: u32 = 1;
@@ -274,6 +348,36 @@ pub(crate) fn tile_distance(from: (i32, i32), to: (i32, i32)) -> i32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn transport_without_a_queue_is_detached_until_unheld_and_idle() {
+        use crate::units::player::PlayerMutation;
+        let mut world = crate::World::new();
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        let (id, handle) = world.units_mut().insert(unit, false);
+        ReturnToBase { unit: handle, queued: false }.apply_in(&mut world);
+        assert_eq!(world.units().get(id).unwrap().complex.mAIState, 290008);
+        assert!(world.units().get(id).unwrap().complex.mIsDetachedFromAI);
+        assert!(finish_idle(&mut world, id, true).is_none());
+        assert!(world.units().get(id).unwrap().complex.mIsDetachedFromAI);
+        assert!(finish_idle(&mut world, id, false).is_none());
+        assert!(!world.units().get(id).unwrap().complex.mIsDetachedFromAI);
+        world.units_mut().remove(id);
+        assert!(finish_idle(&mut world, id, false).is_none());
+    }
+
+    #[test]
+    fn active_and_skipped_turns_advance_exactly_one_seat() {
+        let mut fields = crate::cp::fields::EeCpFields { mLists: Some(Box::default()), ..Default::default() };
+        fields.lists_mut().kill.push(9);
+        let cursor = finish_turn(None, Default::default(), 2, 500, 42);
+        assert_eq!((cursor.next_player, cursor.next_time), (1, 542));
+        assert_eq!(fields.lists().kill, [9]);
+        let cursor = finish_turn(Some(&mut fields), cursor, 2, 500, u32::MAX);
+        assert_eq!((cursor.next_player, cursor.next_time), (0, 499));
+        assert!(fields.lists().kill.is_empty());
+    }
+
     fn soldier() -> FavoriteClass {
         FavoriteClass { epoch: 3, max_velocity: 1.5, attack: 4, category: 1, ai_kind: 5, ..Default::default() }
     }
@@ -353,5 +457,36 @@ mod tests {
         assert_eq!(civ_hash(b""), 0);
         assert_eq!(civ_hash(b"ab"), 97 * 31 + 98);
         assert_eq!(tile_distance((1, 2), (4, 6)), 25);
+    }
+
+    #[test]
+    fn base_scan_keeps_roster_order_and_signed_tiles() {
+        let mut w = crate::World::new();
+        let mut dock = crate::world::UnitClass::new();
+        dock.fields.mUnitType = TYPE_DOCK as _;
+        let class = crate::ids::ClassId::new(2);
+        w.unit_classes_mut().insert(class, dock);
+        let mut owner = crate::world::Player::new();
+        let mut insert = |x, ty| {
+            let mut u = Box::new(crate::world::Unit::new(true));
+            u.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+            u.unit.mUnitClass = ty;
+            u.rts.mTileX = x;
+            u.rts.mTileY = 4;
+            u.rts.mUnitID = x as u32;
+            w.units_mut().insert(u, false)
+        };
+        let (first, a) = insert(33, Some(class));
+        let (missing, _) = insert(8, None);
+        let (last, b) = insert(-7, Some(class));
+        owner.objects.mFirstUnit = crate::units::player_objects::UnitPtrHandle::from_raw(a as usize);
+        w.units_mut().get_mut(first).unwrap().rts.mNext = Some(missing);
+        w.units_mut().get_mut(missing).unwrap().rts.mNext = Some(last);
+        let view = crate::world::PlayerView::from_player(&owner);
+        assert_eq!(
+            base_tiles(&w, view, TYPE_DOCK),
+            [BaseTile { handle: a, id: 33, tile: (33, 4) }, BaseTile { handle: b, id: (-7i32) as u32, tile: (-7, 4) }]
+        );
+        assert!(base_tiles(&w, view, TYPE_AIRPORT).is_empty());
     }
 }

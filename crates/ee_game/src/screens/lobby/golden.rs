@@ -1,13 +1,11 @@
 //! The lobby's player rows against the real C++ (`golden_lobby.txt`): a scratch driver (`build/sc1/lobby_driver.cpp`)
 //! ran the unmodified `EEUIELobbyEvents.cpp` (with the real `UWideString.cpp` and `UString.cpp`) over a lobby form
-//! of fake controls (every `SetDisplayMode`, `SetDirty`, `SetCurrentSelection`, `SetChecked`, `SetText`,
-//! `AppendLine`, `SetTriggerEvent`, `SetBgOpacity`, `SetBgColor` and `SetPing` a trace line; the name colours and the
-//! ready bitmap read back after each case): 3,000 cases of a random slot and lobby (host or client, single or
+//! of fake controls. The recording retains row modes, values, labels and trigger changes,
+//! omitting paint calls and ping meters. It covers 3,000 slot and lobby cases (host or client, single or
 //! multiplayer, new game, scenario, saved game or a load type past them, the host ready or not, every slot type
 //! and one past them), each `LobbyShowPlayer` with one of its flags, `LobbyFillPlayerTypes` with a menu 0..6, or
 //! `PlayerTypeFromMenu` over every menu and line. The replay below rebuilds every line from the case's printed
-//! inputs over this module, with the C++ forwarders' call sequences; the driver relinked over the forwarders
-//! prints the same file, and the same on seeds 2-4 at ten times the size.
+//! inputs, preserving the call sequence of the recorded C++ forwarders.
 
 use super::*;
 
@@ -20,18 +18,11 @@ const ENGINE_STRINGS: u32 = 33170;
 const SELECTION_CHANGED: u32 = 1003;
 const ENGINE_COUNT: u32 = 4;
 
-fn colour(r: f32, g: f32, b: f32) -> String {
-    format!("{:08x}.{:08x}.{:08x}", r.to_bits(), g.to_bits(), b.to_bits())
-}
-
 struct Row {
     s: u32,
     modes: Vec<(u32, u64)>,
     sel: Vec<(u32, i64)>,
     ready_checked: bool,
-    bitmap: String,
-    t30: String,
-    t46: String,
     menu: i32,
     prefix: String,
     event: bool,
@@ -45,9 +36,6 @@ impl Row {
             modes: vec![],
             sel: vec![],
             ready_checked: false,
-            bitmap: String::new(),
-            t30: String::new(),
-            t46: String::new(),
             menu: 0,
             prefix: String::new(),
             event,
@@ -60,9 +48,6 @@ impl Row {
                 "m" if k != "menu" => r.modes.push((k[1..].parse().unwrap(), v.parse().unwrap())),
                 "s" => r.sel.push((k[1..].parse().unwrap(), v.parse().unwrap())),
                 "c" => r.ready_checked = v == "1",
-                "b" => r.bitmap = v.to_string(),
-                "t" if k[1..].parse::<u32>().unwrap() == 30 + s => r.t30 = v.to_string(),
-                "t" => r.t46 = v.to_string(),
                 "p" => r.prefix = v.to_string(),
                 _ => r.menu = v.parse().unwrap(),
             }
@@ -77,8 +62,7 @@ impl Row {
         for (i, v) in &self.sel {
             l += &format!(" s{i}={v}");
         }
-        l += &format!(" c12={} b233={}", self.ready_checked as u8, self.bitmap);
-        l += &format!(" t{}={} t{}={}", 30 + self.s, self.t30, 46 + self.s, self.t46);
+        l += &format!(" c12={}", self.ready_checked as u8);
         l + &format!(" menu={} prefix={}", self.menu, self.prefix)
     }
     fn push(&mut self, s: String) {
@@ -108,19 +92,14 @@ impl Row {
     fn text(&mut self, base: u32, t: &str) {
         self.push(format!("  text {} {t} 1", base + self.s));
     }
-    fn dirty(&mut self, base: u32) {
-        self.push(format!("  dirty {} 1", base + self.s));
-    }
 }
 
 struct Case {
     ctx: EeScreensLobbyContext,
     p: EeScreensLobbySlot,
     team: u32,
-    colour: u32,
     citizens: u32,
     engine: u32,
-    ping: String,
     name: String,
     teams: Vec<i64>,
 }
@@ -185,44 +164,16 @@ fn show_player(r: &mut Row, c: &Case, flags: i32) {
         let n = name_plan(p, ctx);
         r.mode(30, n.box_mode);
         r.mode(46, n.label_mode);
-        let col = match n.colour {
-            EE_SCREENS_LOBBY_RED => colour(1.0, 0.0, 0.0),
-            EE_SCREENS_LOBBY_YELLOW => colour(1.0, 1.0, 0.0),
-            EE_SCREENS_LOBBY_WHITE => colour(1.0, 1.0, 1.0),
-            _ => colour(0.0, 1.0, 0.0),
-        };
-        if n.box_dirty {
-            r.t30 = col.clone();
-        }
-        r.t46 = col;
-        if n.box_dirty {
-            r.dirty(30);
-        }
-        r.dirty(46);
     }
     if flags == 5 || flags == 8 {
         r.mode(12, plan.ready[0]);
         r.mode(233, plan.ready[1]);
         r.ready_checked = p.is_ready;
         r.push(format!("  set {} {}", 12 + r.s, p.is_ready as u8));
-        r.bitmap = if p.is_ready { "on" } else { "off" }.to_string();
-        r.dirty(233);
     }
     if flags == 2 || flags == 8 {
         r.mode(78, plan.colour[0]);
         r.mode(110, plan.colour[1]);
-        let k = (c.colour % 20) as f32;
-        let col = [k * 0.05f32, 1.0f32 - k * 0.05f32, 0.5f32];
-        for base in [78, 110] {
-            r.push(format!("  opacity {} {:08x}", base + r.s, 1.0f32.to_bits()));
-            r.push(format!(
-                "  bgcolor {} {:08x} {:08x} {:08x}",
-                base + r.s,
-                col[0].to_bits(),
-                col[1].to_bits(),
-                col[2].to_bits()
-            ));
-        }
     }
     if flags == 3 || flags == 8 {
         r.mode(62, plan.team[0]);
@@ -255,11 +206,6 @@ fn show_player(r: &mut Row, c: &Case, flags: i32) {
         }
         r.text(291, &name(engine));
     }
-    if flags != 1 && flags != 8 {
-        return;
-    }
-    r.mode(158, plan.ping);
-    r.push(format!("  ping {} {}", 158 + r.s, c.ping));
 }
 
 fn run_case(lines: &[&str]) -> Vec<String> {
@@ -275,21 +221,18 @@ fn run_case(lines: &[&str]) -> Vec<String> {
         },
         p: EeScreensLobbySlot {
             kind: n(13) as u32,
-            loaded_type: n(15) as i32,
-            slot: n(17) as u32,
-            is_local: n(19) != 0,
-            is_ready: n(21) != 0,
-            b36: n(23) != 0,
+            slot: n(15) as u32,
+            is_local: n(17) != 0,
+            is_ready: n(19) != 0,
+            b36: n(21) != 0,
         },
-        team: n(25) as u32,
-        colour: n(27) as u32,
-        citizens: n(29) as u32,
-        engine: n(31) as u32,
-        ping: h[33].to_string(),
-        name: h[35].to_string(),
+        team: n(23) as u32,
+        citizens: n(25) as u32,
+        engine: n(27) as u32,
+        name: h[29].to_string(),
         teams: lines[1].split(' ').skip(3).map(|s| s.parse().unwrap()).collect(),
     };
-    let mut r = Row::parse(lines[2], c.p.slot, n(37) != 0);
+    let mut r = Row::parse(lines[2], c.p.slot, n(31) != 0);
     r.push(lines[0].to_string());
     r.push(lines[1].to_string());
     let before = r.line();

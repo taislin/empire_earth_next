@@ -69,14 +69,9 @@ pub unsafe fn init(p: *mut EeDx7Surface) {
     }
 }
 
-/// A logical rectangle (a `GERectangle`) as pixel bounds (left, top, right, bottom) of a surface with `shift`.
-///
-/// # Safety
-/// `r` points at a `GERectangle`.
-unsafe fn pixel_rect(r: *const f32, shift: u32) -> (i64, i64, i64, i64) {
-    // SAFETY: the caller's contract
-    let r = unsafe { crate::dx7::surfobj::ge_rect(r) };
-    let s = shift as u32;
+/// A logical rectangle as pixel bounds, in left, top, right, bottom order.
+fn pixel_rect(r: ee_base::math::types::GeRectangle, shift: u32) -> (i64, i64, i64, i64) {
+    let s = shift;
     let at = |v: f32| ((v as i32) << s) as i64;
     (at(r.left), at(r.top), at(r.right), at(r.bottom))
 }
@@ -85,8 +80,14 @@ unsafe fn pixel_rect(r: *const f32, shift: u32) -> (i64, i64, i64, i64) {
 /// memory surface `p` onto `target` (a C++ surface); fails unless the target is a memory surface of the same depth.
 ///
 /// # Safety
-/// `p` is a live memory surface, `target` NULL or a live C++ surface; the rectangles are `GERectangle`s.
-pub unsafe fn copy(p: *mut EeDx7Surface, target: H, from: *const f32, to: *const f32, boxed: bool) -> i32 {
+/// `p` is a live memory surface, `target` NULL or a live C++ surface.
+pub unsafe fn copy(
+    p: *mut EeDx7Surface,
+    target: H,
+    from: ee_base::math::types::GeRectangle,
+    to: ee_base::math::types::GeRectangle,
+    boxed: bool,
+) -> i32 {
     // SAFETY: the caller's contract; the pixels are read and written through raw pointers (a copy within one surface
     // reads what it wrote, as the C++ did)
     unsafe {

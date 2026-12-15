@@ -81,7 +81,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: the record is live and only reached through this pointer during the call
-    effect2d(op, r, g, h, x)
+    x.drawn(op.draws(), |l| effect2d(op, r, g, h, l))
 }
 
 /// A file of typed values.
@@ -138,6 +138,7 @@ impl EffectFile for Mem {
 
 #[test]
 fn breath_takes_its_timings_from_the_mouth_and_the_move() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(4);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_WINTER_BREATH);
     r.sprite.start = Ge3DPoint { x: 1.0, y: 2.0, z: 3.0 };

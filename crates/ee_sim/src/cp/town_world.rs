@@ -1,6 +1,6 @@
 //! The town host's bodies over the world (AI Thread cluster round 7; were EETown.cpp's, whole since player/tech round 7):
-//! a building's facts (`EE_CP_TOWN_UNIT`), `IsTownUnit`, the patrol group's search, making, points and release, the
-//! world's flags, the constructor. Absent from a test binary but [`town_unit_kind`].
+//! a building's facts (`EeTownUnit`), `IsTownUnit`, the patrol group's search, making, points and release, the
+//! world's flags, the constructor. The host callbacks are game-only.
 
 // `c_long`/`c_ulong` are 32 bits on Windows and 64 elsewhere
 #![allow(clippy::unnecessary_cast, clippy::useless_conversion)]
@@ -26,9 +26,25 @@ pub(crate) fn town_unit_kind(u: &TownUnit, human: impl FnOnce() -> bool) -> bool
         && (!u.wall || human())
 }
 
-/// A packed tile (x in the high word, y in the low one) as two `long`s.
-pub(crate) fn unpack(v: i64) -> (i32, i32) {
-    ((v >> 32) as i32 as i32, v as i32 as i32)
+/// Search the hull and its tiles in order. A path point can be a part of
+/// a complex unit. Only the first matching owner's patrol receives a reference.
+fn patrol_in(w: &crate::World, town: u64, player: u64) -> Option<crate::ids::PatrolGroupId> {
+    let map = w.map()?;
+    let area = &w.towns().get(town)?.area.area;
+    for point in area.hull_points() {
+        let Some(tile) = map.tile(point.x as i64, point.y as i64) else { continue };
+        for &handle in tile.units() {
+            let Some(u) = crate::world::UnitView::from_world_handle(w, handle) else { continue };
+            if u.class_in(w).is_some_and(|c| c.unit_type() == 0xdf)
+                && u.player_in(w).map_or(0, |p| p.handle()) == player
+            {
+                if let Some(group) = u.complex_unit_in(w).and_then(|c| c.patrol_group_id()) {
+                    return Some(group);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(not(test))]
@@ -36,219 +52,160 @@ pub(crate) use game::*;
 
 #[cfg(not(test))]
 pub(crate) mod game {
-    use std::ffi::c_void;
 
-    use super::super::town::{self, EeTownFields, TownIo};
+    use super::super::town::{EeTownFields, EeTownUnit, Point};
     use super::*;
-    use crate::units::patrol_group::{ee_units_pg_new, game_dereference, game_set_points, reference, set_town_patrol};
-    use crate::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_PATROLS};
-    use crate::world::{UnitView, WorldRead, WorldView};
-
-    fn world_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
-        crate::cp::cp_world_read(f)
-    }
-
-    fn unit_info(unit: u64) -> Option<(crate::ids::UnitId, bool)> {
-        crate::cp::cp_world(|w| {
-            let id = crate::cp::unit_id_in(w, unit)?;
-            let complex = w
-                .units()
-                .get(id)
-                .is_some_and(|u| u.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT);
-            Some((id, complex))
-        })
-    }
-
-    /// Unit `id`'s `GetTechTreeNode()`'s `mData->mKind` (its owner's tree's node of its class's technology; -1: no
-    /// node).
-    fn node_kind(id: crate::ids::UnitId) -> i64 {
-        let Some((player, technology)) = world_read(|t| {
-            let u = UnitView::of_id(t, id)?;
-            Some((u.player().map_or(0, |p| p.handle()), u.class().map_or(0, |c| c.technology())))
-        }) else {
-            return -1;
-        };
-        use crate::tech::tree_objects as to;
-        match to::tree_get(to::player_tree(player as usize), technology as i32) {
-            None => -1,
-            Some(node) => to::with_node_data(node, |d| d.fields.mKind as i64).unwrap_or(-1),
-        }
-    }
+    use crate::astar::continent_grid::EePoint;
+    use crate::units::patrol_group::{game_dereference, game_set_points, reference_matching, TownPatrol};
+    use crate::units::player_native::PlayerMutation;
+    use crate::world::game_hooks::GameWorld;
 
     /// Unit `unit`'s `FindAreaTile(true, 1)` (the virtual: EEComplexUnit's for a complex unit, else EEUnit's).
     fn area_tile(unit: u64, complex: bool) -> (i32, i32) {
-        let what = if complex {
-            crate::units::cu_world::EE_UNITS_CU_DO_FIND_AREA_TILE
-        } else {
-            crate::units::eu_body::EE_UNITS_EU_DO_FIND_AREA_TILE
-        };
-        let p = std::ptr::with_exposed_provenance_mut::<c_void>(unit as usize);
-        // SAFETY: a live unit of the body's kind; x in the low word, y in the high one
-        let v = {
-            if complex {
-                crate::units::cu_body::game::ee_units_cu_body(what, p, 1, 1, 0)
-            } else {
-                crate::units::eu_body::game::ee_units_eu_body(what, p, 1, 1, 0)
-            }
-        };
-        (v as i32 as i32, (v >> 32) as i32 as i32)
+        if !complex {
+            let (x, y) = crate::units::eu_body::game::area_tile(unit, true, 1);
+            return (x as i32, y as i32);
+        }
+        let (x, y) =
+            crate::units::cu_world::find_area_tile(&mut crate::units::cu_body::game::Game::default(), unit, true, 1);
+        (x as i32, y as i32)
     }
 
-    /// Unit `id`'s owner has a human player (`mPlayer->mHumanPlayer != NULL`).
-    fn human_owner(id: crate::ids::UnitId) -> bool {
-        world_read(|t| {
-            UnitView::of_id(t, id).and_then(|u| u.player()).is_some_and(|p| !p.player().objects.mHumanPlayer.is_null())
+    pub(crate) fn unit_in(owner: &dyn GameWorld, a: u64) -> Option<EeTownUnit> {
+        let (id, complex, kind) = owner.inspect(|w| {
+            let u = crate::world::UnitView::from_world_handle(w, a)?;
+            let technology = u.class_in(w).map_or(0, |c| c.technology() as i32);
+            let kind = u
+                .player_in(w)
+                .and_then(|p| p.player().objects.mTechnologies)
+                .and_then(|tree| w.tech().tree_get(tree, technology))
+                .and_then(|node| w.tech().node_data(node))
+                .map_or(-1, |d| d.fields.mKind as i64);
+            Some((u.unit_id(), u.is_complex(), kind))
+        })?;
+        // The area search re-enters the simulation. Revalidate the
+        // generation and take the remaining facts only after it returns.
+        let (x, y) = area_tile(a, complex);
+        let (influence, is_wall, unit_type, player) = owner.inspect(|w| {
+            let u = crate::world::UnitView::from_world_id(w, id?)?;
+            let c = u.class_in(w)?;
+            Some((c.unit_class().fields.mInfluence, c.wall(), c.unit_type(), u.player_in(w).map_or(0, |p| p.handle())))
+        })?;
+        Some(EeTownUnit {
+            influence: influence as i32,
+            wonder: kind == 4,
+            wall: is_wall,
+            unit_type: unit_type as i32,
+            area_x: x,
+            area_y: y,
+            player,
         })
     }
-
-    /// The operations below in Rust (`None`: the C++ host's).
-    pub(crate) fn town_op(town: u64, f: &mut EeTownFields, op: i32, a: u64, io: &mut TownIo) -> Option<i64> {
-        Some(match op {
-            town::EE_CP_TOWN_UNIT => {
-                let (id, complex) = unit_info(a)?;
-                let kind = node_kind(id);
-                let (x, y) = area_tile(a, complex);
-                let (influence, is_wall, unit_type, player) = world_read(|t| {
-                    let u = UnitView::of_id(t, id)?;
-                    let c = u.class()?;
-                    Some((
-                        c.unit_class().fields.mInfluence,
-                        c.wall(),
-                        c.unit_type(),
-                        u.player().map_or(0, |p| p.handle()),
-                    ))
-                })?;
-                io.v[0] = influence as i64;
-                io.v[1] = i64::from(kind == 4);
-                io.v[2] = i64::from(is_wall);
-                io.v[3] = unit_type as i64;
-                io.v[4] = x as i64;
-                io.v[5] = y as i64;
-                io.v[6] = player as i64;
-                0
-            }
-            town::EE_CP_TOWN_IS_TOWN_UNIT => i64::from(is_town_unit(a)),
-            // the town's record (the town bodies' mock host answers these in the tests)
-            town::EE_CP_TOWN_PLAYER => f.mPlayer.raw() as u64 as i64,
-            town::EE_CP_TOWN_HAS_PATROL => i64::from(f.mPatrolGroup.is_some()),
-            town::EE_CP_TOWN_FIND_PATROL => {
-                find_patrol(town, f);
-                0
-            }
-            town::EE_CP_TOWN_NEW_PATROL => {
-                let g = ee_units_pg_new();
-                f.mPatrolGroup = crate::ids::PatrolGroupId::from_raw(g);
-                set_town_patrol(g, true);
-                let player = f.mPlayer.raw() as u64;
-                // mPlayer->AddPatrolGroup(mPatrolGroup)
-                player_op(player, EE_UNITS_LISTS_PATROLS, ListOp::Add(g));
-                0
-            }
-            town::EE_CP_TOWN_SET_PATROL => {
-                let player = f.mPlayer.raw() as u64;
-                let id = world_read(|t| crate::cp::cp_player_view(t, player).map_or(0, |p| p.id()));
-                let pairs: Vec<(i64, i64)> = io.input.iter().map(|&(x, y)| (x as i64, y as i64)).collect();
-                game_set_points(f.mPatrolGroup.map_or(0, crate::ids::PatrolGroupId::to_raw), &pairs, id);
-                0
-            }
-            town::EE_CP_TOWN_FLAGS => world_read(|t| {
-                WorldView::global(t).map_or(0, |w| i64::from(w.loading_saved_game()) | i64::from(w.clearing()) << 1)
-            }),
-            town::EE_CP_TOWN_DROP_PATROL => {
-                if let Some(g) = f.mPatrolGroup.take() {
-                    game_dereference(g.to_raw());
-                }
-                0
-            }
-            _ => return None,
-        })
+    pub(crate) fn new_patrol_in(owner: &dyn GameWorld, f: &mut EeTownFields) {
+        let player = f.mPlayer.raw() as u64;
+        f.mPatrolGroup = Some(owner.update(|w| TownPatrol(player).apply_in(w)));
     }
-
+    pub(crate) fn set_patrol(f: &EeTownFields, points: &[Point]) {
+        let player = f.mPlayer.raw() as u64;
+        let pairs: Vec<(i64, i64)> = points.iter().map(|&(x, y)| (x as i64, y as i64)).collect();
+        game_set_points(f.mPatrolGroup.map_or(0, crate::ids::PatrolGroupId::to_raw), &pairs, player);
+    }
+    pub(crate) fn drop_patrol(f: &mut EeTownFields) {
+        if let Some(g) = f.mPatrolGroup.take() {
+            game_dereference(g.to_raw());
+        }
+    }
     /// `IsTownUnit`: a town's building (`town_unit_kind`) whose area tile is on the map and on a land continent.
-    fn is_town_unit(unit: u64) -> bool {
-        let Some((id, complex)) = unit_info(unit) else { return false };
-        let facts = world_read(|t| {
-            UnitView::of_id(t, id).and_then(|u| {
-                let c = u.class()?;
-                let f = &c.unit_class().fields;
-                Some(TownUnit {
-                    has_tile: u.tile().is_some(),
-                    family: c.family() as u32,
-                    land_building: c.land_building(),
-                    category: c.category() as u32,
-                    max_velocity: f.mMaxVelocity,
-                    wall: c.wall(),
-                })
-            })
-        });
-        let Some(facts) = facts else { return false };
-        if !town_unit_kind(&facts, || human_owner(id)) {
+    pub(crate) fn is_town_unit_in(owner: &dyn GameWorld, unit: u64) -> bool {
+        let Some(complex) = owner.inspect(|w| {
+            let u = crate::world::UnitView::from_world_handle(w, unit)?;
+            let c = u.class_in(w)?;
+            let facts = TownUnit {
+                has_tile: u.tile_in(w).is_some(),
+                family: c.family() as u32,
+                land_building: c.land_building(),
+                category: c.category() as u32,
+                max_velocity: c.unit_class().fields.mMaxVelocity,
+                wall: c.wall(),
+            };
+            town_unit_kind(&facts, || u.player_in(w).is_some_and(|p| !p.player().objects.mHumanPlayer.is_null()))
+                .then_some(u.is_complex())
+        }) else {
             return false;
-        }
+        };
         let (x, y) = area_tile(unit, complex);
-        let Some(r) = crate::astar::world_view::cm() else { return false };
-        // gMapWidth, gMapHeight: the continent manager's record's
-        if !((x as u32) < r.width && (y as u32) < r.height) {
-            return false;
-        }
-        let id = r.continent_id_at(x, y);
-        if id == 0 {
-            return false;
-        }
-        let c = r.tables().tables[crate::astar::cm::EeAStarCmTable::Continents as usize].get(id as usize).copied();
-        match c {
-            Some(c) if c != 0 => crate::astar::objects::with_continent(c, |r| r.category == 1).unwrap_or(false),
-            _ => false,
-        }
+        owner.inspect(|w| {
+            let Some(r) = crate::astar::world_view::RegisteredManager::in_world(w).record() else { return false };
+            if !((x as u32) < r.width && (y as u32) < r.height) {
+                return false;
+            }
+            let id = r.continent_id_at_in(w, EePoint { x, y });
+            if id == 0 {
+                return false;
+            }
+            let c = r.tables().tables[crate::astar::cm::EeAStarCmTable::Continents as usize].get(id as usize).copied();
+            match c {
+                Some(c) if c != 0 => w.areas().continent(c).is_some_and(|o| o.rec.category == 1),
+                _ => false,
+            }
+        })
     }
 
     /// `FindPatrolGroup` (0xac116): an own path point's group on a hull vertex, referenced.
-    fn find_patrol(town: u64, f: &mut EeTownFields) {
-        let player = f.mPlayer.raw() as u64;
-        let hull: Vec<(i64, i64)> = crate::astar::objects::with_area(town, |a, _| {
-            a.hull_points().iter().map(|p| (p.x as i64, p.y as i64)).collect()
-        })
-        .unwrap_or_default();
-        for (x, y) in hull {
-            if f.mPatrolGroup.is_some() {
-                break;
-            }
-            let Some(found): Option<Vec<u64>> = world_read(|t| {
-                let tile = WorldView::global(t).and_then(|w| w.map()).and_then(|m| m.tile(x, y))?;
-                Some(
-                    tile.units()
-                        .flatten()
-                        .filter(|u| {
-                            u.class().is_some_and(|c| c.unit_type() == 0xdf)
-                                && u.player().map_or(0, |p| p.handle()) == player
-                        })
-                        .map(|u| u.complex_unit().map_or(0, |c| c.patrol_group_handle()))
-                        .collect(),
-                )
-            }) else {
-                continue;
-            };
-            for g in found {
-                if f.mPatrolGroup.is_some() {
-                    break;
-                }
-                if let Some(pg) = crate::ids::PatrolGroupId::from_raw(g) {
-                    f.mPatrolGroup = Some(pg);
-                    reference(g);
-                }
-            }
+    pub(crate) fn find_patrol(town: u64, f: &mut EeTownFields) {
+        if f.mPatrolGroup.is_some() {
+            return;
         }
-    }
-
-    /// `EETown::IsTownUnit`.
-    pub fn ee_cp_town_is_town_unit(unit: u64) -> bool {
-        is_town_unit(unit)
+        let player = f.mPlayer.raw() as u64;
+        f.mPatrolGroup = reference_matching(|w| patrol_in(w, town, player));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patrol_uses_the_first_matching_path_point_in_the_town_world() {
+        use crate::ids::{ClassId, PatrolGroupId, PlayerId};
+        use crate::world::{Map, Player, Unit, UnitClass};
+
+        let mut w = crate::World::new();
+        let owner = PlayerId::new(1).unwrap();
+        w.set_player(owner, Box::new(Player::new()));
+        let player = w.player_handle(owner);
+        let town = w.towns_mut().alloc_town(player).1;
+        let hull = &mut w.towns_mut().get_mut(town).unwrap().area.area.hull;
+        hull.push(crate::astar::hull::EeHullPoint::new(-1, 0));
+        hull.push(crate::astar::hull::EeHullPoint::new(0, 0));
+        let class_id = ClassId::new(1);
+        let mut class = UnitClass::new();
+        class.fields.mUnitType = 0xdf;
+        w.unit_classes_mut().insert(class_id, class);
+        let mut map = Box::new(Map::new(1.0));
+        map.rts.mSize = 1;
+        map.reserve_tiles(1);
+        map.reset_grid(1);
+        map.set_grid_slot(0, 0, Some(0));
+        let tile = map.tile_mut(0, 0).unwrap();
+        for i in [2, 1] {
+            let mut root = Box::new(Unit::new(true));
+            root.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+            root.complex.mPatrolGroup = Some(PatrolGroupId::from_parts(i, 1));
+            let (id, _) = w.units_mut().insert(root, false);
+            let mut part = Box::new(Unit::new(false));
+            part.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_UNIT;
+            part.rts.mPlayer = Some(owner);
+            part.unit.mUnitClass = Some(class_id);
+            part.unit.mComplexUnit = Some(id);
+            tile.add_unit_raw(w.units_mut().insert(part, false).1);
+        }
+        tile.add_unit_raw(0);
+        w.install_map(map);
+        assert_eq!(patrol_in(&w, town, player), Some(PatrolGroupId::from_parts(1, 1)));
+        assert_eq!(patrol_in(&w, town, 0), None);
+        assert_eq!(patrol_in(&w, 0, player), None);
+    }
 
     #[test]
     fn a_town_unit_is_an_immobile_building_and_a_wall_only_for_humans() {
@@ -262,11 +219,5 @@ mod tests {
         assert!(!town_unit_kind(&TownUnit { has_tile: false, ..b }, || unreachable!()));
         assert!(town_unit_kind(&TownUnit { wall: true, ..b }, || true));
         assert!(!town_unit_kind(&TownUnit { wall: true, ..b }, || false));
-    }
-
-    #[test]
-    fn a_packed_tile_unpacks_signed() {
-        let v = ((-3i64 as u32 as i64) << 32) | (7u32 as i64);
-        assert_eq!(unpack(v), (-3, 7));
     }
 }

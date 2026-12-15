@@ -29,14 +29,14 @@ mod sys {
     pub(crate) use ee_base::plat_core::path::PlatPathEnterDataRoot;
     pub(crate) use ee_base::plat_core::path::PlatPathGetDataRoot;
     pub(crate) use ee_base::plat_core::time::PlatSleep;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowCreate;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowDestroy;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowLastError;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowPollEvent;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowSetAppName;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowSystemStart;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowSystemStop;
     pub(crate) use ee_base::plat_sys::file::imp::PlatPathGetAttributes;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowCreate;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowDestroy;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowLastError;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowPollEvent;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowSetAppName;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowSystemStart;
+    pub(crate) use ee_base::plat_winit::exports::PlatWindowSystemStop;
     pub(crate) use ee_render::gx::ffi::gx_direct_draw_create;
     pub(crate) use ee_render::gx::ffi::gx_direct_draw_create_surface;
     pub(crate) use ee_render::gx::ffi::gx_direct_draw_release;
@@ -174,14 +174,14 @@ fn smoke_test() -> i32 {
     const GXSCL_NORMAL: u32 = 0x08;
     // SAFETY: the platform's window and renderer C entry points, in the order the C++ called them
     unsafe {
-        let last_error = || CStr::from_ptr(plat::PlatWindowLastError()).to_string_lossy().into_owned();
+        let last_error = || plat::PlatWindowLastError().to_string_lossy().into_owned();
         let (present, root) = data_present();
-        plat::PlatWindowSetAppName(c"Empire Earth Expansion".as_ptr(), 0);
+        plat::PlatWindowSetAppName("Empire Earth Expansion", 0);
         if plat::PlatWindowSystemStart() == 0 {
             eprintln!("smoke test: no window system: {}", last_error());
             return 2;
         }
-        let window = plat::PlatWindowCreate(c"Empire Earth: The Art of Conquest (smoke test)".as_ptr(), 640, 480, 0);
+        let window = plat::PlatWindowCreate("Empire Earth: The Art of Conquest (smoke test)", 640, 480, 0);
         if window.is_null() {
             eprintln!("smoke test: no window: {}", last_error());
             return 2;

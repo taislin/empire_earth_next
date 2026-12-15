@@ -1360,18 +1360,6 @@ pub fn read_script<H: ScriptHost>(
     lists
 }
 
-// ---------------------------------------------------------------------------------------------- the C interface
-
-/// The bytes of one script file, filled by the host's `read`.
-pub struct EeRmapScriptBytes(pub(crate) Vec<u8>);
-
-impl EeRmapScriptBytes {
-    /// Appends `bytes` to a read's file text.
-    pub fn push(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
-    }
-}
-
 // ---------------------------------------------------------------------------------------------- the generator list
 
 /// What `EERandomMap::Initialize` reads from one `.rmv` file for the generator list.

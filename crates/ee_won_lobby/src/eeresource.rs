@@ -169,8 +169,8 @@ pub(crate) fn named_text(name: &CStr) -> String {
     crate::lobbytext::units(data).into_iter().filter_map(char::from_u32).collect()
 }
 
-/// String `index`'s current `EeWonGstr*` (initializing to the empty text if unset).
-pub(crate) fn string_data(index: usize) -> *mut ee_won_gui::guistrobj::EeWonGstr {
+/// String `index`'s current `TextHandle*` (initializing to the empty text if unset).
+pub(crate) fn string_data(index: usize) -> *mut crate::text_handle::TextHandle {
     let Some(slot) = STRINGS.get(index) else {
         eprintln!("EELobbyResource: no string {}", index as u32);
         std::process::abort();
@@ -247,31 +247,8 @@ pub fn index(name: &CStr, strings: usize) -> usize {
     idx
 }
 
-/// EELobbyResource_Load in the game (R6 WON round 54: its C++ host went): every row's string read from its
-/// section's group on the table's Rust object `table`; EE_WON_THROWN when a read threw (the rest not read).
-fn game_load(table: *mut c_void) -> isize {
-    let mut res = std::ptr::null_mut();
-    for (i, row) in EE_RESOURCES.iter().enumerate() {
-        if i == 0 || EE_RESOURCES[i - 1].section != row.section {
-            res = match crate::resource::game_section(table, row.section) {
-                Ok(r) => r,
-                Err(t) => return t,
-            };
-        }
-        let r = crate::resource::game_read_string(res, row.key, ee_won_eeresource_string(i) as isize);
-        if r == ee_won_net::exc::EE_WON_THROWN {
-            return r;
-        }
-    }
-    0
-}
-
-/// `RegisterGlueResourceFunc(EELobbyResource_Load)` on the table's Rust object `table` in the game (0: the host's).
-pub(crate) fn game_init(table: isize) {
-    if table != 0 && ee_won_gui::compobj::is_real_game() {
-        // SAFETY: the game's live table
-        unsafe { ee_won_gui::compcfg::register_rust_glue(table as *mut c_void, game_load) };
-    }
+pub(crate) fn set_text(row: usize, text: &[u32]) {
+    STRINGS[row].set(crate::lobbytext::new_units(text));
 }
 
 #[cfg(test)]
@@ -310,7 +287,7 @@ mod tests {
         assert_eq!(LOG.with(|l| l.take()), reads);
         // the reset: every string the empty text
         ee_won_eeresource_destroy();
-        let empty = ee_won_gui::guistrobj::ee_won_gstr_empty();
+        let empty = crate::text_handle::ee_won_gstr_empty();
         for i in 0..EE_RESOURCES.len() {
             assert_eq!(string_data(i), empty);
         }

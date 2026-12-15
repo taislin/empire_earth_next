@@ -71,6 +71,7 @@ pub unsafe fn ee_ge_text_extent(
 
 /// `GEFBCharacter`, one glyph cell of a font bitmap (`fbobj.rs`).
 #[derive(Clone, Copy, Debug)]
+#[cfg(test)]
 pub struct GeFbCharacter {
     pub top_left: [f32; 2],
     pub bottom_right: [f32; 2],

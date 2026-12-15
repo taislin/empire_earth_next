@@ -9,10 +9,10 @@
 use ee_base::math::types::Ge3DPoint;
 use ee_base::math::um;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{load_point, random_long, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::effects::EeGfxColor;
-use crate::gfx::raster::Raster;
 
 /// `kEffect3DEnergyWall`
 pub const EE_GFX_EFFECT_KIND_ENERGY_WALL: i32 = 0x34;
@@ -276,12 +276,12 @@ fn find_segments<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFac
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub fn wall<H: Effect3DHost, R: Raster>(
+pub fn wall<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     match op {
         EeGfxEffect3DOp::Create => {

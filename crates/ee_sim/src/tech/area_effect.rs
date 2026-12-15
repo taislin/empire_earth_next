@@ -4,19 +4,17 @@
 //!
 //! The eight C++ subclasses (healing, morale, calamity and conversion immunity, morale from buildings, morale from
 //! military heroes, economy from units, cloaking) differed only in their slots' bodies; every slot is here, by kind:
-//! [`strength`], [`level`], [`modify`], [`is_immunity`], [`covers`], [`applied_to`], [`removed_from`],
-//! [`mark_dirty`], [`recount`], [`tick`]; the template's player and area tests ([`affects_player`],
+//! [`strength`], [`level`], [`modify`], [`is_immunity`], [`covers`], `affects_cloak`,
+//! [`mark_dirty`], `recount`, [`tick`]; the template's player and area tests ([`affects_player`],
 //! [`affects_player_reversed`], [`is_within`]), its constructor and `Init` ([`template_reset`], [`template_init`]).
-//! Every read or write of the world (units, players, the continents, the tech trees, hit points, cloaking, the
-//! buildings around an effect) is a call to the host ([`AreaEffectHost`]), which the C++ (`EEAreaEffect.cpp`)
-//! answers in one switch, in the original's order.
+//! The area records own the live effects and evaluate map searches and building counts.
+//! The screen host still supplies unit queries for coverage and tick operations.
 
 // the records keep the C++ member names; c_long is 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
+use crate::ids::{AreaEffectHandle, AreaGraphicHandle, AreaMediaHandle, AreaOwnerHandle, AreaTemplateHandle};
 use crate::tech::ftol;
-use crate::world::unit_class_fields::EeCxxGraphicEffect;
-use crate::world::unit_fields::EeCxxComplexUnit;
 use ee_base::math::types::Ge2DPoint;
 use ee_base::math::um::lrintf;
 use std::os::raw::c_char;
@@ -83,6 +81,43 @@ pub struct EeAreaEffectData {
 }
 
 const _: () = assert!(std::mem::size_of::<EeAreaEffectData>() == 188);
+
+impl EeAreaEffectData {
+    /// Decode a little-endian database record without copying padding or
+    /// constructing an invalid Rust boolean from a noncanonical flag.
+    pub fn from_db_bytes(bytes: &[u8; std::mem::size_of::<Self>()]) -> Self {
+        use std::mem::offset_of;
+        let word = |at: usize| bytes[at..at + 4].try_into().unwrap();
+        Self {
+            mName: std::array::from_fn(|i| bytes[offset_of!(Self, mName) + i] as c_char),
+            mID: i32::from_le_bytes(word(offset_of!(Self, mID))),
+            mKind: i32::from_le_bytes(word(offset_of!(Self, mKind))),
+            mShape: i32::from_le_bytes(word(offset_of!(Self, mShape))),
+            mGraphicEffect: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffect))),
+            mUnitSet: i32::from_le_bytes(word(offset_of!(Self, mUnitSet))),
+            mMode: i32::from_le_bytes(word(offset_of!(Self, mMode))),
+            mGraphicEffect18: i32::from_le_bytes(word(offset_of!(Self, mGraphicEffect18))),
+            mMedia: i32::from_le_bytes(word(offset_of!(Self, mMedia))),
+            mMaxLevel: i32::from_le_bytes(word(offset_of!(Self, mMaxLevel))),
+            mLevel: i32::from_le_bytes(word(offset_of!(Self, mLevel))),
+            mUnusedValue1: i32::from_le_bytes(word(offset_of!(Self, mUnusedValue1))),
+            mUnusedValue2: i32::from_le_bytes(word(offset_of!(Self, mUnusedValue2))),
+            mUnusedValue3: i32::from_le_bytes(word(offset_of!(Self, mUnusedValue3))),
+            mRadius: f32::from_le_bytes(word(offset_of!(Self, mRadius))),
+            mRed: f32::from_le_bytes(word(offset_of!(Self, mRed))),
+            mGreen: f32::from_le_bytes(word(offset_of!(Self, mGreen))),
+            mBlue: f32::from_le_bytes(word(offset_of!(Self, mBlue))),
+            mAlpha: f32::from_le_bytes(word(offset_of!(Self, mAlpha))),
+            mUnusedFloat: f32::from_le_bytes(word(offset_of!(Self, mUnusedFloat))),
+            mUnusedFlag1: bytes[offset_of!(Self, mUnusedFlag1)] != 0,
+            mUnusedFlag2: bytes[offset_of!(Self, mUnusedFlag2)] != 0,
+            mUnusedFlag3: bytes[offset_of!(Self, mUnusedFlag3)] != 0,
+            mUnusedFlag4: bytes[offset_of!(Self, mUnusedFlag4)] != 0,
+            mUnusedFlag5: bytes[offset_of!(Self, mUnusedFlag5)] != 0,
+            mPad: std::array::from_fn(|i| bytes[offset_of!(Self, mPad) + i]),
+        }
+    }
+}
 
 impl Default for EeAreaEffectData {
     fn default() -> Self {
@@ -156,7 +191,7 @@ pub struct EeAreaEffectTemplateFields {
 }
 
 /// An area effect's members (`EEAreaEffect` and its kinds' members, by their C++ names).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeAreaEffectFields {
     /// The template's kind when the effect was made: the original's class.
     pub mKind: i32,
@@ -171,124 +206,79 @@ pub struct EeAreaEffectFields {
     /// The location (= 0, 0; `EEUnitAreaEffectList::MoveAndUpdate` assigns it).
     pub mLocation: Ge2DPoint,
     /// The template (referenced; `EEE2DMarchingIcons` reads its kind and icon count).
-    pub mTemplate: *mut EeCxxAreaEffectTemplate,
+    pub mTemplate: Option<AreaTemplateHandle>,
     /// The owner unit (referenced; NULL until `SetUnit`).
-    pub mUnit: *mut EeCxxComplexUnit,
-}
-
-impl Default for EeAreaEffectFields {
-    fn default() -> Self {
-        EeAreaEffectFields {
-            mKind: 0,
-            mPlayer: 0,
-            mMax: 0,
-            mCount: 0,
-            mDirty: false,
-            mLocation: Ge2DPoint::default(),
-            mTemplate: core::ptr::null_mut(),
-            mUnit: core::ptr::null_mut(),
-        }
-    }
-}
-
-/// `EEAreaEffectTemplate`, the C++ class the record's template points to: opaque to Rust, written `class
-/// EEAreaEffectTemplate` in the generated header (rust/cbindgen.toml's renames, like `EeCxxComplexUnit`).
-pub struct EeCxxAreaEffectTemplate {
-    _opaque: [u8; 0],
-}
-
-/// `EEAreaEffect`, the class a list holds (opaque; `class EEAreaEffect` in the generated header).
-pub struct EeCxxAreaEffect {
-    _opaque: [u8; 0],
-}
-
-/// `EEMedia`, a template's sound media (opaque; `class EEMedia`).
-pub struct EeCxxMedia {
-    _opaque: [u8; 0],
+    pub mUnit: Option<AreaOwnerHandle>,
 }
 
 /// The reference count of an area effect or a template, their first base (player/tech round 8: both are
-/// Rust-owned objects, made and freed by ee_game's area_effect_store.rs; no vtable).
+/// Rust-owned objects held by the world's area records; no vtable).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectCount {
     pub mReferenceCount: u32,
 }
 
-/// A list of referenced area effects (a unit's own and affecting lists, the manager's active list; the original's
-/// `UReferenceContainer<EEAreaEffect*>`): a Rust `Vec`'s parts, owned by ee_game's area_effect_store.rs. C++ reads
-/// `mItems[i]` and `mCount`.
-/// A list of area effects (a unit's own, its affecting, the manager's active list).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EeAreaEffectList {
-    pub items: Vec<*mut EeCxxAreaEffect>,
-}
-
-/// The manager's templates by index (referenced; an empty slot is null).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EeAreaEffectTemplateList {
-    pub items: Vec<*mut EeCxxAreaEffectTemplate>,
-}
-
-macro_rules! pointer_array {
-    ($t:ty, $item:ty) => {
-        impl $t {
-            /// The items.
-            pub fn items(&self) -> &[*mut $item] {
-                &self.items
-            }
-
-            /// Number of items in the list.
-            pub fn len(&self) -> usize {
-                self.items.len()
-            }
-
-            /// Whether the list is empty.
-            pub fn is_empty(&self) -> bool {
-                self.items.is_empty()
-            }
-
-            /// Appends an item to the list.
-            pub fn push(&mut self, item: *mut $item) {
-                self.items.push(item);
-            }
-
-            /// Removes and returns the item at `index`.
-            pub fn remove(&mut self, index: usize) -> *mut $item {
-                self.items.remove(index)
-            }
-
-            /// Clears the list and releases its backing buffer (items must already be released).
-            pub fn clear(&mut self) {
-                self.items = Vec::new();
-            }
-        }
-
-        // SAFETY: the C++ objects' lists, used on the thread that owns them (as the C++ vectors were)
-        unsafe impl Send for $t {}
-    };
-}
-pointer_array!(EeAreaEffectList, EeCxxAreaEffect);
-pointer_array!(EeAreaEffectTemplateList, EeCxxAreaEffectTemplate);
-
-/// A template's graphic effects (referenced) and sound media (`EEMedia::Get`; not referenced): were C++ members.
+/// Which list to access on a unit. Hosts resolve the unit afresh for each
+/// operation, so reentrant callbacks never retain a pointer into the arena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EeAreaEffectTemplateLinks {
-    /// +0x14 (`EEComplexUnit::GetEffect` hands it out, `ShowOn` plays it on a unit)
-    pub mGraphicEffect: *mut EeCxxGraphicEffect,
-    /// +0x18
-    pub mGraphicEffect18: *mut EeCxxGraphicEffect,
-    /// +0x1c
-    pub mMedia: *mut EeCxxMedia,
+pub enum UnitEffectList {
+    Generated,
+    Affecting,
 }
 
-impl Default for EeAreaEffectTemplateLinks {
-    fn default() -> Self {
-        EeAreaEffectTemplateLinks {
-            mGraphicEffect: core::ptr::null_mut(),
-            mGraphicEffect18: core::ptr::null_mut(),
-            mMedia: core::ptr::null_mut(),
+impl UnitEffectList {
+    pub fn get(self, unit: &crate::world::unit_fields::EeUnitsComplexUnitFields) -> &EeAreaEffectList {
+        match self {
+            Self::Generated => &unit.mAreaEffects,
+            Self::Affecting => &unit.mAffectingAreaEffects,
         }
     }
+
+    pub fn get_mut(self, unit: &mut crate::world::unit_fields::EeUnitsComplexUnitFields) -> &mut EeAreaEffectList {
+        match self {
+            Self::Generated => &mut unit.mAreaEffects,
+            Self::Affecting => &mut unit.mAffectingAreaEffects,
+        }
+    }
+}
+
+/// Each entry represents one retained reference. The host releases references
+/// before erasing a list, outside of any unit borrow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EeAreaEffectList {
+    pub items: Vec<AreaEffectHandle>,
+}
+
+impl EeAreaEffectList {
+    pub fn items(&self) -> &[AreaEffectHandle] {
+        &self.items
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.items = Vec::new();
+    }
+}
+
+/// Database indices stay stable across missing templates.
+pub type EeAreaEffectTemplateList = Vec<Option<AreaTemplateHandle>>;
+
+/// A template's graphic effects (referenced) and sound media (`EEMedia::Get`; not referenced): were C++ members.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EeAreaEffectTemplateLinks {
+    /// +0x14 (`EEComplexUnit::GetEffect` hands it out, `ShowOn` plays it on a unit)
+    pub mGraphicEffect: Option<AreaGraphicHandle>,
+    /// +0x18
+    pub mGraphicEffect18: Option<AreaGraphicHandle>,
+    /// +0x1c
+    pub mMedia: Option<AreaMediaHandle>,
 }
 
 /// `EEAEManager`'s members (the game's `gAEManager`): the templates by index and the active effects.
@@ -326,10 +316,6 @@ pub enum EeAreaEffectOp {
     InCinematic = 10,
     /// The target's `SetHitPoints(a)`.
     TargetSetHitPoints = 11,
-    /// The target's `SetCloakableChain(true)` (the cloaking's `AppliedTo`).
-    TargetCloak = 12,
-    /// The cloaking's `RemovedFrom` on the target (the camouflage power's test, the uncloak, the mini map).
-    TargetUncloak = 13,
     /// ok when the effect has an owner unit: x its area-effect scale.
     OwnerScale = 14,
     /// The owner's hit points: value.
@@ -338,10 +324,6 @@ pub enum EeAreaEffectOp {
     OwnerLeadership = 16,
     /// The owner class's garrison bonus: x.
     OwnerGarrisonBonus = 17,
-    /// The owner player's living, built morale buildings in rectangle (`a` left, `b` top, `c` right, `d` bottom):
-    /// shape `e` 1 those whose footprint meets it, else those whose tile is within `x` (squared) of tile (`f`, `g`):
-    /// value their count.
-    CountBuildings = 18,
 }
 
 /// One host call.
@@ -350,17 +332,11 @@ pub struct EeAreaEffectCall {
     pub op: EeAreaEffectOp,
     pub a: i32,
     pub b: i32,
-    pub c: i32,
-    pub d: i32,
-    pub e: i32,
-    pub f: i32,
-    pub g: i32,
-    pub x: f32,
 }
 
 impl EeAreaEffectCall {
     pub fn new(op: EeAreaEffectOp) -> Self {
-        EeAreaEffectCall { op, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, x: 0.0 }
+        EeAreaEffectCall { op, a: 0, b: 0 }
     }
     fn ab(op: EeAreaEffectOp, a: i32, b: i32) -> Self {
         EeAreaEffectCall { a, b, ..Self::new(op) }
@@ -714,18 +690,15 @@ pub fn covers<H: AreaEffectHost>(
     }
 }
 
-/// `AppliedTo` (slot +0x04): the cloaking makes the target cloakable.
-pub fn applied_to<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields) {
-    if e.mKind == EE_AREA_EFFECT_CLOAKING {
-        ask(h, EeAreaEffectOp::TargetCloak);
-    }
+/// Cloaking grants cloakability on application and restores the unit's own
+/// setting on removal.
+pub(crate) fn affects_cloak(e: &EeAreaEffectFields) -> bool {
+    e.mKind == EE_AREA_EFFECT_CLOAKING
 }
 
-/// `RemovedFrom` (slot +0x38): the cloaking gives the target back its own cloakability.
-pub fn removed_from<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields) {
-    if e.mKind == EE_AREA_EFFECT_CLOAKING {
-        ask(h, EeAreaEffectOp::TargetUncloak);
-    }
+/// An idle unit's camouflage timer uses the high bit as a flag.
+pub(crate) fn camouflage_active(idle: bool, timer: u32, hidden: bool) -> bool {
+    hidden || idle && timer & 0x7fff_ffff == 0
 }
 
 /// `MarkDirty` (slot +0x3c): the morale from buildings recounts at its next `Recount`.
@@ -735,13 +708,33 @@ pub fn mark_dirty(e: &mut EeAreaEffectFields) {
     }
 }
 
+pub(crate) struct BuildingSearch {
+    pub rect: (i32, i32, i32, i32),
+    circle: Option<(i32, i32, f32)>,
+}
+
+impl BuildingSearch {
+    pub fn includes(&self, tile: (i64, i64), size: i64) -> bool {
+        let (x, y) = tile;
+        if let Some((cx, cy, range)) = self.circle {
+            let dx = cx.wrapping_sub(x as i32);
+            let dy = cy.wrapping_sub(y as i32);
+            dx.wrapping_mul(dx) as f32 + dy.wrapping_mul(dy) as f32 <= range
+        } else {
+            let (l, t, r, b) = self.rect;
+            i64::from(l) < x + size && i64::from(r) >= x && i64::from(t) < y + size && i64::from(b) >= y
+        }
+    }
+}
+
 /// `Recount` 0x27b95b (slot +0x44; the morale from buildings): when flagged, the owner's buildings in the square or
 /// circle around `location`, up to the cap.
-pub fn recount<H: AreaEffectHost>(
+pub(crate) fn recount<H: AreaEffectHost>(
     h: &mut H,
     e: &mut EeAreaEffectFields,
     t: &EeAreaEffectTemplateFields,
     location: Ge2DPoint,
+    count_buildings: impl FnOnce(BuildingSearch) -> i32,
 ) {
     if e.mKind != EE_AREA_EFFECT_MORALE_FROM_BUILDINGS {
         return;
@@ -765,21 +758,11 @@ pub fn recount<H: AreaEffectHost>(
             tile_y.wrapping_add(r).wrapping_sub(1),
         )
     };
-    let mut call = EeAreaEffectCall {
-        a: left,
-        b: top,
-        c: right,
-        d: bottom,
-        e: shape as i32,
-        ..EeAreaEffectCall::new(EeAreaEffectOp::CountBuildings)
-    };
-    if shape != 1 {
+    let circle = (shape != 1).then(|| {
         let range = radius(h, t);
-        call.f = tile_x;
-        call.g = tile_y;
-        call.x = range * range;
-    }
-    let mut count = h.call(&call).value as i32;
+        (tile_x, tile_y, range * range)
+    });
+    let mut count = count_buildings(BuildingSearch { rect: (left, top, right, bottom), circle });
     let limited = if e.mMax < count { e.mMax } else { count };
     if limited < 0 {
         count = 0;

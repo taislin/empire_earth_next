@@ -1,17 +1,7 @@
-//! The lobby's private state (WONLobbyPrv.cpp, R6 WON round 33): WONLobbyPrv's constructor, Init (WONLobby.cfg,
-//! _LobbyMaster.cfg over the resource table, the logic objects' init, the product ids), Destroy and InitAuth, and
-//! the resource table's 46 allocators (GetLobbyResourceConfigTable), in Rust over one-statement C++ ops (`PrvHost`
-//! in WONLobbyPrv.cpp), in the original's order. The members stay the C++ object's; Init's locals (the parser, the
-//! component config, the resource table, the defines' iterator, the CRC) are the host's statics, made and released
-//! where the locals were made and went out of scope (in the original's reverse order).
-//!
-//! A C++ exception never unwinds through this code: the ops that could throw (the file open and parses, the logic
-//! objects' init) run under WONLobbyGuard.h's `WonGuard` and answer `EE_WON_LOBBY_THROWN`; Init then releases its
-//! locals as the unwinding did and answers it too, and the C++ entry rethrows the exception (`WonRethrow`).
-//!
-//! Reach: the LAN game constructs, inits and destroys the lobby and sets its auth; Init's failure branches (a
-//! missing or broken WONLobby.cfg or _LobbyMaster.cfg, a logic's config error, an exception) run only in
-//! won_lobby33_test's golden cases.
+//! Lobby session state and startup. Parse WONLobby.cfg, load the installed
+//! data, initialize the logic objects and publish the product identifiers.
+//! The configuration parser is released on success, ordinary failure and
+//! propagated exceptions.
 
 /// The host: `(prv, op, a) -> result`.
 pub type EeWonLobbyPrvHostFn = Option<fn(prv: *mut core::ffi::c_void, op: EeWonLobbyPrvOp, a: isize) -> isize>;
@@ -36,33 +26,14 @@ pub enum EeWonLobbyPrvOp {
     ErrorParseHead,
     /// `p->mInitError.append(GUIString(sPrvParser->GetAbortReason()))`.
     ErrorParseReason,
-    /// `sPrvComponentConfig = new ContainerConfig`.
-    ComponentConfigNew,
-    /// `p->mLobbyContainer = new LobbyContainer`.
-    LobbyContainerNew,
-    /// `ComponentConfig::SetResourceFolder(WONAPICore::GetDefaultFileDirectory() + PrvText(a))` (the config's resource
-    /// directory: `a` its bytes and length).
-    SetResourceFolder,
-    /// `sPrvParser->AddDefine(PrvText(a), PrvText(a + 2 words), false)` (a config define: its name's and value's
-    /// bytes and lengths).
-    DefineAdd,
-    /// `return WonGuard([&] { return sPrvComponentConfig->ReadConfig_Unsafe(p->mLobbyContainer.get(), "_LobbyMaster.cfg", sPrvTable.get(), sPrvParser); });`.
-    ReadMaster,
-    /// `p->mInitError = sPrvComponentConfig->mConfigError`.
-    ErrorFromConfig,
-    /// `return WonGuard([&] { p->mLogicMgr.Init(sPrvComponentConfig.get()); return 1; });` (a config error the
-    /// init error: [`config_try`]).
-    LogicMgrInit,
-    /// `return WonGuard([&] { reinterpret_cast<void (*)(ComponentConfig*)>(a)(sPrvComponentConfig.get()); return 1; });`.
-    InitFuncRun,
-    /// `p->mChatCommandParser->InitCommands()`.
-    ChatParserInitCommands,
-    /// `sPrvTable = NULL`.
-    ResDone,
-    /// `sPrvComponentConfig = NULL`.
-    ComponentConfigDone,
-    /// `delete sPrvParser`.
-    ParserFree,
+    /// Set the base directory for lobby texts, sounds and artwork.
+    SetResourceFolder = 11,
+    /// Load localized resources, setting the initialization error on failure.
+    ReadMaster = 13,
+    /// Initialize the network logic, preserving any configuration error.
+    LogicMgrInit = 15,
+    ChatParserInitCommands = 17,
+    ParserFree = 20,
     /// `p->mLogicMgr.Kill()`.
     LogicMgrKill,
     /// `p->mUDPManager.get() != NULL`.
@@ -147,104 +118,8 @@ pub enum EeWonLobbyPrvOp {
     AddRoutingLogic,
     /// `p->mLogicMgr.AddLogic(p->mPingLogic.get())`.
     AddPingLogic,
-    /// `sPrvTable = LobbyResource_Init(reinterpret_cast<ResourceConfigTable*>(a))`.
-    ResInit,
-    /// `WONGUIConfig_Init(sPrvTable.get())`.
-    ResGuiInit,
-    /// `sPrvTable->AddAllocator("BrowserComponent",NewConfigOf<EeWonCfgKind::Browser>,NewComponentOf<BrowserComponent>)`.
-    AllocBrowserComponent,
-    /// `sPrvTable->AddAllocator("ChatCtrl",NewConfigOf<EeWonCfgKind::LobbyChat>,NewComponentOf<ChatCtrl>)`.
-    AllocChatCtrl,
-    /// `sPrvTable->AddAllocator("CreateAccountCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::CreateAccount>)`.
-    AllocCreateAccountCtrl,
-    /// `sPrvTable->AddAllocator("DirectConnectCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::DirectConnect>)`.
-    AllocDirectConnectCtrl,
-    /// `sPrvTable->AddAllocator("FriendsListCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::Friends>)`.
-    AllocFriendsListCtrl,
-    /// `sPrvTable->AddAllocator("GameBrowserCtrl",NewConfigOf<EeWonCfgKind::LobbyGameBrowser>,NewComponentOf<GameBrowserCtrl>)`.
-    AllocGameBrowserCtrl,
-    /// `sPrvTable->AddAllocator("GameStagingCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::Staging>)`.
-    AllocGameStagingCtrl,
-    /// `sPrvTable->AddAllocator("GameUserListCtrl",NewConfigOf<EeWonCfgKind::LobbyGameUserList>,CtlFactory<Ck::UserList>)`.
-    AllocGameUserListCtrl,
-    /// `sPrvTable->AddAllocator("InitFailedCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::InitFailed>)`.
-    AllocInitFailedCtrl,
-    /// `sPrvTable->AddAllocator("InternetOptionsCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::NetOptions>)`.
-    AllocInternetOptionsCtrl,
-    /// `sPrvTable->AddAllocator("InternetScreen",NewConfigOf<ContainerConfig>,ScreenFactory<false>)`.
-    AllocInternetScreen,
-    /// `sPrvTable->AddAllocator("LanOptionsCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::LanOptions>)`.
-    AllocLanOptionsCtrl,
-    /// `sPrvTable->AddAllocator("LanScreen",NewConfigOf<ContainerConfig>,ScreenFactory<true>)`.
-    AllocLanScreen,
-    /// `sPrvTable->AddAllocator("LoginCtrl",NewConfigOf<EeWonCfgKind::Dialog>,DlgCtlFactory<Ck::Login>)`.
-    AllocLoginCtrl,
-    /// `sPrvTable->AddAllocator("LoginHelpCtrl",NewConfigOf<ContainerConfig>,NewComponentOf<LoginHelpCtrl>)`.
-    AllocLoginHelpCtrl,
-    /// `sPrvTable->AddAllocator("LoginScreen",NewConfigOf<ContainerConfig>,NewComponentOf<LoginScreen>)`.
-    AllocLoginScreen,
-    /// `sPrvTable->AddAllocator("LoginStatusCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::LoginStatus>)`.
-    AllocLoginStatusCtrl,
-    /// `sPrvTable->AddAllocator("LostPasswordCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::LostPassword>)`.
-    AllocLostPasswordCtrl,
-    /// `sPrvTable->AddAllocator("LostUserNameCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::LostUserName>)`.
-    AllocLostUserNameCtrl,
-    /// `sPrvTable->AddAllocator("MOTDCtrl",NewConfigOf<ContainerConfig>,NewComponentOf<MOTDCtrl>)`.
-    AllocMOTDCtrl,
-    /// `sPrvTable->AddAllocator("QuickPlayCtrl",NewConfigOf<EeWonCfgKind::Dialog>,DlgCtlFactory<Ck::QuickPlay>)`.
-    AllocQuickPlayCtrl,
-    /// `sPrvTable->AddAllocator("RoomCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::Room>)`.
-    AllocRoomCtrl,
-    /// `sPrvTable->AddAllocator("RoomLabelCtrl",NewConfigOf<EeWonCfgKind::LobbyRoomLabel>,NewComponentOf<RoomLabelCtrl>)`.
-    AllocRoomLabelCtrl,
-    /// `sPrvTable->AddAllocator("ServerListCtrl",NewConfigOf<EeWonCfgKind::LobbyServerList>,NewComponentOf<ServerListCtrl>)`.
-    AllocServerListCtrl,
-    /// `sPrvTable->AddAllocator("UpdateAccountCtrl",NewConfigOf<ContainerConfig>,CtlFactory<Ck::UpdateAccount>)`.
-    AllocUpdateAccountCtrl,
-    /// `sPrvTable->AddAllocator("UserListCtrl",NewConfigOf<EeWonCfgKind::LobbyUserList>,CtlFactory<Ck::Users>)`.
-    AllocUserListCtrl,
-    /// `sPrvTable->AddAllocator("AddFriendDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::AddFriend>)`.
-    AllocAddFriendDialog,
-    /// `sPrvTable->AddAllocator("AdminActionDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::AdminAction>)`.
-    AllocAdminActionDialog,
-    /// `sPrvTable->AddAllocator("BadUserDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::BadUser>)`.
-    AllocBadUserDialog,
-    /// `sPrvTable->AddAllocator("ChooseNetworkAdapterDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::ChooseAdapter>)`.
-    AllocChooseNetworkAdapterDialog,
-    /// `sPrvTable->AddAllocator("CreditsDialog",NewConfigOf<EeWonCfgKind::LobbyCredits>,NewLobbyDialog<EeWonLobbyDlgKind::Credits>)`.
-    AllocCreditsDialog,
-    /// `sPrvTable->AddAllocator("CreateGameDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::CreateGame>)`.
-    AllocCreateGameDialog,
-    /// `sPrvTable->AddAllocator("CreateRoomDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::CreateRoom>)`.
-    AllocCreateRoomDialog,
-    /// `sPrvTable->AddAllocator("DirectConnectDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::DirectConnect>)`.
-    AllocDirectConnectDialog,
-    /// `sPrvTable->AddAllocator("LanNameDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::LanName>)`.
-    AllocLanNameDialog,
-    /// `sPrvTable->AddAllocator("LanPortDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::LanPort>)`.
-    AllocLanPortDialog,
-    /// `sPrvTable->AddAllocator("OkCancelDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::OkCancel>)`.
-    AllocOkCancelDialog,
-    /// `sPrvTable->AddAllocator("PasswordDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::Password>)`.
-    AllocPasswordDialog,
-    /// `sPrvTable->AddAllocator("RoomDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::Room>)`.
-    AllocRoomDialog,
-    /// `sPrvTable->AddAllocator("StatusDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::Status>)`.
-    AllocStatusDialog,
-    /// `sPrvTable->AddAllocator("TOUDialog",NewConfigOf<EeWonCfgKind::Dialog>,NewLobbyDialog<EeWonLobbyDlgKind::Tou>)`.
-    AllocTOUDialog,
-    /// `sPrvTable->AddAllocator("CrossPromotionButton",NewConfigOf<EeWonCfgKind::LobbyCrossPromotion>,NewComponentOf<CrossPromotionButton>)`.
-    AllocCrossPromotionButton,
-    /// `sPrvTable->AddAllocator("ImageTextButton",NewConfigOf<EeWonCfgKind::LobbyImageText>,NewComponentOf<ImageTextButton>)`.
-    AllocImageTextButton,
-    /// `sPrvTable->AddAllocator("MaxSplitterButton",NewConfigOf<EeWonCfgKind::MsArrowButton>,NewShellOf<EeWonShellKind::MaxSplitterButton,Direction_Up>)`.
-    AllocMaxSplitterButton,
-    /// `sPrvTable->AddAllocator("GameOptionsCtrl",NewConfigOf<ContainerConfig>,NewComponentOf<Container>)`.
-    AllocGameOptionsCtrl,
-    /// `sPrvTable->AddAllocator("PlayerOptionsCtrl",NewConfigOf<ContainerConfig>,NewComponentOf<Container>)`.
-    AllocPlayerOptionsCtrl,
     /// `p->mInitError = GUIString(PrvText(a))` (a config error's text: its bytes and length; R6 WON round 54).
-    InitErrorSet,
+    InitErrorSet = 110,
 }
 
 /// The calls in.
@@ -253,7 +128,7 @@ pub enum EeWonLobbyPrvOp {
 pub enum EeWonLobbyPrvCall {
     /// `WONLobbyPrv::WONLobbyPrv()`'s body.
     Construct = 1,
-    /// `Init(a, b)`: true, false, or `EE_WON_LOBBY_THROWN`.
+    /// `Init()`: true, false, or `EE_WON_LOBBY_THROWN`.
     Init,
     /// `Destroy()`.
     Destroy,
@@ -371,26 +246,14 @@ pub(crate) fn logic(l: Logic) -> Option<*mut c_void> {
 }
 
 /// `gLobbyData->mDialogLogic->Call(call, a, b, c)` (None: the host's, as [`logic`]).
-pub(crate) fn dlg_call(call: crate::dlglogic::EeWonDlgLogicCall, a: isize, b: isize, c: isize) -> Option<isize> {
+pub(crate) fn dlg_call(call: crate::dlglogic::EeWonDlgLogicCall, a: isize) -> Option<isize> {
     let p = logic(Logic::Dialog)?;
-    Some(crate::dlglogic::ee_won_dlglogic_call(p.cast(), call, a, b, c, 0, 0))
+    Some(crate::dlglogic::ee_won_dlglogic_call(p.cast(), call, a))
 }
 
-/// `gLobbyData->mDialogLogic->Call(RunOpWithStatus, op, &title, &details, mode, timeout)` with the resource rows'
-/// strings (None: the host's).
-pub(crate) fn run_with_status(op: isize, title: isize, details: isize, mode: isize, timeout: isize) -> Option<isize> {
-    let p = logic(Logic::Dialog)?;
-    let (t, d) = (crate::resource::string_slot(title as usize), crate::resource::string_slot(details as usize));
-    crate::dlglogic::ee_won_dlglogic_call(
-        p.cast(),
-        crate::dlglogic::EeWonDlgLogicCall::RunOpWithStatus,
-        op,
-        t,
-        d,
-        mode,
-        timeout,
-    );
-    Some(0)
+/// The lobby's DialogLogic (None without a lobby).
+pub(crate) fn dialog_logic() -> Option<std::sync::Arc<crate::dlglogic::EeWonDlgLogic>> {
+    logic(Logic::Dialog).and_then(|p| crate::dlglogic::dlg_logic(p.addr()))
 }
 
 /// `LobbyPersist()` for `persistobj.rs`: the game's `EeWonPersist*` (NULL without a lobby).
@@ -423,6 +286,11 @@ pub(crate) fn route_call(call: crate::routelogic::EeWonRouteLogicCall, a: isize,
 pub(crate) fn lan_call(call: crate::lanobj::EeWonLanCall, c: isize) -> Option<isize> {
     let obj = crate::gameprv::lan_logic()?;
     Some(obj.call(call, core::ptr::null_mut(), core::ptr::null_mut(), c, 0))
+}
+
+/// `gLobbyData->mAccountLogic`'s Rust object (None: no lobby): the account flows' continuations find it again.
+pub(crate) fn account() -> Option<crate::logics::LogicRef> {
+    crate::logicshell::made_logic(logic(Logic::Account)?)
 }
 
 /// `gLobbyData->mStagingLogic`'s Rust object (None: no lobby).
@@ -660,70 +528,9 @@ pub fn ee_won_lobbyprv_drop(prv: *mut core::ffi::c_void) {
     }
 }
 
-/// The resource table's allocators (GetLobbyResourceConfigTable's lines), in order.
-const ALLOCATORS: &[Op] = &[
-    Op::AllocBrowserComponent,
-    Op::AllocChatCtrl,
-    Op::AllocCreateAccountCtrl,
-    Op::AllocDirectConnectCtrl,
-    Op::AllocFriendsListCtrl,
-    Op::AllocGameBrowserCtrl,
-    Op::AllocGameStagingCtrl,
-    Op::AllocGameUserListCtrl,
-    Op::AllocInitFailedCtrl,
-    Op::AllocInternetOptionsCtrl,
-    Op::AllocInternetScreen,
-    Op::AllocLanOptionsCtrl,
-    Op::AllocLanScreen,
-    Op::AllocLoginCtrl,
-    Op::AllocLoginHelpCtrl,
-    Op::AllocLoginScreen,
-    Op::AllocLoginStatusCtrl,
-    Op::AllocLostPasswordCtrl,
-    Op::AllocLostUserNameCtrl,
-    Op::AllocMOTDCtrl,
-    Op::AllocQuickPlayCtrl,
-    Op::AllocRoomCtrl,
-    Op::AllocRoomLabelCtrl,
-    Op::AllocServerListCtrl,
-    Op::AllocUpdateAccountCtrl,
-    Op::AllocUserListCtrl,
-    Op::AllocAddFriendDialog,
-    Op::AllocAdminActionDialog,
-    Op::AllocBadUserDialog,
-    Op::AllocChooseNetworkAdapterDialog,
-    Op::AllocCreditsDialog,
-    Op::AllocCreateGameDialog,
-    Op::AllocCreateRoomDialog,
-    Op::AllocDirectConnectDialog,
-    Op::AllocLanNameDialog,
-    Op::AllocLanPortDialog,
-    Op::AllocOkCancelDialog,
-    Op::AllocPasswordDialog,
-    Op::AllocRoomDialog,
-    Op::AllocStatusDialog,
-    Op::AllocTOUDialog,
-    Op::AllocCrossPromotionButton,
-    Op::AllocImageTextButton,
-    Op::AllocMaxSplitterButton,
-    Op::AllocGameOptionsCtrl,
-    Op::AllocPlayerOptionsCtrl,
-];
-
 /// An op whose statement threw (WONLobbyGuard.h's `kWonThrown`).
 pub const EE_WON_LOBBY_THROWN: isize = isize::MIN;
 const THROWN: isize = EE_WON_LOBBY_THROWN;
-
-/// Init's locals released, in the original's reverse order of construction (the table, the component config, then
-/// the parser), and `r` answered.
-fn init_exit(op: &dyn Fn(Op, isize) -> isize, made: bool, r: isize) -> isize {
-    if made {
-        op(Op::ResDone, 0);
-        op(Op::ComponentConfigDone, 0);
-    }
-    op(Op::ParserFree, 0);
-    r
-}
 
 /// Init's try (the original's `catch (ConfigObjectException&)`): an op that threw a config error makes its text the
 /// init error and answers 0; any other exception stays recorded (THROWN); 1 when it returned.
@@ -737,69 +544,47 @@ fn config_try(op: &dyn Fn(Op, isize) -> isize, r: isize) -> isize {
     0
 }
 
-fn init(input: isize, init_func: isize, op: &dyn Fn(Op, isize) -> isize) -> isize {
+fn init(op: &dyn Fn(Op, isize) -> isize) -> isize {
+    op(Op::InitErrorClear, 0);
+    op(Op::ParserNew, 0);
+    let result = load_config(op);
+    op(Op::ParserFree, 0);
+    result
+}
+
+fn load_config(op: &dyn Fn(Op, isize) -> isize) -> isize {
     let on = |o: Op| op(o, 0);
-    on(Op::InitErrorClear);
-    on(Op::ParserNew);
     on(Op::ParserWarningsAsErrors);
     match on(Op::ParserOpenDefault) {
-        THROWN => return init_exit(op, false, THROWN),
+        THROWN => return THROWN,
         0 => {
             on(Op::ErrorNotFound);
-            return init_exit(op, false, 0);
+            return 0;
         }
         _ => {}
     }
     match on(Op::ParseTopLevel) {
-        THROWN => return init_exit(op, false, THROWN),
+        THROWN => return THROWN,
         0 => {
             on(Op::ErrorParseHead);
             on(Op::ErrorParseReason);
-            return init_exit(op, false, 0);
+            return 0;
         }
         _ => {}
     }
     let conf = crate::lobbyconf::current();
     set(EeWonLobbyPrvField::LobbyPort, conf.map_or(0, |c| c.lobby_port) as i64);
-    on(Op::ComponentConfigNew);
-    on(Op::LobbyContainerNew);
     let text = |t: &[u8]| [t.as_ptr() as usize, t.len()];
     let resource_directory = conf.map(|c| c.resource_directory.clone()).unwrap_or_default();
     op(Op::SetResourceFolder, text(&resource_directory).as_ptr() as isize);
-    // GetLobbyResourceConfigTable(input)
-    // (in the game the table's Rust object: its loader and control ids registered here, R6 WON round 54)
-    crate::resource::game_init(op(Op::ResInit, input));
-    on(Op::ResGuiInit);
-    for &a in ALLOCATORS {
-        // the allocators Rust adds in the game (lobbyalloc.rs, R6 WON round 54)
-        if !crate::lobbyalloc::prv(a) {
-            on(a);
-        }
-    }
-    crate::srvlistctl::ee_won_lobbyctl_init_columns();
-    for (name, value) in conf.map(|c| c.defines.clone()).unwrap_or_default() {
-        let [a, b] = text(&name);
-        let [c, d] = text(&value);
-        op(Op::DefineAdd, [a, b, c, d].as_ptr() as isize);
-    }
     match on(Op::ReadMaster) {
-        THROWN => return init_exit(op, true, THROWN),
-        0 => {
-            on(Op::ErrorFromConfig);
-            return init_exit(op, true, 0);
-        }
+        THROWN => return THROWN,
+        0 => return 0,
         _ => {}
     }
-    // the try: the logic objects' init, then the caller's (a config error is the init error: the op answers 0)
     let r = config_try(op, on(Op::LogicMgrInit));
     if r != 1 {
-        return init_exit(op, true, r);
-    }
-    if init_func != 0 {
-        let r = config_try(op, op(Op::InitFuncRun, init_func));
-        if r != 1 {
-            return init_exit(op, true, r);
-        }
+        return r;
     }
     // the product ids: CRC16 of the product name and the version (the LAN version)
     let crc = |t: &[u8], r: u16| unsafe { ee_won_net::ffi::ee_won_crc16_put(r, t.as_ptr(), t.len()) };
@@ -809,7 +594,7 @@ fn init(input: isize, init_func: isize, op: &dyn Fn(Op, isize) -> isize) -> isiz
     set(EeWonLobbyPrvField::ProductId, ids.0 as i64);
     set(EeWonLobbyPrvField::LanProductId, ids.1 as i64);
     on(Op::ChatParserInitCommands);
-    init_exit(op, true, 1)
+    1
 }
 
 /// The constructor's statements, in order.
@@ -850,8 +635,6 @@ fn call(prv: usize, call: EeWonLobbyPrvCall, a: isize, b: isize, op: &dyn Fn(Op,
     let on = |o: Op| op(o, 0);
     match call {
         EeWonLobbyPrvCall::Construct => {
-            // the lobby controls' config readers for the game's configs (R6 WON round 54)
-            crate::lobbycfgrd::register_reader();
             // the plain members first (the original's constructor set them first)
             *vals() = Some(Vals::new(prv));
             for &o in CONSTRUCT {
@@ -879,7 +662,7 @@ fn call(prv: usize, call: EeWonLobbyPrvCall, a: isize, b: isize, op: &dyn Fn(Op,
             }
             0
         }
-        EeWonLobbyPrvCall::Init => init(a, b, op),
+        EeWonLobbyPrvCall::Init => init(op),
         EeWonLobbyPrvCall::Destroy => {
             on(Op::LogicMgrKill);
             if on(Op::UdpIs) != 0 {
@@ -946,23 +729,28 @@ pub(crate) mod tests {
     }
 
     fn ok(o: Op) -> isize {
-        matches!(o, Op::ParserOpenDefault | Op::ParseTopLevel | Op::ReadMaster | Op::LogicMgrInit | Op::InitFuncRun)
-            as isize
+        matches!(o, Op::ParserOpenDefault | Op::ParseTopLevel | Op::ReadMaster | Op::LogicMgrInit) as isize
     }
 
     #[test]
     fn init_releases_its_locals_on_every_exit() {
         let _turn = LOBBY.lock().unwrap_or_else(|e| e.into_inner());
-        let (r, log) = run(EeWonLobbyPrvCall::Init, 5, 9, &ok);
+        let (r, log) = run(EeWonLobbyPrvCall::Init, 0, 0, &ok);
         assert_eq!(r, 1);
-        assert_eq!(log[log.len() - 3..], ["ResDone 0", "ComponentConfigDone 0", "ParserFree 0"]);
-        assert!(log.contains(&"ResInit 5".to_string()) && log.contains(&"InitFuncRun 9".to_string()));
-        assert_eq!(log.iter().filter(|l| l.starts_with("Alloc")).count(), 46);
-        let (r, log) = run(EeWonLobbyPrvCall::Init, 5, 0, &|o| if o == Op::ParserOpenDefault { THROWN } else { 0 });
-        assert_eq!((r, log.last().unwrap().as_str()), (THROWN, "ParserFree 0"));
-        let (r, log) = run(EeWonLobbyPrvCall::Init, 5, 0, &|o| if o == Op::LogicMgrInit { 0 } else { ok(o) });
-        assert_eq!((r, log[log.len() - 4].as_str()), (0, "LogicMgrInit 0"));
-        let (r, log) = run(EeWonLobbyPrvCall::Init, 5, 0, &|o| (o == Op::ParserOpenDefault) as isize);
+        assert_eq!(
+            &log[log.len() - 4..],
+            ["ReadMaster 0", "LogicMgrInit 0", "ChatParserInitCommands 0", "ParserFree 0"]
+        );
+        for fail in [Op::ParserOpenDefault, Op::ParseTopLevel, Op::ReadMaster, Op::LogicMgrInit] {
+            for answer in [0, THROWN] {
+                let (r, log) = run(EeWonLobbyPrvCall::Init, 0, 0, &|o| if o == fail { answer } else { ok(o) });
+                assert_eq!(r, answer, "{fail:?}");
+                assert_eq!(log.last().unwrap(), "ParserFree 0");
+                assert_eq!(log.iter().filter(|op| op.as_str() == "ParserFree 0").count(), 1);
+                assert!(!log.iter().any(|op| op.starts_with("ChatParserInitCommands")));
+            }
+        }
+        let (r, log) = run(EeWonLobbyPrvCall::Init, 0, 0, &|o| (o == Op::ParserOpenDefault) as isize);
         assert_eq!(
             (r, log[log.len() - 3].as_str(), log.last().unwrap().as_str()),
             (0, "ErrorParseHead 0", "ParserFree 0")
@@ -980,20 +768,20 @@ pub(crate) mod tests {
                 ok(o)
             }
         };
-        let (r, log) = run(EeWonLobbyPrvCall::Init, 5, 0, &answer);
+        let (r, log) = run(EeWonLobbyPrvCall::Init, 0, 0, &answer);
         assert_eq!(r, 0);
         assert!(log.iter().any(|l| l.starts_with("InitErrorSet")));
         assert_eq!(ee_won_net::exc::kind(), ee_won_net::exc::EeWonExcKind::None);
         // another exception stays recorded and is answered as thrown
         let answer = |o: Op| {
-            if o == Op::InitFuncRun {
+            if o == Op::LogicMgrInit {
                 ee_won_net::exc::raise_file(b"io");
                 THROWN
             } else {
                 ok(o)
             }
         };
-        let (r, _) = run(EeWonLobbyPrvCall::Init, 5, 9, &answer);
+        let (r, _) = run(EeWonLobbyPrvCall::Init, 0, 0, &answer);
         assert_eq!(r, THROWN);
         assert_eq!(ee_won_net::exc::take().0, ee_won_net::exc::EeWonExcKind::File);
     }
@@ -1001,9 +789,11 @@ pub(crate) mod tests {
     /// the plain members are one process-wide state: the tests that make a lobby take turns
     pub(crate) static LOBBY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// No lobby (a test that needs none, holding [`LOBBY`]): the lobbies other tests made and left are gone
-    /// (`destroy_auth_and_the_constructor`'s, prv 1, stays; lobbyrun.rs's tests then saw its run mode, set by their
-    /// own run loop test, in whichever order the tests ran: WON lobby/net 45)
+    /// Construct and clear the shared state while holding LOBBY.
+    pub(crate) fn make_lobby() {
+        run(EeWonLobbyPrvCall::Construct, 0, 0, &|_| 0);
+    }
+
     pub(crate) fn no_lobby() {
         *super::vals() = None;
     }

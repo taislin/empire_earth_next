@@ -4,28 +4,19 @@
 //! All three toolkit forms share the exact same layout in `dbuiback.csv` and `dbuicontrols.csv`: the Caesar battle
 //! background, an ornate silver-framed [`SkinnedPanel`] (`EEGenericBack`, opacity 0.7), a centered title, a file-list
 //! label, a scrollable file list box (with toolkit blue selection highlight), and three framed [`FlatButton`]s
-//! (Load, Cancel, Delete — opacity 0.75 on forms 13 & 20, 1.0 on form 4). State changes and commands dispatch through
-//! `screens::save_load` (and form 4's Cancel triggers its toolkit control 2 `EEUIECancel` event).
+//! (Load, Cancel, Delete — opacity 0.75 on forms 13 & 20, 1.0 on form 4). The forms are model-backed
+//! (`iced_ui::nav`): their file lists are the screen's model, and a button's press runs its control's event, the one
+//! its form's factory made (`screens::save_load`; form 4's Cancel opens the form the load was made for) or the one the
+//! screen's opener hung on it (the lobby's load screen on form 4's).
 
 use ee_iced::{Element, FlatButton, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{Color, Length, Size};
 use iced_widget::{button, column, scrollable, Space, Stack};
 
+use super::nav::GameState;
 use super::theme;
 use super::toolkit_text::{Align, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
-use crate::screens::custom_campaign::{
-    EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_OP_FORM_LIST_SELECT, EE_SCREENS_TEXT_FORM_LIST_DATA,
-};
-use crate::screens::save_load::{
-    SaveLoadHost, EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_GAME_SCREEN_ACTIVE, EE_SCREENS_OP_FORM_LIST_SELECTED,
-    EE_SCREENS_SCL_CANCEL, EE_SCREENS_SCL_DELETE, EE_SCREENS_SCL_LOAD, EE_SCREENS_SL_DELETE, EE_SCREENS_SL_LOAD_GAME,
-    EE_SCREENS_SL_LOAD_SCENARIO, EE_SCREENS_SPL_CANCEL, EE_SCREENS_SPL_DELETE, EE_SCREENS_SPL_LOAD,
-};
-
-/// Form 4 (`in_game_scenario_load_game_screen`) Cancel button control index (`mFormIndex = 2`, `loads_cancel_button`).
-pub const IN_GAME_LOAD_CANCEL_CONTROL: u32 = 2;
-
 /// Which file picker form this screen represents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilePickerKind {
@@ -83,29 +74,35 @@ impl FilePickerKind {
         }
     }
 
-    pub const fn load_event(self) -> u32 {
+    /// The Load, Cancel and Delete buttons' controls.
+    pub const fn buttons(self) -> [u32; 3] {
+        let [_, _, _, load, cancel, delete] = self.text_controls();
+        [load, cancel, delete]
+    }
+
+    /// The control events (`dbuicontrolevents`) of the Load, Cancel and Delete buttons.
+    const fn button_events(self) -> [u32; 3] {
         match self {
-            FilePickerKind::LoadGame => EE_SCREENS_SPL_LOAD,
-            FilePickerKind::InGameLoad => EE_SCREENS_SL_LOAD_GAME,
-            FilePickerKind::Scenario => EE_SCREENS_SCL_LOAD,
+            FilePickerKind::LoadGame => [41, 43, 44],
+            FilePickerKind::InGameLoad => [13, 15, 11],
+            FilePickerKind::Scenario => [101, 103, 104],
         }
     }
 
-    pub const fn cancel_event(self) -> u32 {
-        match self {
-            FilePickerKind::LoadGame => EE_SCREENS_SPL_CANCEL,
-            // Form 4's Cancel is `EEUIECancel` attached to toolkit control 2 (`IN_GAME_LOAD_CANCEL_CONTROL`).
-            FilePickerKind::InGameLoad => 0,
-            FilePickerKind::Scenario => EE_SCREENS_SCL_CANCEL,
-        }
-    }
-
-    pub const fn delete_event(self) -> u32 {
-        match self {
-            FilePickerKind::LoadGame => EE_SCREENS_SPL_DELETE,
-            FilePickerKind::InGameLoad => EE_SCREENS_SL_DELETE,
-            FilePickerKind::Scenario => EE_SCREENS_SCL_DELETE,
-        }
+    /// The screen event of button `control` as the form's factory made it (`EECreateGameEvent`) in the game's state:
+    /// form 4's Load loads a scenario in the editor before the game screen, its Cancel is the factory's
+    /// `EE_SCREENS_CPP_CANCEL_LOAD` (the form the load was made for opened).
+    pub(crate) fn control_event(self, control: u32, game: GameState) -> Option<u32> {
+        let at = self.buttons().iter().position(|&c| c == control)?;
+        let id = self.button_events()[at];
+        let event = match self {
+            FilePickerKind::LoadGame => crate::screens::save_load::sp_load_event_for(id),
+            FilePickerKind::Scenario => crate::screens::save_load::scenario_load_event_for(id),
+            FilePickerKind::InGameLoad => {
+                crate::screens::factories::save_load_event_for(id, game.screen_active, game.in_editor)
+            }
+        };
+        (event != 0).then_some(event)
     }
 }
 
@@ -141,12 +138,10 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sync the selected file index to the toolkit list control (`EE_SCREENS_OP_FORM_LIST_SELECT`).
+    /// Select a row on the file picker's model.
     SelectLine { form: u32, control: u32, line: u32 },
-    /// Dispatch a `screens::save_load` event (`EE_SCREENS_SPL_*` / `EE_SCREENS_SCL_*` / `EE_SCREENS_SL_*`).
-    Event(u32),
-    /// Trigger a toolkit button control (`ButtonUp`) on the active form (used for form 4's `EEUIECancel`).
-    TriggerControl(u32),
+    /// Button `control` pressed: its event run (the one its opener hung on it, else its form's factory's).
+    Press(u32),
 }
 
 /// Snapshot of the file picker's labels and current file list (read on the UI thread).
@@ -159,44 +154,27 @@ pub struct Snapshot {
     pub delete_label: String,
     pub files: Vec<String>,
     pub selected: Option<usize>,
-    pub in_editor: bool,
-    pub screen_active: bool,
 }
 
 impl Snapshot {
-    pub fn read(host: &mut impl SaveLoadHost, kind: FilePickerKind) -> Snapshot {
-        let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
-        let title = string(kind.title_string());
-        let list_label = string(kind.list_label_string());
-        let load_label = string(STR_LOAD);
-        let cancel_label = string(STR_CANCEL);
-        let delete_label = string(STR_DELETE);
-
-        let form = kind.form_id();
-        let control = kind.list_control();
-        let count = host.call(EE_SCREENS_OP_FORM_LIST_COUNT, form, control, 0) as usize;
-        let mut files = Vec::with_capacity(count);
-        for i in 0..count {
-            let raw = host.text(EE_SCREENS_TEXT_FORM_LIST_DATA, (form << 24) | (control << 16) | ((i as u32) & 0xffff));
-            files.push(String::from_utf8_lossy(&raw).into_owned());
+    pub(super) fn localized(kind: FilePickerKind, mut string: impl FnMut(u32) -> String) -> Self {
+        Self {
+            title: string(kind.title_string()),
+            list_label: string(kind.list_label_string()),
+            load_label: string(STR_LOAD),
+            cancel_label: string(STR_CANCEL),
+            delete_label: string(STR_DELETE),
+            ..Self::default()
         }
-        let sel_raw = host.call(EE_SCREENS_OP_FORM_LIST_SELECTED, form + 1, control, 0);
-        let selected = (sel_raw != u32::MAX && (sel_raw as usize) < files.len()).then_some(sel_raw as usize);
-        let in_editor = kind == FilePickerKind::InGameLoad && host.call(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0) != 0;
-        let screen_active =
-            kind == FilePickerKind::InGameLoad && host.call(EE_SCREENS_GAME_SCREEN_ACTIVE, 0, 0, 0) != 0;
+    }
 
-        Snapshot {
-            title,
-            list_label,
-            load_label,
-            cancel_label,
-            delete_label,
-            files,
-            selected,
-            in_editor,
-            screen_active,
+    pub(super) fn read_model(&mut self, kind: FilePickerKind, model: &super::nav::Model) {
+        // The lobby overrides the in-game load title for Play Scenario.
+        let title = model.label(kind.text_controls()[0]);
+        if !title.is_empty() {
+            self.title = String::from_utf8_lossy(&title).into_owned();
         }
+        (self.files, self.selected) = model.file_list(kind.list_control());
     }
 }
 
@@ -281,23 +259,13 @@ impl FilePicker {
         &self.snapshot.files
     }
 
-    fn active_load_event(&self) -> u32 {
-        if self.kind == FilePickerKind::InGameLoad && !self.snapshot.screen_active && self.snapshot.in_editor {
-            EE_SCREENS_SL_LOAD_SCENARIO
-        } else {
-            self.kind.load_event()
-        }
-    }
-
     /// Processes a widget message; returns actions for the UI thread.
     pub fn update(&mut self, message: Message) -> Vec<Action> {
+        let [load, cancel, delete] = self.kind.buttons();
         match message {
-            Message::Load => vec![Action::Event(self.active_load_event())],
-            Message::Cancel => match self.kind {
-                FilePickerKind::InGameLoad => vec![Action::TriggerControl(IN_GAME_LOAD_CANCEL_CONTROL)],
-                _ => vec![Action::Event(self.kind.cancel_event())],
-            },
-            Message::Delete => vec![Action::Event(self.kind.delete_event())],
+            Message::Load => vec![Action::Press(load)],
+            Message::Cancel => vec![Action::Press(cancel)],
+            Message::Delete => vec![Action::Press(delete)],
             Message::SelectFile(idx) => {
                 if idx >= self.snapshot.files.len() {
                     return Vec::new();
@@ -306,10 +274,7 @@ impl FilePicker {
                 let control = self.kind.list_control();
                 if self.snapshot.selected == Some(idx) {
                     // Second click on the already-selected file loads it (matching double-click).
-                    vec![
-                        Action::SelectLine { form, control, line: idx as u32 },
-                        Action::Event(self.active_load_event()),
-                    ]
+                    vec![Action::SelectLine { form, control, line: idx as u32 }, Action::Press(load)]
                 } else {
                     self.snapshot.selected = Some(idx);
                     vec![Action::SelectLine { form, control, line: idx as u32 }]
@@ -461,9 +426,6 @@ type ButtonRow<'a> = (&'static str, &'a str, Message, [f32; 4], bool, u32);
 
 /// The buttons' border (`dbuicontrols`: 2).
 const BUTTON_BORDER: f32 = 2.0;
-
-/// Explicit re-export of the list selection op used by `iced_ui/mod.rs` when dispatching `Action::SelectLine`.
-pub const OP_FORM_LIST_SELECT: u32 = EE_SCREENS_OP_FORM_LIST_SELECT;
 
 #[cfg(test)]
 #[path = "file_picker_tests.rs"]

@@ -67,16 +67,10 @@ pub fn sim_driver_main(args: &[String]) -> i32 {
     ee_base::plat_core::sim::PlatDebugSetHandler(Some(ee_sim_driver_debug));
     #[cfg(windows)]
     super::fault::install("EE-SIM");
-    // Linux, where a bench machine has no display: SDL's dummy video driver (the hidden window needs none, and
-    // nothing is presented; macOS keeps Cocoa: its windows are Metal windows, which the dummy driver refuses). The
-    // GPU device the renderer still creates is any Vulkan adapter, on a machine without a GPU Mesa's lavapipe, kept
-    // to one rasterizer thread (it starts one per core, and a bench runs one simulation per core). The environment
-    // wins over both.
+    // Each headless benchmark process needs only one software rasterizer thread.
     #[cfg(all(unix, not(target_os = "macos")))]
-    for (name, value) in [("SDL_VIDEO_DRIVER", "dummy"), ("LP_NUM_THREADS", "1")] {
-        if std::env::var_os(name).is_none() {
-            super::stdio::set_env(name, value);
-        }
+    if std::env::var_os("LP_NUM_THREADS").is_none() {
+        super::stdio::set_env("LP_NUM_THREADS", "1");
     }
     EE_SIM_DRIVER_CONTINUE
 }
@@ -124,17 +118,14 @@ pub fn ee_sim_driver_start() {
     }
 }
 
-/// After every communications tick (gPlatSimAfterTick: the physics thread, under the world's write lock).
-pub fn ee_sim_driver_after_tick() {
-    if let Some(d) = driver::driver() {
-        // the sounds' mixer and scavenger run on the game's clock, so a channel is free at the same game time in
-        // every run
-        let physics = super::sim_host::physics();
-        if physics.present {
-            ee_audio::sound::managerobj::advance_game_clock(i64::from(physics.game_ms));
-        }
-        d.after_tick();
-    }
+/// The physics thread advances audio and driver state on the same session clock.
+pub fn ee_sim_driver_after_tick(
+    d: &driver::Driver,
+    owner: &dyn ee_sim::world::game_hooks::GameWorld,
+    shared: &ee_sim::world::game_hooks::SharedWorld,
+) {
+    ee_audio::sound::managerobj::advance_game_clock(i64::from(shared.clock.saved().mGameTime));
+    d.after_tick(owner, shared);
 }
 
 /// After every physics tick of the headless loop (--dump-tick; gPhysicsAfterTickHook).

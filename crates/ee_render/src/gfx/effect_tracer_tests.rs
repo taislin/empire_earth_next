@@ -104,7 +104,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster { fog: 1, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -179,7 +179,6 @@ fn the_draw_stretches_the_model_and_restores_it() {
             "own texture",
             "transform 3 4 0",
             "stretch 6 0.5 0.25",
-            "prepare",
             "draw 1",
             "fog 1",
             "unstretch"

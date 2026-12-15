@@ -30,6 +30,9 @@ use crate::screens::civ_builder::{
 use crate::screens::civ_list::{self, TOKEN_CATEGORY, TOKEN_NAME, TOKEN_POINTS, TOKEN_UPGRADE, TOKEN_VALUE};
 use crate::screens::civ_whole::IDS_SPECIAL_POWERS;
 
+/// The help banner's delay (`dbuiforms.csv` civbuilder_main_form and its dialogs: `mHelpTextTimeDelay` 800).
+pub const HELP_DELAY: theme::HelpDelay = theme::HelpDelay::ms(800);
+
 /// Form IDs (`dbuiforms.csv`).
 pub const FORM_CIV_BUILDER: u32 = 7;
 pub const FORM_CIV_NAME: u32 = 15;
@@ -142,7 +145,7 @@ const FILE_LIST_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
 const FILE_SELECTED_BG: Color = Color::from_rgba8(50, 90, 150, 0.85);
 const FILE_HOVER_BG: Color = Color::from_rgba8(40, 60, 95, 0.65);
 
-/// Toolkit `UIScrollBar` metrics (`ee_ui::list::SCROLL_BAR_WIDTH`, `ee_ui::scrollbar::BUTTON`, `hud_bodies.rs`).
+/// Scrollbar width and button size in the original list layout.
 pub(crate) const SCROLL_BAR_WIDTH: f32 = 20.0;
 const SCROLL_BUTTON_SIZE: f32 = 20.0;
 const UPGRADE_SCROLL_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.2);
@@ -173,7 +176,7 @@ pub enum ScrollList {
 }
 
 impl ScrollList {
-    /// Toolkit `(form_id, control_id)` owning this list's scrollbar (`EeUiListCall::DisplayLine` / `SetScrollValue`).
+    /// The `(form_id, control_id)` of the list (its first line shown is the model's: `CivListBox::scroll`).
     pub const fn toolkit_target(self) -> (u32, u32) {
         match self {
             ScrollList::Available => (FORM_CIV_BUILDER, CTL_AVAILABLE_LIST),
@@ -182,14 +185,6 @@ impl ScrollList {
             ScrollList::LoadFiles => (FORM_CIV_LOAD, CTL_LOAD_FILE_LIST),
         }
     }
-}
-
-/// Pending toolkit scrollbar sync (`EeUiListCall::SetScrollValue` -> `Op::BarSetValue`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollSync {
-    pub form: u32,
-    pub control: u32,
-    pub offset: usize,
 }
 
 /// Per-list row scroll offsets (`UIListBox::mStartingDisplayLine` / `EeUiListCall::DisplayLine`).
@@ -223,10 +218,10 @@ impl ScrollOffsets {
 
 /// Pure geometry and step calculations for a toolkit vertical `UIScrollBar` / `UISlider`.
 ///
-/// Matches `ee_ui::slider` (`UISlider::init` / `loc_from_range` / `range_from_loc`): the thumb is a square
+/// Matches `ee_base::plat_ui::slider` (`UISlider::init` / `loc_from_range` / `range_from_loc`): the thumb is a square
 /// `SCROLL_BUTTON_SIZE x SCROLL_BUTTON_SIZE` (`20 x 20` `DragBar` orb) clamped to the track height, positioned
 /// along `0..=(track_height - thumb_height)` proportionally to `scroll_offset / max_scroll`.
-/// Page step matches `ee_ui::list::check_scroll_bar`: `visible_rows.saturating_sub(1).max(1)`.
+/// Page steps keep one row visible and advance by at least one row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollGeometry {
     pub total_rows: usize,
@@ -315,8 +310,7 @@ impl ScrollGeometry {
     }
 }
 
-/// Toolkit wheel step per event (`ee_ui::manager::wheel_scroll_amount` -> `listobj.rs:1193` `BarIncrementBy`):
-/// exact +/-1 row per wheel event regardless of delta magnitude.
+/// Each wheel event scrolls exactly one row regardless of delta magnitude.
 pub(crate) const WHEEL_STEP_ROWS: i32 = 1;
 
 pub(crate) fn wheel_delta_rows(delta: mouse::ScrollDelta, row_height: f32) -> i32 {
@@ -908,7 +902,8 @@ pub enum UpgradeRow {
     Upgrade { line: u32, upgrade_id: u32, label: String, points: String, selected: bool },
 }
 
-/// Parses raw `'/'`-separated `EECBUIListBox` lines into display rows (matching `civ_list::draw_text`).
+/// Parses raw `'/'`-separated `EECBUIListBox` lines into display rows (as the toolkit's `EECBUIListBox::DrawTextA`
+/// drew them).
 pub fn parse_upgrade_rows(
     host: &mut impl CivUiHost,
     raw_lines: &[Vec<u8>],
@@ -1151,10 +1146,29 @@ pub enum Message {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Event(u32),
-    BuyUpgrade { line: u32 },
-    ReturnUpgrade { line: u32 },
-    SetEditText { form: u32, control: u32, text: String },
-    SelectFile { form: u32, control: u32, line: u32, event: Option<u32> },
+    BuyUpgrade {
+        line: u32,
+    },
+    ReturnUpgrade {
+        line: u32,
+    },
+    SetEditText {
+        form: u32,
+        control: u32,
+        text: String,
+    },
+    SelectFile {
+        form: u32,
+        control: u32,
+        line: u32,
+        event: Option<u32>,
+    },
+    /// The list's first line shown (form, control) set (its scroll bar moved).
+    Scroll {
+        form: u32,
+        control: u32,
+        offset: usize,
+    },
 }
 
 /// Builds a single-image [`ButtonSkin`] from a 256 x 256 icon sheet row (`0..128` normal, `128..256` pressed).
@@ -1250,7 +1264,7 @@ impl Assets {
             accept_skin: icon_button_skin(&buttons_02, 0),
             exit_skin: icon_button_skin(&buttons_02, 128),
             panel,
-            // `ee_ui::managerobj::CUTS`: SbUpNormal, SbDownNormal, DragBar
+            // Atlas cells for SbUpNormal, SbDownNormal and DragBar.
             scroll_up: cell(40, 60, 20, 40),
             scroll_down: cell(100, 120, 20, 40),
             scroll_thumb: cell(80, 100, 40, 60),
@@ -1287,9 +1301,10 @@ pub struct CivBuilderScreen {
     assets: Assets,
     snap: Snapshot,
     help: Option<HelpTarget>,
-    /// Current toolkit scrollbar offsets (`EeUiListCall::DisplayLine`) for the four lists.
+    /// the pointer's rest (the help banner's delay)
+    pointer_rest: std::time::Duration,
+    /// The four lists' first lines shown.
     scroll: ScrollOffsets,
-    pending_scrolls: Vec<ScrollSync>,
     /// True while Form 15 (`DialogSnapshot::Name`) has its initial all-selected text (`UIEditBox` focus highlight).
     name_all_selected: bool,
     /// The toolkit's fonts for the labels (`toolkit_text`; every civ builder text control scales to its rectangle).
@@ -1322,6 +1337,17 @@ fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Ele
 impl CivBuilderScreen {
     /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
     /// depends on it.
+    /// How long the game's pointer has rested (the runtime's, each frame): the help banner waits for
+    /// [`HELP_DELAY`].
+    pub fn set_pointer_rest(&mut self, rested: std::time::Duration) {
+        self.pointer_rest = rested;
+    }
+
+    /// The hovered medallion whose help waits (the runtime's help delay).
+    pub fn help_key(&self) -> Option<theme::HelpKey> {
+        self.help.map(|t| t as theme::HelpKey)
+    }
+
     pub fn set_render_scale(&mut self, scale: f32) {
         self.fonts.set_render_scale(scale);
     }
@@ -1343,16 +1369,11 @@ impl CivBuilderScreen {
             assets,
             snap,
             help: None,
+            pointer_rest: std::time::Duration::ZERO,
             scroll,
-            pending_scrolls: Vec::new(),
             name_all_selected,
             fonts: FontCache::default(),
         }
-    }
-
-    /// Drains any pending toolkit scrollbar syncs produced by `Message::ScrollSet`.
-    pub fn take_pending_scroll_syncs(&mut self) -> Vec<ScrollSync> {
-        std::mem::take(&mut self.pending_scrolls)
     }
 
     /// Current scroll offset (first visible row index) for `list`.
@@ -1367,7 +1388,7 @@ impl CivBuilderScreen {
     }
 
     /// Rectangle of the covering modal form (Form 15 uses `RECT_NAME_BG`, Forms 16/17 use `RECT_DIALOG_BG`),
-    /// matching toolkit `ResetClippedForms` (`ee_ui/manager.rs:226-235`).
+    /// matching the original `ResetClippedForms` bounds.
     pub(crate) fn modal_covering_rect(&self, size: Size) -> Option<Rectangle> {
         match self.snap.dialog {
             DialogSnapshot::None => None,
@@ -1382,7 +1403,6 @@ impl CivBuilderScreen {
         self.name_all_selected = matches!(snap.dialog, DialogSnapshot::Name { .. });
         self.snap = snap;
         self.help = None;
-        self.pending_scrolls.clear();
     }
 
     /// Refreshes the snapshot on live state changes (e.g. after buying/returning an upgrade).
@@ -1479,8 +1499,7 @@ impl CivBuilderScreen {
             Message::ScrollSet { list, offset } => {
                 self.scroll.set(list, offset);
                 let (form, control) = list.toolkit_target();
-                self.pending_scrolls.push(ScrollSync { form, control, offset });
-                Vec::new()
+                vec![Action::Scroll { form, control, offset }]
             }
         }
     }
@@ -1551,7 +1570,7 @@ impl CivBuilderScreen {
         // `EECBUIListBox` uses 1px inter-row leading over `tahoma_12` scaled to 13px (`line_height + 1 = 16px`
         // at 1024x768) and draws 1px inside the control's top edge (`border = 0` -> `inset = 1.0`).
         let row_h = norm_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
-        // `ee_ui::list::List::set_rectangle` computes `floor(rect.h - 2 * border) / line_height` (border >= 1).
+        // Subtract the one-pixel border on each side before counting complete rows.
         let visible_rows = visible_row_count((list_height - 2.0).max(0.0), row_h).max(1);
         let needs_sb = list_needs_scrollbar(rows.len(), list_height, row_h);
         let max_scroll = rows.len().saturating_sub(visible_rows);
@@ -1811,9 +1830,8 @@ impl CivBuilderScreen {
             Length::Fixed(r.height),
         ));
 
-        // When a modal sub-dialog (Form 15/16/17) is open above Form 7, toolkit `ResetClippedForms`
-        // (`ee_ui/manager.rs:226-235`) + `DrawClippedText` (`ee_ui/draw.rs:106`) clips underlying
-        // `EECBUIListBox` text out of each covering form's own rectangle (leaving highlight quads unclipped).
+        // Dialogs 15–17 clip the list text underneath them on Form 7.
+        // The selection highlights retain their original bounds.
         let covering_rect = self.modal_covering_rect(size);
 
         // Control 7 (203): Available Bonuses List Box (right column)
@@ -1974,7 +1992,7 @@ impl CivBuilderScreen {
 
         // Control 20 (828): Tooltip banner
         if interactive {
-            if let Some(help) = self.help_text() {
+            if let Some(help) = HELP_DELAY.shown(self.help_text(), self.pointer_rest) {
                 layers.push(theme::place(
                     theme::help_banner(help, sx, sy),
                     0.0,

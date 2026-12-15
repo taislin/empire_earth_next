@@ -28,11 +28,6 @@ pub mod world;
 pub struct EeCxxTsThread {
     _opaque: [u8; 0],
 }
-/// `TSEvent` (a Rust event, ee_base ts).
-#[repr(C)]
-pub struct EeCxxTsEvent {
-    _opaque: [u8; 0],
-}
 /// `TSCriticalSection` (a Rust section, ee_base ts).
 #[repr(C)]
 pub struct EeCxxTsSection {
@@ -41,11 +36,6 @@ pub struct EeCxxTsSection {
 /// `GESurface` (a reference-counted C++ object over its Rust surface).
 #[repr(C)]
 pub struct EeCxxGeSurface {
-    _opaque: [u8; 0],
-}
-/// `GETexture` (a reference-counted C++ object over its Rust texture).
-#[repr(C)]
-pub struct EeCxxGeTexture {
     _opaque: [u8; 0],
 }
 /// `GEWindow` (a C++ object that is its Rust window alone).
@@ -66,17 +56,6 @@ pub struct EeCxxRtsGraphics {
 /// `GERasterizer`.
 #[repr(C)]
 pub struct EeCxxGeRasterizer {
-    _opaque: [u8; 0],
-}
-/// `UIManager`.
-#[repr(C)]
-pub struct EeCxxUiManager {
-    _opaque: [u8; 0],
-}
-/// ee_render gfx mouse_frame.rs' `EeGfxMouseFrame` (not C-layout: its own crate's object), as the mouse's record
-/// holds it (renamed `struct EeGfxMouseFrame`).
-#[repr(C)]
-pub struct EeCxxGfxMouseFrame {
     _opaque: [u8; 0],
 }
 /// ee_base time's `EeTimeTimer` (not C-layout), as the physics' record holds it (renamed `struct EeTimeTimer`).

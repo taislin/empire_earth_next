@@ -1,9 +1,22 @@
-//! The post-game summary's C++ reads (`UI Events/EEScreens.cpp`: the original's `ee_screenscpp_pgs_history`,
-//! `_pgs_record` and the `EE_SCREENS_GAME_PGS_ADD_SERIES` / `_WINDOW` cases) in Rust over one-statement C++ shims
-//! (UI lane round 9; the shims are `ee_screenscpp_pgs_*` and `_pr_*` in `EEScreens.cpp`).
+//! History and player records for the post-game summary, read through the game host.
 
 use crate::screens::game_cpp::Cpp;
-use crate::screens::post_game::{EeScreensPgsHistory, EeScreensPgsRecord};
+use crate::screens::post_game::{EeScreensPgsHistory, EeScreensPgsRecord, EE_SCREENS_TEXT_PGS_CAMPAIGN};
+
+/// The original view reads the first NUL-terminated field of the requested text group.
+pub(crate) fn history_text(c: &mut impl Cpp, which: u32, record: u32) -> Vec<u8> {
+    use crate::screens::game_view::{EE_SCREENS_VIEW_TEXTS_RECORD, EE_SCREENS_VIEW_TEXTS_WORLD};
+    let (group, arg) = if which == EE_SCREENS_TEXT_PGS_CAMPAIGN {
+        (EE_SCREENS_VIEW_TEXTS_WORLD, 0)
+    } else {
+        (EE_SCREENS_VIEW_TEXTS_RECORD, record)
+    };
+    let mut text = crate::screens::game_view_calls::texts(c, group, arg);
+    if let Some(end) = text.iter().position(|&b| b == 0) {
+        text.truncate(end);
+    }
+    text
+}
 
 /// The series of the epochs (its points: the epochs reached) and the territory's, the one whose rises count.
 const PR_SERIES_EPOCHS: u32 = 12;
@@ -63,32 +76,26 @@ pub(crate) fn record<C: Cpp + ?Sized>(c: &mut C, index: u32) -> EeScreensPgsReco
     r
 }
 
-/// `EE_SCREENS_GAME_PGS_ADD_SERIES`: record `record`'s series `series` (time, value pairs) into the line graph's
-/// stored graph `series`, in the record's colour.
-pub(crate) fn add_series<C: Cpp + ?Sized>(c: &mut C, form: usize, record: u32, series: u32) {
-    c.pr_series_load(record, series);
-    let count = c.pr_series_count();
-    let mut pairs: Vec<i32> = Vec::with_capacity(2 * count as usize);
-    for i in 0..count {
-        pairs.push(c.pr_series_time(i) as i32);
-        pairs.push(c.pr_series_value(i) as i32);
-    }
-    c.pgs_graph_add_series(form, pairs.as_ptr() as usize, count, series, record);
-}
-
-/// `EE_SCREENS_GAME_PGS_WINDOW`: the game window's width (`which` non-zero) or height.
-pub(crate) fn window<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32) -> u32 {
-    if which != 0 {
-        c.pgs_window_width(form)
-    } else {
-        c.pgs_window_height(form)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::screens::game_cpp::Fake;
+
+    #[test]
+    fn post_game_reads_campaign_and_player_names_without_a_form() {
+        use crate::screens::post_game::EE_SCREENS_TEXT_PGS_NAME;
+        let mut f = Fake::default();
+        f.text("gt_world_campaign_name", b"Roman")
+            .answer("gt_record_count", &[2, 2])
+            .text("gt_record_name", b"Ann\0unused");
+        assert_eq!(history_text(&mut f, EE_SCREENS_TEXT_PGS_CAMPAIGN, 0), b"Roman");
+        assert_eq!(history_text(&mut f, EE_SCREENS_TEXT_PGS_NAME, 1), b"Ann");
+        assert!(history_text(&mut f, EE_SCREENS_TEXT_PGS_NAME, 2).is_empty());
+        assert_eq!(
+            f.calls(),
+            "gt_world_campaign_name([])\ngt_record_count()\ngt_record_name(1, [])\ngt_record_count()"
+        );
+    }
 
     #[test]
     fn the_history_reads_the_current_slot_only_for_a_record_in_range() {
@@ -119,19 +126,5 @@ mod tests {
         let mut f = Fake::default();
         f.answer("pr_series_count", &[1]);
         assert_eq!(record(&mut f, 0).epoch_second, 0);
-    }
-
-    #[test]
-    fn a_series_goes_to_the_graph_as_time_value_pairs() {
-        let mut f = Fake::default();
-        f.answer("pr_series_count", &[2]).answer("pr_series_time", &[10, 20]).answer("pr_series_value", &[1, 2]);
-        add_series(&mut f, 0x40, 3, 7);
-        let calls = f.calls();
-        assert!(calls.starts_with("pr_series_load(3, 7)\npr_series_count()\npr_series_time(0)\npr_series_value(0)"));
-        assert!(calls.lines().last().unwrap().starts_with("pgs_graph_add_series(64, "));
-        assert!(calls.ends_with(", 2, 7, 3)"));
-        let mut f = Fake::default();
-        f.answer("pgs_window_width", &[800]).answer("pgs_window_height", &[600]);
-        assert_eq!((window(&mut f, 1, 1), window(&mut f, 1, 0)), (800, 600));
     }
 }

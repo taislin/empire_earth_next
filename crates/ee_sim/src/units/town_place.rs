@@ -34,13 +34,12 @@ pub fn take() -> Vec<Building> {
 /// Makes every listed town building, built and paid for, at its footprint's middle. Returns how many were made.
 #[cfg(not(test))]
 pub fn place_pending() -> usize {
-    use crate::units::cu_body::game::ee_units_cu_body;
-    use crate::units::cu_body::EE_UNITS_CU_DO_SET_BUILT;
-
     // the first ticks run before the class table is installed (`body_of` read a null class and crashed): wait for
     // the game's clock
-    let ready =
-        crate::world::game_hooks::with_world(|w| w.map().is_some()) && crate::units::goal_obj::game_time() >= 2000;
+    let ready = crate::world::game_hooks::with_world(|w| {
+        w.map().is_some()
+            && crate::world::WorldView::from_world(w).is_some_and(|v| v.game_time() >= 2000)
+    });
     if !ready {
         return 0;
     }
@@ -48,20 +47,23 @@ pub fn place_pending() -> usize {
     let mut made = 0;
     for b in pending {
         // the class by its table index to the class object's handle (`create_unit_at` takes the handle)
-        let class = crate::units::goal_obj::with_world_read(|t| {
-            crate::world::view::ClassView::by_index(t, b.class as usize).map(|c| c.handle())
-        });
+        let class = crate::world::game_hooks::with_world(|w| w.unit_classes().handle_at(b.class as usize));
         let Some(class) = class else { continue };
         let mut m = ee_base::math::types::GeTransformation::IDENTITY.m;
         m[0][3] = b.x;
         m[1][3] = b.y;
-        let unit = crate::units::uck_dispatch::game::create_unit_at(class, 0, Some(m), i64::from(b.player), 0) as u64;
+        let unit = crate::units::uck_dispatch::game::create_unit_at(
+            crate::units::rec::ClassRef::Handle(class),
+            0,
+            Some(m),
+            i64::from(b.player),
+            0,
+        ) as u64;
         if unit == 0 {
             continue;
         }
         // (a building made this way is unbuilt: the editor's Create sets it built and paid, as the mapgen did)
-        ee_units_cu_body(EE_UNITS_CU_DO_SET_BUILT, unit as usize as *mut core::ffi::c_void, 1, 1, 1);
-        crate::units::rec::with_unit_mut(unit, |u| u.complex.mIsPaidFor = true);
+        crate::units::cu_body::game::set_built_with_input(unit, true, false, true, |_| {});
         made += 1;
     }
     made

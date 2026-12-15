@@ -35,10 +35,12 @@ pub const EE_SCREENS_MF_OP_SET_FIELD: u32 = 7;
 /// The error log's (control 0x1b) `SetLine(a, mStrings[a])`.
 pub const EE_SCREENS_MF_OP_LOG_LINE: u32 = 8;
 /// `gViewport.GetViewRectangle()` into io.f (left, top, right, bottom).
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_VIEW_RECT: u32 = 9;
 /// `GetManager()->GetCurrentForm() == this`.
 pub const EE_SCREENS_MF_OP_IS_CURRENT: u32 = 10;
 /// `GetManager()->AddDirtyRectangle(io.f, this)`.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_ADD_DIRTY: u32 = 11;
 /// `mPoll->Poll()`: the elapsed ticks.
 pub const EE_SCREENS_MF_OP_POLL: u32 = 12;
@@ -67,6 +69,7 @@ pub const EE_SCREENS_MF_OP_CLEAR_GHOSTS: u32 = 23;
 /// The wall mode's `mStart` into io.f[0..2].
 pub const EE_SCREENS_MF_OP_WALL_START: u32 = 24;
 /// `EEPreviewWall` of the a tiles at b (x, y pairs of i32) for the wall mode's technology and player.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_PREVIEW_WALL: u32 = 25;
 /// `EEPreviewPlacement(gMouse->mPosition)`.
 pub const EE_SCREENS_MF_OP_PREVIEW_PLACEMENT: u32 = 26;
@@ -83,8 +86,10 @@ pub const EE_SCREENS_MF_OP_POPULATION: u32 = 31;
 /// The current player's `GetPopulationLimit(false)`.
 pub const EE_SCREENS_MF_OP_POPULATION_LIMIT: u32 = 32;
 /// The held text = the a bytes at b (UTF-8).
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_TEXT_SET: u32 = 33;
 /// The held text's length in bytes; with b not 0, its bytes copied to b (a bytes at most).
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_TEXT_GET: u32 = 34;
 /// The label a's text differs from the held text.
 pub const EE_SCREENS_MF_OP_LABEL_DIFFERS: u32 = 35;
@@ -92,10 +97,6 @@ pub const EE_SCREENS_MF_OP_LABEL_DIFFERS: u32 = 35;
 pub const EE_SCREENS_MF_OP_LABEL_SET_TEXT: u32 = 36;
 /// `gWorld.mVictoryEnabled`.
 pub const EE_SCREENS_MF_OP_VICTORY_ENABLED: u32 = 37;
-/// `gWorld.GetNumTeams()`.
-pub const EE_SCREENS_MF_OP_NUM_TEAMS: u32 = 38;
-/// The team a's `mVictoryCondition->GetWonderCountdown(io.n[0])`: the winner (a pointer, 0 for none).
-pub const EE_SCREENS_MF_OP_COUNTDOWN: u32 = 39;
 /// The control a's `SetDisplayMode(b)`.
 pub const EE_SCREENS_MF_OP_SET_MODE: u32 = 40;
 /// The control a's `GetDisplayMode()`.
@@ -196,8 +197,10 @@ pub const EE_SCREENS_MF_OP_MOUSE_TEST: u32 = 85;
 /// `mKeyboardModes[a]` = b (the keyboard mode: 2 the cinematic's, `EE_SCREENS_MF_KEYBOARD_CINEMATIC`; else none).
 pub const EE_SCREENS_MF_OP_KEYBOARD_TEST: u32 = 86;
 /// `mWheelZoom = EECreateScreenEvent(a)`; `SetMouseWheelMoveEvent(mWheelZoom)`.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_WHEEL_ZOOM: u32 = 87;
 /// `mGrabScroll = EECreateGrabScroll(a)`; the middle button's pressed and unpressed event.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_GRAB_SCROLL: u32 = 88;
 /// `AddHotKey`: a the key and three modifiers (16 bits each, low first), b the group (low 32 bits) and the always
 /// flag (bit 32), io.n[0] the just pressed (low) and pressed events, io.n[1] the just unpressed (low) and double
@@ -315,6 +318,11 @@ pub struct EeScreensMainFormIo {
     pub n: [i64; 2],
 }
 
+pub trait StatusHost: FormHost {
+    /// Winner handles and seconds left for the teams with a countdown.
+    fn wonder_countdowns(&mut self) -> Vec<(i64, u32)>;
+}
+
 pub trait FormHost {
     fn op(&mut self, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64;
     /// The held text = `text`.
@@ -357,7 +365,9 @@ fn um_ceil(value: f32) -> i32 {
 }
 
 /// `EEUIFMainGame::CopyData` (0x264dc4): `UIForm::CopyData`'s result.
-pub fn copy_data(h: &mut impl FormHost) -> i64 {
+pub fn copy_data(h: &mut impl StatusHost) -> i64 {
+    // Iced draws the entire overlay. Only the original replay needs damage rectangles.
+    #[cfg(test)]
     let view = h.io(EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, EeScreensMainFormIo::default());
     h.a(EE_SCREENS_MF_OP_ERROR_LOCK, 1);
     let selected =
@@ -370,6 +380,7 @@ pub fn copy_data(h: &mut impl FormHost) -> i64 {
         h.set_field(EE_SCREENS_MF_FIELD_STRINGS_CHANGED, 0);
     }
     h.a(EE_SCREENS_MF_OP_ERROR_LOCK, 0);
+    #[cfg(test)]
     if !h.t(EE_SCREENS_MF_OP_IS_CURRENT) {
         let mut dirty = view;
         dirty.f[2] -= 1.0;
@@ -449,7 +460,7 @@ fn preview_wall(h: &mut impl FormHost) {
 }
 
 /// `EEUIFMainGame::RefreshStatus` (0x266a3b).
-pub fn refresh_status(h: &mut impl FormHost) {
+pub fn refresh_status(h: &mut impl StatusHost) {
     // the five resources, set when the label's number differs
     for i in 0..5 {
         let value = h.a(EE_SCREENS_MF_OP_RESOURCE, i) as i32;
@@ -547,16 +558,8 @@ pub fn refresh_status(h: &mut impl FormHost) {
 
 /// The wonder countdowns: each team's winner and time left, shortest first (a stable sort: `std::sort`'s insertion
 /// sort for so few rows), in labels 0xe..0x12; the labels left over hidden.
-fn wonder_countdowns(h: &mut impl FormHost) {
-    let teams = h.a(EE_SCREENS_MF_OP_NUM_TEAMS, 0) as u32;
-    let mut rows: Vec<(i64, u32)> = Vec::new();
-    for t in 0..teams {
-        let mut io = EeScreensMainFormIo::default();
-        let winner = h.op(EE_SCREENS_MF_OP_COUNTDOWN, t as i64, 0, &mut io);
-        if winner != 0 {
-            rows.push((winner, io.n[0] as u32));
-        }
-    }
+fn wonder_countdowns(h: &mut impl StatusHost) {
+    let mut rows = h.wonder_countdowns();
     rows.sort_by_key(|r| r.1);
     let mut row = 0usize;
     let mut control = EE_SCREENS_MF_CTL_WONDER;
@@ -987,7 +990,10 @@ pub fn construct(h: &mut impl FormHost) {
     for (mode, test) in KEYBOARD_TESTS {
         h.ab(EE_SCREENS_MF_OP_KEYBOARD_TEST, mode, test);
     }
+    // Only the recorded constructor trace registers toolkit mouse events.
+    #[cfg(test)]
     h.a(EE_SCREENS_MF_OP_WHEEL_ZOOM, EE_SCREENS_CAM_WHEEL_ZOOM as i64);
+    #[cfg(test)]
     h.a(EE_SCREENS_MF_OP_GRAB_SCROLL, 0);
     for k in hot_keys() {
         add_hot_key(h, &k);
@@ -1044,11 +1050,16 @@ pub fn set_entity_group(h: &mut impl FormHost, group: i64) {
     h.set_field(EE_SCREENS_MF_FIELD_ENTITY_GROUP, group);
     h.a(EE_SCREENS_MF_OP_GROUP, EE_SCREENS_MF_GROUP_SELECT);
     set_ui_state(h, 0);
-    let view = h.io(EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, EeScreensMainFormIo::default()).f;
-    let size = h.io(EE_SCREENS_MF_OP_WINDOW_SIZE, 1, 0, EeScreensMainFormIo::default()).n;
-    let dirty =
-        EeScreensMainFormIo { f: [0.0, view[3], size[0] as u32 as f32, size[1] as u32 as f32], ..Default::default() };
-    h.io(EE_SCREENS_MF_OP_ADD_DIRTY, 0, 0, dirty);
+    #[cfg(test)]
+    {
+        let view = h.io(EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, EeScreensMainFormIo::default()).f;
+        let size = h.io(EE_SCREENS_MF_OP_WINDOW_SIZE, 1, 0, EeScreensMainFormIo::default()).n;
+        let dirty = EeScreensMainFormIo {
+            f: [0.0, view[3], size[0] as u32 as f32, size[1] as u32 as f32],
+            ..Default::default()
+        };
+        h.io(EE_SCREENS_MF_OP_ADD_DIRTY, 0, 0, dirty);
+    }
     h.a(EE_SCREENS_MF_OP_ALL_DIRTY, 0);
 }
 
@@ -1178,8 +1189,6 @@ pub const EE_SCREENS_MF_OP_HAS_TECHS: u32 = 127;
 pub const EE_SCREENS_MF_OP_TEXT_EPOCH_TITLE: u32 = 128;
 /// `SetStatusText(held text)`.
 pub const EE_SCREENS_MF_OP_STATUS_TEXT: u32 = 129;
-/// `mUnitInfoBackground = GetBackgroundByID(0x64)`.
-pub const EE_SCREENS_MF_OP_UNIT_INFO_BACKGROUND: u32 = 130;
 /// `EEPostGraphicsAll()`, `gGraphics->PostFadeIn(0)`.
 pub const EE_SCREENS_MF_OP_POST_GRAPHICS: u32 = 131;
 /// `gUIManager->GetMainGameForm()->GetEntityGroup(a)->Enable()` (b 1) or `Disable()` (b 0).
@@ -1200,8 +1209,6 @@ pub const EE_SCREENS_MF_OP_USING_CARBON: u32 = 138;
 pub const EE_SCREENS_MF_OP_MEDIA: u32 = 139;
 /// a 1: the media's `LoadMedia()`; a 0: the old media's `UnloadMedia()`.
 pub const EE_SCREENS_MF_OP_MEDIA_LOAD: u32 = 140;
-/// The bitmap background a's `SetBitmapTexture(the media's mTextures[b])`.
-pub const EE_SCREENS_MF_OP_BG_TEXTURE: u32 = 141;
 /// `GetManager()->RedrawAll()`.
 pub const EE_SCREENS_MF_OP_REDRAW_ALL: u32 = 142;
 /// The scrolling text's (0xd3) `StopScrolling()`.
@@ -1217,6 +1224,7 @@ pub const EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH: u32 = 147;
 /// The icon bar's (0xde) `Update()` when it exists.
 pub const EE_SCREENS_MF_OP_ICON_BAR_UPDATE: u32 = 148;
 /// The background a's `DrawBackground(its rectangle)`.
+#[cfg(test)]
 pub const EE_SCREENS_MF_OP_DRAW_BACKGROUND: u32 = 149;
 /// `gUIManager->mMainGameForm->mUIState`.
 pub const EE_SCREENS_MF_OP_MAIN_UI_STATE: u32 = 150;
@@ -1228,16 +1236,22 @@ pub const EE_SCREENS_MF_BASE_ACTIVATE: i64 = 0;
 pub const EE_SCREENS_MF_BASE_DEACTIVATE: i64 = 1;
 pub const EE_SCREENS_MF_BASE_OPEN: i64 = 2;
 pub const EE_SCREENS_MF_BASE_CLOSE: i64 = 3;
+#[cfg(test)]
 pub const EE_SCREENS_MF_BASE_DRAW: i64 = 4;
 /// `UIForm::UpdateMouse`, `UIForm::UpdateKeyboard`: their results.
 pub const EE_SCREENS_MF_BASE_UPDATE_MOUSE: i64 = 5;
 pub const EE_SCREENS_MF_BASE_UPDATE_KEYBOARD: i64 = 6;
 
-/// The members `ee_screens_main_form_member` runs (its `which`).
+/// Numeric lifecycle entries remain for recorded form replays.
+#[cfg(test)]
 pub const EE_SCREENS_MF_DO_ACTIVATE: u32 = 1;
+#[cfg(test)]
 pub const EE_SCREENS_MF_DO_DEACTIVATE: u32 = 2;
+#[cfg(test)]
 pub const EE_SCREENS_MF_DO_OPEN: u32 = 3;
+#[cfg(test)]
 pub const EE_SCREENS_MF_DO_CLOSE: u32 = 4;
+#[cfg(test)]
 pub const EE_SCREENS_MF_DO_DRAW: u32 = 5;
 /// `UpdateBackgroundMedia(a != 0)`.
 pub const EE_SCREENS_MF_DO_UPDATE_MEDIA: u32 = 6;
@@ -1252,13 +1266,8 @@ pub const EE_SCREENS_MF_DO_INFO_PAUSE: u32 = 11;
 pub const EE_SCREENS_MF_DO_CHAT_TOP: u32 = 12;
 pub const EE_SCREENS_MF_DO_SAVED_GROUPS: u32 = 13;
 pub const EE_SCREENS_MF_DO_ICON_BAR: u32 = 14;
-/// `UpdateKeyboard()` in the keyboard mode a (`mKeyboardModes[mUIState]`), `UpdateMouse()`: their results.
-pub const EE_SCREENS_MF_DO_KEYBOARD: u32 = 15;
-pub const EE_SCREENS_MF_DO_MOUSE: u32 = 16;
-
 /// The title label (`kMainGameTitle`), the error log, the information's scrolling text, the icon bar.
 pub const EE_SCREENS_MF_CTL_TITLE: i64 = 25;
-pub const EE_SCREENS_MF_CTL_ERROR_LOG: i64 = 27;
 pub const EE_SCREENS_MF_CTL_DIALOG_MESSAGE: i64 = 211;
 /// The saved-group buttons (0xd4..=0xdd).
 pub const EE_SCREENS_MF_CTL_SAVED_GROUP1: i64 = 0xd4;
@@ -1268,17 +1277,18 @@ pub const EE_SCREENS_MF_IDS_DEFEATED: i64 = 30402;
 /// The form's default background media (`mMediaID` when none), the carbon one.
 pub const EE_SCREENS_MF_MEDIA_CARBON: i64 = 0x377;
 
-/// Runs the member `which` with its argument `a` (`EE_SCREENS_MF_DO_*`): `DrawPolygons`', `UpdateKeyboard`'s and
-/// `UpdateMouse`'s answers, else 0.
 pub fn member(h: &mut impl FormHost, which: u32, a: i64) -> i64 {
     match which {
+        #[cfg(test)]
         EE_SCREENS_MF_DO_ACTIVATE => activate(h),
+        #[cfg(test)]
         EE_SCREENS_MF_DO_DEACTIVATE => deactivate(h),
+        #[cfg(test)]
         EE_SCREENS_MF_DO_OPEN => open(h),
+        #[cfg(test)]
         EE_SCREENS_MF_DO_CLOSE => close(h),
+        #[cfg(test)]
         EE_SCREENS_MF_DO_DRAW => return draw_polygons(h),
-        EE_SCREENS_MF_DO_KEYBOARD => return crate::screens::mouse_modes::update_keyboard(h, a),
-        EE_SCREENS_MF_DO_MOUSE => return crate::screens::mouse_modes::update_mouse(h),
         EE_SCREENS_MF_DO_UPDATE_MEDIA => update_background_media(h, a != 0),
         EE_SCREENS_MF_DO_SHOW_BACKGROUNDS => show_all_backgrounds(h),
         EE_SCREENS_MF_DO_HIDE_BACKGROUNDS => hide_all_backgrounds(h),
@@ -1363,7 +1373,6 @@ pub fn open(h: &mut impl FormHost) {
     }
     h.a(EE_SCREENS_MF_OP_STATUS_TEXT, 0);
     h.a(EE_SCREENS_MF_OP_MAIN_GROUP, 1);
-    h.a(EE_SCREENS_MF_OP_UNIT_INFO_BACKGROUND, 0);
     h.a(EE_SCREENS_MF_OP_POST_GRAPHICS, 0);
     unit_panels_off(h);
 }
@@ -1389,6 +1398,7 @@ pub fn close(h: &mut impl FormHost) {
 
 /// `EEUIFMainGame::DrawPolygons` (0x26550c): the bottom panels (and with a selected unit the unit panels) unless the
 /// main game form is in the no-scroll mode, then the base's drawing.
+#[cfg(test)]
 pub fn draw_polygons(h: &mut impl FormHost) -> i64 {
     if h.a(EE_SCREENS_MF_OP_MAIN_UI_STATE, 0) as i32 != EE_SCREENS_MF_STATE_NO_SCROLL as i32 {
         for id in [0x74, 0x73, 0x72] {
@@ -1424,18 +1434,14 @@ pub fn update_background_media(h: &mut impl FormHost, only_if_visible: bool) {
             if old {
                 h.a(EE_SCREENS_MF_OP_MEDIA_LOAD, 0);
             }
-            for id in 0x67..0x6b {
-                h.ab(EE_SCREENS_MF_OP_BG_TEXTURE, id, 8);
-            }
-            h.ab(EE_SCREENS_MF_OP_BG_TEXTURE, 0x64, 8);
-            for id in 0x6b..0x7d {
-                h.ab(EE_SCREENS_MF_OP_BG_TEXTURE, id, 4);
-            }
         }
         if h.t(EE_SCREENS_MF_OP_IS_CURRENT) {
             h.a(EE_SCREENS_MF_OP_ALL_DIRTY, 0);
-            let (w, hh) = window_size(h);
-            h.io(EE_SCREENS_MF_OP_ADD_DIRTY, 0, 0, EeScreensMainFormIo { f: [0.0, 0.0, w, hh], n: [0; 2] });
+            #[cfg(test)]
+            {
+                let (w, hh) = window_size(h);
+                h.io(EE_SCREENS_MF_OP_ADD_DIRTY, 0, 0, EeScreensMainFormIo { f: [0.0, 0.0, w, hh], n: [0; 2] });
+            }
         }
     } else {
         if old {

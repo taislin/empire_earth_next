@@ -74,10 +74,17 @@ const RECONNECTION_SEND_TO_SLOT: u32 = 1;
 const RECONNECTION_CT: u32 = 2;
 /// the pause's or unpause's unique id
 const PAUSE_UNIQUE_ID: u32 = 0;
-/// the transfer message's id, data size and data (the block's address)
+/// The transfer message's ID and valid byte count.
 const XFER_ID: u32 = 0;
 const XFER_DATA_SIZE: u32 = 1;
-const XFER_DATA: u32 = 2;
+/// An initial transfer block contains two little-endian words and a padded name.
+fn transfer_header(data: &[u8]) -> Option<(u32, u32, &[u8])> {
+    let (words, name) = data.split_at_checked(8)?;
+    let id = u32::from_le_bytes(words[..4].try_into().unwrap());
+    let size = u32::from_le_bytes(words[4..].try_into().unwrap());
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    Some((id, size, &name[..end]))
+}
 
 pub use crate::net::comms::Comms;
 pub use crate::net::ffi_client::EeNetClMsgFlag as MsgFlag;
@@ -129,7 +136,7 @@ pub trait ClientHost: QHost {
     fn msg_set_slot(&self, m: Msg, originating: bool, slot: u8);
     /// `GetSendToAllAndWaitMessageID(out)`
     fn msg_s2aw_id(&self, m: Msg, out: &mut u32) -> bool;
-    /// an engine message's member `i` (`NEMRecord`'s numbering): its value (a block: its address)
+    /// An engine message scalar field, in record order.
     fn msg_get(&self, m: Msg, i: u32) -> usize;
     /// a new engine message of a type (`new NEMRecord(type, values)`): its fixed members in record order
     fn msg_new(&self, message_type: u8, values: &[u32]) -> Msg;
@@ -141,19 +148,19 @@ pub trait ClientHost: QHost {
     fn msg_export_bytes(&self, m: Msg) -> Vec<u8>;
     /// Optional cleanup hook after sending an exported message (used by golden replay tests).
     fn bytes_free(&self) {}
-    /// Read the first 8 bytes (xfer_id, file_size) of an `NEMXferMessage`'s data buffer.
-    fn msg_xfer_head(&self, m: Msg, data: usize) -> (u32, u32);
+    /// Take a snapshot of the transfer block before calling into the file system.
+    fn msg_xfer_data(&self, m: Msg) -> Vec<u8>;
 
-    /// `FSFile::Write(data, size, written)` of the received file
-    fn fsfile_write(&self, f: FileH, data: usize, size: u32, written: &mut u32) -> i32;
+    /// Write the valid portion of the received block.
+    fn fsfile_write(&self, f: FileH, data: &[u8], written: &mut u32) -> i32;
     fn fsfile_close(&self, f: FileH);
     fn fsfile_delete(&self, f: FileH);
     /// `delete` of the received file
     fn fsfile_free(&self, f: FileH);
 
     // the C++ class's virtual members (the game's EEClient)
-    /// `CreateXferFile(UWideString(name), size)`; `name` points at the transfer's zero-terminated bytes
-    fn create_xfer_file(&self, name: usize, size: u32) -> FileH;
+    /// Create the destination from the unpadded file name.
+    fn create_xfer_file(&self, name: &[u8], size: u32) -> FileH;
     fn is_playback_recording_session(&self) -> bool;
     fn connect_timeout(&self) -> u32;
     fn client_slot(&self) -> u8;
@@ -723,7 +730,9 @@ impl<H: ClientHost> Client<H> {
                         loop {
                             let r = self.host.conn_receive(c, &mut buffer, &mut length);
                             if r == ERROR_OK {
-                                let m = self.host.msg_from_bytes(Some(&buffer));
+                                let m = buffer
+                                    .get(..length as usize)
+                                    .map_or(0, |data| self.host.msg_from_bytes(Some(data)));
                                 if m != 0 {
                                     let _g = self.incoming_lock.lock();
                                     self.with_incoming(|q| q.push_back(m));
@@ -775,12 +784,18 @@ impl<H: ClientHost> Client<H> {
                         let x = self.host.msg_import(&xfer_buffer);
                         xfer_buffer = Vec::new();
                         xfer_received = 0;
+                        if x == 0 {
+                            continue;
+                        }
                         match self.host.msg_get(x, XFER_ID) as u8 {
                             0 => {
-                                let data = self.host.msg_get(x, XFER_DATA);
-                                let (id, file_size) = self.host.msg_xfer_head(x, data);
+                                let data = self.host.msg_xfer_data(x);
+                                let Some((id, file_size, name)) = transfer_header(&data) else {
+                                    self.host.msg_dereference(x);
+                                    continue;
+                                };
                                 xfer_id = id;
-                                file = self.host.create_xfer_file(data + 8, file_size);
+                                file = self.host.create_xfer_file(name, file_size);
                                 if file == 0 {
                                     let slot = self.host.client_slot();
                                     let values = [slot as u32, percent_done, xfer_id, status_id];
@@ -790,9 +805,11 @@ impl<H: ClientHost> Client<H> {
                             }
                             1 => {
                                 if file != 0 {
-                                    let data = self.host.msg_get(x, XFER_DATA);
+                                    let data = self.host.msg_xfer_data(x);
                                     let n = self.host.msg_get(x, XFER_DATA_SIZE) as u32;
-                                    self.host.fsfile_write(file, data, n, &mut received);
+                                    if let Some(payload) = data.get(..n as usize) {
+                                        self.host.fsfile_write(file, payload, &mut received);
+                                    }
                                 } else {
                                     xfer_id = 0xffff;
                                     let slot = self.host.client_slot();
@@ -1022,5 +1039,18 @@ impl<H: ClientHost> Client<H> {
             }
             _ => self.host.handle_message(m),
         }
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn initial_block_reads_both_words_and_only_the_name() {
+        let data = b"\x34\x12\0\0\x78\x56\0\0sample.scn\0padding";
+        assert_eq!(transfer_header(data), Some((0x1234, 0x5678, &b"sample.scn"[..])));
+        assert_eq!(transfer_header(&data[..7]), None);
+        assert_eq!(transfer_header(&data[..11]), Some((0x1234, 0x5678, &b"sam"[..])));
     }
 }

@@ -22,6 +22,8 @@ const LABELS: [&str; 11] = [
     "Exit Empire Earth",
 ];
 
+/// The game as the menu's open asks it, and the screen's model its toolkit ops write, as the formless host
+/// (`screens::menus_ffi::Form::op` / `put`) writes the top screen's.
 #[derive(Default)]
 struct FakeOptionsHost {
     user_paused: bool,
@@ -29,21 +31,50 @@ struct FakeOptionsHost {
     multiplayer: bool,
     in_editor: bool,
     hide_resign: bool,
+    model: Model,
+}
+
+impl FakeOptionsHost {
+    /// The menu's open run, then its texts read from the model.
+    fn opened(mut self) -> (Texts, Model) {
+        let state = std::sync::Mutex::new(crate::screens::main_game_options::MainGameOptions::new());
+        let open = crate::screens::main_game_options::EE_SCREENS_GO_OPEN;
+        assert_eq!(crate::screens::main_game_options::dispatch(&mut self, &state, open), Some(0));
+        let model = self.model.clone();
+        (Texts::read(&mut self, &model), model)
+    }
 }
 
 impl OptionsHost for FakeOptionsHost {
-    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+    fn call(&mut self, op: u32, a: u32, b: u32, c: u32) -> u32 {
+        use crate::iced_ui::nav::HotKey;
+        use crate::screens::main_game_options::*;
+        let m = &mut self.model;
+        match op {
+            crate::screens::menus::EE_SCREENS_OP_SHOW => m.set_display_mode(a, b),
+            crate::screens::settings_form::EE_SCREENS_OP_TRIGGER_HERE => {
+                m.set_trigger(a, crate::iced_ui::nav::Trigger::of(b).expect("a trigger"), c)
+            }
+            EE_SCREENS_OP_GO_STRING_ID => m.set_string_id(a, b),
+            EE_SCREENS_OP_GO_HOT_KEY => m.add_hot_key(HotKey { key: a, modifier: HotKey::NO_MODIFIER, event: b }),
+            EE_SCREENS_OP_GO_REMOVE_HOT_KEYS => m.clear_hot_keys(),
+            _ => {}
+        }
         match op {
             EE_SCREENS_GAME_GO_USER_PAUSED => self.user_paused as u32,
-            EE_SCREENS_GAME_IS_SERVER => self.is_server as u32,
-            EE_SCREENS_GAME_MULTIPLAYER_SESSION => self.multiplayer as u32,
-            EE_SCREENS_GAME_IN_EDITOR => self.in_editor as u32,
+            crate::screens::settings_form::EE_SCREENS_GAME_IS_SERVER => self.is_server as u32,
+            crate::screens::save_load::EE_SCREENS_GAME_MULTIPLAYER_SESSION => self.multiplayer as u32,
+            crate::screens::save_load::EE_SCREENS_GAME_IN_EDITOR => self.in_editor as u32,
             EE_SCREENS_GAME_GO_HIDE_RESIGN => self.hide_resign as u32,
             _ => 0,
         }
     }
 
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+    fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
+        if which == crate::screens::main_game_options::EE_SCREENS_TEXT_GO_BUTTON {
+            self.model.set_label(arg, text);
+        }
+    }
 
     fn string(&mut self, id: u32) -> Vec<u8> {
         format!("S{id}").into_bytes()
@@ -102,8 +133,18 @@ fn set_texts_clears_hover_and_updates_mode() {
 
 #[test]
 fn texts_read_single_player_host() {
-    let mut host = FakeOptionsHost { is_server: true, ..Default::default() };
-    let t = Texts::read(&mut host);
+    let (t, model) = FakeOptionsHost { is_server: true, ..Default::default() }.opened();
+    assert_eq!(
+        model.hot_key(1, crate::iced_ui::nav::HotKey::NO_MODIFIER),
+        Some(EE_SCREENS_GO_RETURN_TO_GAME),
+        "Escape returns to the game"
+    );
+    assert_eq!(model.trigger(10, crate::iced_ui::nav::Trigger::ButtonUp), Some(EE_SCREENS_GO_EXIT));
+    assert_eq!(
+        model.trigger(7, crate::iced_ui::nav::Trigger::ButtonUp),
+        Some(EE_SCREENS_GO_SAVE_GAME),
+        "the host saves"
+    );
     assert_eq!(t.labels[0], "S7129");
     assert_eq!(t.labels[2], "S7131");
     assert_eq!(t.labels[10], "S7134");
@@ -115,15 +156,15 @@ fn texts_read_single_player_host() {
 
 #[test]
 fn texts_read_paused_multiplayer_client_and_editor() {
-    let mut mp_client = FakeOptionsHost { user_paused: true, multiplayer: true, ..Default::default() };
-    let t = Texts::read(&mut mp_client);
+    let (t, _) = FakeOptionsHost { user_paused: true, multiplayer: true, ..Default::default() }.opened();
     assert!(t.user_paused);
     assert_eq!(t.labels[2], "S30666"); // Unpause
     assert!(!t.visible[3] && !t.visible[5] && !t.visible[6]); // SP-only buttons hidden
     assert!(!t.visible[7]); // Save hidden for non-server
 
-    let mut editor = FakeOptionsHost { is_server: true, in_editor: true, hide_resign: true, ..Default::default() };
-    let te = Texts::read(&mut editor);
+    let editor = FakeOptionsHost { is_server: true, in_editor: true, hide_resign: true, ..Default::default() };
+    let (te, model) = editor.opened();
+    assert_eq!(model.trigger(10, crate::iced_ui::nav::Trigger::ButtonUp), Some(EE_SCREENS_GO_RETURN_TO_EDITOR));
     assert!(te.in_editor);
     assert!(!te.visible[1]); // Resign hidden
     assert_eq!(te.labels[10], "S31257"); // Return to Editor

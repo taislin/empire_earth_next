@@ -8,16 +8,6 @@
 
 use super::lists::EeCpLists;
 
-/// Computer player `cp`'s tuning record in place (`cp` is a live computer `Player` address).
-pub fn fields_of(cp: u64) -> *mut EeCpFields {
-    crate::units::player::with_player_mut(cp, |player| {
-        std::ptr::from_mut(
-            &mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").fields,
-        )
-    })
-    .expect("ee_sim::cp: null player handle")
-}
-
 /// `EEComputerPlayer`'s plain members, `mLBD4` (+0xbd4) to `mAttackStarted` (+0xf56), in the class's order.
 #[repr(C)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -321,6 +311,16 @@ pub struct EeCpFields {
 }
 
 impl EeCpFields {
+    /// Loading updates tuning and history in a detached snapshot. The host
+    /// restores centres on the live player and keeps their addresses stable.
+    pub(super) fn apply_load(&mut self, mut loaded: Self) {
+        if let (Some(live), Some(saved)) = (&mut self.mLists, &mut loaded.mLists) {
+            live.history = std::mem::take(&mut saved.history);
+        }
+        loaded.mLists = self.mLists.take();
+        *self = loaded;
+    }
+
     /// The lists (made by `Init`: a computer player's record always has them after it).
     pub fn lists(&self) -> &EeCpLists {
         self.mLists.as_deref().expect("ee_sim::cp: the computer player's lists (made by Init)")
@@ -328,5 +328,29 @@ impl EeCpFields {
     /// The lists, to change.
     pub fn lists_mut(&mut self) -> &mut EeCpLists {
         self.mLists.as_deref_mut().expect("ee_sim::cp: the computer player's lists (made by Init)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cp::lists::new_center;
+
+    #[test]
+    fn loading_history_keeps_live_centers_and_callback_changes() {
+        let mut live = EeCpFields { mLists: Some(Box::default()), ..Default::default() };
+        live.lists_mut().centers.push(new_center());
+        let first = live.lists().handle_at(0);
+        let mut loaded = live.clone();
+        loaded.mDifficulty = 3;
+        loaded.lists_mut().history.push((2, 4));
+        live.lists_mut().centers.push(new_center());
+        let second = live.lists().handle_at(1);
+        live.lists_mut().kill.push(45);
+        live.apply_load(loaded);
+        assert_eq!(live.mDifficulty, 3);
+        assert_eq!(live.lists().history, [(2, 4)]);
+        assert_eq!(live.lists().kill, [45]);
+        assert_eq!(live.lists().handles().collect::<Vec<_>>(), [first, second]);
     }
 }

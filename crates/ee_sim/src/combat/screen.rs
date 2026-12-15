@@ -86,19 +86,25 @@ pub fn melee_screen(hit_points: i32, range: f32, distance: impl FnOnce() -> f32)
 /// unit and the candidate, measured from the unit); TEST ONLY: the CBFS capture record (the record, then the answer
 /// as an `int32_t`, as `EECombatCapture` wrote it).
 #[cfg(not(test))]
-pub fn ee_units_melee_screen(unit: u64, candidate: u64, hit_points: i32, range: f32) -> bool {
+pub fn ee_units_melee_screen(
+    owner: &crate::app::capture::Recording,
+    unit: u64,
+    candidate: u64,
+    hit_points: i32,
+    range: f32,
+) -> bool {
     let (record, accepted) = melee_screen(hit_points, range, || {
         crate::combat::cg_query::cgq_hit_distance_squared(unit, candidate, -10000.0, -10000.0)
     });
-    if crate::app::capture_record::active() {
-        let mut r = crate::app::capture_record::Record::new(u32::from_le_bytes(*b"CBFS"));
+    if owner.active() {
+        let mut r = crate::app::capture_record::Payload::default();
         r.i32(record.kind);
         r.i32(record.hit_points);
         r.f32(record.range);
         r.i32(record.read);
         r.f32(record.distance);
         r.i32(accepted as i32);
-        r.commit();
+        owner.commit(u32::from_le_bytes(*b"CBFS"), &r.0);
     }
     accepted
 }

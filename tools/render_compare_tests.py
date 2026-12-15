@@ -1,4 +1,4 @@
-"""Unit tests for tools/render_compare.py's region checks (the `stone-volcano-later` crater glow).
+"""Unit tests for tools/render_compare.py's region checks (the `stone-volcano-later` crater glow) and its iced pins.
 
   python -I -m pytest tools/render_compare_tests.py      (or: python -I tools/render_compare_tests.py)
 """
@@ -114,6 +114,17 @@ class GlowCheck(unittest.TestCase):
         self.assertIn('REGION CHECK FAILED', str(e.exception))
         report = json.loads((self.dir / 'out' / 'report.json').read_text())
         self.assertFalse(report['shots']['stone-volcano-later']['regions']['crater']['passed'])
+
+
+class SessionConfigsTest(unittest.TestCase):
+    def test_renderer_uses_game_defaults(self):
+        self.assertEqual(render_compare.session_configs({}, []), [])
+
+    def test_run_settings_override_session_settings_without_mutating_them(self):
+        session = {'config': ['graphics.texture_filtering=1']}
+        pins = render_compare.session_configs(session, ['graphics.texture_filtering=2'])
+        self.assertEqual(pins, ['graphics.texture_filtering=1', 'graphics.texture_filtering=2'])
+        self.assertEqual(session['config'], ['graphics.texture_filtering=1'])
 
 
 if __name__ == '__main__':

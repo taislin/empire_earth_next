@@ -23,13 +23,6 @@ fn texts_that_are_not_here_go_on() {
 
 #[test]
 fn the_reads() {
-    let mut f = Fake::default();
-    f.answer("pdcs_selection", &[5]);
-    assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_PDCS_LINE, 0), Some(None));
-    let mut f = Fake::default();
-    f.out("pdcs_selection", 3).text("pdcs_line", b"Greeks");
-    assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_PDCS_LINE, 0), Some(Some(b"Greeks".to_vec())));
-    assert_eq!(f.calls(), "pdcs_selection(out)\npdcs_line(3, out)");
     // past the lists: ""
     let mut f = Fake::default();
     assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_DISPLAY_SCREEN, 0x10002), Some(Some(vec![])));
@@ -41,14 +34,6 @@ fn the_reads() {
     let mut f = Fake::default();
     f.answer("rasterizer_count", &[1]).text("rasterizer_name", b"GX");
     assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_RASTERIZER_NAME, 0), Some(Some(b"GX".to_vec())));
-    // a check box without a label: missing
-    let mut f = Fake::default();
-    f.answer("form_control", &[40]);
-    assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_LE_CHECK_LABEL, 7), Some(None));
-    let mut f = Fake::default();
-    f.answer("form_control", &[40]).answer("check_box_label", &[41, 41]).text("label_text", b"Reveal");
-    assert_eq!(text(&mut f, FORM, EE_SCREENS_TEXT_LE_CHECK_LABEL, 7), Some(Some(b"Reveal".to_vec())));
-    assert_eq!(f.calls(), "form_control(256, 7)\ncheck_box_label(40)\ncheck_box_label(40)\nlabel_text(41, out)");
 }
 
 #[test]
@@ -95,9 +80,9 @@ fn the_cheats_and_buttons() {
     put(&mut f, FORM, EE_SCREENS_TEXT_CH_CHEAT, 0, b"code");
     assert_eq!(f.log[1], "send_cheat(12, -3)");
     let mut f = Fake::default();
-    f.answer("button_font", &[77]);
-    put(&mut f, FORM, EE_SCREENS_TEXT_GO_BUTTON, 4, b"Resign");
-    assert_eq!(f.calls(), "button_font(256, 4)\nbutton_set_text(256, 4, \"Resign\", 77)");
+    let button = crate::screens::main_game_options::EE_SCREENS_TEXT_GO_BUTTON;
+    assert_eq!(put(&mut f, FORM, button, 4, b"Resign"), None);
+    assert!(f.log.is_empty());
 }
 
 #[test]
@@ -159,21 +144,7 @@ fn the_scenario_intro() {
 }
 
 #[test]
-fn the_file_list_and_checks() {
-    let mut f = Fake::default();
-    assert_eq!(put(&mut f, FORM, EE_SCREENS_TEXT_FILE_LIST, 0x0005_0003, b".sav\0Saved Games\\\0g"), Some(0));
-    assert_eq!(f.calls(), "manager_form_control(5, 3)");
-    let mut f = Fake::default();
-    f.answer("manager_form_control", &[60]).answer("spec_new", &[61]).answer("path_new", &[62]);
-    f.answer("file_list_find", &[1]).out("file_list_find", 4);
-    put(&mut f, FORM, EE_SCREENS_TEXT_FILE_LIST, 0x0005_0003, b".sav\0Saved Games\\\0g");
-    assert_eq!(
-        f.calls(),
-        "manager_form_control(5, 3)\nspec_new()\npath_new()\nfile_list_add_extension(60, \".sav\")\n\
-         spec_set_volume_startup(61)\nspec_set_directory_startup(61, \"Saved Games\\\\\")\npath_add_directory(62, 61)\n\
-         file_list_set_paths(60, 62)\nfile_list_create(60)\nfile_list_find(60, \"g\", out)\nlist_select(60, 4)\n\
-         list_scroll_to(60, 4)\npath_dereference(62)\nspec_delete(61)"
-    );
+fn the_file_checks() {
     let mut f = Fake::default();
     f.answer("spec_new", &[61]);
     assert_eq!(put(&mut f, FORM, EE_SCREENS_TEXT_FILE_EXISTS, 0, b"a\0b"), Some(1));
@@ -194,13 +165,8 @@ fn the_rest() {
     assert_eq!(put(&mut f, FORM, EE_SCREENS_TEXT_CAMPAIGN_LOAD, 0, b"Mine"), Some(1));
     assert_eq!(f.log[1..], ["campaign_error_reset()", "campaign_load(\"Campaigns\\\\Mine.eec\")"]);
     let mut f = Fake::default();
-    f.answer("manager_form_control", &[3]);
-    put(&mut f, FORM, EE_SCREENS_TEXT_LABEL_LINES, 0x0001_0002, b"L");
-    assert_eq!(f.calls(), "manager_form_control(1, 2)\nlabel_delete_array(3)\nlabel_append_text(3, \"L\")");
-    // a closed form's label (NULL: its database controls deleted): nothing written
-    let mut f = Fake::default();
-    put(&mut f, FORM, EE_SCREENS_TEXT_LABEL_LINES, 0x0001_0002, b"L");
-    assert_eq!(f.calls(), "manager_form_control(1, 2)");
+    assert_eq!(put(&mut f, FORM, crate::screens::menus::EE_SCREENS_TEXT_LABEL_LINES, 0x0001_0002, b"L"), None);
+    assert!(f.calls().is_empty());
     let mut f = Fake::default();
     put(&mut f, FORM, EE_SCREENS_TEXT_PGS_SEND, 80, b"host\0pay\0load");
     assert_eq!(f.calls(), "pgs_send(\"host\", 80, \"pay\\0load\")");
@@ -212,8 +178,9 @@ fn the_rest() {
     assert_eq!(put(&mut f, FORM, EE_SCREENS_TEXT_PDCS_LOAD, 0, b"civ"), Some(4));
     assert_eq!(f.calls(), "pdcs_name_reset()\npdcs_upgrades_clear()\npdcs_load(\"civ\")");
     let mut f = Fake::default();
-    put(&mut f, FORM, EE_SCREENS_TEXT_DSU_LABEL, 3, b"x");
-    assert_eq!(f.calls(), "debug_sound_label(3)");
+    // Debug sound writes its own value label directly.
+    assert_eq!(put(&mut f, FORM, 0x82, 3, b"x"), None);
+    assert_eq!(f.calls(), "");
     let mut f = Fake::default();
     f.answer("ll_check_load", &[1]);
     assert_eq!(put(&mut f, FORM, EE_SCREENS_TEXT_LE_OPEN_HEADER, 4, b"a\0b"), Some(3));

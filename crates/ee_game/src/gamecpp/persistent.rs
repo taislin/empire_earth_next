@@ -7,7 +7,9 @@
 //! The bodies over it: [`super::persist_world`] (EEPWorldHelper.cpp), [`super::persist_save`] (EESaveLoad.cpp,
 //! EEGameStateLoader.cpp), [`super::persist_parts`] (the players', header's, multiplayer, calamity and checksum chunks).
 
+use ee_sim::world::game_hooks::SharedWorld;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use ee_base::fs::spec::EeFsMemFileObj;
 use ee_base::fs::{CppFile, FsFile};
@@ -33,22 +35,18 @@ pub(super) const PF_BEYOND_END: i64 = 0xa;
 pub struct Pf(pub P);
 
 // (c_long/c_ulong: 32 bits on Windows, 64 on LP64)
-#[allow(clippy::unnecessary_cast, clippy::not_unsafe_ptr_arg_deref)]
+#[allow(clippy::unnecessary_cast)]
 impl Pf {
-    fn f(self) -> CppFile {
+    pub(super) fn f(self) -> CppFile {
         CppFile(self.0 as *mut c_void)
     }
-    fn mut_ref<'a, T>(v: *mut T) -> &'a mut T {
-        // SAFETY: `v` is a valid value (the callers' contract)
-        super::records::at_head_mut(v as usize, 0)
-    }
     /// `Read(unsigned long&)`
-    pub fn read_ulong(self, v: *mut u32) -> i64 {
-        self.f().read_u32(Self::mut_ref(v)) as i64
+    pub fn read_ulong(self, v: &mut u32) -> i64 {
+        self.f().read_u32(v) as i64
     }
     /// `Read(long&)`
-    pub fn read_long(self, v: *mut i32) -> i64 {
-        self.f().read_i32(Self::mut_ref(v)) as i64
+    pub fn read_long(self, v: &mut i32) -> i64 {
+        self.f().read_i32(v) as i64
     }
     /// `Read(unsigned short&)`
     pub fn read_u16(self, v: &mut u16) -> i64 {
@@ -66,17 +64,16 @@ impl Pf {
         self.f().read_u8(v) as i64
     }
     /// `Read(float&)`
-    pub fn read_f32(self, v: *mut f32) -> i64 {
-        self.f().read_f32(Self::mut_ref(v)) as i64
+    pub fn read_f32(self, v: &mut f32) -> i64 {
+        self.f().read_f32(v) as i64
     }
     /// `Read(bool&)`
-    pub fn read_bool(self, v: *mut bool) -> i64 {
-        self.f().read_bool(Self::mut_ref(v)) as i64
+    pub fn read_bool(self, v: &mut bool) -> i64 {
+        self.f().read_bool(v) as i64
     }
     /// `Read(char*, length, read)`: the result and the count read
-    pub fn read_chars(self, out: *mut u8, len: u32) -> (i64, u32) {
-        // SAFETY: `out` is valid for `len` bytes (the callers' contract)
-        let (r, n) = self.f().read_text(super::slice_from_raw_mut(out, len as usize));
+    pub fn read_chars(self, out: &mut [u8]) -> (i64, u32) {
+        let (r, n) = self.f().read_text(out);
         (r as i64, n)
     }
     /// `Write(const unsigned long&)` (4 bytes)
@@ -107,10 +104,6 @@ impl Pf {
     pub fn write_bool(self, v: bool) -> i64 {
         self.f().write_bool(v) as i64
     }
-    /// `Write(const char*, length, written)`
-    pub fn write_chars(self, data: &[u8]) -> i64 {
-        self.f().write_text(data).0 as i64
-    }
     /// `Write(const char*, length, written)`: the result and the count written
     pub fn write_chars_count(self, data: &[u8]) -> (i64, u32) {
         let (r, n) = self.f().write_text(data);
@@ -128,11 +121,6 @@ impl Pf {
     pub fn is_open(self) -> bool {
         self.f().is_open()
     }
-}
-
-/// A Rust callback the loaded game runs at its first tick (`EEAfterLoad`): `run(data)`, which owns `data`.
-pub fn after_load(run: extern "C" fn(usize), data: usize) {
-    crate::physics::ee_physics_after_load_call(false, run, data);
 }
 
 // ------------------------------------------------------------------------- the saved-game persistents by kind
@@ -166,6 +154,8 @@ struct ObjectChunk {
     tag: i32,
     object: *mut c_void,
     owned: bool,
+    // Borrowed map saves use the session that supplied the map.
+    map_source: Option<&'static crate::sim_world::WorldCell>,
 }
 
 /// `EEPWorldHelper` (ee/EEPWorldHelper.h): the tag, the scenario manager, the plain members (EESaveLoad.cpp's
@@ -175,10 +165,12 @@ struct WorldChunk {
     tag: i32,
     scenario: P,
     fields: super::persist_world::EePWorldHelperFields,
+    // Runtime owners, after the complete legacy payload. Never serialized.
+    source: Option<super::persist_world::SaveWorld>,
 }
 
 /// The chunks Rust allocates (player/tech round 11: were C++ `new`s): the seed (`EEPTGeneric<unsigned long>`), the
-/// camera (`EEPTRestorable<GE3DPoint>`), the world (`EEPWorldHelper`; `from_world`: the game's, else empty) and the
+/// camera (`EEPTRestorable<GE3DPoint>`), the world (`EEPWorldHelper`; live camera when saving, empty when loading) and the
 /// multiplayer (`EEPMultiplayerHelper`: its tag alone).
 pub fn new_seed(value: u32) -> P {
     Box::into_raw(Box::new(SeedChunk { tag: PS_TAG_SEED as i32, value })) as P
@@ -186,10 +178,23 @@ pub fn new_seed(value: u32) -> P {
 pub fn new_camera(value: Ge3DPoint) -> P {
     Box::into_raw(Box::new(CameraChunk { tag: PS_TAG_CAMERA as i32, value })) as P
 }
-pub fn new_world(from_world: bool) -> P {
-    let p = Box::into_raw(Box::new(WorldChunk { tag: PS_TAG_WORLD as i32, scenario: 0, fields: Default::default() }));
-    if from_world {
-        super::persist_world::ee_gamecpp_pwh_from_world(p.cast(), super::records::g_world() as *mut c_void);
+pub fn new_world(
+    source: Option<(&'static crate::sim_world::WorldCell, &ee_sim::world::camera_targets::CameraTargets)>,
+    areas: Option<std::sync::Arc<ee_sim::tech::area_records::AreaRecords>>,
+) -> P {
+    let p = Box::into_raw(Box::new(WorldChunk {
+        tag: PS_TAG_WORLD as i32,
+        scenario: 0,
+        fields: Default::default(),
+        source: source.zip(areas).map(|((owner, _), areas)| super::persist_world::SaveWorld { owner, areas }),
+    }));
+    if let Some((owner, camera)) = source {
+        super::persist_world::ee_gamecpp_pwh_from_world(
+            owner,
+            p.cast(),
+            super::records::g_world() as *mut c_void,
+            camera,
+        );
     } else {
         super::persist_world::ee_gamecpp_pwh_init(p.cast());
     }
@@ -216,10 +221,10 @@ pub fn checksum_object(p: P) -> P {
 }
 
 /// The delete op of the object a template chunk of tag `tag` holds.
-fn delete_object_for_tag(tag: i64, object: P) {
+fn delete_object_for_tag(tag: i64, object: P, map_source: Option<&crate::sim_world::WorldCell>) {
     match tag {
         PS_TAG_MAP => {
-            super::app_direct_ops::st_delete_map(object);
+            super::app_direct_ops::st_delete_map(map_source.expect("owned map chunk retains its world owner"), object);
         }
         PS_TAG_SCENARIO => {
             super::app_direct_ops::st_delete_scenario(object);
@@ -232,36 +237,77 @@ fn delete_object_for_tag(tag: i64, object: P) {
     }
 }
 
-fn new_object_for_tag(tag: i64) -> P {
-    match tag {
-        PS_TAG_MAP => super::map_more::map_new_empty() as P,
-        PS_TAG_SCENARIO => super::new_scenario_manager(),
-        PS_TAG_EFFECTS => Box::into_raw(Box::new(ee_render::gfx::ffi_manager::ee_gfx_manager_new())) as P,
-        PS_TAG_ENVIRONMENT => super::app_direct_ops::st_new_environment_manager(),
-        _ => 0,
-    }
+/// The game state and restored chunks use the same owning manager slot.
+pub(super) fn new_effect_manager(
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> *mut *mut ee_render::gfx::ffi_manager::EeGfxEffectManager {
+    Box::into_raw(Box::new(ee_render::gfx::ffi_manager::ee_gfx_manager_new(session)))
 }
 
 /// `new EEPTPRestorable<T>(object, tag)`: a template chunk holding (and owning) `object`.
 pub fn new_object_chunk(tag: i64, object: P) -> P {
-    Box::into_raw(Box::new(ObjectChunk { tag: tag as i32, object: object as *mut c_void, owned: true })) as P
+    object_chunk(tag, object, true, None)
 }
 
-/// `FSPersistentList::RegisterPersistent` of the prototypes Rust allocates (EERegisterPersistents' seed, camera, world
-/// and multiplayer).
-pub fn register_prototype(tag: i64) {
-    let p = match tag {
-        PS_TAG_SEED => new_seed(0),
-        PS_TAG_CAMERA => new_camera(Ge3DPoint::default()),
-        PS_TAG_WORLD => new_world(false),
-        PS_TAG_PLAYERS => super::persist_parts::new_players(false),
-        PS_TAG_CALAMITIES => super::persist_parts::new_calamities(),
-        PS_TAG_CHECKSUM => new_checksum(true),
-        PS_TAG_MAP | PS_TAG_SCENARIO | PS_TAG_EFFECTS | PS_TAG_ENVIRONMENT => new_object_chunk(tag, 0),
-        _ => new_multiplayer(),
+pub(super) fn borrowed_map(object: P, owner: &'static crate::sim_world::WorldCell) -> P {
+    object_chunk(PS_TAG_MAP, object, false, Some(owner))
+}
+
+fn owned_map(object: P, owner: &'static crate::sim_world::WorldCell) -> P {
+    object_chunk(PS_TAG_MAP, object, true, Some(owner))
+}
+
+fn object_chunk(tag: i64, object: P, owned: bool, map_source: Option<&'static crate::sim_world::WorldCell>) -> P {
+    Box::into_raw(Box::new(ObjectChunk { tag: tag as i32, object: object as *mut c_void, owned, map_source })) as P
+}
+
+/// The registry is global, but the objects it constructs belong to the
+/// session restoring the save. Defer manager allocation until that session
+/// is available, without retaining it in the registry.
+enum LoadItem {
+    Ready(P),
+    Map,
+    Effects,
+    Environment,
+}
+
+impl LoadItem {
+    fn create(&self, destination: LoadDestination<'_>) -> P {
+        match self {
+            Self::Ready(item) => *item,
+            Self::Map => owned_map(super::map_more::map_new_empty(destination.owner) as P, destination.owner),
+            Self::Effects => new_object_chunk(PS_TAG_EFFECTS, new_effect_manager(destination.session.clone()) as P),
+            Self::Environment => new_object_chunk(
+                PS_TAG_ENVIRONMENT,
+                super::weather::new_manager(destination.session.environment.clone()),
+            ),
+        }
+    }
+}
+
+static TYPES: ee_base::fs::persistent_list::PersistentList<LoadItem> =
+    ee_base::fs::persistent_list::PersistentList::new();
+
+pub(super) fn register_type(tag: i64) {
+    let create: fn() -> LoadItem = match tag {
+        PS_TAG_SEED => || LoadItem::Ready(new_seed(0)),
+        PS_TAG_CAMERA => || LoadItem::Ready(new_camera(Ge3DPoint::default())),
+        PS_TAG_WORLD => || LoadItem::Ready(new_world(None, None)),
+        PS_TAG_PLAYERS => || LoadItem::Ready(super::persist_parts::new_players(None)),
+        PS_TAG_CALAMITIES => || LoadItem::Ready(super::persist_parts::new_calamities()),
+        PS_TAG_CHECKSUM => || LoadItem::Ready(new_checksum(true)),
+        PS_TAG_MULTIPLAYER => || LoadItem::Ready(new_multiplayer()),
+        PS_TAG_MAP => || LoadItem::Map,
+        PS_TAG_SCENARIO => || LoadItem::Ready(new_object_chunk(PS_TAG_SCENARIO, super::new_scenario_manager())),
+        PS_TAG_EFFECTS => || LoadItem::Effects,
+        PS_TAG_ENVIRONMENT => || LoadItem::Environment,
+        _ => return,
     };
-    // SAFETY: newly allocated persistent prototype
-    register_persistent(p as *mut c_void);
+    TYPES.register(tag as i32, create);
+}
+
+pub(super) fn unregister_types() {
+    TYPES.clear();
 }
 
 const _: () = assert!(
@@ -283,11 +329,6 @@ fn effects_rust(m: *mut c_void) -> *mut EeGfxEffectManager {
     *super::records::at_head_mut::<*mut EeGfxEffectManager>(m as P, 0)
 }
 
-/// A saved-game persistent's tag (`EEPersistent::mTagID`, its kind); 0 for none.
-pub fn ee_gamecpp_persistent_tag(p: *mut c_void) -> i32 {
-    tag_of(p as P)
-}
-
 /// A live (or NULL) saved-game persistent's tag.
 pub fn tag_of(p: P) -> i32 {
     if p == 0 {
@@ -295,14 +336,6 @@ pub fn tag_of(p: P) -> i32 {
     } else {
         *super::records::at_head_mut::<i32>(p, 0)
     }
-}
-
-/// A loaded persistent's scenario manager (`EEPTPRestorable<EEScenarioManager>::mObject`), or 0 for another kind.
-pub fn scenario_object(p: P) -> P {
-    if tag_of(p) as i64 != PS_TAG_SCENARIO {
-        return 0;
-    }
-    chunk_object(p)
 }
 
 /// A seed chunk's value (`EEPTGeneric<unsigned long>::mValue`).
@@ -325,29 +358,6 @@ pub fn chunk_unown(p: P) {
     super::records::at_head_mut::<ObjectChunk>(p, 0).owned = false;
 }
 
-/// `CreateDefault` by kind (FSPersistentList's prototypes; kFSCppCalls, lle/FSMemoryFile.h): a new default object
-/// of the persistent's kind; NULL for none or an unknown tag.
-///
-/// # Safety
-/// `p` is NULL or a live `EEPersistent`.
-pub fn ee_gamecpp_persistent_create_default(p: *mut c_void) -> *mut c_void {
-    let tag = ee_gamecpp_persistent_tag(p) as i64;
-    (match tag {
-        _ if p.is_null() => 0,
-        PS_TAG_CHECKSUM => new_checksum(true),
-        PS_TAG_SEED => new_seed(0),
-        PS_TAG_CAMERA => new_camera(Ge3DPoint::default()),
-        PS_TAG_MAP | PS_TAG_SCENARIO | PS_TAG_EFFECTS | PS_TAG_ENVIRONMENT => {
-            new_object_chunk(tag, new_object_for_tag(tag))
-        }
-        PS_TAG_PLAYERS => super::persist_parts::new_players(false),
-        PS_TAG_WORLD => new_world(false),
-        PS_TAG_MULTIPLAYER => new_multiplayer(),
-        PS_TAG_CALAMITIES => super::persist_parts::new_calamities(),
-        _ => 0,
-    }) as *mut c_void
-}
-
 /// `EEPTGeneric<unsigned long>`'s Load or Save: the value as 4 bytes; 0xe for a short read or write.
 fn seed_io(p: *mut c_void, file: *mut c_void, save: bool) -> i32 {
     let chunk = super::records::at_head_mut::<SeedChunk>(p as P, 0);
@@ -356,7 +366,7 @@ fn seed_io(p: *mut c_void, file: *mut c_void, save: bool) -> i32 {
     let (r, n) = if save {
         f.write_chars_count(&bytes)
     } else {
-        let (r, read) = f.read_chars(bytes.as_mut_ptr(), 4);
+        let (r, read) = f.read_chars(&mut bytes);
         chunk.value = u32::from_le_bytes(bytes);
         (r, read)
     };
@@ -367,18 +377,31 @@ fn seed_io(p: *mut c_void, file: *mut c_void, save: bool) -> i32 {
     }
 }
 
+/// A load keeps its original arena and its callback-safe resources together.
+#[derive(Clone, Copy)]
+pub(super) struct LoadDestination<'a> {
+    pub owner: &'static crate::sim_world::WorldCell,
+    pub session: &'a Arc<SharedWorld>,
+}
+
 /// `Load` (`save` false) or `Save` by kind: the persistent's own body over a file; 0 for none or an unknown tag.
-fn persistent_io(p: *mut c_void, major: u32, minor: u32, file: *mut c_void, save: bool) -> i32 {
+fn persistent_io(
+    p: *mut c_void,
+    major: u32,
+    minor: u32,
+    file: *mut c_void,
+    destination: Option<LoadDestination<'_>>,
+) -> i32 {
+    let save = destination.is_none();
     use super::fx_world::{ee_gamecpp_fw_load, ee_gamecpp_fw_save};
     use super::map_more::{ee_gamecpp_mx_load, ee_gamecpp_mx_save};
     use super::persist_parts::*;
     use super::persist_world::{ee_gamecpp_pwh_load, ee_gamecpp_pwh_save};
-    use super::weather::{ee_gamecpp_env_load, ee_gamecpp_env_save};
     use ee_sim::scenario::entry::{ee_scenario_en_manager_load, ee_scenario_en_manager_save};
     if p.is_null() {
         return 0;
     }
-    match ee_gamecpp_persistent_tag(p) as i64 {
+    match tag_of(p as P) as i64 {
         PS_TAG_CHECKSUM if save => pc_save(p as P, Pf(file as P)),
         PS_TAG_CHECKSUM => pc_load(p as P, Pf(file as P)),
         PS_TAG_SEED => seed_io(p, file, save),
@@ -386,22 +409,34 @@ fn persistent_io(p: *mut c_void, major: u32, minor: u32, file: *mut c_void, save
             ee_ge_3d_point_save(&super::records::at_head_mut::<CameraChunk>(p as P, 0).value, file)
         }
         PS_TAG_CAMERA => ee_ge_3d_point_load(&mut super::records::at_head_mut::<CameraChunk>(p as P, 0).value, file),
-        PS_TAG_MAP if save => ee_gamecpp_mx_save(object(p), file, major, minor),
-        PS_TAG_MAP => ee_gamecpp_mx_load(object(p), file, major, minor),
+        PS_TAG_MAP if save => {
+            let chunk = super::records::ref_of(p.cast::<ObjectChunk>());
+            ee_gamecpp_mx_save(chunk.map_source.expect("map save source"), chunk.object, file, major, minor)
+        }
+        PS_TAG_MAP => ee_gamecpp_mx_load(destination.expect("load destination").owner, object(p), file, major, minor),
         PS_TAG_SCENARIO if save => ee_scenario_en_manager_save(object(p), file, major, minor),
         PS_TAG_SCENARIO => ee_scenario_en_manager_load(object(p), file, major, minor),
         PS_TAG_EFFECTS if save => ee_gamecpp_fw_save(effects_rust(object(p)), file, major, minor),
         PS_TAG_EFFECTS => ee_gamecpp_fw_load(effects_rust(object(p)), file, major, minor),
-        PS_TAG_ENVIRONMENT if save => ee_gamecpp_env_save(object(p), file),
-        PS_TAG_ENVIRONMENT => ee_gamecpp_env_load(object(p), file),
+        PS_TAG_ENVIRONMENT if save => super::weather::save(chunk_object(p as P), Pf(file as P)),
+        PS_TAG_ENVIRONMENT => super::weather::load(chunk_object(p as P), Pf(file as P)),
         PS_TAG_PLAYERS if save => ee_gamecpp_pph_save(p, major, minor, file),
-        PS_TAG_PLAYERS => ee_gamecpp_pph_load(p, major, minor, file),
-        PS_TAG_WORLD if save => ee_gamecpp_pwh_save(p, major, minor, file),
-        PS_TAG_WORLD => ee_gamecpp_pwh_load(p, major, minor, file),
+        PS_TAG_PLAYERS => ee_gamecpp_pph_load(destination.expect("load destination").owner, p, major, minor, file),
+        PS_TAG_WORLD if save => {
+            let source = super::records::ref_of(p.cast::<WorldChunk>()).source.clone();
+            ee_gamecpp_pwh_save(p, major, minor, file, source)
+        }
+        PS_TAG_WORLD => ee_gamecpp_pwh_load(p, major, minor, file, destination.expect("load destination")),
         PS_TAG_MULTIPLAYER if save => pmh_save(major, minor, Pf(file as P)),
         PS_TAG_MULTIPLAYER => pmh_load(major, minor, Pf(file as P)),
         PS_TAG_CALAMITIES if save => pch_save(major, minor, Pf(file as P)),
-        PS_TAG_CALAMITIES => pch_load(p as P, major, minor, Pf(file as P)),
+        PS_TAG_CALAMITIES => pch_load(
+            &destination.expect("load destination").session.environment.calamities,
+            p as P,
+            major,
+            minor,
+            Pf(file as P),
+        ),
         _ => 0,
     }
 }
@@ -416,7 +451,7 @@ pub(crate) fn delete_handle(p: P) {
     if p == 0 {
         return;
     }
-    let tag = ee_gamecpp_persistent_tag(p as *mut c_void) as i64;
+    let tag = tag_of(p) as i64;
     match tag {
         PS_TAG_CHECKSUM => {
             let chunk = super::take_boxed::<ChecksumChunk>(p);
@@ -430,7 +465,7 @@ pub(crate) fn delete_handle(p: P) {
             // `~EEPTPRestorable`: the object deleted when the chunk owns it
             let chunk = super::take_boxed::<ObjectChunk>(p);
             if chunk.owned && !chunk.object.is_null() {
-                delete_object_for_tag(tag, chunk.object as P);
+                delete_object_for_tag(tag, chunk.object as P, chunk.map_source);
             }
         }
         PS_TAG_PLAYERS => super::persist_parts::delete_players(p),
@@ -439,15 +474,6 @@ pub(crate) fn delete_handle(p: P) {
         PS_TAG_CALAMITIES => super::persist_parts::delete_calamities(p),
         _ => {}
     }
-}
-
-/// `delete` by kind (a template chunk deletes its object when it owns it); nothing for NULL or an unknown tag.
-///
-/// # Safety
-/// `p` is NULL or a live `EEPersistent` made by this module's `new_*` (or `persist_parts.rs`); it is gone after the
-/// call.
-pub unsafe fn ee_gamecpp_persistent_delete(p: *mut c_void) {
-    delete_handle(p as P);
 }
 
 // ------------------------------------------------------------------------- the memory files Rust makes
@@ -463,69 +489,37 @@ impl MemFile {
     }
 
     pub fn new_with(block_size: usize, growable: bool, block_count: usize) -> MemFile {
-        use ee_base::fs::spec::{TempSpec, EE_FS_KIND_MEMORY};
-        use ee_base::ustring::EeUStringObj;
-        let mut spec = TempSpec::startup().into_inner();
-        spec.kind = EE_FS_KIND_MEMORY;
-        let state = Box::into_raw(Box::new(ee_base::fs::EeFsMemFile::new(block_size, growable, block_count)));
-        let temporary_file_name = EeUStringObj::new();
-        MemFile(Box::into_raw(Box::new(EeFsMemFileObj { spec, temporary_file_name, state, owns_state: true })) as P)
+        let state = ee_base::fs::EeFsMemFile::new(block_size, growable, block_count);
+        MemFile(ee_base::fs::path_obj::new_memory_file(state) as P)
+    }
+
+    fn state(&mut self) -> &mut ee_base::fs::EeFsMemFile {
+        super::records::at_head_mut::<EeFsMemFileObj>(self.0, 0).state_mut()
+    }
+
+    /// Written bytes, excluding spare capacity. Borrowing the owner prevents
+    /// resizing or deleting the file while a digest reads its contents.
+    pub(crate) fn contents(&mut self) -> &[u8] {
+        self.state().contents()
     }
 
     /// `Load(inFile)`: the contents from a length-prefixed block of `file` (a C++ `FSFile*`).
-    /// `new FSMemoryFile(state, owns_state)`: wraps an existing `EeFsMemFile*`.
-    pub fn from_state(state: *mut c_void, owns_state: bool) -> MemFile {
-        use ee_base::fs::spec::{TempSpec, EE_FS_KIND_MEMORY};
-        use ee_base::ustring::EeUStringObj;
-        let mut spec = TempSpec::startup().into_inner();
-        spec.kind = EE_FS_KIND_MEMORY;
-        let temporary_file_name = EeUStringObj::new();
-        MemFile(
-            Box::into_raw(Box::new(EeFsMemFileObj { spec, temporary_file_name, state: state.cast(), owns_state })) as P
-        )
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    fn state(&self) -> &mut ee_base::fs::EeFsMemFile {
-        let ptr = super::records::at_head_mut::<EeFsMemFileObj>(self.0, 0).state as P;
-        super::records::at_head_mut(ptr, 0)
-    }
-
-    /// `Load(inFile)`: the contents from a length-prefixed block of `file` (a C++ `FSFile*`).
-    pub fn load(&self, file: P) -> i64 {
+    pub fn load(&mut self, file: P) -> i64 {
         self.state().load_prefixed(&mut CppFile(file as *mut c_void)) as i64
     }
     /// `Save(outFile)`: the length, then the compacted contents, to `file`.
-    pub fn save(&self, file: P) -> i64 {
+    pub fn save(&mut self, file: P) -> i64 {
         self.state().save_prefixed(&mut CppFile(file as *mut c_void)) as i64
     }
 
-    /// The file, no longer freed here ([`MemFile::free`] frees it).
+    /// The file, no longer freed here ([`MemFile::free_handle`] frees it).
     pub fn into_raw(self) -> P {
         std::mem::ManuallyDrop::new(self).0
     }
 
-    /// `delete` of a file [`MemFile::new`] made: its contents and temporary file, then the spec's open file.
-    ///
-    /// # Safety
-    /// `p` came from [`MemFile::into_raw`] and is not used again.
+    /// Release a transferred handle using the same memory file destructor as archive members.
     pub(crate) fn free_handle(p: P) {
-        if p == 0 {
-            return;
-        }
-        let EeFsMemFileObj { mut spec, mut temporary_file_name, state, owns_state } =
-            *super::take_boxed::<EeFsMemFileObj>(p);
-        exec_ps_mem(PsMemCmd::Finish(state, owns_state, &mut spec.stream, &temporary_file_name));
-        super::wstr::free_fs_str(&mut temporary_file_name);
-        drop(ee_base::fs::spec::TempSpec(spec));
-    }
-
-    /// Frees a `MemFile` handle returned by [`MemFile::into_raw`].
-    ///
-    /// # Safety
-    /// `p` is 0 or a live `MemFile` handle not used after the call.
-    pub unsafe fn free(p: P) {
-        Self::free_handle(p);
+        ee_base::fs::path_obj::delete_found_file_handle(p);
     }
 }
 
@@ -536,56 +530,194 @@ impl Drop for MemFile {
     }
 }
 
-/// `FSPersistentList::RegisterPersistent(p)` in pure Rust (registers the Rust `EeFsCppCalls` table first).
-fn register_persistent(p: *mut c_void) -> i32 {
-    use ee_base::fs::cppobj::{ee_fs_cpp_register, EeFsCppCalls};
-    use ee_base::fs::EeFsMemFile;
-
-    fn new_mem_file(state: *mut EeFsMemFile) -> *mut c_void {
-        MemFile::from_state(state.cast(), true).into_raw() as *mut c_void
-    }
-    unsafe fn load(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
-        let mf = MemFile::from_state(d.cast(), false);
-        persistent_io(p, ma, mi, mf.0 as *mut c_void, false)
-    }
-    unsafe fn save(p: *mut c_void, ma: u32, mi: u32, d: *mut EeFsMemFile) -> i32 {
-        let mf = MemFile::from_state(d.cast(), false);
-        persistent_io(p, ma, mi, mf.0 as *mut c_void, true)
-    }
-
-    static CALLS: EeFsCppCalls = EeFsCppCalls {
-        new_mem_file,
-        create_default: ee_gamecpp_persistent_create_default,
-        load,
-        save,
-        tag: ee_gamecpp_persistent_tag,
-        delete: ee_gamecpp_persistent_delete,
-    };
-    ee_fs_cpp_register(&CALLS);
-    exec_ps_mem(PsMemCmd::Register(p))
+/// Loan a chunk's contents to a scoped file. Swap the updated state back
+/// before the file closes, including on error returns and unwinding.
+struct ChunkFile<'a> {
+    file: EeFsMemFileObj,
+    payload: &'a mut ee_base::fs::EeFsMemFile,
 }
 
-enum PsMemCmd<'a> {
-    Finish(*mut ee_base::fs::EeFsMemFile, bool, &'a mut *mut c_void, &'a ee_base::fs::spec::EeFsString),
-    Register(*mut c_void),
+impl<'a> ChunkFile<'a> {
+    fn new(payload: &'a mut ee_base::fs::EeFsMemFile) -> Self {
+        let mut file = EeFsMemFileObj::new(ee_base::fs::EeFsMemFile::new(1, false, 0));
+        std::mem::swap(payload, file.state_mut());
+        Self { file, payload }
+    }
+
+    fn as_ptr(&mut self) -> *mut c_void {
+        core::ptr::from_mut(&mut self.file).cast()
+    }
 }
 
-fn exec_ps_mem(cmd: PsMemCmd<'_>) -> i32 {
-    // SAFETY: live MemFile or Persistent prototype
-    unsafe {
-        match cmd {
-            PsMemCmd::Finish(state, owns, stream, temp) => {
-                ee_base::fs::ffi::ee_fs_mem_finish(state, owns, stream, temp);
-                0
-            }
-            PsMemCmd::Register(p) => ee_base::fs::cppobj::ee_fs_persistent_register_object(p),
+impl Drop for ChunkFile<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(self.payload, self.file.state_mut());
+    }
+}
+
+/// The borrowed file is always dropped before the chunk is finalized.
+pub(super) fn save_chunk(chunk: &mut ee_base::fs::EeFsChunk, major: u32, minor: u32, item: P) -> i32 {
+    chunk.save_persistent(major, minor, |payload| {
+        let mut file = ChunkFile::new(payload);
+        let status = persistent_io(item as *mut c_void, major, minor, file.as_ptr(), None);
+        if status == 0 {
+            Ok(tag_of(item))
+        } else {
+            Err(status)
         }
-    }
+    })
+}
+
+pub(super) fn load_chunk(chunk: &mut ee_base::fs::EeFsChunk, out: &mut P, destination: LoadDestination<'_>) -> i32 {
+    load_registered_chunk(&TYPES, chunk, out, destination)
+}
+
+fn load_registered_chunk(
+    types: &ee_base::fs::persistent_list::PersistentList<LoadItem>,
+    chunk: &mut ee_base::fs::EeFsChunk,
+    out: &mut P,
+    destination: LoadDestination<'_>,
+) -> i32 {
+    *out = 0;
+    chunk.load_persistent(types, &mut None, |item, major, minor, payload| {
+        let handle = item.create(destination);
+        let status = {
+            let mut file = ChunkFile::new(payload);
+            persistent_io(handle as *mut c_void, major, minor, file.as_ptr(), Some(destination))
+        };
+        // The state loader takes ownership only on success. Until then the
+        // chunk still owns the staged manager and its session references.
+        if status == 0 {
+            *out = handle;
+        } else {
+            delete_handle(handle);
+        }
+        status
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_load_discards_the_staged_manager_without_publishing_its_handle() {
+        let types = ee_base::fs::persistent_list::PersistentList::new();
+        types.register(PS_TAG_ENVIRONMENT as i32, || LoadItem::Environment);
+        let world = ee_sim::World::new();
+        let session = &world.shared;
+        let before = Arc::strong_count(&session.environment);
+        let mut chunk = ee_base::fs::EeFsChunk::new();
+        chunk.tag = PS_TAG_ENVIRONMENT as i32;
+        // Zero storms, then a missing manager state.
+        let payload = chunk.begin_save_mut().unwrap();
+        assert_eq!(payload.write(&0_u32.to_le_bytes()), (0, 4));
+        assert_eq!(payload.set_position(0, 0), 0);
+        let mut out = 1;
+        assert_eq!(
+            load_registered_chunk(
+                &types,
+                &mut chunk,
+                &mut out,
+                LoadDestination { owner: crate::sim_world::cell(), session }
+            ),
+            ee_base::fs::status::END_OF_FILE
+        );
+        assert_eq!(out, 0);
+        assert_eq!(Arc::strong_count(&session.environment), before);
+        assert_eq!(chunk.payload().unwrap().position(), 4);
+    }
+
+    #[test]
+    fn successful_load_transfers_the_chunk_to_the_caller() {
+        let types = ee_base::fs::persistent_list::PersistentList::new();
+        types.register(PS_TAG_SEED as i32, || LoadItem::Ready(new_seed(0)));
+        let mut chunk = ee_base::fs::EeFsChunk::new();
+        chunk.tag = PS_TAG_SEED as i32;
+        let payload = chunk.begin_save_mut().unwrap();
+        assert_eq!(payload.write(&0x1234_5678u32.to_le_bytes()), (0, 4));
+        assert_eq!(payload.set_position(0, 0), 0);
+        let mut out = 0;
+        assert_eq!(
+            load_registered_chunk(
+                &types,
+                &mut chunk,
+                &mut out,
+                LoadDestination { owner: crate::sim_world::cell(), session: &ee_sim::World::new().shared }
+            ),
+            0
+        );
+        assert_ne!(out, 0);
+        assert_eq!(seed_value(out), 0x1234_5678);
+        delete_handle(out);
+    }
+
+    #[test]
+    fn weather_chunks_bind_to_their_load_destination() {
+        let a = ee_sim::World::new();
+        let b = ee_sim::World::new();
+        for session in [&a.shared, &b.shared] {
+            let item = LoadItem::Environment.create(LoadDestination { owner: crate::sim_world::cell(), session });
+            assert_eq!(tag_of(item) as i64, PS_TAG_ENVIRONMENT);
+            let owner = super::super::weather::owner(chunk_object(item)).unwrap();
+            assert!(Arc::ptr_eq(&owner, &session.environment));
+            delete_handle(item);
+        }
+    }
+
+    #[test]
+    fn seed_chunk_keeps_the_tag_version_and_little_endian_payload_after_release() {
+        let mut chunk = ee_base::fs::EeFsChunk::new();
+        let seed = new_seed(0x1234_5678);
+        let status = save_chunk(&mut chunk, 3, 4, seed);
+        delete_handle(seed);
+        assert_eq!(status, 0);
+        assert_eq!((chunk.major, chunk.minor, chunk.tag), (3, 4, PS_TAG_SEED as i32));
+        assert_eq!(chunk.chunk_size, 4);
+        assert_eq!(chunk.payload().unwrap().contents(), &[0x78, 0x56, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn dropping_a_borrowed_file_keeps_the_chunk_open_at_the_written_position() {
+        let mut payload = ee_base::fs::EeFsMemFile::new(16, true, 1);
+        {
+            let mut wrapper = ChunkFile::new(&mut payload);
+            assert_eq!(wrapper.file.state_mut().write(b"chunk"), (0, 5));
+        }
+        assert_eq!(payload.position(), 5);
+        assert_eq!(payload.write(b"!"), (0, 1));
+        assert_eq!(payload.length(), 6);
+    }
+
+    #[test]
+    fn chunk_payload_is_restored_during_unwind() {
+        let mut payload = ee_base::fs::EeFsMemFile::new(16, true, 1);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut wrapper = ChunkFile::new(&mut payload);
+            wrapper.file.state_mut().write(b"partial");
+            panic!("interrupted");
+        }));
+        assert!(result.is_err());
+        assert_eq!(payload.contents(), b"partial");
+        assert_eq!(payload.write(b"!"), (0, 1));
+        assert_eq!(payload.contents(), b"partial!");
+    }
+
+    #[test]
+    fn owned_files_round_trip_the_prefixed_contents() {
+        let mut source = MemFile::new(16, 1);
+        let mut packed = MemFile::new(16, 1);
+        let mut dest = MemFile::new(16, 1);
+        assert_eq!(source.state().write(b"abc"), (0, 3));
+        assert_eq!(source.save(packed.0), PF_OK);
+        assert_eq!(packed.state().set_position(0, 0), 0);
+        assert_eq!(dest.load(packed.0), PF_OK);
+        assert_eq!(dest.state().set_position(0, 0), 0);
+        let mut bytes = [0; 3];
+        assert_eq!(dest.contents(), b"abc");
+        assert_eq!(dest.state().read(&mut bytes), (0, Some(3)));
+        assert_eq!(bytes, *b"abc");
+    }
 
     #[test]
     fn the_error_codes_are_the_engines() {

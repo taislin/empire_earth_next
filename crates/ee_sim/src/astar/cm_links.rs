@@ -15,73 +15,77 @@ use crate::astar::sector_rec::EeAStarSubSectorLink;
 use crate::astar::sparse::PointList;
 use crate::astar::sub_sector_links::EeSubSectorLink;
 
-/// `IsNeighbor`.
-fn is_neighbor(sub: u64, other: u64) -> bool {
-    objects::with_sub(sub, |s, _| s.lists.neighbors.contains(&other)).unwrap_or(false)
-}
-
 impl EeAStarCmRecord {
-    /// `LinkSubSectors(sub, other id, add, (first, second))`.
-    pub fn link_sub_sectors(&self, sub: u64, other_id: u16, add: bool, first: u64, second: u64) {
+    /// The two incidence lists are edited in order. In particular a diagonal
+    /// link is inserted before either side becomes a neighbour.
+    fn link_sub_sectors(
+        &self,
+        areas: &mut objects::AreaTable,
+        sub: u64,
+        other_id: u16,
+        add: bool,
+        first: u64,
+        second: u64,
+    ) {
         let other = self.table_at(EeAStarCmTable::PathSubSectors, other_id as usize);
         if other == 0 {
             return;
         }
-        let Some(sub_id) = objects::with_sub(sub, |s, _| s.id) else {
-            return;
-        };
+        let Some(current) = areas.sub_mut(sub) else { return };
+        let sub_id = current.rec.id;
         if !add {
-            let has_links = objects::with_sub(sub, |s, _| !s.lists.links_of(other_id).is_empty()).unwrap_or(false);
-            if has_links {
-                objects::with_sub(sub, |s, _| s.lists.remove_links(other_id));
-                objects::with_sub(other, |s, _| s.lists.remove_links(sub_id));
+            if !current.rec.lists.links_of(other_id).is_empty() {
+                current.rec.lists.remove_links(other_id);
+                if let Some(peer) = areas.sub_mut(other) {
+                    peer.rec.lists.remove_links(sub_id);
+                }
             }
         } else {
-            if !is_neighbor(sub, other) {
-                objects::with_sub(sub, |s, _| {
-                    s.lists.insert_link(EeAStarSubSectorLink { id: other_id, first, second })
-                });
+            if !current.rec.lists.neighbors.contains(&other) {
+                current.rec.lists.insert_link(EeAStarSubSectorLink { id: other_id, first, second });
             }
-            if !is_neighbor(other, sub) {
-                objects::with_sub(other, |s, _| {
-                    s.lists.insert_link(EeAStarSubSectorLink { id: sub_id, first, second })
-                });
+            if let Some(peer) = areas.sub_mut(other) {
+                if !peer.rec.lists.neighbors.contains(&sub) {
+                    peer.rec.lists.insert_link(EeAStarSubSectorLink { id: sub_id, first, second });
+                }
             }
         }
-        if !is_neighbor(sub, other) {
-            objects::with_sub(sub, |s, _| s.lists.neighbors.push(other));
-        }
-        if !is_neighbor(other, sub) {
-            objects::with_sub(other, |s, _| s.lists.neighbors.push(sub));
+        for (handle, neighbor) in [(sub, other), (other, sub)] {
+            if let Some(entry) = areas.sub_mut(handle) {
+                if !entry.rec.lists.neighbors.contains(&neighbor) {
+                    entry.rec.lists.neighbors.push(neighbor);
+                }
+            }
         }
     }
 
     /// `ApplySubSectorLinks`: the walk's calls in order (their ids name the table's live sub sectors).
-    pub fn apply_links(&self, list: &[EeSubSectorLink]) {
+    pub(super) fn apply_links(&self, areas: &mut objects::AreaTable, list: &[EeSubSectorLink]) {
         for l in list {
             let first = if l.first != 0 { self.table_at(EeAStarCmTable::PathSubSectors, l.first as usize) } else { 0 };
             let second =
                 if l.second != 0 { self.table_at(EeAStarCmTable::PathSubSectors, l.second as usize) } else { 0 };
             let sub = self.table_at(EeAStarCmTable::PathSubSectors, l.sub as usize);
-            self.link_sub_sectors(sub, l.other, l.add, first, second);
+            self.link_sub_sectors(areas, sub, l.other, l.add, first, second);
         }
     }
 
     /// `RemoveSubSectors(sector)`.
-    pub fn remove_sub_sectors(&mut self, sector: u64) {
-        let subs = objects::with_sector(sector, |sec| sec.lists.sub_sectors.clone()).unwrap_or_default();
+    pub(super) fn remove_sub_sectors(&mut self, store: &mut objects::AreaTable, sector: u64) {
+        let Some(sec) = store.sector_mut(sector) else { return };
+        let subs = std::mem::take(&mut sec.lists.sub_sectors);
         let mut ids: Vec<u16> = Vec::with_capacity(subs.len());
         let mut tiles = Vec::new();
         for entry in &subs {
             let s = entry.sub;
-            let Some((id, neighbors)) = objects::with_sub(s, |sub_rec, sub_tiles| {
-                sub_tiles.set.points(PointList::All(1), &mut tiles);
-                (sub_rec.id, sub_rec.lists.neighbors.clone())
-            }) else {
-                continue;
-            };
+            let Some(sub) = store.sub_mut(s) else { continue };
+            sub.tiles.set.points(PointList::All(1), &mut tiles);
+            let id = sub.rec.id;
+            let neighbors = sub.rec.lists.neighbors.clone();
             for &n in neighbors.iter().rev() {
-                objects::with_sub(n, |nr, _| nr.lists.remove_neighbor(s, id));
+                if let Some(other) = store.sub_mut(n) {
+                    other.rec.lists.remove_neighbor(s, id);
+                }
             }
             if let Some(slot) = self.tables_mut().tables[EeAStarCmTable::PathSubSectors as usize].get_mut(id as usize) {
                 *slot = 0;
@@ -97,11 +101,9 @@ impl EeAStarCmRecord {
             }
             ids.push(id);
         }
-        // `DeleteSubSectors`: the objects, then the map
         for entry in &subs {
-            objects::free_object(entry.sub);
+            store.free_by_handle(entry.sub);
         }
-        objects::with_sector(sector, |sec| sec.lists.sub_sectors.clear());
         self.tables_mut().free[EeAStarCmFree::SubSectors as usize].extend_from_slice(&ids);
     }
 }
@@ -111,8 +113,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reciprocal_links_keep_the_first_diagonal_and_remove_both_sides() {
+        let mut areas = objects::AreaTable::new();
+        let kind = EeAStarCmTable::PathSubSectors;
+        let (_, one) = areas.alloc(kind);
+        let (_, two) = areas.alloc(kind);
+        areas.sub_mut(one).unwrap().rec.id = 1;
+        areas.sub_mut(two).unwrap().rec.id = 2;
+        let mut r = EeAStarCmRecord::new();
+        r.tables_mut().tables[kind as usize] = vec![0, one, two];
+        r.link_sub_sectors(&mut areas, one, 2, true, 11, 12);
+        r.link_sub_sectors(&mut areas, two, 1, true, 13, 14);
+        for (handle, id, peer) in [(one, 2, two), (two, 1, one)] {
+            let lists = &areas.sub(handle).unwrap().lists;
+            assert_eq!(lists.neighbors, vec![peer]);
+            let links = lists.links_of(id);
+            assert_eq!(links.len(), 1);
+            assert_eq!((links[0].first, links[0].second), (11, 12));
+        }
+        r.link_sub_sectors(&mut areas, one, 2, false, 0, 0);
+        assert!(areas.sub(one).unwrap().lists.links_of(2).is_empty());
+        assert!(areas.sub(two).unwrap().lists.links_of(1).is_empty());
+        assert_eq!(areas.sub(one).unwrap().lists.neighbors, vec![two]);
+    }
+
+    #[test]
     fn a_link_to_no_sub_sector_does_nothing() {
         let r = &mut EeAStarCmRecord::new();
-        r.link_sub_sectors(0, 5, true, 0, 0);
+        r.link_sub_sectors(&mut objects::AreaTable::new(), 0, 5, true, 0, 0);
     }
 }

@@ -111,7 +111,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -167,7 +167,11 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
     r.blast.draw_flash = 0.5;
     let mut x = LogRaster { fog: 1, fog_value: 0.8, ..Default::default() };
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, &mut x) };
+    let result = unsafe {
+        x.drawn(EeGfxEffect3DOp::DrawPass6.draws(), |l| {
+            effect3d(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, l)
+        })
+    };
     assert_eq!(result, 0);
     assert_eq!(h.calls, ["model 11", "model 9", "texture 9", "texture 0"]);
     let opacity = 1.0f32 - 0.25;
@@ -189,9 +193,7 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
         format!("opacity {opacity}"),
         format!("shift v {}", opacity * 0.2),
         format!("shift v {}", -(opacity * 0.2)),
-        "prepare".into(),
         "draw 1".into(),
-        "prepare".into(),
         "draw 1".into(),
         "lighting White".into(),
         "fogfactor 1 2 3 1".into(),
@@ -206,7 +208,6 @@ fn the_explosion_draws_its_cloud_stem_and_flash_and_restores_the_state() {
         "transform 1 2 3".into(),
         "scale 2".into(),
         "texture".into(),
-        "prepare".into(),
         "draw 1".into(),
         "fog 1".into(),
         "depth 0 1".into(),

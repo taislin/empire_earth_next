@@ -13,6 +13,8 @@
 //!   thread and draws nothing in its place until the upload is done, which can take several frames; a preloaded
 //!   picture is uploaded at once ([`iced_core::image::Renderer::load_image`]) and held while its layer is up.
 
+mod preedit;
+
 use iced_core::image::Renderer as _;
 use iced_core::{mouse, Color, Event, Point, Size, Theme};
 use iced_runtime::user_interface::{self, UserInterface};
@@ -90,6 +92,7 @@ pub struct Session<K = u32> {
     last_cursor: Option<Point>,
     probed: Vec<Probed>,
     text_focused: bool,
+    composing: Option<K>,
     focusable_bounds: Vec<iced_core::Rectangle>,
 }
 
@@ -101,6 +104,7 @@ impl<K> Default for Session<K> {
             last_cursor: None,
             probed: Vec::new(),
             text_focused: false,
+            composing: None,
             focusable_bounds: Vec::new(),
         }
     }
@@ -134,12 +138,16 @@ impl<K: Copy + PartialEq> Session<K> {
 
     /// Forgets layer `key`'s widget state (a screen that opens again starts fresh).
     pub fn reset_layer(&mut self, key: K) {
+        if self.composing == Some(key) {
+            self.composing = None;
+        }
         self.caches.retain(|(k, _)| *k != key);
     }
 
     /// Forgets everything (every layer's widget state, the queued events, the last frame's findings).
     pub fn reset(&mut self) {
         self.caches.clear();
+        self.composing = None;
         self.events.clear();
         self.last_cursor = None;
         self.probed.clear();
@@ -163,7 +171,19 @@ impl<K: Copy + PartialEq> Session<K> {
         let mut events = std::mem::take(&mut self.events);
         if self.last_cursor != Some(pointer) {
             events.insert(0, (Event::Mouse(mouse::Event::CursorMoved { position: pointer }), None));
-            self.last_cursor = Some(pointer);
+        }
+        let top_key = layers.last().map(|layer| layer.key);
+        if self.composing != top_key {
+            self.composing = None;
+        }
+        for (event, _) in &events {
+            match event {
+                Event::InputMethod(iced_core::input_method::Event::Preedit(content, _)) => {
+                    self.composing = top_key.filter(|_| !content.is_empty());
+                }
+                Event::InputMethod(_) | Event::Window(iced_core::window::Event::Unfocused) => self.composing = None,
+                _ => {}
+            }
         }
         let top = layers.len().checked_sub(1);
         let mut caches = Vec::with_capacity(layers.len());
@@ -186,7 +206,11 @@ impl<K: Copy + PartialEq> Session<K> {
                     let at = events[start].1;
                     let end = events[start..].iter().position(|e| e.1 != at).map_or(events.len(), |n| start + n);
                     let run: Vec<Event> = events[start..end].iter().map(|e| e.0.clone()).collect();
-                    let cursor = mouse::Cursor::Available(at.unwrap_or(pointer));
+                    // Cache the position the widgets actually received. A synthetic click can
+                    // temporarily move hover away from an otherwise stationary game pointer.
+                    let position = at.unwrap_or(pointer);
+                    self.last_cursor = Some(position);
+                    let cursor = mouse::Cursor::Available(position);
                     ui.update(&run, cursor, renderer, clipboard, &mut messages);
                     start = end;
                 }
@@ -202,8 +226,19 @@ impl<K: Copy + PartialEq> Session<K> {
                 // under the top layer: no input, no hover
                 mouse::Cursor::Unavailable
             };
+            // TextInput publishes its uncommitted text and caret only on a redraw request.
+            // Ask the focused layer while composing, including frames between keystrokes.
+            let composition = if Some(index) == top && self.composing.is_some() {
+                let redraw = Event::Window(iced_core::window::Event::RedrawRequested(iced_core::time::Instant::now()));
+                Some(ui.update(&[redraw], cursor, renderer, clipboard, &mut messages).0)
+            } else {
+                None
+            };
             let style = iced_core::renderer::Style { text_color: Color::WHITE };
             ui.draw(renderer, &Theme::Dark, &style, cursor);
+            if let Some(user_interface::State::Updated { input_method, .. }) = composition {
+                preedit::draw(renderer, logical, input_method);
+            }
             caches.push((layer.key, ui.into_cache()));
             present(renderer, index);
         }

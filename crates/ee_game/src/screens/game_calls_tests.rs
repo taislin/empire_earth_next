@@ -17,20 +17,6 @@ fn an_op_that_is_not_here_goes_on() {
 }
 
 #[test]
-fn the_slider_label_event() {
-    let mut f = Fake::default();
-    f.answer("slider_event_new", &[0x55]);
-    assert_eq!(run(&mut f, EE_SCREENS_OP_SLIDER_LABEL, 7, 8, 0), Some(0));
-    assert_eq!(f.calls(), "slider_event_new(256, 8)\ncontrol_set_range_trigger(256, 7, 85)\nevent_dereference(85)");
-    // with a string id: the (missing, so empty) string added at 0.0 before the event is dropped
-    let mut f = Fake::default();
-    f.answer("slider_event_new", &[0x55]);
-    run(&mut f, EE_SCREENS_OP_SLIDER_LABEL, 7, 8, 9);
-    assert_eq!(f.log[2], "slider_event_add_string(85, \"\")");
-    assert_eq!(f.log[3], "event_dereference(85)");
-}
-
-#[test]
 fn the_window_mode() {
     // no window: nothing
     let mut f = Fake::default();
@@ -103,33 +89,9 @@ fn the_briefing_sound() {
 
 #[test]
 fn the_scenario_backdrop() {
-    // the same picture: kept
     let mut f = Fake::default();
-    f.answer("form_background", &[30]).answer("spec_new", &[70]).text("spec_file", b"map1");
-    f.text("background_texture_file", b"Scenarios\\map1");
-    run(&mut f, EE_SCREENS_GAME_SI_MAP_BACKDROP, 0, 0, 0);
-    assert_eq!(f.log.last().unwrap(), "background_texture_file(30, out)");
-    assert_eq!(f.log[0], "form_background(256, 4294967294)");
-    // another one: removed, the new one made when the map opens
-    let mut f = Fake::default();
-    f.answer("form_background", &[30]).answer("spec_new", &[70]).text("spec_file", b"map2");
-    f.text("background_texture_file", b"Scenarios\\map1").answer("intro_open_map", &[1]);
-    f.answer("map_background_new", &[31]);
-    run(&mut f, EE_SCREENS_GAME_SI_MAP_BACKDROP, 0, 0, 0);
-    let tail: Vec<&str> = f.log[6..].iter().map(|s| s.as_str()).collect();
-    assert_eq!(tail[0], "form_remove_background(256, 30)");
-    assert_eq!(tail[1], "intro_open_map()");
-    assert_eq!(tail[2], "form_lock_background(256)");
-    assert!(tail[3].starts_with("map_background_new(4294967294, \"Scenarios\\\\map2\", "), "{}", tail[3]);
-    assert!(tail[3].ends_with(", 256, 2)"));
-    assert_eq!(tail[4..], ["background_open(31)", "form_unlock_background(256)"]);
-}
-
-#[test]
-fn the_backdrop_description() {
-    let d = backdrop_description();
-    assert_eq!((d.pixel_depth, d.surface_volatility, d.frame_format, d.num_mip_levels_to_drop), (16, 1, 0, 0));
-    assert!(d.has_alpha && d.create_mipmaps && d.use_texture_pack && !d.is_3d_renderable);
+    f.answer("spec_new", &[70]).text("spec_file", b"map1");
+    assert_eq!(intro_map_file(&mut f), b"Scenarios\\map1");
 }
 
 #[test]
@@ -163,24 +125,19 @@ fn the_campaign_backdrop() {
     let mut f = Fake::default();
     f.text("campaign_background_image", b"bg.jpg").text("scenario_prefix", b"P\\");
     f.answer("data_find_file", &[1]);
-    run(&mut f, EE_SCREENS_GAME_CS_MAP_BACKDROP, 0, 0, 0);
+    campaign_backdrop(&mut f, |_, _| panic!("missing file was shown"));
     assert_eq!(f.log[2], "data_find_file(\"Scenarios\\\\P\\\\bg.jpg\", out)");
     assert_eq!(f.log.len(), 3);
     let mut f = Fake::default();
-    f.text("campaign_background_image", b"bg.jpg").out("data_find_file", 66).answer("map_background_new", &[31]);
-    run(&mut f, EE_SCREENS_GAME_CS_MAP_BACKDROP, 0, 0, 0);
-    assert_eq!(f.log[3], "form_lock_background(256)");
-    assert_eq!(f.log[5..], ["background_open(31)", "form_unlock_background(256)", "spec_delete(66)"]);
+    f.text("campaign_background_image", b"bg.jpg").out("data_find_file", 66);
+    let mut selected = Vec::new();
+    campaign_backdrop(&mut f, |_, file| selected = file.to_vec());
+    assert_eq!(selected, b"Scenarios\\bg.jpg");
+    assert_eq!(f.log[3], "spec_delete(66)");
 }
 
 #[test]
 fn the_lobby() {
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_LE_NAME_COLOUR, 4, 5, 1);
-    assert_eq!(f.calls(), "combo_text_colour(256, 4, 1.0, 1.0, 0.0)");
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_LE_NAME_COLOUR, 4, 3, 0);
-    assert_eq!(f.calls(), "label_text_colour(256, 4, 0.0, 1.0, 0.0)");
     // WON's rejoin: closes unless the room says no
     let mut f = Fake::default();
     assert_eq!(run(&mut f, EE_SCREENS_GAME_LE_WON_REJOIN, 0, 0, 0), Some(1));
@@ -212,12 +169,15 @@ fn the_lobby_start_and_boot() {
     // a computer slot's boot (4): both counts down (wrapping, as the unsigned chars)
     let mut f = Fake::default();
     f.answer("server_dynamic", &[50]).answer("won_info_humans", &[0]).answer("won_info_players", &[2]);
-    f.answer("lobby_boot", &[60]);
-    run(&mut f, EE_SCREENS_GAME_LE_BOOT_REFUSE, 4, 0, 0);
+    let mut p = crate::screens::lobby_form::LobbyPlayer::default();
+    p.r.kind = 4;
+    super::boot_refuse(&mut f, &p);
     assert_eq!(
         f.calls(),
-        "server_dynamic()\nwon_info_reset()\nwon_net()\nwon_info_humans()\nwon_info_set_humans(255)\n\
-         won_info_players()\nwon_info_set_players(1)\nlobby_boot()\nserver_refuse_boot(50)\nwon_net()"
+        format!(
+            "server_dynamic()\nwon_info_reset()\nwon_net()\nwon_info_humans()\nwon_info_set_humans(255)\n\
+         won_info_players()\nwon_info_set_players(1)\nserver_refuse_boot(50, {p:?})\nwon_net()"
+        )
     );
 }
 
@@ -243,14 +203,16 @@ fn the_options_menu() {
          form_set_music(20, \"menu.mp3\")\nserver_dynamic()\nserver_pause(50)\npost_pause_information(true)\n\
          intro_set_flag(0, false)\nintro_set_flag(1, true)\nsave_main_game_form()"
     );
-    let mut f = Fake::default();
-    f.answer("user_pause_new", &[8]);
-    run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, 0, 0, 0);
-    assert_eq!(f.calls(), "user_pause_new()\npost_action(8)");
-    let mut f = Fake::default();
-    f.answer("user_pause_new", &[8]);
-    run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, 1, 0, 0);
-    assert_eq!(f.calls(), "user_pause_new()\npost_action(8)\naction_dereference(8)");
+}
+
+#[test]
+fn pause_from_options_or_hud_releases_the_posters_reference() {
+    for source in [0, 1] {
+        let mut f = Fake::default();
+        f.answer("user_pause_new", &[8]);
+        run(&mut f, EE_SCREENS_GAME_GO_USER_PAUSE, source, 0, 0);
+        assert_eq!(f.calls(), "user_pause_new()\npost_action(8)\naction_dereference(8)");
+    }
 }
 
 #[test]
@@ -285,4 +247,34 @@ fn the_small_ones() {
     let mut f = Fake::default();
     run(&mut f, EE_SCREENS_GAME_VIEW, 0, 0, 0);
     assert_eq!(f.calls(), "set_game_view(0.0, 35.0, 1600.0, 1085.0)");
+}
+
+#[test]
+fn reentrant_lobby_options_release_in_reverse_order_on_unwind() {
+    let mut f = Fake::default();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_lobby_options(&mut f, Cpp::options_write_lock, Cpp::options_write_unlock, |c| {
+            with_lobby_options(c, Cpp::options_read_lock, Cpp::options_read_unlock, |_| panic!("interrupted"));
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(f.calls(), "options_write_lock()\noptions_read_lock()\noptions_read_unlock()\noptions_write_unlock()");
+}
+
+#[test]
+fn random_map_hands_off_one_write_lock_to_fill_or_end() {
+    for valid in [false, true] {
+        let mut f = Fake::default();
+        assert_eq!(run(&mut f, EE_SCREENS_GAME_LOBBY_BEGIN, 0, 0, 0), Some(0));
+        assert_eq!(f.calls(), "lobby_options_write_lock()\noptions_from_last_game()");
+        if valid {
+            let slots = crate::screens::single_player::random_map_slots();
+            crate::screens::lobby_calls::fill(&mut f, &slots, b"Me", b"CPU");
+        } else {
+            assert_eq!(run(&mut f, EE_SCREENS_GAME_LOBBY_END, 0, 0, 0), Some(0));
+        }
+        let calls = f.calls();
+        assert_eq!(calls.matches("lobby_options_write_unlock()").count(), 1);
+        assert!(calls.ends_with("lobby_options_write_unlock()"));
+    }
 }

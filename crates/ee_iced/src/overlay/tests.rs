@@ -229,7 +229,7 @@ fn a_text_input_takes_the_focus_the_platforms_text_and_enter_and_escape_lets_go(
     frame_layers(&mut buffer, &mut session, Backdrop::Keep, &stack);
     assert!(session.text_focused(), "a click on the input focuses it");
 
-    // what the game's pump hands over: SDL's text event, then the Enter key
+    // what the game's pump hands over: the platform text event, then the Enter key
     let mut text = [0u8; 64];
     text[..2].copy_from_slice(b"Ab");
     session.push(
@@ -248,4 +248,73 @@ fn a_text_input_takes_the_focus_the_platforms_text_and_enter_and_escape_lets_go(
     session.push(key(0x1B));
     frame_layers(&mut buffer, &mut session, Backdrop::Keep, &stack);
     assert!(!session.text_focused(), "Escape lets the input go");
+}
+
+#[test]
+fn synthetic_click_does_not_leave_the_hover_at_the_widget() {
+    fn target(_: Size) -> Element<'static, Point, Cpu> {
+        iced_widget::mouse_area(iced_widget::Space::new().width(Length::Fill).height(Length::Fill))
+            .on_move(|point| point)
+            .into()
+    }
+
+    let mut buffer = BackBuffer::new();
+    let mut session = Session::default();
+    let stack: [(u32, View<Point>); 1] = [(9, target)];
+    let mut draw = |session: &mut Session| frame_layers(&mut buffer, session, Backdrop::Keep, &stack);
+    let pointer = Point::new(1.0, 1.0);
+    let tab = Point::new(37.0, 30.0);
+    assert_eq!(draw(&mut session), [pointer]);
+    session.push_at(crate::events::click_at(tab), tab);
+    assert_eq!(draw(&mut session), [tab]);
+    assert_eq!(draw(&mut session), [pointer]);
+    assert!(draw(&mut session).is_empty(), "an unchanged pointer should stay at rest");
+}
+
+fn has_preedit(buffer: &BackBuffer) -> bool {
+    // The gold underline distinguishes a pending composition from committed text and the blinking caret.
+    (0..H).any(|y| (0..W).any(|x| buffer.rgb(x, y) == (255, 219, 113)))
+}
+
+#[test]
+fn composition_draws_until_cancel_or_commit_without_publishing_partial_input() {
+    use iced_core::input_method::Event::{Commit, Preedit};
+    let mut buffer = BackBuffer::new();
+    let mut session = Session::default();
+    let stack: [(u32, View<Typed>); 1] = [(18, name_input)];
+    let run = |session: &mut Session, buffer: &mut BackBuffer| {
+        frame_layers(buffer, session, Backdrop::Clear(Color::BLACK), &stack)
+    };
+    let at = Point::new(5.0, 5.0);
+    session.push_at(crate::events::click_at(at), at);
+    assert!(run(&mut session, &mut buffer).is_empty());
+    assert!(!has_preedit(&buffer));
+    session.push(Event::InputMethod(Preedit("éA".into(), Some(2..3))));
+    for _ in 0..2 {
+        assert!(run(&mut session, &mut buffer).is_empty());
+        assert!(has_preedit(&buffer));
+    }
+    session.push(Event::InputMethod(Preedit(String::new(), None)));
+    assert!(run(&mut session, &mut buffer).is_empty());
+    assert!(!has_preedit(&buffer));
+    session.push(Event::InputMethod(Preedit("é".into(), Some(2..2))));
+    assert!(run(&mut session, &mut buffer).is_empty());
+    assert!(has_preedit(&buffer));
+    session.push(Event::InputMethod(Commit("é".into())));
+    assert_eq!(run(&mut session, &mut buffer), vec![Typed::Input("é".into())]);
+    assert!(!has_preedit(&buffer));
+}
+
+#[test]
+fn password_fields_never_draw_pending_composition_in_plain_text() {
+    let mut buffer = BackBuffer::new();
+    let mut session = Session::default();
+    let stack: [(u32, View<Typed>); 1] =
+        [(18, |_| iced_widget::text_input("", "").on_input(Typed::Input).secure(true).into())];
+    let at = Point::new(5.0, 5.0);
+    session.push_at(crate::events::click_at(at), at);
+    session.push(Event::InputMethod(iced_core::input_method::Event::Preedit("secret".into(), None)));
+    assert!(frame_layers(&mut buffer, &mut session, Backdrop::Clear(Color::BLACK), &stack).is_empty());
+    assert!(session.text_focused());
+    assert!(!has_preedit(&buffer));
 }

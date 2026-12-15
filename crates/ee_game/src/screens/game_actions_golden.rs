@@ -72,7 +72,20 @@ impl Replay<'_> {
 }
 
 impl GaHost for Replay<'_> {
-    fn op(&mut self, op: u32, _r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
+    fn select_units(
+        &mut self,
+        r: &mut EeScreensGaFields,
+        _: ee_base::math::types::GeRectangle,
+        ty: i32,
+        kind: u8,
+    ) -> usize {
+        // The recorded host logged the input rectangle by its symbolic address.
+        let rect = self.handles.value("rect") as usize;
+        let mut i = [i64::from(kind), i64::from(ty), 0, 0, 0, 0, 0, 0];
+        self.op(EE_SCREENS_GA_OP_SELECT_UNITS, r, rect, &mut i, &mut [0.; 8]) as usize
+    }
+
+    fn op(&mut self, op: u32, _r: &mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
         let got = format!("o {op} {} {}|{}", self.handles.name(p as i64), ints(self.handles, i), floats(f));
         let case = self.case.clone();
         let line = self.take().to_string();
@@ -105,13 +118,13 @@ impl GaHost for Replay<'_> {
 
 fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
     let t: Vec<&str> = line.split_whitespace().skip(1).collect();
-    assert_eq!(t.len(), 37, "{line}");
+    assert_eq!(t.len(), 36, "{line}");
     let n = |k: usize| t[k].parse::<i64>().unwrap();
     let b = |k: usize| n(k) != 0;
     let mut r = EeScreensGaFields::zeroed(n(0) as u32);
-    r.mMessage = h.value(t[1]) as usize as *mut _;
-    r.mCalamityClass = h.value(t[2]) as usize as *mut _;
-    r.mFile = h.value(t[3]) as usize as *mut _;
+    r.mMessage = core::num::NonZeroUsize::new(h.value(t[1]) as usize);
+    r.mCalamityClass = core::num::NonZeroUsize::new(h.value(t[2]) as usize);
+    r.mFile = core::num::NonZeroUsize::new(h.value(t[3]) as usize);
     r.mTechnology = n(4) as i32;
     r.mTargetID = n(5) as i32;
     r.mCasterID = n(6) as i32;
@@ -140,21 +153,20 @@ fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
     r.mRaise = b(31);
     r.mIsInGame = b(32);
     r.mFlag = b(33);
-    r.mFromLocalPlayer = b(34);
-    r.mIsLoad = b(35);
-    r.mWriteToFile = b(36);
+    r.mIsLoad = b(34);
+    r.mWriteToFile = b(35);
     r
 }
 
 fn show(h: &Handles, r: &EeScreensGaFields) -> String {
-    let p = |v: *mut core::ffi::c_void| h.name(v as usize as i64);
+    let p = |v: Option<core::num::NonZeroUsize>| h.name(v.map_or(0, core::num::NonZeroUsize::get) as i64);
     let f = |v: f32| format!("{:08x}", v.to_bits());
     format!(
-        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         r.mKind,
         p(r.mMessage),
         p(r.mCalamityClass),
-        if r.mFile.is_null() { "0".to_string() } else { "file".to_string() },
+        if r.mFile.is_none() { "0".to_string() } else { "file".to_string() },
         r.mTechnology,
         r.mTargetID,
         r.mCasterID,
@@ -185,19 +197,16 @@ fn show(h: &Handles, r: &EeScreensGaFields) -> String {
         r.mRaise as u8,
         r.mIsInGame as u8,
         r.mFlag as u8,
-        r.mFromLocalPlayer as u8,
         r.mIsLoad as u8,
         r.mWriteToFile as u8
     )
 }
 
 /// One call of the log on the record: the members it sets, then the call over the host.
-fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) -> usize, line: &str) {
+fn call(rec: &mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) -> usize, line: &str) {
     let a: Vec<&str> = line.split_whitespace().skip(1).collect();
     let n = |k: usize| a[k].parse::<i64>().unwrap();
     let x = |k: usize| hex(a[k]);
-    // SAFETY: r is the test's record, no Ga over it yet
-    let rec = unsafe { &mut *r };
     let kind = rec.mKind;
     match (kind, a[0]) {
         (EE_SCREENS_GA_MINI_MAP, "V") => {
@@ -211,7 +220,7 @@ fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) 
         }
         (EE_SCREENS_GA_CALAMITY, "S") => {
             rec.mTechnology = n(1) as i32;
-            rec.mCalamityClass = lookup("cal") as *mut _;
+            rec.mCalamityClass = core::num::NonZeroUsize::new(lookup("cal"));
             return;
         }
         (EE_SCREENS_GA_CALAMITY, "I") => {
@@ -225,14 +234,26 @@ fn call(r: *mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str) 
         }
         _ => {}
     }
-    let mut g = unsafe { Ga::new(r, host) };
+    // Historic replays read the class bound as their first lasso operation.
+    let selection_type = if (kind, a[0]) == (EE_SCREENS_GA_LASSO, "L") {
+        let count = host.op(EE_SCREENS_GA_OP_CLASS_COUNT, rec, 0, &mut [0; 8], &mut [0.; 8]);
+        lasso_type(n(6) as u32, count as usize)
+    } else {
+        None
+    };
+    let mut g = Ga::new(rec, host);
     match (kind, a[0]) {
         (_, "V") => g.run(),
         (EE_SCREENS_GA_MOUSE_CLICK, "X") => {
             g.click_execute(x(1), x(2), n(3) != 0, n(4) as u32, n(5) != 0, x(6), n(7) != 0);
         }
         (EE_SCREENS_GA_MOUSE_CLICK, "M") => g.select_at_mouse(n(1) as u32),
-        (EE_SCREENS_GA_LASSO, "L") => g.lasso_select(lookup("rect"), n(5) as i32, n(6) as u32, n(7) as i32),
+        (EE_SCREENS_GA_LASSO, "L") => g.lasso_select(
+            ee_base::math::types::GeRectangle { left: x(1), top: x(2), right: x(3), bottom: x(4) },
+            n(5) as i32,
+            selection_type,
+            n(7) as i32,
+        ),
         (EE_SCREENS_GA_BUILD, "B") => g.build(x(1), x(2)),
         (EE_SCREENS_GA_BUILD, "G") => g.build_gate(x(1), x(2), n(3) as i32),
         (EE_SCREENS_GA_BUILD, "W") => g.build_wall(x(1), x(2), x(3), x(4)),
@@ -308,10 +329,42 @@ pub(crate) fn replay(golden: &str) -> usize {
             let mut r = load(&mut handles, &after);
             let mut host =
                 Replay { lines: lines[start..k].to_vec(), next: 0, handles: &mut handles, case: head.to_string() };
-            unsafe { Ga::new(&mut r, &mut host) }.free();
+            Ga::new(&mut r, &mut host).free();
             assert_eq!(host.next, host.lines.len(), "{head}: the destructor's ops");
         }
         k += 1;
     }
     calls
+}
+
+/// The driver's map scales x by 1/4, y by 1/2 and translates by (-3,1). The HUD applies
+/// this matrix directly. Compare all subsequent camera and order effects with the original log.
+#[test]
+fn hud_minimap_actions_replay_the_camera_and_order_effects() {
+    use crate::screens::actions::MinimapAction;
+    use ee_base::math::types::Ge2DPoint;
+    let mut checked = 0;
+    let mut lines = GOLDEN.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("w 8 ") {
+            continue;
+        }
+        let event = lines.next().unwrap();
+        let args: Vec<_> = event.split_whitespace().collect();
+        let point = Ge2DPoint { x: hex(args[3]), y: hex(args[4]) };
+        let action = match args[2] {
+            "0" => MinimapAction::Camera(point),
+            "1" => MinimapAction::Order { point, modifiers: args[5].parse().unwrap() },
+            _ => continue,
+        };
+        let mut effects: Vec<_> = lines.by_ref().take_while(|l| !l.starts_with("r ")).collect();
+        let apply = effects.iter().position(|l| l.starts_with("o 28 0 ||")).unwrap();
+        effects.remove(apply);
+        let mut handles = Handles::default();
+        let mut host = Replay { lines: effects, next: 0, handles: &mut handles, case: event.into() };
+        Ga::hud_minimap(&mut host, action, [0.25, 0.0, -3.0, 0.0, 0.5, 1.0]);
+        assert_eq!(host.next, host.lines.len(), "{event}");
+        checked += 1;
+    }
+    assert_eq!(checked, 149);
 }

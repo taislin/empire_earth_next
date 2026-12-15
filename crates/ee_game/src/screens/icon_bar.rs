@@ -1,10 +1,11 @@
-//! The main game form's selected-units icon bar (`EEUICUnitIconBar`) whole: its state (the icons' buttons, health
-//! values, the Shift-collected selection, the icon rectangle and spacing, and their snapshots for drawing), its
-//! refill from the selection, its snapshot, its drawing (each icon with its health bar and a red outline when
-//! marked) and its clicks (select, select the type, collect, drop from the selection, unload a cargo unit, scramble
-//! an aircraft). Over a host ([`IconBarHost`], `ee_screenscpp_icon_bar` in `User Interface Thread/EEUICUnitIconBar.cpp`)
-//! whose ops are each one read of the world or one toolkit, rasterizer or message call; units and buttons cross as
-//! opaque handles. The C++ class keeps its bitmaps, sounds and the mouse captures.
+//! Selection and cargo icons. The HUD collects the current buttons and health
+//! on the UI thread, then resolves the buttons to atlas entries before publishing.
+//! The old drawing and capture operations are used only for replay comparison.
+
+use ee_iced::UnitIconClick;
+
+#[cfg(not(test))]
+pub(crate) use super::icon_bar_ffi::Bar::{self, HudInput};
 
 // ---- the host's ops (ee_screenscpp_icon_bar(bar, op, a, b, f)): units are handles (0: none), f the op's floats.
 /// -> the local player's selected group's unit count (-1: no group).
@@ -33,7 +34,8 @@ pub const EE_SCREENS_IB_OP_HIT_POINTS: u32 = 10;
 pub const EE_SCREENS_IB_OP_MAX_HIT_POINTS: u32 = 11;
 /// (unit) -> its stats' button.
 pub const EE_SCREENS_IB_OP_BUTTON: u32 = 12;
-/// (ids, count) sends "select these units" (a pointer to `count` i32 ids).
+/// Historical replay operation for selecting a list of units.
+#[cfg(test)]
 pub const EE_SCREENS_IB_OP_SELECT_THESE: u32 = 13;
 /// (id) sends "select the unit".
 pub const EE_SCREENS_IB_OP_SELECT: u32 = 14;
@@ -93,12 +95,16 @@ const MAX_ICONS: usize = 35;
 const NO_ICON: i32 = 100;
 const SOUND_DOWN: i64 = 0;
 const SOUND_UP: i64 = 1;
+#[cfg(test)]
 const RHOMBUS_BLACK: i64 = 0;
+#[cfg(test)]
 const RHOMBUS_RED: i64 = 1;
+#[cfg(test)]
 const RHOMBUS_GREEN: i64 = 2;
 
 /// The bar's calls.
 pub trait IconBarHost {
+    fn select_these(&mut self, ids: &[i32]);
     /// `EE_SCREENS_IB_OP_*` with its arguments and floats; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64;
 }
@@ -119,6 +125,7 @@ impl Rect {
     fn height(&self) -> f32 {
         self.bottom - self.top
     }
+    #[cfg(test)]
     fn floats(&self) -> [f32; 4] {
         [self.left, self.top, self.right, self.bottom]
     }
@@ -130,20 +137,31 @@ pub struct IconBar {
     /// One button per icon (the units' or the cargo's).
     pub buttons: Vec<i64>,
     /// `buttons` as of the last snapshot (each acquired).
+    #[cfg(test)]
     pub copied_buttons: Vec<i64>,
-    /// The Shift-collected unit ids and their icon indices.
-    pub select_ids: Vec<i32>,
-    pub select_icons: Vec<i32>,
+    pub selection: IconSelection,
+    #[cfg(test)]
     pub copied_select_icons: Vec<i32>,
     /// Hit points over the maximum per icon.
     pub health: Vec<f32>,
+    #[cfg(test)]
     pub copied_health: Vec<f32>,
     /// One icon's rectangle (from the origin).
     pub icon: Rect,
+    #[cfg(test)]
     pub copied_icon: Rect,
     /// The step between icons as a fraction of an icon (at most 1).
     pub spacing: f32,
+    #[cfg(test)]
     pub copied_spacing: f32,
+}
+
+/// Input state shared by the HUD and the original icon bar. No button or bitmap references.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IconSelection {
+    /// The Shift-collected unit ids and their icon indices.
+    pub select_ids: Vec<i32>,
+    pub select_icons: Vec<i32>,
     /// The icons are the lone selected transport's cargo.
     pub show_cargo: bool,
     /// Shift is collecting a selection.
@@ -151,6 +169,7 @@ pub struct IconBar {
 }
 
 /// The x86 float to `long` conversion (`cvttss2si`): truncation, `i32::MIN` for NaN and out of range.
+#[cfg(test)]
 fn cvtt(value: f32) -> i32 {
     if value.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
         i32::MIN
@@ -188,6 +207,35 @@ impl IconBar {
         IconBar { icon, ..IconBar::default() }
     }
 
+    /// Resolve transient handles immediately. Only visible icons need atlas
+    /// entries, but Ctrl-click still acts on the full selection.
+    pub(crate) fn snapshot(&self, button_id: impl Fn(i64) -> i32) -> crate::iced_ui::hud::UnitIconBarSnapshot {
+        use crate::iced_ui::hud::{LiveUnitIcon, UnitIconBarSnapshot};
+        let slots = self
+            .buttons
+            .iter()
+            .take(MAX_ICONS)
+            .enumerate()
+            .map(|(i, &button)| {
+                let hp = self.health.get(i).copied().unwrap_or(1.0);
+                LiveUnitIcon {
+                    button_id: if button == 0 { -1 } else { button_id(button) },
+                    health: if hp.is_finite() { hp.clamp(0.0, 1.0) } else { 0.0 },
+                    marked: false,
+                }
+            })
+            .collect();
+        UnitIconBarSnapshot {
+            icon_w: self.icon.width().max(0.0),
+            icon_h: self.icon.height().max(0.0),
+            spacing: self.spacing.clamp(0.05, 1.0),
+            slots,
+        }
+    }
+}
+
+#[cfg(test)]
+impl IconBar {
     /// The destructor's work: releases the snapshot's buttons.
     pub fn release<H: IconBarHost + ?Sized>(&mut self, h: &mut H) {
         for &b in &self.copied_buttons {
@@ -209,7 +257,7 @@ impl IconBar {
             h.op(EE_SCREENS_IB_OP_ACQUIRE, b, 0, &mut []);
         }
         self.copied_health.extend_from_slice(&self.health);
-        self.copied_select_icons.extend_from_slice(&self.select_icons);
+        self.copied_select_icons.extend_from_slice(&self.selection.select_icons);
         self.copied_spacing = self.spacing;
         self.copied_icon = self.icon;
         h.op(EE_SCREENS_IB_OP_COPY_BASE, 0, 0, &mut [])
@@ -263,6 +311,94 @@ impl IconBar {
         result
     }
 
+    /// `GetIconIndex`: the icon under the mouse (its x from the bar's left over the icon pitch), 100 when empty.
+    fn icon_index<H: IconBarHost + ?Sized>(&self, h: &mut H) -> i32 {
+        if self.buttons.is_empty() {
+            return NO_ICON;
+        }
+        let mut m = [0.0f32; 1];
+        h.op(EE_SCREENS_IB_OP_MOUSE, 0, 0, &mut m);
+        let rect = read_rect(h, EE_SCREENS_IB_OP_RECT);
+        cvtt((m[0] - rect.left) / (self.icon.width() * self.spacing + 1.0))
+    }
+
+    /// `MouseLButtonUp`: on an icon, selects its unit (Ctrl: all of its type; Shift or collecting: marks it), or
+    /// unloads the cargo unit, or scrambles the idle aircraft from the air base; the mouse released.
+    pub fn mouse_l_up<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
+        if h.op(EE_SCREENS_IB_OP_CONTAINS, 0, 0, &mut []) != 0 {
+            let index = self.icon_index(h);
+            self.selection.left_click(h, self.buttons.len(), index, None);
+        }
+        h.op(EE_SCREENS_IB_OP_RELEASE_MOUSE, 0, 0, &mut []);
+        0
+    }
+
+    /// `MouseRButtonUp`: on an icon, drops its unit from the selection, or unloads the cargo unit; the mouse
+    /// released.
+    pub fn mouse_r_up<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
+        if h.op(EE_SCREENS_IB_OP_CONTAINS, 0, 0, &mut []) != 0 {
+            let index = self.icon_index(h);
+            self.selection.right_click(h, index);
+        }
+        h.op(EE_SCREENS_IB_OP_RELEASE_MOUSE, 0, 0, &mut []);
+        0
+    }
+
+    /// `MouseMove`: while collecting, sends the marked units as the selection once Shift is up.
+    pub fn mouse_move<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
+        if self.selection.selecting && h.op(EE_SCREENS_IB_OP_SHIFT, 0, 0, &mut []) == 0 {
+            self.selection.finish(h);
+        }
+        0
+    }
+}
+
+impl IconBar {
+    /// `Update`: the icons from the selection (or the lone selected transport's cargo), their health, the spacing
+    /// that fits up to 35 in the bar; the collected selection dropped; dirty.
+    pub fn update<H: IconBarHost + ?Sized>(&mut self, h: &mut H) {
+        // (the original reads a missing group; it never is: the player always has one)
+        let count = h.op(EE_SCREENS_IB_OP_GROUP_COUNT, 0, 0, &mut []).max(0);
+        let first = if count > 0 { h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []) } else { 0 };
+        let cargo = if count == 1 && first != 0 { h.op(EE_SCREENS_IB_OP_CARGO_COUNT, first, 0, &mut []) } else { 0 };
+        let shown = if count == 1 && first != 0 && cargo != 0 {
+            cargo.min(MAX_ICONS as i64)
+        } else {
+            count.min(MAX_ICONS as i64)
+        };
+        let width = read_rect(h, EE_SCREENS_IB_OP_RECT).width();
+        let icon = self.icon.width();
+        self.spacing = mac_min(1.0, ((width - icon - 25.0 + 1.0) / icon - 1.0) / (shown as u32 as f32 - 1.0));
+        self.buttons.clear();
+        self.health.clear();
+        self.selection.select_ids.clear();
+        self.selection.select_icons.clear();
+        self.selection.show_cargo = false;
+        for i in 0..count {
+            let unit = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, i, 0, &mut []);
+            let cargo = if count == 1 { h.op(EE_SCREENS_IB_OP_CARGO_COUNT, unit, 0, &mut []) } else { 0 };
+            if count == 1 && cargo != 0 {
+                for j in 0..cargo {
+                    let c = h.op(EE_SCREENS_IB_OP_CARGO, unit, j, &mut []);
+                    self.buttons.push(h.op(EE_SCREENS_IB_OP_BUTTON, c, 0, &mut []));
+                    let health = h.op(EE_SCREENS_IB_OP_HIT_POINTS, c, 0, &mut []) as i32 as f32
+                        / h.op(EE_SCREENS_IB_OP_MAX_HIT_POINTS, c, 0, &mut []) as i32 as f32;
+                    self.health.push(mac_max(mac_min(health, 1.0), 0.0));
+                    self.selection.show_cargo = true;
+                }
+            } else {
+                self.buttons.push(h.op(EE_SCREENS_IB_OP_BUTTON, unit, 0, &mut []));
+                self.health.push(
+                    h.op(EE_SCREENS_IB_OP_HIT_POINTS, unit, 0, &mut []) as i32 as f32
+                        / h.op(EE_SCREENS_IB_OP_MAX_HIT_POINTS, unit, 0, &mut []) as i32 as f32,
+                );
+            }
+        }
+        h.op(EE_SCREENS_IB_OP_DIRTY, 0, 0, &mut []);
+    }
+}
+
+impl IconSelection {
     /// `GetUnit`: icon `index`'s unit (a cargo unit of the selected transport, or a selected unit); 0 for none.
     fn unit<H: IconBarHost + ?Sized>(&self, h: &mut H, index: u32) -> i64 {
         if index == NO_ICON as u32 {
@@ -282,20 +418,9 @@ impl IconBar {
         }
     }
 
-    /// `GetIconIndex`: the icon under the mouse (its x from the bar's left over the icon pitch), 100 when empty.
-    fn icon_index<H: IconBarHost + ?Sized>(&self, h: &mut H) -> i32 {
-        if self.buttons.is_empty() {
-            return NO_ICON;
-        }
-        let mut m = [0.0f32; 1];
-        h.op(EE_SCREENS_IB_OP_MOUSE, 0, 0, &mut m);
-        let rect = read_rect(h, EE_SCREENS_IB_OP_RECT);
-        cvtt((m[0] - rect.left) / (self.icon.width() * self.spacing + 1.0))
-    }
-
     /// `GetUnitIDs`: the ids of the listed units of `unit_type`.
-    fn unit_ids<H: IconBarHost + ?Sized>(&self, h: &mut H, unit_type: i64, ids: &mut Vec<i32>) {
-        for i in 0..self.buttons.len() {
+    fn unit_ids<H: IconBarHost + ?Sized>(&self, h: &mut H, count: usize, unit_type: i64, ids: &mut Vec<i32>) {
+        for i in 0..count {
             let unit = self.unit(h, i as u32);
             if unit != 0 && h.op(EE_SCREENS_IB_OP_UNIT_TYPE, unit, 0, &mut []) == unit_type {
                 ids.push(h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []) as i32);
@@ -303,159 +428,120 @@ impl IconBar {
         }
     }
 
-    /// `MouseLButtonUp`: on an icon, selects its unit (Ctrl: all of its type; Shift or collecting: marks it), or
-    /// unloads the cargo unit, or scrambles the idle aircraft from the air base; the mouse released.
-    pub fn mouse_l_up<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
-        if h.op(EE_SCREENS_IB_OP_CONTAINS, 0, 0, &mut []) != 0 {
-            let index = self.icon_index(h);
-            let unit = self.unit(h, index as u32);
-            if unit != 0 {
-                let first = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []);
-                if !self.show_cargo {
-                    if h.op(EE_SCREENS_IB_OP_CTRL, 0, 0, &mut []) != 0 {
-                        let mut ids = Vec::new();
-                        let unit_type = h.op(EE_SCREENS_IB_OP_UNIT_TYPE, unit, 0, &mut []);
-                        self.unit_ids(h, unit_type, &mut ids);
-                        h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                        h.op(EE_SCREENS_IB_OP_SELECT_THESE, ids.as_ptr() as i64, ids.len() as i64, &mut []);
-                    } else if !self.selecting && h.op(EE_SCREENS_IB_OP_SHIFT, 0, 0, &mut []) == 0 {
-                        let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
-                        h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                        h.op(EE_SCREENS_IB_OP_SELECT, id, 0, &mut []);
-                    } else {
-                        self.selecting = true;
-                        let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
-                        self.select_ids.push(id as i32);
-                        self.select_icons.push(index);
-                        h.op(EE_SCREENS_IB_OP_SOUND, SOUND_UP, 0, &mut []);
-                        h.op(EE_SCREENS_IB_OP_DIRTY, 0, 0, &mut []);
-                    }
-                } else {
-                    let class = h.op(EE_SCREENS_IB_OP_CLASS, first, 0, &mut []);
-                    if class & EE_SCREENS_IB_CLASS_TRANSPORT != 0 {
-                        let (transport, cargo) = (
-                            h.op(EE_SCREENS_IB_OP_UNIT_ID, first, 0, &mut []),
-                            h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []),
-                        );
-                        h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                        h.op(EE_SCREENS_IB_OP_UNLOAD, transport, cargo, &mut []);
-                    } else if class & EE_SCREENS_IB_CLASS_AIR_BASE != 0 {
-                        let class = h.op(EE_SCREENS_IB_OP_CLASS, unit, 0, &mut []);
-                        let family = class >> 8;
-                        let goal = if family == FAMILY_AIRCRAFT || family == FAMILY_SPACE_FIGHTER {
-                            h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 1, &mut []) != 0
-                        } else if family == FAMILY_BOMBER {
-                            class & EE_SCREENS_IB_CLASS_PARATROOPER_BOMBER == 0
-                                && h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 2, &mut []) != 0
-                        } else if family == FAMILY_ATOMIC_BOMBER {
-                            h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 3, &mut []) != 0
-                        } else {
-                            false
-                        };
-                        if !goal && h.op(EE_SCREENS_IB_OP_NO_GOALS, unit, 0, &mut []) != 0 {
-                            let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
-                            let tile = h.op(EE_SCREENS_IB_OP_TILE, first, 0, &mut []);
-                            h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                            h.op(EE_SCREENS_IB_OP_SCRAMBLE, id, tile, &mut []);
-                        }
-                    }
-                }
-            }
+    /// The HUD has already resolved the icon, even for overlapping slots. Ignore a stale
+    /// index after the selection shrinks. The toolkit path retains its own hit test and capture.
+    pub(crate) fn hud_click<H: IconBarHost + ?Sized>(&mut self, h: &mut H, count: usize, click: UnitIconClick) {
+        if click.slot >= count.min(MAX_ICONS) {
+            return;
         }
-        h.op(EE_SCREENS_IB_OP_RELEASE_MOUSE, 0, 0, &mut []);
-        0
-    }
-
-    /// `MouseRButtonUp`: on an icon, drops its unit from the selection, or unloads the cargo unit; the mouse
-    /// released.
-    pub fn mouse_r_up<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
-        if h.op(EE_SCREENS_IB_OP_CONTAINS, 0, 0, &mut []) != 0 {
-            let index = self.icon_index(h);
-            let unit = self.unit(h, index as u32);
-            if unit != 0 && !self.show_cargo {
-                let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
-                h.op(EE_SCREENS_IB_OP_REMOVE, id, 0, &mut []);
-                h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-            } else if self.show_cargo && unit != 0 {
-                let transport = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []);
-                if transport != 0
-                    && h.op(EE_SCREENS_IB_OP_CLASS, transport, 0, &mut []) & EE_SCREENS_IB_CLASS_TRANSPORT != 0
-                {
-                    let (t, c) = (
-                        h.op(EE_SCREENS_IB_OP_UNIT_ID, transport, 0, &mut []),
-                        h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []),
-                    );
-                    h.op(EE_SCREENS_IB_OP_UNLOAD, t, c, &mut []);
-                    h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
-                }
-            }
-        }
-        h.op(EE_SCREENS_IB_OP_RELEASE_MOUSE, 0, 0, &mut []);
-        0
-    }
-
-    /// `MouseMove`: while collecting, sends the marked units as the selection once Shift is up.
-    pub fn mouse_move<H: IconBarHost + ?Sized>(&mut self, h: &mut H) -> i64 {
-        if !self.selecting {
-            return 0;
-        }
-        self.selecting = h.op(EE_SCREENS_IB_OP_SHIFT, 0, 0, &mut []) != 0;
-        if self.selecting {
-            return 0;
-        }
-        h.op(EE_SCREENS_IB_OP_SELECT_THESE, self.select_ids.as_ptr() as i64, self.select_ids.len() as i64, &mut []);
-        self.select_ids.clear();
-        self.select_icons.clear();
-        0
-    }
-
-    /// `Update`: the icons from the selection (or the lone selected transport's cargo), their health, the spacing
-    /// that fits up to 35 in the bar; the collected selection dropped; dirty.
-    pub fn update<H: IconBarHost + ?Sized>(&mut self, h: &mut H) {
-        // (the original reads a missing group; it never is: the player always has one)
-        let count = h.op(EE_SCREENS_IB_OP_GROUP_COUNT, 0, 0, &mut []).max(0);
-        let first = if count > 0 { h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []) } else { 0 };
-        let cargo = if count == 1 && first != 0 { h.op(EE_SCREENS_IB_OP_CARGO_COUNT, first, 0, &mut []) } else { 0 };
-        let shown = if count == 1 && first != 0 && cargo != 0 {
-            cargo.min(MAX_ICONS as i64)
+        if click.right_button {
+            self.right_click(h, click.slot as i32);
         } else {
-            count.min(MAX_ICONS as i64)
-        };
-        let width = read_rect(h, EE_SCREENS_IB_OP_RECT).width();
-        let icon = self.icon.width();
-        self.spacing = mac_min(1.0, ((width - icon - 25.0 + 1.0) / icon - 1.0) / (shown as u32 as f32 - 1.0));
-        self.buttons.clear();
-        self.health.clear();
-        self.select_ids.clear();
-        self.select_icons.clear();
-        self.show_cargo = false;
-        for i in 0..count {
-            let unit = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, i, 0, &mut []);
-            let cargo = if count == 1 { h.op(EE_SCREENS_IB_OP_CARGO_COUNT, unit, 0, &mut []) } else { 0 };
-            if count == 1 && cargo != 0 {
-                for j in 0..cargo {
-                    let c = h.op(EE_SCREENS_IB_OP_CARGO, unit, j, &mut []);
-                    self.buttons.push(h.op(EE_SCREENS_IB_OP_BUTTON, c, 0, &mut []));
-                    let health = h.op(EE_SCREENS_IB_OP_HIT_POINTS, c, 0, &mut []) as i32 as f32
-                        / h.op(EE_SCREENS_IB_OP_MAX_HIT_POINTS, c, 0, &mut []) as i32 as f32;
-                    self.health.push(mac_max(mac_min(health, 1.0), 0.0));
-                    self.show_cargo = true;
+            self.left_click(h, count, click.slot as i32, Some(click));
+        }
+    }
+
+    fn left_click<H: IconBarHost + ?Sized>(
+        &mut self,
+        h: &mut H,
+        count: usize,
+        index: i32,
+        click: Option<UnitIconClick>,
+    ) {
+        let unit = self.unit(h, index as u32);
+        if unit != 0 {
+            let first = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []);
+            if !self.show_cargo {
+                if click.map_or_else(|| h.op(EE_SCREENS_IB_OP_CTRL, 0, 0, &mut []) != 0, |c| c.ctrl) {
+                    let mut ids = Vec::new();
+                    let unit_type = h.op(EE_SCREENS_IB_OP_UNIT_TYPE, unit, 0, &mut []);
+                    self.unit_ids(h, count, unit_type, &mut ids);
+                    h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+                    h.select_these(&ids);
+                } else if !self.selecting
+                    && !click.map_or_else(|| h.op(EE_SCREENS_IB_OP_SHIFT, 0, 0, &mut []) != 0, |c| c.shift)
+                {
+                    let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
+                    h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+                    h.op(EE_SCREENS_IB_OP_SELECT, id, 0, &mut []);
+                } else {
+                    self.selecting = true;
+                    let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
+                    self.select_ids.push(id as i32);
+                    self.select_icons.push(index);
+                    h.op(EE_SCREENS_IB_OP_SOUND, SOUND_UP, 0, &mut []);
+                    h.op(EE_SCREENS_IB_OP_DIRTY, 0, 0, &mut []);
                 }
             } else {
-                self.buttons.push(h.op(EE_SCREENS_IB_OP_BUTTON, unit, 0, &mut []));
-                self.health.push(
-                    h.op(EE_SCREENS_IB_OP_HIT_POINTS, unit, 0, &mut []) as i32 as f32
-                        / h.op(EE_SCREENS_IB_OP_MAX_HIT_POINTS, unit, 0, &mut []) as i32 as f32,
-                );
+                let class = h.op(EE_SCREENS_IB_OP_CLASS, first, 0, &mut []);
+                if class & EE_SCREENS_IB_CLASS_TRANSPORT != 0 {
+                    let (transport, cargo) = (
+                        h.op(EE_SCREENS_IB_OP_UNIT_ID, first, 0, &mut []),
+                        h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []),
+                    );
+                    h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+                    h.op(EE_SCREENS_IB_OP_UNLOAD, transport, cargo, &mut []);
+                } else if class & EE_SCREENS_IB_CLASS_AIR_BASE != 0 {
+                    let class = h.op(EE_SCREENS_IB_OP_CLASS, unit, 0, &mut []);
+                    let family = class >> 8;
+                    let goal = if family == FAMILY_AIRCRAFT || family == FAMILY_SPACE_FIGHTER {
+                        h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 1, &mut []) != 0
+                    } else if family == FAMILY_BOMBER {
+                        class & EE_SCREENS_IB_CLASS_PARATROOPER_BOMBER == 0
+                            && h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 2, &mut []) != 0
+                    } else if family == FAMILY_ATOMIC_BOMBER {
+                        h.op(EE_SCREENS_IB_OP_QUEUED_GOAL, first, 3, &mut []) != 0
+                    } else {
+                        false
+                    };
+                    if !goal && h.op(EE_SCREENS_IB_OP_NO_GOALS, unit, 0, &mut []) != 0 {
+                        let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
+                        let tile = h.op(EE_SCREENS_IB_OP_TILE, first, 0, &mut []);
+                        h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+                        h.op(EE_SCREENS_IB_OP_SCRAMBLE, id, tile, &mut []);
+                    }
+                }
             }
         }
-        h.op(EE_SCREENS_IB_OP_DIRTY, 0, 0, &mut []);
+    }
+
+    fn right_click<H: IconBarHost + ?Sized>(&mut self, h: &mut H, index: i32) {
+        let unit = self.unit(h, index as u32);
+        if unit != 0 && !self.show_cargo {
+            let id = h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []);
+            h.op(EE_SCREENS_IB_OP_REMOVE, id, 0, &mut []);
+            h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+        } else if self.show_cargo && unit != 0 {
+            let transport = h.op(EE_SCREENS_IB_OP_GROUP_UNIT, 0, 0, &mut []);
+            if transport != 0
+                && h.op(EE_SCREENS_IB_OP_CLASS, transport, 0, &mut []) & EE_SCREENS_IB_CLASS_TRANSPORT != 0
+            {
+                let (t, c) = (
+                    h.op(EE_SCREENS_IB_OP_UNIT_ID, transport, 0, &mut []),
+                    h.op(EE_SCREENS_IB_OP_UNIT_ID, unit, 0, &mut []),
+                );
+                h.op(EE_SCREENS_IB_OP_UNLOAD, t, c, &mut []);
+                h.op(EE_SCREENS_IB_OP_SOUND, SOUND_DOWN, 0, &mut []);
+            }
+        }
+    }
+
+    /// Finish the collection on Shift release, even when the cursor does not move.
+    pub(crate) fn finish<H: IconBarHost + ?Sized>(&mut self, h: &mut H) {
+        if !self.selecting {
+            return;
+        }
+        self.selecting = false;
+        h.select_these(&self.select_ids);
+        self.select_ids.clear();
+        self.select_icons.clear();
     }
 }
 
 /// The op as the shared control host's (`EEUIRustControl`, `ee_screenscpp_hud_ctl`): the toolkit's calls it answers
 /// itself (dirty, the rectangles, the base's draws, the mouse's release) as its ops, the others as the class's own
 /// (`EE_SCREENS_HC_CLASS + op`, `RustOp`); with its a.
+#[cfg(test)]
 pub fn hud_op(op: u32, a: i64) -> (u32, i64) {
     use crate::screens::hud_ctl::{
         EE_SCREENS_HC_CLASS, EE_SCREENS_HC_COPIED_RECT, EE_SCREENS_HC_COPY_BASE, EE_SCREENS_HC_DRAW_BASE,

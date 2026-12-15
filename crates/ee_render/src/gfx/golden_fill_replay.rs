@@ -36,11 +36,7 @@ where
 
 // ---- the fake objects (any layout: the test registers it)
 
-#[derive(Default)]
-pub(crate) struct FCommand {
-    #[allow(dead_code)] // read via UnitView::command_type at offset 0
-    pub(crate) kind: u32,
-}
+pub(crate) use ee_sim::units::script::Action as FCommand;
 
 pub(crate) type FClass = ee_sim::world::unit_class::UnitClass;
 pub(crate) type FStats = ee_sim::world::unit_class_upgrade::UnitClassUpgrade;
@@ -460,7 +456,7 @@ fn build(g: &Golden, f: &KFrame) -> World {
         u.unit.mResourceType = k.resource.0;
         u.unit.mResourceAmount = k.resource.1;
         u.unit.mHitPoints = k.hp;
-        u.unit.mHiddenFlags = k.hidden;
+        u.hidden_flags.store(k.hidden, std::sync::atomic::Ordering::Relaxed);
         u.rts.mObjectKind.mValue = 1;
         u.rts.mTile = w
             .sim_world
@@ -489,7 +485,7 @@ fn build(g: &Golden, f: &KFrame) -> World {
                 u.complex.mActiveGoal = ee_sim::ids::GoalId::from_raw(goal);
             }
             if c.command >= 0 {
-                w.commands.push(Box::new(FCommand { kind: c.command as u32 }));
+                w.commands.push(Box::new(FCommand::new(c.command as u32)));
                 u.complex.mCommand = ee_sim::ids::ActionHandle::from_raw(addr(&**w.commands.last().unwrap()));
             }
         }
@@ -825,11 +821,11 @@ fn the_unit_and_object_fields_replay_the_cpp_bit_for_bit() {
     let mut objects: Vec<Option<Vec<String>>> = vec![None; 0x600];
     let (mut units_checked, mut objects_checked) = (0, 0);
     for (k, f) in g.frames.iter().enumerate() {
-        let mut w = build(&g, f);
+        let w = build(&g, f);
         let classes = class_handles_of(&w);
         let frame = frame_of(f, &w);
-        ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
-        ee_sim::world::game_hooks::with_world(|sw| {
+        let sw = &w.sim_world;
+        {
             for (i, line) in f.entries.iter().enumerate() {
                 let want = parse_entry(line, &classes);
                 let filled = !f.skip && want.source_unit >= 0 && want.head.unit_id as i64 == want.source_unit;
@@ -930,8 +926,7 @@ fn the_unit_and_object_fields_replay_the_cpp_bit_for_bit() {
                 }
                 objects[i] = Some(line.clone());
             }
-        });
-        ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
+        }
     }
     assert!(units_checked > 200 && objects_checked > 40, "{units_checked} units, {objects_checked} objects");
 }
@@ -947,13 +942,13 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
     let g = parse();
     let mut checked = 0;
     for f in g.frames.iter().take(12) {
-        let mut w = build(&g, f);
+        let w = build(&g, f);
         let current = w.players[f.current];
-        ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
+        let sw = &w.sim_world;
         for (i, k) in f.units.iter().enumerate() {
             let class = &g.classes[k.class];
             let stats = &g.stats[k.stats];
-            ee_sim::world::game_hooks::with_world(|sw| {
+            {
                 let u = UnitView::from_world_id(sw, w.unit_ids[i]);
                 let p = PlayerView::from_world_handle(sw, current);
                 assert_eq!(effect_views::unit_scale(u).to_bits(), stats.scale.to_bits());
@@ -986,7 +981,8 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
                 let words =
                     sw.map().unwrap().tile(k.tile.0 as i64, k.tile.1 as i64).unwrap().visibility_word(0).unwrap_or(0);
                 let Some(tile_handle) = tile_handle else {
-                    return;
+                    checked += 1;
+                    continue;
                 };
                 let unit = u.unwrap();
                 let tile = TileView::from_world_handle(sw, tile_handle).unwrap();
@@ -1009,10 +1005,9 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
                     (k.player == f.current, k.id as i32, 7, 9)
                 );
                 assert_eq!(facts.path_marker, class.kind == 0x104 || class.kind == 0xdf);
-            });
+            }
             checked += 1;
         }
-        ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
     }
     assert!(checked > 200, "{checked}");
 }

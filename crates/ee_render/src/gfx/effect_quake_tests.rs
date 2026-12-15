@@ -67,7 +67,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, only referenced through the pointer during the call
-    unsafe { effect3d(op, r, &facts(), h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, &facts(), h, l)) }
 }
 
 /// A crack 2.5 long along y from (10, 20), set up.

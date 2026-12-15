@@ -6,12 +6,12 @@
 //! `RemoveScale` in that order and printed a digest of the state after each. This test builds the same models and
 //! runs the C++'s loops over `model_geom`'s functions (what the forwarders in `GEModel.cpp` do). The driver relinked
 //! over the forwarders printed the same lines, and so did it over every model of the game data, sub-models included.
+//!
+//! `Verify`, `SortTagPoints` and `RemoveScale` went with `GEModel` (R4, r4ds): the lines keep the first three
+//! digests, the C++'s columns for the steps still in use (the volumes, the normals, the graphics transform).
 
-use crate::ge::model_geom::frame_is_sound;
-use crate::ge::model_geom::{
-    center, frame_box, graphics_transform, radius, scale_removal, tag_point_order, vertex_normals,
-};
-use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation, GeVector};
+use crate::ge::model_geom::{center, frame_box, graphics_transform, radius, vertex_normals};
+use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
 
 const GOLDEN: &str = include_str!("golden_model_geom.txt");
 
@@ -33,10 +33,6 @@ impl Fnv {
     }
     fn f(&mut self, v: f32) {
         self.u(v.to_bits() as u64);
-    }
-    fn s(&mut self, text: &[u8]) {
-        self.u(text.len() as u64);
-        self.b(text);
     }
 }
 
@@ -73,8 +69,6 @@ struct Model {
     tags: Vec<Vec<[f32; 3]>>,
     internal: Vec<GeTransformation>,
     indices: Vec<u32>,
-    ranges: Vec<[u32; 3]>,
-    names: Vec<Vec<u8>>,
     pre: GeTransformation,
     post: GeTransformation,
     scale: f32,
@@ -91,7 +85,6 @@ fn point(v: &Vertex) -> Ge3DPoint {
 
 impl Model {
     fn generate(g: &mut Gen) -> Model {
-        const TAGS: [&[u8]; 6] = [b"", b"a", b"b", b"Z", b"\xe9t", b"aa"];
         let p = 1 + g.r(6);
         let v = 3 + g.r(6);
         let t = g.r(4);
@@ -102,8 +95,6 @@ impl Model {
             tags: Vec::new(),
             internal: Vec::new(),
             indices: Vec::new(),
-            ranges: Vec::new(),
-            names: Vec::new(),
             pre: GeTransformation::IDENTITY,
             post: GeTransformation::IDENTITY,
             scale: 1.0,
@@ -145,15 +136,15 @@ impl Model {
             let i = g.r(v - 1);
             model.indices.push(i);
         }
+        // the material ranges and the tag names (the removed steps' inputs), drawn to keep the generator's sequence
         let mut start = 0;
         for k in 0..m {
             let n = if k + 1 == m { p - start } else { g.r(p - start + 1) };
-            let vertex = g.r(2);
-            model.ranges.push([start, n, vertex]);
+            g.r(2);
             start += n;
         }
         for _ in 0..t {
-            model.names.push(TAGS[g.r(6) as usize].to_vec());
+            g.r(6);
         }
         model.pre = g.transform();
         model.post = g.transform();
@@ -199,8 +190,7 @@ impl Model {
     }
 
     fn run(&mut self, name: &str) -> String {
-        let (mut d1, mut d2, mut d3, mut d4, mut d5, mut d6) =
-            (Fnv::new(), Fnv::new(), Fnv::new(), Fnv::new(), Fnv::new(), Fnv::new());
+        let (mut d1, mut d2, mut d3) = (Fnv::new(), Fnv::new(), Fnv::new());
         let frames = self.frames.len();
         // ComputeBoundingVolumes
         for f in 0..frames {
@@ -226,56 +216,7 @@ impl Model {
                 d3.f(v);
             }
         }
-        // Verify
-        let sound = (0..frames).filter(|&f| !frame_is_sound(&self.points(f), &self.indices, &self.ranges)).count() == 0;
-        d4.u(sound as u64);
-        // SortTagPoints
-        let first: Vec<i8> = self.names.iter().map(|n| n.first().copied().unwrap_or(0) as i8).collect();
-        for (i, minimum) in tag_point_order(&first).into_iter().enumerate() {
-            let minimum = minimum as usize;
-            if minimum == i {
-                continue;
-            }
-            self.names.swap(i, minimum);
-            for tags in self.tags.iter_mut() {
-                tags.swap(i, minimum);
-            }
-        }
-        for n in &self.names {
-            d5.s(n);
-        }
-        self.arrays(&mut d5);
-        // RemoveScale
-        for f in 0..frames {
-            let r = scale_removal(&self.internal[f], &GeTransformation::IDENTITY, 1.0, 1.0, 1.0);
-            if f == 0 {
-                self.center = r.scale.apply_point(self.center);
-            }
-            self.radii[f] *= r.largest;
-            self.boxes[f] = self.boxes[f].transform(&r.scale);
-            for v in self.frames[f].iter_mut() {
-                let p = r.scale.apply_point(point(v));
-                v[0..3].copy_from_slice(&[p.x, p.y, p.z]);
-                let n = r.scale.apply_vector(GeVector::new(v[3], v[4], v[5]));
-                v[3..6].copy_from_slice(&[n.x, n.y, n.z]);
-            }
-            for t in self.tags[f].iter_mut() {
-                let p = r.scale.apply_point(Ge3DPoint::new(t[0], t[1], t[2]));
-                *t = [p.x, p.y, p.z];
-            }
-            self.internal[f] = r.unscaled;
-        }
-        self.volumes(&mut d6);
-        self.arrays(&mut d6);
-        for t in &self.internal {
-            for row in t.m {
-                for v in row {
-                    d6.f(v);
-                }
-            }
-        }
-        let _ = d4;
-        format!("{name} geom {:016x} {:016x} {:016x} {} {:016x} {:016x}", d1.0, d2.0, d3.0, sound as i32, d5.0, d6.0)
+        format!("{name} geom {:016x} {:016x} {:016x}", d1.0, d2.0, d3.0)
     }
 }
 
@@ -298,8 +239,7 @@ fn geometry_equals_the_cpp() {
         d.b(l.as_bytes());
         d.b(b"\n");
     }
-    let sound = lines.iter().filter(|l| l.contains(" 1 ")).count();
-    let mut want = format!("# model_geometry {} sound {} {:016x}\n", lines.len(), sound, d.0);
+    let mut want = format!("# model_geometry {} {:016x}\n", lines.len(), d.0);
     for l in lines.iter().take(4) {
         want += l;
         want += "\n";

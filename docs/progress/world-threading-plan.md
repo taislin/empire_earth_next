@@ -54,10 +54,12 @@ ee_game: `gamecpp/records.rs` 22 (the shared accessors `with_units`, `with_unit`
 | **Physics (the simulation)** | `RTSPhysics::Main`, `rts/physics.rs:611 main_loop` | everything in the tick: units, effects step (`ee_gfx_manager_update`), calamities, **the AI** (`physics.rs:1540` → `ai/next_schedule.rs:55 ee_ai_update`; Lua states are thread-local to it, `ai/lua_host.rs:127`), scenario, game over | WRITE for each tick (`rts/physics.rs:197`, `c.lock`) |
 | **Graphics** | `RTSGraphics::Main`, `rts/graphics.rs:405` → a real OS thread (`ee_base ts::create_rust_thread_into`) | pass 0 (FrameStarting): `fill_render_lists`, effect queue fill, picking for the fill, `fill.rs:707/845`, `rfil.rs:505`; **pass 2/3** (RenderScene, FrameDone): `units_lists.rs:191 draw_lists`, every effect draw op through `effect_obj.rs:1731 call_arg` → `current_player` (`:558`) and `facts` → `with_unit` (`:299`) | READ around pass 0 only (lock mode 0, the only mode used: nothing posts 0x502 to graphics). Passes 1-3: **no lock** |
 | Data pre-loading | `preload.rs:321` | game setup (`world_start_game`, `clear_g_world`), model load/unload (`ge/modobj.rs:646/972` `with_world_mut` on the collision store) | WRITE around setup (`gamecpp/world.rs:828`, `preload.rs:221`) |
-| Editor load | `screens/editor_selt_direct.rs:92` | indirectly | READ/WRITE (`editor_selt_ffi.rs:170`) |
-| Sim driver (EE-SIM, test) | `sim_driver/ffi.rs:123` | `WorldView::global`, effects sweep (`effect_sweep.rs`, TEST ONLY) | READ `driver.rs:1351`, WRITE `:1284`; `world_ready` unlocked |
-| Fixture (test profile) | `fixture/boxsel.rs`, `orders.rs`, `scene.rs` | `WorldView::global` | `host::with_read_lock` |
-| Mouse pointer, music, sound scavenger, audio device, timers/PlatSim, net (lag, playback, client, server), TCP plugin, WON reader, start screen, media loader, tokio (LLM) | | no | |
+| Editor load (`ScenEdit`) | `screens/editor_selt_direct.rs:92` | yes: unit class table queries, class/tech/terrain media loads (mutating `Player::lists`), ghost placement (`editor_selt_ffi.rs`, `editor_more_direct.rs`) | READ/WRITE (`editor_selt_ffi.rs:170`, `WorldReadGuard`) |
+| Sim driver (EE-SIM, test) | `sim_driver/ffi.rs:123` | `WorldView::global`, effects sweep (`effect_sweep.rs`, TEST ONLY) | READ `driver.rs:1351`, `world_ready`; WRITE `:1284` |
+| Fixture (test profile) | `fixture/boxsel.rs`, `orders.rs`, `scene.rs` | `WorldView::global`, `camera` | `host::with_read_lock` |
+| Music manager | `gamecpp/music_io.rs:161` | yes: `MusicHost::current_epoch` | `with_world_read_lock` |
+| Network (`sv_send_thread`, `cl_receive_thread`) | `gamecpp/server.rs`, `session_objs.rs:572/587/620` | yes: pre-game handshake fields, `teams_ffi::count`, `player_present`, `player_send_to_slot` | `with_world_read_lock` |
+| Mouse pointer, sound scavenger, audio device, timers/PlatSim, net (lag, playback), TCP plugin, WON reader, start screen, media loader, tokio (LLM) | | no | |
 
 **The draw question: the 3D draw runs on its own thread, concurrently with the tick.** Only pass 0 is
 synchronized with the simulation (the gWorld read lock against the tick's write lock). Pass 2 (RenderScene) and
@@ -139,6 +141,15 @@ by the **lift** step: a fn `f()` that calls `with_world` becomes `f(w: &World)`,
 `with_world(|w| f(w))` until they are lifted too. A lift that brings a hook above a host call that re-enters is a
 nested access and panics (`HeldGuard`); so a lane lifts a family's chain together with the host's ee_game end
 (shape A: the host gets the `w` its caller holds).
+
+**Owner directions (binding across Waves 2–6):**
+- **Retire C-FFI-shaped `*_host` op trampolines where pure sim logic belongs in `ee_sim`:** all C/C++ game code is
+  gone, so rather than threading `&mut World` through untyped integer-op fn tables (`UnitOrders`, `combat::StoreHost`,
+  `continent_host`, pure-sim arms of `GameHost`, `scenario_host`, `player_hosts`, `rmap_host`), move pure sim logic
+  into `ee_sim` / `World` and keep only narrow typed Rust traits for genuine non-sim boundaries (audio, renderer
+  effects, networking, UI notifications).
+- **Do not refactor the legacy UI toolkit (`ee_ui` / `ee_won_gui`):** both crates are slated for deletion once iced
+  Phase 3 completes. Keep UI World-threading work on `iced_ui` and sim boundaries.
 
 ## 4. The metric and the ratchet
 
@@ -243,3 +254,70 @@ This can run in parallel with Wave 4 when the files are disjoint.
   frame time on the tour before and after W1-render.
 - **Parallel lanes:** simfix1 (nested-panic fixes) and simids (typed ids) change the same files as Waves 2-3;
   start Wave 2 after both merge, or give their files to the same lane.
+
+## 7. Wave 1 completion (`W1-render`, `W1-ui`, `W1-cell`)
+
+### Census (`[world]`)
+
+| crate | `origin/rust` (`65b049d5a`) | after Wave 1 | delta |
+|---|---:|---:|---:|
+| `ee_sim` | 1,699 (`341` hook / `337` token / `1,021` wrapped) | 1,698 (`340` / `337` / `1,021`) | -1 |
+| `ee_game` | 264 (`34` hook / `68` token / `162` wrapped) | 263 (`34` / `67` / `162`) | -1 |
+| `ee_render` | 34 (`32` hook / `0` token / `2` wrapped) | 12 (`10` / `0` / `2`) | **-22** |
+| **TOTAL** | **1,997** | **1,973** | **-24** |
+
+- **Graphics Passes 1–3 (`W1-render`):** zero `World` accesses remain during unlocked draw (`scene_starting`,
+  `render_scene`, `frame_done`). Pass 0 snapshots unit/ghost class facts (`inner_collision_sphere`, `class_scale`,
+  `air`, `land_building`) into `EeGfxListUnit` / `EeGfxListGhost`, and snapshots immutable `QueuedEffect` records,
+  `EeGfxGraphicFacts`, 2D parts, glow spots, marching lists/ground points, vent parts, storm draws, and orbitals at
+  queue-fill time (`QUEUES` race closed; Passes 2–3 draw through `DrawQueuedHost<'_>`). `Unit::hidden_flags` moved to
+  `AtomicU8` (`update_hidden_in(&World)`) and `CollisionStore` internals to `Arc<RwLock<CollisionInner>>` so Pass 0 and
+  model load/unload never call `with_world_mut`. Enforced in debug builds by `RenderDrawPassGuard`
+  (`sim_world::enter_render_draw_pass`). The 12 remaining `ee_render` sites are 2 read-only `ge/modobj.rs` collision
+  registrations, 8 tick/Pass-0 effect sites (`effect_ctor`, `effect_obj`, `effect_reads`, `ffi_manager`; Wave 2
+  `W2-effects-netmsg`), and 2 test-only `effect_sweep.rs` sites.
+- **Tour frame-time benchmark (`EE_GX_STATS=1`, `--exercise tour --play-seconds 20`):** baseline (`b895f23f2`)
+  **62.92 fps (15.89 ms/frame)** → post-`W1-render` **61.62 fps (16.23 ms/frame)** (+0.34 ms/frame, within normal
+  run-to-run noise).
+- **UI reads & dangling pointers (`W1-ui`):** deleted `ee_rmap_generator_text` and `generator_display_cstr` in
+  `ee_sim::rmap::object` (which returned raw `*const c_char` into `World::rmap_generators` outliving `with_world`),
+  replaced with owned `generator_count_in`, `generator_text(_in)`, `generator_display_name(_in)`,
+  `find_generator_index(_in)`, and `generator_display_by_name(_in)`. Guarded `iced_ui` (`pump_begin`,
+  `bridge::dispatch_actions`), `picker.rs`, `sim_driver` (`world_ready`), `preload.rs` (`load_media`),
+  `camera_io.rs`, `fixture/scene.rs`, `editor_selt_ffi.rs`, and `editor_more_direct.rs` with `WorldReadGuard`;
+  mirrored `World::has_teams()` atomically on `WorldCell` so `sv_send_thread` (`S::ServerSlot28`) never blocks on
+  `WorldCell` while holding `send_ct_lock`, and switched `MusicHost::current_epoch` (`music_io.rs`) to non-blocking
+  `sim_world::try_read_lock()`. Decoupled Campaign Editor `.scn` file effect-sound inspection
+  (`campaign::list_effect_sounds` → `ee_sim::scenario::save::scan_manager_effects`) from `World::scenario_mut()` so
+  inspecting files on disk under `UpdateInterface`'s read guard never mutates `World`.
+- **Unified `WorldCell` (`W1-cell`):** unified `SimWorldOwner` and `gWorld.mLock` into `sim_world::WorldCell` backed by
+  a safe cross-platform `RwGate` (`(Mutex<GateState>, Condvar)`) matching `EeTsLock`'s reader-batch join semantics
+  (`readers == 0 && writers_waiting > 0` blocks new reader batches to prevent writer starvation, while `readers > 0`
+  allows joining an active reader batch so `UpdateInterface` `WorldCell::read_lock -> LOCK_UI` and Graphics Pass 0
+  `LOCK_UI -> WorldCell::read_lock` cannot deadlock behind a queued Physics writer on Windows `SRWLOCK`). Verified
+  end-to-end with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` on both `tour` and `editor`.
+
+### UI write-guard audit & multiplayer lockstep findings
+
+1. **Legitimate UI write-guard paths:**
+   - `screens/ui_calls.rs:185` (`EE_SCREENS_UG_OP_WORLD_LOCK`): single-player/host game setup, teardown, and load before
+     or after active simulation ticks.
+   - `screens/ui_calls.rs:81` (minimap / editor camera & flare commands) and `screens/ui_calls.rs:555`
+     (`EE_SCREENS_ACTION_LOCK` for `ProcessActions`, acquiring `LOCK_UI -> WorldCell::write_lock` after
+     `UpdateInterface` releases its read guard): runs queued `EEAction`s; gameplay unit orders route through
+     `hud_sends` net messages to the tick, while Scenario Editor actions mutate the editor's non-lockstep world.
+   - Note on `LOCK_UI` vs `WorldCell` ordering: `RTSGraphics` Pass 0 acquires `LOCK_UI -> WorldCell::read_lock` while
+     `UpdateInterface` acquires `WorldCell::read_lock -> LOCK_UI`. Non-UI threads that call into `LOCK_UI` (such as
+     `EEServer::HandleStartGame` → `main_form_set_ui_state`) must never hold `WorldCell::write_lock` across `LOCK_UI`;
+     transitional leaf mutations under shared UI/session read guards (`world_clear_ghosts`, single-player `form 35`
+     `EE_SCREENS_PDCS_OK`, Scenario Editor clicks) exclude Physics via `RwGate` and serialize through `WorldCell`'s
+     inner `Mutex<World>` until Waves 2–5 thread `&mut World` directly.
+2. **Multiplayer lockstep bugs uncovered on UI paths (sim state mutated outside the tick):**
+   - **`show_civilization_builder`** (`screens/ui_game.rs:578-595` → `uit_direct.rs:921-934`, `civ_direct.rs:388, 397`):
+     directly writes saved & checksummed `mCivilizationChosen` and `mCivilizationLocked` on the local UI thread before
+     any net message reaches the simulation tick.
+   - **`EE_SCREENS_GA_OP_SAVED_GROUP_RESET`** (`screens/game_actions_cpp_host.rs:233-236`): calls
+     `statistics_record(cur_pl(), 1, 0x15, 1)` directly on the local UI thread when resetting a control group.
+   - **`EE_SCREENS_GAH_FX_CREATE` / `EE_SCREENS_GAH_FX_LOCAL`** (`screens/game_actions_cpp_host.rs:377-402`): spawns
+     local UI confirmation/flare effects directly in `gEffectManager` on the UI thread, advancing `EffectStore`'s
+     shared handle counter on one peer.

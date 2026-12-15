@@ -54,10 +54,11 @@ There is no aim to stay compatible with the original's data files, saved games o
   [Empire Earth: Age of AI](https://github.com/Grille/Empire-Earth-Age-of-AI).
 - **Movies:** none. The game skips them, as the original did when a movie file was missing.
 - **Online:** the original online services are long gone. The lobby works for LAN games.
-- **UI (`iced` migration):** all 29 screens are implemented in `iced` behind per-screen `ui_iced.*` switches in
-  `config.yaml` (all off by default while visual parity is gated against the original toolkit at `1024×768` via
-  `tools/iced_compare.py`). See [docs/progress/iced-migration-plan.md](docs/progress/iced-migration-plan.md) and
-  [docs/progress/iced-followup.md](docs/progress/iced-followup.md) for current parity gate reports.
+- **UI (`iced` migration)** — All screens use iced by default. Model-backed menus ignore their old
+  `ui_iced` settings. The HUD, scenario editor and multiplayer screens still have switches during
+  migration. Remove the `ui_iced` block from an older `config.yaml` to restore the defaults.
+  The [Phase 3 plan](docs/progress/iced-phase3-plan.md) tracks the remaining toolkit dependencies
+  and the screenshot comparisons against frozen references.
 - **Bugs:** known ones are tracked in the [issues](https://github.com/Protryon/empire_earth_next/issues). Wide
   screens, for example, still show parts of the old 4:3 layout in places.
 
@@ -71,7 +72,7 @@ comes from this repository's [releases](https://github.com/Protryon/empire_earth
 For now you build the game yourself. It takes a few minutes.
 
 **Windows.** From a fresh clone, one command checks the requirements under [Building](#building) (and installs
-what is missing with winget), fetches the pinned SDL3 sources and fonts, builds the game, and pulls the media
+what is missing with winget), fetches the pinned fonts, builds the game, and pulls the media
 releases:
 
 ```
@@ -85,13 +86,13 @@ build\game\EE-AOC.exe
 `-j N`, and `--play-dir DIR` (a stand-alone play folder). The manual steps:
 
 1. Install the requirements in [docs/DEVELOPING.md](docs/DEVELOPING.md#building): LLVM, the Visual Studio 2022
-   Build Tools, Rust, Python 3.12, CMake, Ninja and 7-Zip.
+   Build Tools, Rust, Python 3.12 and 7-Zip.
 2. Install the GitHub CLI (`winget install GitHub.cli`, then `gh auth login`); `fetch_data.py` uses it.
 3. Then run:
 
 ```
 git clone https://github.com/Protryon/empire_earth_next && cd empire_earth_next
-python -I tools/fetch_posix.py sdl3 fonts   # the window library's sources and the built-in fonts
+python -I tools/fetch_posix.py fonts fonts-cjk   # the built-in fonts
 python -I tools/build_game.py -j 10         # -> build\game\EE-AOC.exe, EE-SIM.exe
 python -I tools/fetch_data.py               # the media (add --without textures-4x to skip the 1.3 GB)
 set EE_DATA_ROOT=%CD%\build\data-root       # PowerShell: $env:EE_DATA_ROOT = "$PWD\build\data-root"
@@ -103,7 +104,7 @@ media), beside the `Users` folder and the `.cfg` files. The game's settings (`co
 
 **macOS (Apple Silicon) and Linux.**
 1. Install the requirements in [docs/DEVELOPING.md](docs/DEVELOPING.md#linux-and-macos). On a Mac: `brew install
-   cmake ninja python@3.12 rustup`, then `rustup-init -y`.
+   python@3.12 rustup`, then `rustup-init -y`.
 2. Then run:
 
 ```
@@ -113,7 +114,7 @@ python3.12 -I setup.py                       # checks/installs the tools, fetche
 or the manual steps:
 
 ```
-python3.12 -I tools/fetch_posix.py sdl3 fonts
+python3.12 -I tools/fetch_posix.py fonts fonts-cjk
 python3.12 -I tools/xbuild.py game -j 8      # -> build/xbuild/<target>/game/ee-aoc (macOS: also Empire Earth AoC.app)
 python3.12 -I tools/fetch_data.py
 EE_DATA_ROOT=$PWD/build/data-root build/xbuild/<target>/game/ee-aoc
@@ -129,11 +130,11 @@ parts that have a newer release. The tables, rules and computer players come wit
 Or one command:
 
 ```
-python -I update.py                         # git pull, refresh the pinned toolchain, rebuild, fetch changed media
+python -I update.py                         # git pull, refresh the pinned fonts, rebuild, fetch changed media
 ```
 
-`update.py` pulls the current branch from its upstream (merge, never rebase), fetches the pinned SDL3 sources and
-fonts, refreshes `build/open_data/tree` when it exists, rebuilds, and downloads only the media release parts that
+`update.py` pulls the current branch from its upstream (merge, never rebase), fetches the pinned fonts,
+refreshes `build/open_data/tree` when it exists, rebuilds, and downloads only the media release parts that
 are newer than the ones already in `data/`. Use `--no-pull`, `--no-build`, `--no-data`, `--4x`, `--remote NAME`
 and `--branch NAME` to narrow it.
 

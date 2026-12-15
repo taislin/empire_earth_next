@@ -14,12 +14,6 @@ pub(crate) const WAIT_TIMEOUT: i32 = -1;
 pub(crate) const WAIT_FAILED: i32 = -2;
 
 #[cfg(not(test))]
-pub use ee_base::fs::path_obj::{
-    delete_found_file_handle as ee_soundcpp_file_delete, path_dereference_handle as ee_soundcpp_path_dereference,
-    path_find_file_handle as ee_soundcpp_find_file, path_reference_handle as ee_soundcpp_path_reference,
-};
-
-#[cfg(not(test))]
 pub use ee_base::fs::spec::read_plat_file;
 
 #[cfg(not(test))]

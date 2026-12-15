@@ -6,9 +6,9 @@
 //! which is now this record: the tab's host answers its sub-screen ops here (`editor_tscreen_ffi.rs`).
 //!
 //! [`route`] is the forwarders' table: which of a sub-screen's own calls each base slot was, and where the selection
-//! went in its arguments. The calls themselves are the FFI's.
+//! went in its arguments. The tab owns and dispatches the pages directly.
 
-use core::cell::Cell;
+use std::sync::Mutex;
 
 use crate::screens::editor_area::*;
 use crate::screens::editor_object::*;
@@ -76,9 +76,7 @@ pub fn route(sub: usize, slot: i32) -> Route {
                 EE_SCREENS_SETS_SCREEN_NEW => c(EE_SCREENS_SESC_NEW),
                 EE_SCREENS_SETS_SCREEN_ACTIVATE => c(EE_SCREENS_SESC_ACTIVATE),
                 EE_SCREENS_SETS_SCREEN_STORE => c(EE_SCREENS_SESC_STORE),
-                EE_SCREENS_SETS_SCREEN_HIDE => c(EE_SCREENS_SESC_HIDE),
                 EE_SCREENS_SETS_SCREEN_LOAD => c(EE_SCREENS_SESC_LOAD),
-                EE_SCREENS_SETS_SCREEN_SHOW => c(EE_SCREENS_SESC_SHOW),
                 EE_SCREENS_SETS_SCREEN_REFRESH => c(EE_SCREENS_SESC_REFRESH),
                 _ => Route::None,
             }
@@ -95,9 +93,7 @@ pub fn route(sub: usize, slot: i32) -> Route {
                 EE_SCREENS_SETS_SCREEN_DEACTIVATE => Route::Call(EE_SCREENS_SEOB_DEACTIVATE, Z, Z),
                 EE_SCREENS_SETS_SCREEN_ACTIVATE => Route::Call(EE_SCREENS_SEOB_ACTIVATE, Z, Z),
                 EE_SCREENS_SETS_SCREEN_STORE => Route::Call(EE_SCREENS_SEOB_STORE, S, Z),
-                EE_SCREENS_SETS_SCREEN_HIDE => Route::Call(EE_SCREENS_SEOB_HIDE, Z, Z),
                 EE_SCREENS_SETS_SCREEN_LOAD => Route::Call(EE_SCREENS_SEOB_LOAD, S, Z),
-                EE_SCREENS_SETS_SCREEN_SHOW => Route::Call(EE_SCREENS_SEOB_SHOW, Z, Z),
                 EE_SCREENS_SETS_SCREEN_MOUSE_MOVE => Route::MouseMove,
                 _ => Route::None,
             }
@@ -148,19 +144,33 @@ pub fn op_args(sub: usize, what: u32, a: u32, b: u32, selection: i32) -> (u32, u
             EE_SCREENS_SEOB_LIST_OP => (a, s),
             _ => (a, b),
         },
+        SUB_EFFECT if what == CHOOSE_EFFECT_RADIO => (a, 0),
         SUB_CONDITION | SUB_EFFECT => (s, 0),
         _ => (s, a),
     }
 }
 
-/// One sub-screen: its Rust object (the FFI's box, as an address; 0 before it is made) and the base's two fields.
+/// The index and its validity change together. Keep the last index when
+/// deselecting a row so returning to a page can restore its position.
 #[derive(Default)]
 pub struct Sub {
-    pub obj: Cell<usize>,
-    /// `mSelection` (+0x04; a `long`, read and written as 32 bits)
-    pub selection: Cell<i32>,
-    /// `mHasSelection` (+0x08)
-    pub has_selection: Cell<bool>,
+    current: Mutex<(i32, bool)>,
+}
+
+impl Sub {
+    pub fn current(&self) -> (i32, bool) {
+        *self.current.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set(&self, selection: Option<i32>, has: Option<bool>) {
+        let mut state = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(selection) = selection {
+            state.0 = selection;
+        }
+        if let Some(has) = has {
+            state.1 = has;
+        }
+    }
 }
 
 /// The five, in the factory's order. The trigger tab's shell.
@@ -176,20 +186,16 @@ impl Subs {
     /// `EE_SCREENS_SETS_OP_SELECTION`: the selection, and whether there is one into `has`.
     pub fn selection(&self, k: i32, has: &mut i32) -> i32 {
         let Some(s) = self.get(k) else { return 0 };
-        *has = i32::from(s.has_selection.get());
-        s.selection.get()
+        let (selection, valid) = s.current();
+        *has = i32::from(valid);
+        selection
     }
 
     /// `EE_SCREENS_SETS_OP_SET_SELECTION`: the selection set unless `selection` is negative, the flag unless `has`
     /// is.
     pub fn set_selection(&self, k: i32, selection: i32, has: i32) {
         if let Some(s) = self.get(k) {
-            if selection >= 0 {
-                s.selection.set(selection);
-            }
-            if has >= 0 {
-                s.has_selection.set(has != 0);
-            }
+            s.set((selection >= 0).then_some(selection), (has >= 0).then_some(has != 0));
         }
     }
 }
@@ -217,6 +223,19 @@ mod tests {
     }
 
     #[test]
+    fn trigger_page_snapshots_keep_the_flag_during_direct_jumps() {
+        fn shared<T: Send + Sync>() {}
+        shared::<Subs>();
+        let subs = Subs::default();
+        let page = subs.get(SUB_TRIGGER as i32).unwrap();
+        subs.set_selection(SUB_TRIGGER as i32, 4, 1);
+        page.set(Some(7), None);
+        assert_eq!(page.current(), (7, true));
+        subs.set_selection(SUB_TRIGGER as i32, -1, 0);
+        assert_eq!(page.current(), (7, false));
+    }
+
+    #[test]
     fn the_forwarders_pass_the_selection_where_the_classes_did() {
         use Arg::*;
         // the trigger screen: the selection first, the list op's kind second
@@ -234,7 +253,7 @@ mod tests {
             Route::Call(EE_SCREENS_SEOB_LIST_OP, Value(EE_SCREENS_SEOB_SM_SORT as u32), Selection)
         );
         assert_eq!(route(SUB_OBJECT, EE_SCREENS_SETS_SCREEN_LOAD), Route::Call(EE_SCREENS_SEOB_LOAD, Selection, Zero));
-        assert_eq!(route(SUB_OBJECT, EE_SCREENS_SETS_SCREEN_SHOW), Route::Call(EE_SCREENS_SEOB_SHOW, Zero, Zero));
+        assert_eq!(route(SUB_OBJECT, EE_SCREENS_SETS_SCREEN_SHOW), Route::None);
         assert_eq!(route(SUB_OBJECT, EE_SCREENS_SETS_SCREEN_MOUSE_MOVE), Route::MouseMove);
         // the condition and effect screens: one table
         for sub in [SUB_CONDITION, SUB_EFFECT] {
@@ -263,7 +282,7 @@ mod tests {
 
     #[test]
     fn every_slot_of_every_sub_screen_has_a_route() {
-        // the 14 pure slots: every sub-screen answers them (an empty override is None, as the original's `ret`)
+        // Each model-owned title derives visibility from the active page.
         let pure = [
             EE_SCREENS_SETS_SCREEN_SORT,
             EE_SCREENS_SETS_SCREEN_MOVE_DOWN,
@@ -279,7 +298,13 @@ mod tests {
         ];
         for sub in 0..SUB_COUNT {
             for slot in pure {
-                assert!(matches!(route(sub, slot), Route::Call(..)), "sub {sub} slot {slot}");
+                if matches!(sub, SUB_OBJECT | SUB_CONDITION | SUB_EFFECT)
+                    && matches!(slot, EE_SCREENS_SETS_SCREEN_HIDE | EE_SCREENS_SETS_SCREEN_SHOW)
+                {
+                    assert_eq!(route(sub, slot), Route::None);
+                } else {
+                    assert!(matches!(route(sub, slot), Route::Call(..)), "sub {sub} slot {slot}");
+                }
             }
         }
         assert_eq!(arg(Arg::Selection, -2), u32::MAX - 1);
@@ -294,7 +319,6 @@ mod tests {
         assert_eq!(op_args(SUB_CONDITION, EE_SCREENS_SESC_CHANGE_TYPE, 1, 9, 5), (5, 0));
         assert_eq!(op_args(SUB_EFFECT, EE_SCREENS_SESC_CHANGE_ACTION, 1, 9, 5), (5, 0));
         assert_eq!(op_args(SUB_OBJECT, EE_SCREENS_SEOB_UPDATE_SELECTION, 1, 9, 5), (5, 0));
-        assert_eq!(op_args(SUB_OBJECT, EE_SCREENS_SEOB_CHECK_CHANGED, 0x846, 2, 5), (0x846, 2));
         assert_eq!(op_args(SUB_OBJECT, EE_SCREENS_SEOB_SET_SELECT_ON_MAP, 1, 0, 5), (1, 0));
         assert_eq!(op_args(SUB_OBJECT, EE_SCREENS_SEOB_LIST_OP, 3, 0, 5), (3, 5));
     }

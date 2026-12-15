@@ -3,7 +3,7 @@
 //! records of unit_fields.rs. The fields keep their C++ names and types (`c_long`/`c_ulong` are the C++ `long`/
 //! `unsigned long` on every data model) and their order; `mAirTrafficType` and `mCommands` (+0x28, +0x3c in the
 //! original, between the names and the research list) come first, then the block from `mCruiseAltitude` (+0x11c)
-//! to `mIsParatrooperBomber` (+0x326). The volatile `mIsMediaLoaded` stays a C++ member; the never-read `mB329` and
+//! to `mIsParatrooperBomber` (+0x326). The unused members `mIsMediaLoaded`, `mB329` and
 //! `mS32A` are gone.
 //!
 //! The constructor's copies from the database row (`EEUnitClassRecord`, ee_data's generated record) are [`fill`]:
@@ -30,8 +30,8 @@ pub struct EeUnitsUnitClassFillIn {
     /// `EEAnimal::Find(unit type)` found a record: its animal id (else 1000)
     pub has_animal: bool,
     pub animal_id: i32,
-    /// the class's AI script (a script.rs handle; 0: none)
-    pub ai_script: u64,
+    /// Whether the AI script provides GetNextPatrolPoint.
+    pub has_patrol_action: bool,
 }
 
 const CATEGORY_AMBIENT: u32 = 0;
@@ -125,6 +125,10 @@ const COMMAND_BEHAVIOR: u32 = 0x1d;
 const COMMAND_PATROL: u32 = 0x12;
 /// `kActionGetNextPatrolPoint`
 const ACTION_GET_NEXT_PATROL_POINT: i32 = 8020;
+
+pub(super) fn has_patrol_action(script: &crate::units::script::Script) -> bool {
+    script.actions.contains_key(&ACTION_GET_NEXT_PATROL_POINT)
+}
 
 /// the largest line of sight (0x447ac8)
 const MAX_LINE_OF_SIGHT: f32 = 32.0;
@@ -404,8 +408,7 @@ macro_rules! fill_fields_body {
         ];
         // the first eight commands only, as the original's loops
         f.mCanChangeBehavior = f.mCommands[..8].contains(&COMMAND_BEHAVIOR);
-        f.mCanPatrol = f.mCommands[..8].contains(&COMMAND_PATROL)
-            && crate::units::script::find_action($input.ai_script, ACTION_GET_NEXT_PATROL_POINT) != 0;
+        f.mCanPatrol = f.mCommands[..8].contains(&COMMAND_PATROL) && $input.has_patrol_action;
         f.mIsObstacle = flag($u8!(is_obstacle));
         f.mIsTree = f.mResourceType == RESOURCE_WOOD;
         f

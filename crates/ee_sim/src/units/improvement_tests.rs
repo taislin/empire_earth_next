@@ -30,7 +30,7 @@ impl Mock {
     }
 }
 
-impl ImprovementHost for Mock {
+impl LevelHost for Mock {
     fn levels(&self) -> &[i32; LEVELS] {
         &self.levels
     }
@@ -48,6 +48,8 @@ impl ImprovementHost for Mock {
         self.levels[index as usize] += delta as i32;
         self.total += delta as i32;
     }
+}
+impl ImprovementHost for Mock {
     fn read_levels(&mut self, out: &mut [i32; LEVELS]) -> i32 {
         self.reads += 1;
         if self.fail_at == Some(self.reads) {

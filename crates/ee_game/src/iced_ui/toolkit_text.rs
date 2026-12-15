@@ -1,5 +1,5 @@
 //! Text laid out the toolkit's way for the iced screens: the toolkit's own font (the same face, pixel size and
-//! style: its whole-pixel advances, ascent and line height) breaks the lines (`ee_ui::wrap`, the multi-line label's
+//! style: its whole-pixel advances, ascent and line height) breaks the lines (`ee_base::plat_ui::wrap`, the multi-line label's
 //! word wrap) and places each glyph; iced ([`ee_iced::PlacedText`]) rasterizes them. Only the glyphs' antialiasing then
 //! differs from the toolkit's screen.
 
@@ -12,9 +12,8 @@ use iced_core::{Color, Font, Rectangle, Size, Vector};
 
 use super::theme;
 
-/// `kScrollBarWidth` (20, `ee_ui` label_fit.rs) plus the pixel between it and the text: what a multi-line label's
-/// text loses to its scroll bar.
-const SCROLL_BAR_SPAN: f32 = 20.0 + 1.0;
+/// Multiline labels reserve a 20-pixel scrollbar and a one-pixel gap beside the text.
+const SCROLL_BAR_SPAN: f32 = SCROLL_BAR_WIDTH + 1.0;
 
 /// A face of the toolkit's ("Tahoma", the built-in Liberation Sans, or "Times New Roman", Liberation Serif).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,13 +88,10 @@ impl ToolkitFont {
 
     /// `text` broken into the lines a multi-line label `width` pixels wide shows (`UITextLabel::SetText`).
     pub fn wrap(&self, text: &str, width: f32) -> Vec<String> {
-        let mut source = text.as_bytes().to_vec();
-        source.push(0);
         let mut lines = Vec::new();
-        ee_ui::wrap::split_lines(
-            &ee_ui::text::Platform,
+        ee_base::plat_ui::wrap::split_lines(
             &mut |word: &[u8]| self.measure(&String::from_utf8_lossy(word)) as f32,
-            &source,
+            text.as_bytes(),
             width,
             &mut |line: &[u8]| lines.push(String::from_utf8_lossy(line).into_owned()),
         );
@@ -233,16 +229,9 @@ pub fn centered_label(font: &ToolkitFont, text: &str, rect: Rectangle) -> Vec<Pl
     label_line(font, text, rect, 0.0, Align::Center, false)
 }
 
-/// A label's text alignment (`mTextAlignment`: 0 left, 1 centred, any other right).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Align {
-    Left,
-    Center,
-    Right,
-}
+pub use ee_base::plat_ui::label_fit::Align;
 
-/// `UITextLabel`'s margin (`kTextLabelMargin`, `ee_ui::draw::TEXT_LABEL_MARGIN`).
-const LABEL_MARGIN: f32 = 6.0;
+const LABEL_MARGIN: f32 = ee_base::plat_ui::label_fit::TEXT_LABEL_MARGIN;
 
 /// The toolkit's inclusive rectangle of an iced one (`UiRect`: `right - left` is a pixel less than the count).
 fn ui_rect(rect: Rectangle) -> (f32, f32, f32, f32) {
@@ -257,11 +246,11 @@ fn line_at(font: &ToolkitFont, text: &str, x: f32, y: f32) -> Vec<PlacedGlyph> {
     glyphs
 }
 
-/// A one-line text label's glyphs (`UITextLabel::CopyData`, `ee_ui::draw::label_one_line_location`), relative to
+/// A one-line text label's glyphs (`UITextLabel::CopyData`), relative to
 /// its control rectangle `rect` (inclusive pixels): the text rectangle is the control's inset by the border and a
 /// pixel (`label_fit::location_rects`); the line is placed by `align` and centred vertically. A label fitted to its
 /// text (`mFitRectToText`) first takes its text's width plus the margin, placed by the alignment and rounded
-/// (`label_fit::compute_rect`), and keeps half the margin from its left or right edge.
+/// (`label_fit::fit_line`), and keeps half the margin from its left or right edge.
 pub fn label_line(
     font: &ToolkitFont,
     text: &str,
@@ -271,18 +260,14 @@ pub fn label_line(
     fit: bool,
 ) -> Vec<PlacedGlyph> {
     let (w, h) = (font.measure(text) as f32, font.line_height() as f32);
-    let (mut left, mut top, mut right, mut bottom) = ui_rect(rect);
-    if fit {
-        match align {
-            Align::Center => left = (right - left) * 0.5 + left - w * 0.5,
-            Align::Right => left = right - w,
-            Align::Left => {}
-        }
-        top = (bottom - top) * 0.5 + top - h * 0.5;
-        right = left + LABEL_MARGIN + w;
-        bottom = top + h;
-        (left, top, right, bottom) = (left.round(), top.round(), right.round(), bottom.round());
-    }
+    let (left, top, right, bottom) = ui_rect(rect);
+    let (left, top, right, bottom) = if fit {
+        let row = ee_base::plat_ui::rect::UiRect::new(left, top, right, bottom);
+        let r = ee_base::plat_ui::label_fit::fit_line(row, align, w, h);
+        (r.left, r.top, r.right, r.bottom)
+    } else {
+        (left, top, right, bottom)
+    };
     let inset = border + 1.0;
     let (tl, tt, tr, tb) = (left + inset, top + inset, right - inset, bottom - inset);
     let half_margin = if fit { LABEL_MARGIN * 0.5 } else { 0.0 };
@@ -340,7 +325,7 @@ pub fn list_row(font: &ToolkitFont, text: &str, border: f32, i: usize) -> Vec<Pl
 }
 
 /// `kScrollBarWidth`: the check box's and radio button's bitmap column.
-const SCROLL_BAR_WIDTH: f32 = 20.0;
+const SCROLL_BAR_WIDTH: f32 = ee_base::plat_ui::label_fit::SCROLL_BAR_WIDTH;
 
 /// How a control's font is sized (`UITableControl::SetupFont`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,10 +377,10 @@ impl ControlFont {
     }
 }
 
-/// The toolkit's drop-shadow offset in logical pixels at 1x scale (`ee_render::dx7::draw2d::text_draw`: 1 px down-right).
+/// The toolkit's drop-shadow offset in logical pixels at 1x scale (`DX7DrawTextPlat`: 1 px down-right).
 pub const SHADOW_OFFSET: iced_core::Vector = iced_core::Vector::new(1.0, 1.0);
 
-/// The toolkit's drop-shadow offset in logical pixels at DPI `scale` (`ee_render::dx7::draw2d::text_draw`:
+/// The toolkit's drop-shadow offset in logical pixels at DPI `scale` (`DX7DrawTextPlat`:
 /// `round(scale).max(1)` physical pixels down-right, converted to logical pixels by dividing by `scale`).
 pub fn shadow_offset(scale: f32) -> iced_core::Vector {
     let s = if scale > 1.0 { scale } else { 1.0 };
@@ -403,7 +388,7 @@ pub fn shadow_offset(scale: f32) -> iced_core::Vector {
     iced_core::Vector::new(logical, logical)
 }
 
-/// The toolkit's drop-shadow colour for foreground `color` (`ee_render::dx7::draw2d::text_draw`: solid black
+/// The toolkit's drop-shadow colour for foreground `color` (`DX7DrawTextPlat`: solid black
 /// when `r + g + b > 0.1`, solid white otherwise).
 pub fn shadow_color(color: Color) -> Color {
     if color.r + color.g + color.b > 0.1 {
@@ -413,7 +398,7 @@ pub fn shadow_color(color: Color) -> Color {
     }
 }
 
-/// `CreateClosestFont`'s size for a pixel height (`ee_ui::font::closest_size`: `height * 72 / 96 + 1`).
+/// The original `CreateClosestFont` converts pixel heights at 96 DPI and adds one point.
 pub fn closest_px(pixel_height: i64) -> u32 {
     (pixel_height.max(0) * 72 / 96 + 1) as u32
 }
@@ -541,6 +526,20 @@ impl TextLayout<'_> {
     ) -> Option<PlacedText> {
         let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
         Some(self.finish(&f, font, label_line(&f, text, rect, border, align, fit), color))
+    }
+
+    /// A multi-line text label's lines ([`multi_line_label`], no scroll strip unless the lines overflow it).
+    pub fn multi_line(
+        &self,
+        text: &str,
+        rect: Rectangle,
+        font: ControlFont,
+        border: f32,
+        color: Color,
+    ) -> Option<PlacedText> {
+        let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
+        let (glyphs, _) = multi_line_label(&f, text, rect, border, false);
+        Some(self.finish(&f, font, glyphs, color))
     }
 
     /// A button's text ([`button_line`]).

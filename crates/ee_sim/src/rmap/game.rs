@@ -243,6 +243,10 @@ pub trait GameHost {
     fn set_tile_height(&mut self, x: u32, y: u32, height: f32);
     /// `EEUnitClassCount()`.
     fn unit_class_count(&mut self) -> u32;
+    /// A unit class's index by its data name (the dbobjects id): `-1` when the data has none.
+    fn class_by_name(&mut self, _name: &[u8]) -> i32 {
+        -1
+    }
     /// `gUnitClassTable[class]`: `None` when NULL (or past the table).
     fn unit_class(&mut self, class: u32) -> Option<EeRmapGameClass>;
     /// `mTerrainTypes[terrain_type]` of the class.
@@ -858,15 +862,10 @@ impl<'a> Game<'a> {
     /// defaults [0 (two continents), -1 (random rotation), 2 (land 1.0), 1 (temperate), 1 (normal rivers)].
     /// The layout is Grille's numbering (0 two, 1 one, 2 old/new world, 3 donut, 4 archipelago, 5 land, 6 lakes,
     /// 7 planets, 8 new planet; 7 and 8 are used only on the game's space maps and fall back otherwise).
-    pub(crate) fn aoi_options(script_directory: &[u8]) -> [i32; 5] {
+    pub(crate) fn aoi_options(text: Option<&[u8]>) -> [i32; 5] {
         let mut opts = [0i32, -1, 2, 1, 1];
-        let mut path = script_directory.to_vec();
-        if !path.ends_with(b"\\") && !path.ends_with(b"/") {
-            path.push(b'\\');
-        }
-        path.extend_from_slice(b"AgeOfAI Options.txt\0");
         let forced = AOI_START_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-        let Some(text) = crate::rmap::object::read_text(&path) else {
+        let Some(text) = text else {
             // (no options file: the defaults, and EE-SIM's start kind still applies)
             if forced >= 0 {
                 let layout = if forced == 4 { 7 } else { 0 };
@@ -961,7 +960,7 @@ impl<'a> Game<'a> {
         opts[3] = climate + 3 * zones + 9 * swamps + 27 * start_citizens + 81 * nomads;
         opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
-        crate::rmap::object::debug_out(&format!(
+        ee_base::error::debug_out_str(&format!(
             "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {} start_nomads {} start_kind {}\n",
             layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens, nomads, start_kind
         ));
@@ -1377,7 +1376,7 @@ impl<'a> Game<'a> {
 
     /// The landfall transport of the game's start epoch (`mg_start_ship`): the six transports of the game, the raft
     /// before the Stone Age too.
-    fn landfall_ship_class(&self) -> Option<u32> {
+    fn landfall_ship_class(&self, host: &mut impl GameHost) -> Option<u32> {
         const NAMES: [&[u8]; 6] = [
             b"s02_stone_transport",
             b"s03_copper_transport",
@@ -1392,7 +1391,7 @@ impl<'a> Game<'a> {
             if k > 0 && self.s.start_epoch < EPOCH[k] {
                 continue;
             }
-            let id = crate::ai::names_db::class_by_name(NAMES[k]);
+            let id = host.class_by_name(NAMES[k]);
             if id >= 0 {
                 best = Some(id as u32);
             }
@@ -1409,16 +1408,16 @@ impl<'a> Game<'a> {
     /// beside when one is full), the citizens on its tile, listed for the boarding once the map is made.
     fn place_landfall(&mut self, host: &mut impl GameHost, ships: &[Option<(i32, i32)>], space: bool) {
         let ship_class: i32 = if space {
-            crate::ai::names_db::class_by_name(b"sp15_space_transport") as i32
+            host.class_by_name(b"sp15_space_transport")
         } else {
-            self.landfall_ship_class().map_or(-1, |c| c as i32)
+            self.landfall_ship_class(host).map_or(-1, |c| c as i32)
         };
         if ship_class < 0 {
             return;
         }
         let ship_class = ship_class as u32;
-        let citizen = crate::ai::names_db::class_by_name(b"citizen");
-        let female = crate::ai::names_db::class_by_name(b"female_citizen");
+        let citizen = host.class_by_name(b"citizen");
+        let female = host.class_by_name(b"female_citizen");
         if citizen < 0 {
             return;
         }
@@ -1525,7 +1524,7 @@ impl<'a> Game<'a> {
         x: i32,
         y: i32,
     ) -> Option<(i32, i32)> {
-        let id = crate::ai::names_db::class_by_name(name);
+        let id = host.class_by_name(name);
         if id < 0 {
             return None;
         }
@@ -1555,7 +1554,7 @@ impl<'a> Game<'a> {
         cy: i32,
         radius: i32,
     ) -> Option<(i32, i32)> {
-        let id = crate::ai::names_db::class_by_name(name);
+        let id = host.class_by_name(name);
         if id < 0 {
             return None;
         }

@@ -10,22 +10,8 @@
 // the forwards are the FFI module's (absent from a test binary)
 #![cfg_attr(test, allow(dead_code))]
 
-use ee_sim::tech::civ_apply::{CivHost, EeTechCivCall, EeTechCivReply};
-
+use super::civ_manager_calls::Host;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut};
-
-/// The simulation's world calls (`EECivHostCall`'s, now Rust's): the civilization host's cases.
-pub(crate) struct Host<'a, C: Cpp + ?Sized> {
-    pub c: &'a mut C,
-}
-
-impl<C: Cpp + ?Sized> CivHost for Host<'_, C> {
-    fn call(&mut self, call: &EeTechCivCall) -> EeTechCivReply {
-        let mut reply = EeTechCivReply::default();
-        crate::screens::civ_manager_calls::host(self.c, call, &mut reply);
-        reply
-    }
-}
 
 /// `EECivReadAll(file)`: the file's bytes (whole chunks of 0x1000 while a chunk reads, then byte by byte); None
 /// when it does not open. The file is closed either way.
@@ -42,50 +28,37 @@ pub(crate) fn read_all<C: Cpp + ?Sized>(c: &mut C, file: usize) -> Option<Vec<u8
     (result == 0).then_some(bytes)
 }
 
-/// The tables a load fills: the civilization builder's categories (with the powers' extra cost), the premade
-/// civilizations; any other `which` the powers.
-pub const EE_SCREENS_CIVM_LOAD_TABLES: u32 = 0;
-pub const EE_SCREENS_CIVM_LOAD_PREMADE: u32 = 1;
+pub(crate) enum CivFile {
+    Categories,
+    Premade,
+    Powers,
+}
 
-/// `Load(file)`, `LoadPremadeCivilizations(file)`, `EECivPowersManager::Load(file)` -> the table's result,
-/// `kErrorFailed` (1) when the file does not read.
-pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, file: usize, which: u32) -> i32 {
-    let Some(bytes) = read_all(c, file) else { return 1 };
-    match which {
-        EE_SCREENS_CIVM_LOAD_TABLES => {
-            let cost = c.civm_powers_cost() as i32;
-            ee_sim::tech::civ::ee_tech_civ_load(&bytes, cost)
-        }
-        EE_SCREENS_CIVM_LOAD_PREMADE => ee_sim::tech::civ::ee_tech_civ_load_premade(&bytes),
-        _ => ee_sim::tech::civ::ee_tech_civ_load_powers(&bytes),
-    }
+/// The file is closed and the builder cost resolved before startup takes the World write guard.
+pub(crate) fn read_database<C: Cpp + ?Sized>(
+    c: &mut C,
+    file: usize,
+    table: CivFile,
+) -> Option<(ee_sim::tech::civ::CivDatabase, Vec<u8>)> {
+    use ee_sim::tech::civ::CivDatabase;
+    let bytes = read_all(c, file)?;
+    let source = match table {
+        CivFile::Categories => CivDatabase::categories(c.civm_powers_cost() as i32),
+        CivFile::Premade => CivDatabase::Premade,
+        CivFile::Powers => CivDatabase::Powers,
+    };
+    Some((source, bytes))
 }
 
 /// `ApplyUpgrade(upgrade, player)`: the capture's first half, the simulation's apply over [`Host`], the second.
 pub(crate) fn apply_upgrade<C: Cpp + ?Sized>(c: &mut C, upgrade: u32, player: i32) -> bool {
-    let commit = &mut ee_sim::app::capture::commit;
-    let capture =
-        crate::screens::civ_capture::apply_begin(c, upgrade, player, &crate::screens::civ_capture::MANAGER, commit);
-    let result = ee_sim::tech::civ_apply::apply_upgrade(&mut Host { c: &mut *c }, upgrade, player as i32);
-    if let Some(a) = capture {
-        crate::screens::civ_capture::apply_end(c, *a, result, commit);
+    let plan = ee_sim::tech::civ::UpgradePlan::prepare(upgrade);
+    let capture = super::civ_capture::apply_begin(c, upgrade, player, &plan);
+    let result = plan.apply(&mut Host::new(c), player);
+    if let (Some(a), Some(owner)) = (capture, &plan.capture) {
+        owner.commit(b"CVAP", &super::civ_capture::apply_end(c, a, result));
     }
     result
-}
-
-/// `EECivPowersManager::HasPower(player, id)`: one of the player's purchased upgrades gives the power.
-pub(crate) fn has_power<C: Cpp + ?Sized>(c: &mut C, player: usize, id: i32) -> bool {
-    let data = c.civm_purchased_data(player) as *const u32;
-    let count = c.civm_purchased_count(player);
-    // SAFETY: the player's purchased upgrades, unchanged across the call
-    let purchased =
-        if data.is_null() || count == 0 { &[] } else { unsafe { core::slice::from_raw_parts(data, count) } };
-    ee_sim::tech::civ::ee_tech_civ_has_power(purchased, id)
-}
-
-/// `SplitAttribute(upgrade)` -> (category, level index).
-pub(crate) fn split(upgrade: u32) -> (u32, u32) {
-    ((upgrade >> 16) as u32, (upgrade & 0xffff) as u32)
 }
 
 #[cfg(test)]
@@ -106,11 +79,7 @@ mod tests {
         assert_eq!(fake.calls(), "civm_file_open(3)\ncivm_file_close(3)");
         let mut fake = Fake::default();
         fake.answer("civm_file_open", &[2]);
-        assert_eq!(load(&mut fake, 3, 2), 1);
-    }
-
-    #[test]
-    fn an_upgrade_splits_into_its_category_and_level() {
-        assert_eq!(split(0x0003_0002), (3, 2));
+        assert!(read_database(&mut fake, 3, CivFile::Categories).is_none());
+        assert_eq!(fake.calls(), "civm_file_open(3)\ncivm_file_close(3)");
     }
 }

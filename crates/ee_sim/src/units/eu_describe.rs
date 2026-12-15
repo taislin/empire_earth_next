@@ -1,12 +1,6 @@
 //! `EEUnit::Describe` and `DescribeLong` (the units' lane, round 9; were EEUnit.cpp): the debug texts. Units round 22:
 //! the texts are made here (the C++ host's `sprintf` statements into its scratch `UWideString` went) and appended to
-//! the caller's `UWideString` through ee_base's; only the class name is the C++ host's (`EEUnitClass::mName`).
-
-// ---- the statements left (`op`; the answer)
-/// `(const char*)mUnitClass->mName`
-pub const EE_UNITS_EUM_CLASS_NAME: i32 = 4008;
-/// `mResourceType != kResourceNone`
-pub const EE_UNITS_EUM_HAS_RESOURCE: i32 = 4009;
+//! the caller's `UWideString` using owned class names.
 
 /// `RTSUnit::Describe` (`long` false) or `DescribeLong`'s text: the id's low 24 bits and the tile (were ee_game rts
 /// units.rs's).
@@ -66,56 +60,27 @@ pub fn describe_long_text(f: &DescribeFields) -> String {
     s
 }
 
-#[cfg(not(test))]
-pub mod game {
-    use super::*;
-    use crate::units::eu_more::{game::Game, EumHost};
-    use crate::units::rec;
-    use ee_base::ustring::EeUWideStringObj;
-
-    /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
-    pub fn ee_units_eu_describe(unit: crate::ids::UnitId, text: &mut EeUWideStringObj, long: bool) {
-        let Some(unit) = crate::world::game_hooks::with_world(|w| w.units().handle_of(unit)) else {
-            return;
-        };
-        let Some((id, tile, resource_type, resource_amount, hit_points, complex, unit_type, max_hit_points)) =
-            rec::with_read(|tok| {
-                let uv = rec::unit_view(tok, unit)?;
-                let r = uv.rts_fields();
-                let u = uv.unit_fields();
-                Some((
-                    r.mUnitID,
-                    (r.mTileX, r.mTileY),
-                    u.mResourceType,
-                    u.mResourceAmount,
-                    u.mHitPoints,
-                    u.mComplexUnit.is_some(),
-                    uv.class().map_or(0, |c| c.unit_class().fields.mUnitType),
-                    uv.stats().map_or(0, |s| s.upgrade().fields.mMaxHitPoints),
-                ))
-            })
-        else {
-            return;
-        };
-        let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
-        let class_name = if long && !complex {
-            rec::with_unit_class(unit, |_, c| c.name_str().to_owned()).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let f = DescribeFields {
-            id,
-            tile,
-            resource_type,
-            resource_amount,
-            unit_type,
-            hit_points,
-            max_hit_points,
+impl DescribeFields {
+    /// Read the base-unit text fields alongside any derived unit diagnostics.
+    pub fn read(w: &crate::World, unit: &crate::world::Unit, long: bool) -> Self {
+        let class = unit.unit.mUnitClass.and_then(|id| w.class(id));
+        let complex = unit.unit.mComplexUnit.is_some();
+        Self {
+            id: unit.rts.mUnitID,
+            tile: (unit.rts.mTileX, unit.rts.mTileY),
+            resource_type: unit.unit.mResourceType,
+            resource_amount: unit.unit.mResourceAmount,
+            hit_points: unit.unit.mHitPoints,
             complex,
-            has_resource,
-            class_name,
-        };
-        text.append_str(&if long { describe_long_text(&f) } else { describe_text(&f) });
+            unit_type: class.map_or(0, |c| c.fields.mUnitType),
+            max_hit_points: unit
+                .unit
+                .mStats
+                .and_then(|id| w.upgrade(id.raw_u64()))
+                .map_or(0, |s| s.fields.mMaxHitPoints),
+            has_resource: unit.unit.mResourceType != 0,
+            class_name: class.filter(|_| long && !complex).map(|c| c.name_str().to_owned()).unwrap_or_default(),
+        }
     }
 }
 

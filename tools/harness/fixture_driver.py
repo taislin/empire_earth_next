@@ -1,10 +1,10 @@
 """TEST ONLY: the core of the live-game drivers that work through the game's own UI fixture
-(src/Empire Earth/Empire Earth/EETestFixture.cpp, on when EE_TEST_UI names a directory): posix_game.py (Linux,
+(crates/ee_game/src/fixture, on when EE_TEST_UI names a directory): posix_game.py (Linux,
 macOS) and fixture_game.py (Windows, the gates).
 
 Nothing here reads the game's memory or names a symbol: the game writes <ui>/ui-state.txt every 250 ms (the form
-stack, the controls, the game telemetry) and executes the newest line of <ui>/test.command through the controls' own
-methods; <ui>/frame.request asks for the next presented frame as <ui>/frame.bmp. The game log (Logs/game-*.log,
+stack, widget probes, model state and game telemetry) and executes the newest line of <ui>/test.command through UI
+and game actions. <ui>/frame.request asks for the next presented frame as <ui>/frame.bmp. The game log (Logs/game-*.log,
 EE-GAME lines) is the second source. The lobby options, the dismiss table and the state parser are ai_game.py's.
 
   Game(out, argv, env, cwd=None)   the game process with its fixture directory out/ui and its output out/game.log
@@ -31,13 +31,12 @@ sys.path.insert(0, str(HERE))
 from ai_game import CITIZENS, DEFAULTS, DISMISS, LOBBY, GAME, NAMED, PLAYER_TYPE, TEAM, VISIBLE_SLOTS, parse_state, resolve
 
 MAIN, SINGLE, SETTINGS = 12, 6, 5
-SETTINGS_BUTTON, SETTINGS_OK = 3, 18   # main menu 'Game Settings Button', settings 'GS OK Button'
 GAME_SPEED = 209
 WINDOWS = sys.platform == 'win32'
 
 
 def parse_telemetry(text):
-    """The fixture's telemetry lines (EETestFixture.cpp WriteTelemetry). ticks are the completed physics ticks (PTs),
+    """The fixture's telemetry lines (fixture/poll.rs). ticks are the completed physics ticks (PTs),
     ct the communications ticks processed; population is EEPlayer::mPopulationCount (the units the old harness read as
     mLB14), victory_units mEndOfGameCount (mLB18)."""
     t = dict(players=[])
@@ -49,6 +48,11 @@ def parse_telemetry(text):
                          local=int(p[12]))
             elif p[:2] == ['comm', 'ct'] and len(p) >= 9:
                 t.update(ct=int(p[2]), last_tick=int(p[4]), paused=int(p[6]), multiplayer=int(p[8]))
+            elif p[:2] == ['pace', 'tick_ms'] and len(p) >= 9:
+                # the pace: the physics' average tick work (ms, the server's CPU tuning input), the PTs a second it
+                # runs at, the local server's physics tick (how far its communications ticks let the physics run;
+                # -1 on a client) and its PTs a communications tick
+                t.update(tick_ms=int(p[2]), pt_rate=int(p[4]), server_pt=int(p[6]), per_ct=int(p[8]))
             elif p[:1] == ['player'] and len(p) >= 10:
                 row = dict(index=int(p[1]), observer=int(p[3]), result=int(p[5]), population=int(p[7]),
                            victory_units=int(p[9]))
@@ -110,6 +114,9 @@ class Game:
         for f in self.ui.iterdir():
             f.unlink()
         self.seq = 0
+        # where the fixture's pointer is (the last `pointer` or `lclick` point; None before the first): the toolkit's
+        # mouse, which an iced screen's clicks (iclick) move too where the screen forwards its pointer
+        self.pointer_at = None
         self.log_lines = []
         self.deadline = deadline
         env = dict(env, EE_TEST_UI=str(self.ui))
@@ -171,6 +178,9 @@ class Game:
         return st
 
     def command(self, text):
+        part = text.split()
+        if len(part) >= 4 and part[0] in ('pointer', 'lclick'):
+            self.pointer_at = (int(part[2]), int(part[3]))
         self.seq += 1
         tmp = self.ui / 'test.command.tmp'
         tmp.write_text(f'{self.seq} {text}\n', encoding='ascii')
@@ -226,7 +236,7 @@ class Game:
                     raise RuntimeError(f'{error} (after waiting {timeout} s for its lines)') from None
             time.sleep(0.25)
         if combo['sel'] != index:
-            seq = self.command(f'select {LOBBY} {control} {index}')
+            seq = self.command(f'mselect {LOBBY} {control} {index}')
             self.wait(lambda s: s['command'] >= seq and s['combos'].get(control, {}).get('sel') == index,
                       f'{label} = {value}', 30)
             time.sleep(0.5)
@@ -354,7 +364,7 @@ def capture_frame(g, name):
 
 
 def window_state(g):
-    """The fixture's 'window <w> <h>' and 'mouseover <i>' lines"""
+    """The fixture's 'window <w> <h>' and 'mouseover <i>' lines (-1 for no control, -2 for an unnamed HUD panel)"""
     out = dict(window=None, mouseover=None)
     for line in g.raw().splitlines():
         part = line.split()
@@ -444,7 +454,7 @@ def setup_lobby(g, a):
         control, _, value = item.partition('=')
         control, value = int(control), int(value)
         if g.state()['checks'].get(control) != value:
-            seq = g.command(f'check {LOBBY} {control} {value}')
+            seq = g.command(f'mcheck {LOBBY} {control} {value}')
             g.wait(lambda s2: s2['command'] >= seq and s2['checks'].get(control) == value, f'check {control}', 30)
         g.note(f'LOBBY check {control} = {value}')
     time.sleep(2)
@@ -461,10 +471,11 @@ def local_row(tel):
 
 
 def civ_preempt(g):
-    """The civilization timer pre-empt (ai_game.py): open the civilization builder (game form control 5) and cancel it
+    """The civilization timer pre-empt (ai_game.py): open the civilization builder (EE_SCREENS_MG_DISPLAY_CIV_BUILDER) and cancel it
     at once, so the timer's inputs never land on a wall-time-dependent PT -> evidence dict."""
     before = g.state()['telemetry']
-    seq = g.command(f'click {GAME} 5')
+    # Dispatch the event directly at the scheduled tick. The HUD no longer allocates toolkit button 5.
+    seq = g.command(f'screenevent {GAME} {0x0b08}')
     st = g.wait(lambda s: s['command'] >= seq and s['form'] in DISMISS, 'the civilization builder', 30)
     opened = st['telemetry']
     dismiss(g, st)
@@ -564,7 +575,7 @@ def _ids(count, text):
 
 
 def box_state(text):
-    """The fixture's box selection lines (EETestFixture.cpp "the box selection") -> dict(selection=[ids] or None,
+    """The fixture's box selection lines (fixture/boxsel.rs) -> dict(selection=[ids] or None,
     view=(l, t, r, b) or None, box=dict(seq, mode, phase, lasso, before, expected, match, dead, dead_in_lasso,
     dead_state) or None, kinds={id: dict(type, building, queue)} for the selected units)."""
     out = dict(selection=None, view=None, box=None, kinds={})
@@ -661,7 +672,7 @@ def box_settle(g, seq, name, mode, box, timeout=None):
 
 
 def box_select(g, form):
-    """The box selection exercise on the game form (EETestFixture.cpp "the box selection"): a box over the middle of
+    """The box selection exercise on the game form (fixture/boxsel.rs): a box over the middle of
     the game view (it must catch some of the local player's units), its left half, the right half added with Shift
     (the group must keep the left half's units), and the whole box again with one unit of the selection disbanded
     just before the box's message is sent (the message must carry the dead unit's id, dead_in_lasso, and the unit
@@ -804,7 +815,7 @@ def _command(g, text, verdicts, what, timeout=20):
 
 
 def hold_key(g, form, name, ms):
-    """A key held ms milliseconds through the fixture's key command (EETestFixture.cpp: a key down, then up, through
+    """A key held ms milliseconds through the fixture's key command (a key down, then up, through
     ISHandleEvent, the entry the window layer feeds a real key press to)."""
     _command(g, f'key {form} {DIK[name]} {ms}', ('key-pressed',), f'key {name}')
     time.sleep(ms / 1000)
@@ -983,7 +994,7 @@ GAME_LINE = re.compile(r'^EE-GAME (\d+) p(\d+) (\w+)(.*)$')
 def game_log(directory):
     """The newest game log (Logs/game-*.log, EE-GAME lines; ee/EEGameLog.h) in directory -> summary dict or None:
     the start options, each player's kind/civ/personality, its last sample (pop, army, buildings, epoch) and the end."""
-    logs = sorted(pathlib.Path(directory).glob('game-*.log'), key=lambda p: p.stat().st_mtime)
+    logs = sorted(pathlib.Path(directory).glob('game-*.log'), key=lambda p: (p.stat().st_mtime_ns, p.name))
     if not logs:
         return None
     out = dict(file=str(logs[-1]), start=None, players={}, last_sample={}, end=None, epochs={})
@@ -1012,5 +1023,5 @@ def copy_game_logs(data_root, out):
     if not logs.is_dir():
         return None
     for f in logs.glob('game-*.log'):
-        shutil.copy(f, pathlib.Path(out) / f.name)
+        shutil.copy2(f, pathlib.Path(out) / f.name)
     return game_log(out)

@@ -88,7 +88,23 @@ fn replays_the_golden() {
         let open: i32 = words[3].parse().unwrap();
         let mut h = Replay { calls: expected.iter(), case: header };
         let want = if code == EE_SCREENS_SE_OPEN_CIV_BUILDER { open } else { 0 };
-        assert_eq!(dispatch(&mut h, code), Some(want), "{header}");
+        if matches!(code, 0x2426 | 0x2427) {
+            use crate::screens::{editor_effects_tests::replay_effect_radio, editor_tscreen::RadioAction};
+            // Those two radios used to post form events. Replay their captured
+            // entity and expected result through the direct effect handler.
+            assert_eq!(dispatch(&mut h, code), None, "{header}");
+            let first = h.call(EE_SCREENS_SE_OP_ENTITY_ID, 0, 0) == 0x988;
+            if code == 0x2426 {
+                let visible = u32::from(replay_effect_radio(RadioAction::Message, first));
+                h.call(27, 0x983, visible);
+                h.call(27, 0x96d, visible);
+            } else {
+                let areas = replay_effect_radio(RadioAction::Place, first);
+                h.call(36, u32::from(areas), 0);
+            }
+        } else {
+            assert_eq!(dispatch(&mut h, code), Some(want), "{header}");
+        }
         assert!(h.calls.next().is_none(), "{header}: calls left");
         *seen.entry(code).or_insert(0) += 1;
         sets += expected.iter().filter(|c| matches!(c, Call::Put(_))).count();

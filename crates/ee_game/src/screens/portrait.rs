@@ -1,11 +1,7 @@
-//! The selected unit's portrait (`EEUICPortrait`): which progress bars it shows (the research of a building or a
-//! unit in production, the unit type's improvement), their rectangles, the improvement level it shows, its drawing
-//! (each shown bar with its red remainder), its tooltip's choice and its click (cancel the research or the
-//! improvement). Over a host ([`PortraitHost`], `ee_screenscpp_portrait` in `User Interface Thread/EEUICPortrait.cpp`)
-//! whose ops are each one read of the unit or one toolkit or message call; the C++ class keeps its bitmap, bars,
-//! text, the unit's references (`SetUnit`) and the level's drawing.
+//! Calculate the selected unit's progress bars and tooltips, and handle clicks to cancel
+//! research or improvements. The live HUD reads from the simulation through [`PortraitHost`].
+//! Replays also exercise the original unit binding and draw order.
 
-// ---- the host's ops (ee_screenscpp_portrait(call, op, a, b, f)): units and nodes are handles (0: none).
 /// -> the portrait's level | its first bar shown << 32 | its second << 33.
 pub const EE_SCREENS_PT_OP_STATE: u32 = 0;
 /// (state as [`EE_SCREENS_PT_OP_STATE`]) stores the level and the two flags.
@@ -43,7 +39,8 @@ pub const EE_SCREENS_PT_OP_PROGRESS: u32 = 15;
 pub const EE_SCREENS_PT_OP_TOTAL_COST: u32 = 16;
 /// -> the world table's improvement points maximum (unsigned).
 pub const EE_SCREENS_PT_OP_POINTS_MAX: u32 = 17;
-/// (bytes, length) the level's text.
+/// Original text update retained only for the recorded control traces.
+#[cfg(test)]
 pub const EE_SCREENS_PT_OP_TEXT: u32 = 18;
 /// The form's help text updated.
 pub const EE_SCREENS_PT_OP_UPDATE_HELP: u32 = 19;
@@ -89,12 +86,17 @@ const NO_IMPROVEMENT: i64 = 0x10;
 const TECH_NONE: i64 = 100_000;
 const BAR_FIRST: i64 = 0;
 const BAR_SECOND: i64 = 1;
+#[cfg(test)]
 const BAR_BACKGROUND: i64 = 2;
+#[cfg(test)]
 const DRAW_PORTRAIT: i64 = 0;
+#[cfg(test)]
 const DRAW_BACKGROUND: i64 = 3;
 
 /// The portrait's calls.
 pub trait PortraitHost {
+    #[cfg(test)]
+    fn level_text(&mut self, _text: &str) {}
     /// `EE_SCREENS_PT_OP_*` with its arguments and floats; its answer.
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64;
 }
@@ -185,31 +187,24 @@ pub fn update<H: PortraitHost + ?Sized>(h: &mut H) {
             }
             let r = read_rect(h, EE_SCREENS_PT_OP_RECT, 0);
             let (width, height) = (r[2] - r[0], r[3] - r[1]);
-            if s.second && s.first {
+            if s.first {
                 let research = h.op(EE_SCREENS_PT_OP_RESEARCH, unit, 0, &mut []);
                 let node = h.op(EE_SCREENS_PT_OP_NODE, research, 0, &mut []);
-                let total = total_time(h, node);
-                let (left, top) = (r[0], r[1]);
-                let bottom = height * 0.5 + top + 1.0;
-                let right = width * (total.wrapping_sub(production) as f32 / total as f32) + left;
-                h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_FIRST, 0, &mut [left, top, right, bottom]);
-                let maximum = improvement_time(h, unit, improvement);
-                let progress = f32::from_bits(h.op(EE_SCREENS_PT_OP_PROGRESS, unit, 0, &mut []) as u32);
-                let right = (maximum - progress) / maximum * width + r[0] + 1.0;
-                h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_SECOND, 0, &mut [r[0], height * 0.5 + r[1], right, r[3] + 1.0]);
-            } else if s.second {
-                let maximum = improvement_time(h, unit, improvement);
-                let progress = f32::from_bits(h.op(EE_SCREENS_PT_OP_PROGRESS, unit, 0, &mut []) as u32);
-                let right = (maximum - progress) / maximum * width + r[0] + 1.0;
-                h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_SECOND, 0, &mut [r[0], r[1], right, r[3] + 1.0]);
-            } else if s.first {
-                let research = h.op(EE_SCREENS_PT_OP_RESEARCH, unit, 0, &mut []);
-                let node = h.op(EE_SCREENS_PT_OP_NODE, research, 0, &mut []);
+                // Production can outlive the current research node. Its absence must not
+                // prevent the independent improvement timer from updating.
                 if node != 0 {
                     let total = total_time(h, node);
                     let right = width * (total.wrapping_sub(production) as f32 / total as f32) + r[0];
-                    h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_FIRST, 0, &mut [r[0], r[1], right, height + r[1]]);
+                    let bottom = if s.second { height * 0.5 + r[1] + 1.0 } else { height + r[1] };
+                    h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_FIRST, 0, &mut [r[0], r[1], right, bottom]);
                 }
+            }
+            if s.second {
+                let maximum = improvement_time(h, unit, improvement);
+                let progress = f32::from_bits(h.op(EE_SCREENS_PT_OP_PROGRESS, unit, 0, &mut []) as u32);
+                let right = (maximum - progress) / maximum * width + r[0] + 1.0;
+                let top = if s.first { height * 0.5 + r[1] } else { r[1] };
+                h.op(EE_SCREENS_PT_OP_SET_BAR, BAR_SECOND, 0, &mut [r[0], top, right, r[3] + 1.0]);
             }
         }
         s.level = h.op(EE_SCREENS_PT_OP_TOTAL_COST, unit, 0, &mut []) as u32;
@@ -221,9 +216,10 @@ pub fn update<H: PortraitHost + ?Sized>(h: &mut H) {
         s.level = maximum;
     }
     s.write(h);
+    #[cfg(test)]
     if s.level != old.level {
         let text = if s.level > 0 { (s.level as i32).to_string() } else { String::new() };
-        h.op(EE_SCREENS_PT_OP_TEXT, text.as_ptr() as i64, text.len() as i64, &mut []);
+        h.level_text(&text);
     }
     if old.second != s.second || old.first != s.first {
         h.op(EE_SCREENS_PT_OP_UPDATE_HELP, 0, 0, &mut []);
@@ -232,6 +228,7 @@ pub fn update<H: PortraitHost + ?Sized>(h: &mut H) {
 
 /// `SetUnit` (0x258f82): the shown unit and button released, the unit (0 none) shown: referenced, its button
 /// acquired and its face on the portrait, both bars off, redrawn and updated.
+#[cfg(test)]
 pub fn set_unit<H: PortraitHost + ?Sized>(h: &mut H, unit: i64) {
     if h.op(EE_SCREENS_PT_OP_HAS_UNIT, 0, 0, &mut []) != 0 {
         h.op(EE_SCREENS_PT_OP_RELEASE, 0, 0, &mut []);
@@ -250,6 +247,7 @@ pub fn set_unit<H: PortraitHost + ?Sized>(h: &mut H, unit: i64) {
 
 /// `DrawPolygons`: the portrait, then each shown bar with the background over the rest of its row to the copied
 /// rectangle's right; the last draw's result.
+#[cfg(test)]
 pub fn draw<H: PortraitHost + ?Sized>(h: &mut H) -> i64 {
     h.op(EE_SCREENS_PT_OP_DRAW_BASE, 0, 0, &mut []);
     let s = State::read(h);
@@ -342,41 +340,37 @@ pub fn mouse_down<H: PortraitHost + ?Sized>(h: &mut H) -> i64 {
     0
 }
 
-/// The op as the shared control host's (`EEUIRustControl`, `ee_screenscpp_hud_ctl`): the toolkit's calls it answers
-/// itself (dirty, the rectangles, the base's draws, the mouse's release) as its ops, the others as the class's own
-/// (`EE_SCREENS_HC_CLASS + op`, `RustOp`); with its a.
-pub fn hud_op(op: u32, a: i64) -> (u32, i64) {
-    use crate::screens::hud_ctl::{
-        EE_SCREENS_HC_CLASS, EE_SCREENS_HC_COPIED_RECT, EE_SCREENS_HC_DRAW_BASE, EE_SCREENS_HC_RECT,
-        EE_SCREENS_HC_SET_DIRTY,
-    };
-    match op {
-        EE_SCREENS_PT_OP_DIRTY => (EE_SCREENS_HC_SET_DIRTY, 1),
-        EE_SCREENS_PT_OP_RECT => (EE_SCREENS_HC_RECT, a),
-        EE_SCREENS_PT_OP_DRAW_RECT => (EE_SCREENS_HC_COPIED_RECT, a),
-        EE_SCREENS_PT_OP_DRAW_BASE => (EE_SCREENS_HC_DRAW_BASE, a),
-        _ => (EE_SCREENS_HC_CLASS + op, a),
-    }
-}
-
-#[cfg(test)]
-mod hud_op_tests {
-    use super::*;
-    use crate::screens::hud_ctl::*;
-
-    #[test]
-    fn the_shared_ops_are_the_hosts_and_the_others_the_classs() {
-        assert_eq!(hud_op(EE_SCREENS_PT_OP_DIRTY, 0), (EE_SCREENS_HC_SET_DIRTY, 1));
-        assert_eq!(hud_op(EE_SCREENS_PT_OP_RECT, 0), (EE_SCREENS_HC_RECT, 0));
-        assert_eq!(hud_op(EE_SCREENS_PT_OP_DRAW_RECT, 0), (EE_SCREENS_HC_COPIED_RECT, 0));
-        assert_eq!(hud_op(EE_SCREENS_PT_OP_DRAW_BASE, 0), (EE_SCREENS_HC_DRAW_BASE, 0));
-        let shared =
-            [EE_SCREENS_PT_OP_DIRTY, EE_SCREENS_PT_OP_RECT, EE_SCREENS_PT_OP_DRAW_RECT, EE_SCREENS_PT_OP_DRAW_BASE];
-        for op in (0..=37).filter(|op| !shared.contains(op)) {
-            assert_eq!(hud_op(op, -3), (EE_SCREENS_HC_CLASS + op, -3));
-        }
-    }
-}
-
 #[cfg(test)]
 mod golden;
+
+#[test]
+fn missing_research_node_still_updates_the_improvement_bar() {
+    struct Host(Option<[f32; 4]>);
+    impl PortraitHost for Host {
+        fn op(&mut self, op: u32, a: i64, _: i64, f: &mut [f32]) -> i64 {
+            match op {
+                EE_SCREENS_PT_OP_COMPLEX | EE_SCREENS_PT_OP_LOCAL => 1,
+                EE_SCREENS_PT_OP_PRODUCTION => 10,
+                EE_SCREENS_PT_OP_RESEARCHED => 3,
+                EE_SCREENS_PT_OP_RESEARCH => TECH_NONE,
+                EE_SCREENS_PT_OP_NODE => 0,
+                EE_SCREENS_PT_OP_SCALE | EE_SCREENS_PT_OP_BUILD_TIME => panic!("missing node lookup"),
+                EE_SCREENS_PT_OP_IMPROVEMENT_TIME => 40,
+                EE_SCREENS_PT_OP_PROGRESS => 10.0f32.to_bits() as i64,
+                EE_SCREENS_PT_OP_RECT => {
+                    f.copy_from_slice(&[0.0, 0.0, 80.0, 80.0]);
+                    0
+                }
+                EE_SCREENS_PT_OP_SET_BAR => {
+                    assert_eq!(a, BAR_SECOND);
+                    self.0 = Some([f[0], f[1], f[2], f[3]]);
+                    0
+                }
+                _ => 0,
+            }
+        }
+    }
+    let mut host = Host(None);
+    update(&mut host);
+    assert_eq!(host.0, Some([0.0, 40.0, 61.0, 81.0]));
+}

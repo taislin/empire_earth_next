@@ -1,6 +1,6 @@
 //! The gather goal's spot search and accessibility test (the units' lane, round 5), moved whole from EEUGRust.cpp
 //! (`EEGatherFindSpot` with its sort order `EEGatherTileFarther`, `EEGatherAccessible`; the goal host's
-//! `EE_UNITS_GOAL_HOST_GATHER_SPOT` and `EE_UNITS_GOAL_HOST_ACCESSIBLE` cases), and the class's `GetTerrainFlags`
+//! `GoalOp::GatherSpot` and `GoalOp::Accessible` cases), and the class's `GetTerrainFlags`
 //! over the unit utilities' host. The continent manager is Rust (ee_sim::astar), the unit utilities are (uu.rs), the
 //! citizen's `HasGatherPoint` is (citizen.rs): the bodies read the world through them and the views.
 
@@ -86,10 +86,8 @@ pub trait SpotWorld {
     fn kind(&mut self, sub: u64) -> i64;
     /// the gatherer's class's `GetTerrainFlags(unit)`
     fn terrain_flags(&mut self, unit: u64) -> [bool; 17];
-    /// the map tile's height (None: no tile)
-    fn tile_height(&mut self, x: i32, y: i32) -> Option<f32>;
-    /// `EEFindPlaceOnTile(unit, its class, x, y, 1, x, y, 1, io)`: `io`'s x and y the spot's
-    fn place_on_tile(&mut self, unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> bool;
+    /// Try to place on an existing map tile, returning its elevation on success.
+    fn place_on_tile(&mut self, unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> Option<f32>;
 }
 
 /// `EEGatherFindSpot(unit, resource, out)`: the resource's nearest spot in its path subsector, under the gatherer or
@@ -121,10 +119,8 @@ pub fn find_spot(w: &mut dyn SpotWorld, unit: u64, resource: u64) -> Option<[f32
             }
         }
         if found {
-            if let Some(height) = w.tile_height(back[0], back[1]) {
-                if w.place_on_tile(unit, back[0], back[1], &mut location) {
-                    return Some([location[0], location[1], height]);
-                }
+            if let Some(height) = w.place_on_tile(unit, back[0], back[1], &mut location) {
+                return Some([location[0], location[1], height]);
             }
         } else {
             others.push(back);
@@ -132,8 +128,7 @@ pub fn find_spot(w: &mut dyn SpotWorld, unit: u64, resource: u64) -> Option<[f32
         tiles.pop();
     }
     for t in others {
-        let Some(height) = w.tile_height(t[0], t[1]) else { continue };
-        if w.place_on_tile(unit, t[0], t[1], &mut location) {
+        if let Some(height) = w.place_on_tile(unit, t[0], t[1], &mut location) {
             return Some([location[0], location[1], height]);
         }
     }
@@ -171,12 +166,10 @@ pub use game::{class_terrain_flags, game_accessible, game_find_spot};
 mod game {
     use super::*;
     use crate::astar::cm::EeAStarCmTable;
-    use crate::units::uu::UuHost;
-    use crate::units::uu_host::Game as UuGame;
-    use crate::world::{WorldRead, WorldView};
+    use crate::world::RecordRead;
 
     struct World<'t> {
-        t: &'t WorldRead,
+        t: &'t RecordRead,
     }
 
     fn cm() -> &'static crate::astar::cm::EeAStarCmRecord {
@@ -186,7 +179,7 @@ mod game {
     impl SpotWorld for World<'_> {
         fn resource_tiles(&mut self, resource: u64) -> Vec<[i32; 2]> {
             let mut tiles = Vec::new();
-            crate::units::uu_ffi::unit_tiles(1, resource, &mut tiles);
+            crate::units::uu_ffi::resource_spots(resource, &mut tiles);
             tiles
         }
         fn unit_place(&mut self, unit: u64) -> ([f32; 2], [i32; 2]) {
@@ -218,67 +211,71 @@ mod game {
             crate::astar::objects::with_sub(sub, |s, _| s.kind as i64).unwrap_or(0)
         }
         fn terrain_flags(&mut self, unit: u64) -> [bool; 17] {
-            unit_terrain_flags(self.t, unit)
+            crate::units::rec::with_unit_and_class(unit, |world, u, class| {
+                let stats = world.upgrade(crate::ids::StatsHandle::opt_u64(u.unit.mStats));
+                movement_flags(world, unit, class.expect("a unit's class"), stats)
+            })
+            .expect("a live unit")
         }
-        fn tile_height(&mut self, x: i32, y: i32) -> Option<f32> {
-            WorldView::global(self.t)?.map()?.tile(x.into(), y.into()).map(|t| t.height())
-        }
-        fn place_on_tile(&mut self, unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> bool {
-            let class = crate::units::rec::unit_view(self.t, unit).and_then(|u| u.class()).map_or(0, |c| c.handle());
-            crate::units::uu_ffi::find_place_on_tile(unit, class, x, y, 1, x, y, 1, io)
+        fn place_on_tile(&mut self, unit: u64, x: i32, y: i32, io: &mut [f32; 3]) -> Option<f32> {
+            use crate::units::rec;
+            // The placement search re-enters simulation code. Copy the height and
+            // gatherer class together before calling it, resolving both anew on retry.
+            let (height, class) = rec::MapSource::Published.read(|world, map| {
+                let height = map.tile(x.into(), y.into())?.height();
+                let class = rec::unit_in(world, unit)
+                    .and_then(|u| u.unit.mUnitClass)
+                    .and_then(|id| world.class(id))
+                    .map_or(0, |c| c.as_handle());
+                Some((height, class))
+            })??;
+            crate::units::uu_ffi::find_place_on_tile(unit, class, x, y, 1, x, y, 1, io).then_some(height)
         }
     }
 
-    /// The unit's class's `GetTerrainFlags(unit)`.
-    fn unit_terrain_flags(t: &WorldRead, unit: u64) -> [bool; 17] {
-        let u = crate::units::rec::unit_view(t, unit).expect("a live unit");
-        let class = u.class().expect("a unit's class");
-        let f = &class.unit_class().fields;
-        let c = TerrainClass {
-            domains: f.mDomains,
-            water_kind: f.mWaterKind as i64,
-            can_cross_forest: f.mCanCrossForest,
-            unit_type: class.unit_type() as u32,
-        };
-        let mask = u.stats().map_or(0, |s| s.upgrade().fields.mTerrainMask as u64);
-        let h = class.handle();
-        terrain_flags(c, unit, mask, &mut |terrain| UuGame.can_move_on_terrain(h, unit, terrain), &mut |ty| {
-            // the gates' unit set (`gUnitSetManager.GetSet(0x62)`)
-            UuGame.unit_set_contains(ty, 0x62)
-        })
-    }
-
-    /// `EEUnitClass::GetTerrainFlags(unit, flags)` of class `class` (`unit` 0: the class's own).
-    pub fn class_terrain_flags(class: u64, unit: u64) -> [bool; 17] {
-        let f = crate::units::host_fwd::class_fields_opt(class).expect("a live class");
+    fn movement_flags(
+        world: &crate::World,
+        unit: u64,
+        class: &crate::world::UnitClass,
+        stats: Option<&crate::world::UnitClassUpgrade>,
+    ) -> [bool; 17] {
+        let f = &class.fields;
         let tc = TerrainClass {
             domains: f.mDomains,
             water_kind: f.mWaterKind as i64,
             can_cross_forest: f.mCanCrossForest,
             unit_type: f.mUnitType,
         };
-        crate::units::goal_obj::with_world_read(|t| {
-            let stats = crate::units::rec::unit_view(t, unit).and_then(|u| u.stats());
-            let stats_fields = stats.as_ref().map(|s| &s.upgrade().fields);
-            let mask = stats_fields.map_or(0, |s| s.mTerrainMask as u64);
-            terrain_flags(
-                tc,
-                unit,
-                mask,
-                &mut |terrain| crate::units::cls_answers::can_move_on_terrain(&f, stats_fields, terrain),
-                &mut |ty| UuGame.unit_set_contains(ty, 0x62),
-            )
-        })
+        let stats = stats.map(|s| &s.fields);
+        let mask = stats.map_or(0, |s| s.mTerrainMask as u64);
+        terrain_flags(
+            tc,
+            unit,
+            mask,
+            &mut |terrain| crate::units::cls_answers::can_move_on_terrain(f, stats, terrain),
+            &mut |ty| crate::app::unit_sets::contains_in(world, crate::units::cls_building::GATE_SET as usize, ty),
+        )
+    }
+
+    /// Class, optional unit-specific terrain mask and gate set share one owner.
+    pub fn class_terrain_flags(class: u64, unit: u64) -> [bool; 17] {
+        (crate::units::unit_queries::UnitQueries { class, unit })
+            .inspect_target(|target| {
+                let site = target.dispatch()?;
+                let stats = site.unit.and_then(|u| site.world.upgrade(crate::ids::StatsHandle::opt_u64(u.unit.mStats)));
+                Some(movement_flags(site.world, unit, site.class, stats))
+            })
+            .expect("a live class")
     }
 
     /// The goal host's `GATHER_SPOT`.
     pub fn game_find_spot(unit: u64, resource: u64) -> Option<[f32; 3]> {
-        crate::units::goal_obj::with_world_read(|t| find_spot(&mut World { t }, unit, resource))
+        RecordRead::scope(|t| find_spot(&mut World { t }, unit, resource))
     }
 
     /// The goal host's `ACCESSIBLE`.
     pub fn game_accessible(unit: u64, resource: u64) -> bool {
-        let (category, terrain) = crate::units::goal_obj::with_world_read(|t| {
+        let (category, terrain) = crate::world::RecordRead::scope(|t| {
             let category = crate::units::rec::unit_view(t, unit).and_then(|u| u.class()).map_or(0, |c| c.category());
             let terrain =
                 crate::units::rec::unit_view(t, resource).map(|r| r.tile().map_or(0, |tile| tile.terrain_type()));

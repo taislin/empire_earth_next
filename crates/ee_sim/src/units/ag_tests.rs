@@ -13,7 +13,6 @@ struct MockGroup {
     moves_together: bool,
     special: bool,
     values: [f32; 17],
-    destinations: Vec<(u32, [f32; 3])>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -36,7 +35,6 @@ struct Mock {
     slots: Vec<Slot>,
     next: u64,
     log: Vec<String>,
-    cap: f32,
     can_attack: bool,
     can_get_to: bool,
     can_take: bool,
@@ -46,7 +44,7 @@ struct Mock {
 
 impl Mock {
     fn new() -> Self {
-        Mock { next: 1000, cap: 2.0, can_attack: true, can_get_to: true, tile: Some((1.0, 0)), ..Default::default() }
+        Mock { next: 1000, can_attack: true, can_get_to: true, tile: Some((1.0, 0)), ..Default::default() }
     }
     fn obj(&mut self) -> u64 {
         self.next += 1;
@@ -134,9 +132,38 @@ impl AgHost for Mock {
     fn send_command(&mut self, g: u64, target: u64, command: u32) {
         self.say(format!("send {g} {target} {command:#x}"));
     }
-    fn arrange(&mut self, g: u64, center: [f32; 3], yaw: Option<f32>) -> Vec<Slot> {
+    fn arrange(&mut self, g: u64, center: [f32; 3], facing: FormationFacing) -> Option<Arrangement> {
+        let first = *self.groups[&g].units.first()?;
+        let yaw = match facing {
+            FormationFacing::Current => None,
+            FormationFacing::Location(goal) => Some(self.location_fields(goal).yaw),
+            FormationFacing::Unload(_) => {
+                let u = &self.units[&first];
+                Some(unload_heading((10, 20), (u.tile_x, u.tile_y)))
+            }
+        };
         self.say(format!("arrange {g} {center:?} {yaw:?}"));
-        self.slots.clone()
+        let group = &self.groups[&g];
+        let members = group
+            .units
+            .iter()
+            .map(|&unit| {
+                let s = &self.units[&unit];
+                FormationMember {
+                    unit,
+                    location: s.location,
+                    position: s.location,
+                    max_velocity: s.class_max_velocity,
+                    inner_sphere: s.inner_sphere,
+                }
+            })
+            .collect();
+        Some(Arrangement {
+            slots: self.slots.clone(),
+            members,
+            speed: group.values[0],
+            moves_together: group.moves_together,
+        })
     }
     fn new_group(&mut self, _g: u64) -> u64 {
         let ng = self.obj();
@@ -152,21 +179,6 @@ impl AgHost for Mock {
     }
     fn launch(&mut self, g: u64, ng: u64, goal: u64, queued: bool, action: i32, target: u64, command: u32) {
         self.say(format!("launch {g} {ng} goal {goal} {queued} {action} {target} {command:#x}"));
-    }
-    fn destinations(&mut self, g: u64) -> Vec<(u32, [f32; 3])> {
-        self.groups[&g].destinations.clone()
-    }
-    fn world_unit_sphere(&mut self, id: u32) -> Option<f32> {
-        (id != 0).then_some(id as f32)
-    }
-    fn regions_size(&mut self) -> i32 {
-        8
-    }
-    fn cap_factor(&mut self) -> f32 {
-        self.cap
-    }
-    fn set_values(&mut self, g: u64, values: &[f32; 17]) {
-        self.groups.get_mut(&g).unwrap().values = *values;
     }
     fn unit(&mut self, u: u64) -> EeUnitsAgUnit {
         self.units.get(&u).copied().unwrap_or_default()
@@ -239,9 +251,6 @@ impl AgHost for Mock {
     fn num_cargo(&mut self, _u: u64) -> u32 {
         1
     }
-    fn position(&mut self, u: u64) -> [f32; 3] {
-        self.units[&u].location
-    }
     fn angle_from_north(&mut self, from: [f32; 3], to: [f32; 3]) -> f32 {
         if from[1] < to[1] {
             0.0
@@ -272,9 +281,6 @@ impl AgHost for Mock {
     }
     fn rect_closest(&mut self, r: Rect, p: [f32; 2]) -> [f32; 2] {
         [p[0].clamp(r.left, r.right), p[1].clamp(r.top, r.bottom)]
-    }
-    fn goal_kind(&mut self, goal: u64) -> i32 {
-        self.goals.get(&goal).map_or(-1, |g| g.kind)
     }
     fn clone_goal(&mut self, goal: u64) -> u64 {
         let g = self.goals[&goal];
@@ -311,20 +317,16 @@ impl AgHost for Mock {
     fn can_unload_at_destination(&mut self, goal: u64) -> bool {
         self.goals[&goal].unload_ok
     }
-    fn unload_destination(&mut self, _goal: u64) -> (i32, i32) {
-        (10, 20)
+    fn prepare_formation_goal(&mut self, goal: u64, behind: bool) {
+        if !behind {
+            self.say(format!("b1d {goal}"));
+        } else if self.goals.get(&goal).is_some_and(|g| g.kind == GOAL_LOCATION) {
+            self.say(format!("path state {goal}"));
+        }
     }
-    fn set_b1d(&mut self, goal: u64) {
-        self.say(format!("b1d {goal}"));
-    }
-    fn clear_group_path_state(&mut self, goal: u64) {
-        self.say(format!("path state {goal}"));
-    }
-    fn gather_storage(&mut self, goal: u64) -> u64 {
-        self.goals[&goal].storage
-    }
-    fn gather_resource(&mut self, goal: u64) -> u64 {
-        self.goals[&goal].resource
+    fn gather_targets(&mut self, goal: u64) -> Option<(u64, u64)> {
+        let record = self.goals.get(&goal)?;
+        (record.kind == GOAL_GATHER).then_some((record.resource, record.storage))
     }
     fn set_gather_storage(&mut self, goal: u64, storage: u64) {
         self.say(format!("storage {goal} {storage}"));
@@ -359,18 +361,7 @@ impl AgHost for Mock {
 
 #[test]
 fn compute_values_averages_caps_and_inverts() {
-    let mut m = Mock::new();
-    let a = m.soldier(0.0, 0.0);
-    let b = m.soldier(1.0, 0.0);
-    m.set(a, |u| {
-        (u.max_velocity, u.acceleration, u.max_angular_velocity, u.angular_acceleration) = (1.0, 2.0, 0.5, 4.0)
-    });
-    m.set(b, |u| {
-        (u.max_velocity, u.acceleration, u.max_angular_velocity, u.angular_acceleration) = (5.0, 2.0, 1.5, 0.0)
-    });
-    let g = m.group_of(&[a, b], 0, ACTION_IDLE);
-    compute_values(&mut m, g);
-    let v = m.groups[&g].values;
+    let v = compute_values(2.0, [[1.0, 2.0, 0.5, 4.0], [5.0, 2.0, 1.5, 0.0]].into_iter());
     // speed: mean 3 capped at 2 x 1 = 2; acceleration 2; turn speed: mean 1 capped at 1; turn acceleration: mean 2
     // capped at 2 x 0 = 0
     assert_eq!(&v[0..3], &[2.0, 5.0, 1.0]);
@@ -380,9 +371,7 @@ fn compute_values_averages_caps_and_inverts() {
     assert_eq!(&v[12..16], &[0.5, 0.5, 1.0, 0.0]);
     assert_eq!(v[16], 2.0);
     // an empty group: zeros, the minimums at FLT_MAX, the factor kept
-    let e = m.group_of(&[], 0, ACTION_IDLE);
-    compute_values(&mut m, e);
-    let v = m.groups[&e].values;
+    let v = compute_values(2.0, std::iter::empty());
     assert_eq!((v[0], v[2], v[5], v[8], v[11], v[16]), (0.0, FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX, 2.0));
 }
 
@@ -648,16 +637,18 @@ fn split_calamity_casters_holds_a_reference_across_the_removal() {
 
 #[test]
 fn reserved_destinations() {
-    let mut m = Mock::new();
-    let g = m.group_of(&[], 0, ACTION_IDLE);
-    m.groups.get_mut(&g).unwrap().destinations = vec![(0, [1.0, 1.0, 0.0]), (2, [10.0, 10.0, 0.0])];
-    assert!(is_reserved(&mut m, g, [1.0, 1.0, 0.0]));
-    // unit 2's sphere is 2: within 1 (squared 1) of (10, 10)
-    assert!(is_reserved(&mut m, g, [10.5, 10.5, 0.0]));
-    assert!(!is_reserved(&mut m, g, [11.0, 11.0, 0.0]));
-    // cells of 8 tiles
-    assert!(is_cell_taken(&mut m, g, [15.9, 8.0, 0.0]));
-    assert!(!is_cell_taken(&mut m, g, [16.0, 8.0, 0.0]));
+    let mut g = crate::world::Group::default();
+    g.destinations.insert(0, [1.0, 1.0, 0.0]);
+    g.destinations.insert(2, [10.0, 10.0, 0.0]);
+    let radius = |id| (id == 2).then_some(2.0);
+    // Exact hits succeed even for a missing unit and without a region grid.
+    assert!(reserved_by(&g, [1.0, 1.0, 0.0], |_| unreachable!()));
+    assert!(cell_taken_by(&g, [1.0, 1.0, 0.0], 0));
+    assert!(!reserved_by(&g, [1.1, 1.0, 0.0], radius));
+    assert!(reserved_by(&g, [10.5, 10.5, 0.0], radius));
+    assert!(!reserved_by(&g, [11.0, 10.0, 0.0], radius));
+    assert!(cell_taken_by(&g, [15.9, 8.0, 0.0], 8));
+    assert!(!cell_taken_by(&g, [16.0, 8.0, 0.0], 8));
 }
 
 #[test]

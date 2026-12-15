@@ -8,8 +8,6 @@
 //! `max` of `<windows.h>` (`a > b ? a : b`), no random draw.
 
 use crate::units::step::{record_of, Reads};
-#[cfg(test)]
-use crate::units::store::Store;
 
 /// `kPMMinimumStep`, `kPMStopDistance`, `kPMMoveDistance` (EEPhysicsModel.cpp 0x44238c, 0x442380, 0x442388).
 const PM_MINIMUM_STEP: f32 = 0.005;
@@ -213,7 +211,8 @@ mod tests {
 
     #[test]
     fn the_store_leaves_read_the_record() {
-        let mut s = Store::new();
+        let mut world = crate::World::new();
+        let (mut s, _) = world.unit_store_parts();
         s.insert(EeUnitRecord {
             id: 2,
             object: 0x20,

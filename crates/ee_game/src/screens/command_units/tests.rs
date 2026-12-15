@@ -60,12 +60,11 @@ fn replays_the_editors_golden() {
 fn replay(all: &[Case], editor: bool) -> usize {
     let mut calls = 0;
     for (n, case) in all.iter().enumerate() {
-        let mut fields = EeScreensCommandUnitsFields { mEditor: editor, ..Default::default() };
-        init(&unsafe { Rec::new(&mut fields) });
-        assert_eq!(digest(&fields), case.init.record, "case {n} init");
+        let rec = Rec::new(EeScreensCommandUnitsFields { mEditor: editor, ..Default::default() });
+        init(&rec);
+        assert_eq!(rec.get(digest), case.init.record, "case {n} init");
         for (i, call) in case.calls.iter().enumerate() {
             let ctx = format!("case {n} call {i} {:?}", call.what);
-            let rec = unsafe { Rec::new(&mut fields) };
             let mut h = Replay::new(call, ctx.clone());
             let at = || (hex_f(&call.what[1]), hex_f(&call.what[2]));
             let result = match call.what[0].as_str() {
@@ -85,9 +84,9 @@ fn replay(all: &[Case], editor: bool) -> usize {
             h.done();
             assert_eq!(result, call.result, "{ctx}");
             if call.what[0] == "S" {
-                fields = load(&call.record);
+                rec.set(|fields| *fields = load(&call.record));
             }
-            assert_eq!(digest(&fields), call.record, "{ctx}");
+            assert_eq!(rec.get(digest), call.record, "{ctx}");
             calls += 1;
         }
     }
@@ -109,9 +108,9 @@ fn a_citizen_takes_a_facing_a_building_not() {
                 }
             }
         }
-        let mut fields = EeScreensCommandUnitsFields::default();
-        start(&unsafe { Rec::new(&mut fields) }, &mut World(category), 10.4, 20.5);
-        assert_eq!(fields.mCanFace, can, "category {category}");
-        assert_eq!((fields.mDownLocation.x, fields.mDownLocation.y), (10.0, 20.0));
+        let rec = Rec::new(EeScreensCommandUnitsFields::default());
+        start(&rec, &mut World(category), 10.4, 20.5);
+        assert_eq!(rec.get(|fields| fields.mCanFace), can, "category {category}");
+        assert_eq!(rec.get(|fields| (fields.mDownLocation.x, fields.mDownLocation.y)), (10.0, 20.0));
     }
 }

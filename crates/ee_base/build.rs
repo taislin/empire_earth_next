@@ -1,5 +1,5 @@
 //! The build script: the `UMCos`/`UMArcCos` lookup tables (`src/math/um.rs`), the built-in Liberation fonts
-//! (`src/plat_ui/font.rs`), the game window icon (`src/plat_sdl/exports.rs`), and the link of this crate's test
+//! (`src/plat_ui/font.rs`), the game window icon (`src/plat_winit/window.rs`), and the link of this crate's test
 //! programs (see below).
 
 use std::fmt::Write as _;
@@ -155,74 +155,6 @@ fn game_icon(root: &Path, out_dir: &Path) {
     std::fs::write(out_dir.join("game_icon.rs"), out).expect("game_icon.rs written");
 }
 
-/// Builds SDL3 statically from the `sdl3-src` crate (until the winit migration) and emits the link directives so
-/// `cargo build` and `cargo test` resolve all `SDL_*` symbols cleanly without an external `xbuild.py sdl3` step.
-fn build_sdl3() {
-    let target = std::env::var("TARGET").unwrap_or_default();
-    let mut cfg = cmake::Config::new(sdl3_src::SOURCE_DIR);
-    cfg.profile("Release");
-    for (k, v) in [
-        ("SDL_STATIC", "ON"),
-        ("SDL_SHARED", "OFF"),
-        ("SDL_TEST_LIBRARY", "OFF"),
-        ("SDL_TESTS", "OFF"),
-        ("SDL_EXAMPLES", "OFF"),
-        ("SDL_INSTALL", "ON"),
-        ("SDL_DISABLE_INSTALL_DOCS", "ON"),
-        ("SDL_AUDIO", "OFF"),
-        ("SDL_CAMERA", "OFF"),
-        ("SDL_HAPTIC", "OFF"),
-        ("SDL_JOYSTICK", "OFF"),
-        ("SDL_SENSOR", "OFF"),
-        ("SDL_HIDAPI", "OFF"),
-        ("SDL_POWER", "OFF"),
-        ("SDL_GPU", "OFF"),
-        ("SDL_RENDER", "OFF"),
-        ("SDL_DIALOG", "OFF"),
-        ("SDL_TRAY", "OFF"),
-    ] {
-        cfg.define(k, v);
-    }
-    if target.contains("windows") {
-        let crt_static =
-            std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| f == "crt-static");
-        cfg.define("SDL_LIBC", "OFF");
-        cfg.define("CMAKE_MSVC_RUNTIME_LIBRARY", if crt_static { "MultiThreaded" } else { "MultiThreadedDLL" });
-    }
-    let dst = cfg.build();
-    for sub in ["lib", "lib64"] {
-        let p = dst.join(sub);
-        if p.is_dir() {
-            println!("cargo:rustc-link-search=native={}", p.display());
-        }
-    }
-    if target.contains("windows") {
-        println!("cargo:rustc-link-lib=static=SDL3-static");
-        for lib in [
-            "setupapi", "version", "cfgmgr32", "imm32", "winmm", "ole32", "oleaut32", "user32", "gdi32", "advapi32",
-            "shell32", "uuid",
-        ] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
-    } else {
-        println!("cargo:rustc-link-lib=static=SDL3");
-        if target.contains("apple") {
-            for fw in [
-                "CoreFoundation",
-                "CoreGraphics",
-                "CoreVideo",
-                "Cocoa",
-                "Carbon",
-                "IOKit",
-                "QuartzCore",
-                "UniformTypeIdentifiers",
-            ] {
-                println!("cargo:rustc-link-lib=framework={fw}");
-            }
-        }
-    }
-}
-
 fn main() {
     let dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let out_dir = Path::new(&dir);
@@ -230,6 +162,5 @@ fn main() {
     um_tables(out_dir);
     builtin_fonts(&root, out_dir);
     game_icon(&root, out_dir);
-    build_sdl3();
     println!("cargo:rerun-if-changed=build.rs");
 }

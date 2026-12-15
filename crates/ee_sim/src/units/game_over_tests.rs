@@ -34,14 +34,11 @@ impl GameOverHost for Mock {
     fn defeat_without_recovery(&mut self) -> bool {
         self.defeat
     }
-    fn teams(&mut self) -> usize {
-        self.teams.len()
+    fn standings(&mut self) -> Vec<(i64, Vec<u64>)> {
+        self.teams.clone()
     }
-    fn team_state(&mut self, team: usize) -> i64 {
-        self.teams[team].0
-    }
-    fn team_players(&mut self, team: usize) -> Vec<u64> {
-        self.teams[team].1.clone()
+    fn sole_team(&mut self) -> Option<Vec<u64>> {
+        (self.teams.len() == 1).then(|| self.teams[0].1.clone())
     }
     fn exists(&mut self, p: u64) -> bool {
         self.players.get(p as usize).is_some_and(|p| p.exists)
@@ -61,6 +58,12 @@ impl GameOverHost for Mock {
     fn remove(&mut self, won: bool, p: u64) {
         self.log.push(format!("remove {won} {p}"));
         self.players[p as usize].observer = true;
+        if !won {
+            for (_, members) in &mut self.teams {
+                members.retain(|&player| player != p);
+            }
+            self.teams.retain(|(_, members)| !members.is_empty());
+        }
     }
     fn set_result(&mut self, p: u64, r: i64) {
         self.log.push(format!("result {p} {r}"));
@@ -86,7 +89,8 @@ fn player(end_count: i64, human: bool) -> P {
 fn a_player_out_of_units_is_defeated_and_the_last_team_wins() {
     let mut m = Mock { victory: true, ..Default::default() };
     m.players = vec![player(1, false), player(3, true), player(0, false)];
-    m.teams = vec![(0, vec![1])];
+    // The second team exists when the first victory scan runs. Defeat removes it.
+    m.teams = vec![(0, vec![1]), (0, vec![2])];
     assert_eq!(check_game_over(&mut m), 2);
     assert_eq!(m.log, vec!["remove false 2", "result 2 2", "remove true 1", "result 1 1"]);
 }

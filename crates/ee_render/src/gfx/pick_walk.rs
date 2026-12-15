@@ -4,13 +4,8 @@
 //! buildings) and their frustum test `GetIsEntryInView` / `GetIsModelInView` (the bounding sphere, then the vertices
 //! of a coarse LOD, the sub-models). The decisions they make per hit are `pick.rs`'s.
 //!
-//! The entries are the C++'s array of `EEUnitPickerEntry` (a `GEPhysicalModel` and the unit's id), read and written
-//! in place through their C-layout mirror [`EeGfxPickEntry`] (the pick scale is set and put back, as the C++
-//! did). The models are read through ee_ge's physical model table (`GEModel.cpp`'s, the same callbacks its
-//! line walk uses); the units, the rasterizer's pixel size and the results through [`EeGfxPickHost`]. The C++ keeps
-//! the lock, the viewport's frustum planes and the entries' filling (`AddUnit`).
-//!
-//! This is the UI's (every click and box selection), not the simulation's.
+//! The game owns the entry buffer and locks it for each walk. The host sees the current
+//! entry directly, including its temporary hit-test scale, and collects the chosen IDs.
 
 use std::ffi::c_void;
 
@@ -18,7 +13,6 @@ use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPlane, Ge3DPoint, GeTransformation, GeVector};
 use ee_sim::geom::collision::{CollisionModelId, CollisionStore};
 use ee_sim::geom::physical_walk::{line_walk, GePhysicalMaterial, Models, TriangleKey};
-use ee_sim::world::game_hooks::with_world;
 use ee_sim::world::unit::ModelVolumes;
 
 use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
@@ -28,8 +22,8 @@ use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxPickEntry {
     pub location: GeTransformation,
-    /// `GEModel*` (kept for refcounting and `PlacedPixelSize`)
-    pub model: *const c_void,
+    /// the loaded model (referenced while the entry holds it; `PlacedPixelSize` reads its record)
+    pub model: Option<ee_sim::geom::model_handle::ModelHandle>,
     /// a built model's bounding volumes instead of `model` (the farm's ground: its unit's physical model's)
     pub volumes: Option<ModelVolumes>,
     /// Generational handle in `World::collision`
@@ -67,62 +61,18 @@ pub struct EeGfxPickBoxUnit {
     pub outer_land_building: bool,
 }
 
-/// The C++'s answers (`context`: the picker).
-pub struct EeGfxPickHost {
-    pub context: *mut c_void,
-    /// entry `index`'s unit (`gWorld.GetUnit` of its id), null once it has left the world
-    pub unit: fn(context: *mut c_void, index: u32) -> *mut c_void,
-    pub find_unit: fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickFindUnit,
-    /// `GetUnitPickPriority`'s questions
-    pub ask: fn(context: *mut c_void, unit: *mut c_void, question: u32) -> bool,
-    /// the current player's selection holds a unit
-    pub group_nonempty: fn(context: *mut c_void) -> bool,
-    /// `gRasterizer->GetPixelSize(entry, viewport, orthographic)` of entry `index`
-    pub pixel_size: fn(context: *mut c_void, index: u32) -> f32,
-    /// a unit's outermost carrier (a complex unit's `mPreviousPart` walked), or the unit
-    pub carrier: fn(context: *mut c_void, unit: *mut c_void) -> *mut c_void,
-    pub box_unit: fn(context: *mut c_void, unit: *mut c_void) -> EeGfxPickBoxUnit,
-    /// an id onto the caller's result
-    pub push: fn(context: *mut c_void, out: *mut c_void, id: u32),
-}
-
 /// The picker's questions (the tests' log).
 pub trait PickHost {
-    fn unit(&mut self, index: u32) -> *mut c_void;
-    fn find_unit(&mut self, unit: *mut c_void) -> EeGfxPickFindUnit;
-    fn ask(&mut self, unit: *mut c_void, question: EeGfxPickQuestion) -> bool;
+    type Candidate: Copy;
+    type Picked;
+    /// Resolve this frame's entry and copy its facts together. Deleted units are skipped.
+    fn find_unit(&mut self, index: u32, id: u32) -> Option<(Self::Candidate, EeGfxPickFindUnit)>;
+    fn ask(&mut self, unit: Self::Candidate, question: EeGfxPickQuestion) -> bool;
     fn group_nonempty(&mut self) -> bool;
-    fn pixel_size(&mut self, index: u32) -> f32;
-    fn carrier(&mut self, unit: *mut c_void) -> *mut c_void;
-    fn box_unit(&mut self, unit: *mut c_void) -> EeGfxPickBoxUnit;
-    fn push(&mut self, out: *mut c_void, id: u32);
-}
-
-impl PickHost for &EeGfxPickHost {
-    fn unit(&mut self, index: u32) -> *mut c_void {
-        (self.unit)(self.context, index)
-    }
-    fn find_unit(&mut self, unit: *mut c_void) -> EeGfxPickFindUnit {
-        (self.find_unit)(self.context, unit)
-    }
-    fn ask(&mut self, unit: *mut c_void, question: EeGfxPickQuestion) -> bool {
-        (self.ask)(self.context, unit, question as u32)
-    }
-    fn group_nonempty(&mut self) -> bool {
-        (self.group_nonempty)(self.context)
-    }
-    fn pixel_size(&mut self, index: u32) -> f32 {
-        (self.pixel_size)(self.context, index)
-    }
-    fn carrier(&mut self, unit: *mut c_void) -> *mut c_void {
-        (self.carrier)(self.context, unit)
-    }
-    fn box_unit(&mut self, unit: *mut c_void) -> EeGfxPickBoxUnit {
-        (self.box_unit)(self.context, unit)
-    }
-    fn push(&mut self, out: *mut c_void, id: u32) {
-        (self.push)(self.context, out, id)
-    }
+    fn pixel_size(&mut self, entry: &EeGfxPickEntry) -> f32;
+    fn carrier(&mut self, unit: Self::Candidate) -> Option<Self::Picked>;
+    fn box_unit(&mut self, index: u32, id: u32) -> Option<EeGfxPickBoxUnit>;
+    fn push(&mut self, id: u32);
 }
 
 /// What the walks read of the models: the line test (`GEPhysicalModel::Intersects(line, lod, distance, false)`) and
@@ -148,8 +98,8 @@ pub trait PickModels: Sized {
 impl PickModels for CollisionStore {
     fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
         debug_assert!(
-            entry.model.is_null() || !entry.collision_model.is_null(),
-            "pick entry for unit {} has a live GEModel ({:p}) without a registered CollisionModelId",
+            entry.model.is_none() || !entry.collision_model.is_null(),
+            "pick entry for unit {} has a loaded model ({:?}) without a registered CollisionModelId",
             entry.unit_id,
             entry.model
         );
@@ -185,56 +135,14 @@ impl PickModels for CollisionStore {
     fn sub_model(&self, m: CollisionModelId, index: u32) -> CollisionModelId {
         Models::sub_model(self, m, index)
     }
-}
-
-/// Lock-free-across-callbacks adapter reading `World::collision()` only for each pure geometry query.
-///
-/// `World` is never held across any [`PickHost`] callback, so pick callbacks that read `World` or load
-/// new models cannot deadlock or trigger nested `World` access.
-struct WorldPickModels;
-
-impl PickModels for WorldPickModels {
-    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
-        with_world(|w| w.collision().intersects(entry, line, lod, distance))
-    }
-    fn has_parent(&self, m: CollisionModelId) -> bool {
-        with_world(|w| Models::has_parent(w.collision(), m))
-    }
-    fn internal_transform(&self, m: CollisionModelId, frame: u32) -> GeTransformation {
-        with_world(|w| Models::internal_transform(w.collision(), m, frame))
-    }
-    fn center(&self, m: CollisionModelId) -> Ge3DPoint {
-        with_world(|w| Models::center(w.collision(), m))
-    }
-    fn radius(&self, m: CollisionModelId, frame: u32) -> f32 {
-        with_world(|w| Models::radius(w.collision(), m, frame))
-    }
-    fn lod_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::lod_count(w.collision(), m))
-    }
-    fn material_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::material_count(w.collision(), m))
-    }
-    fn material(&self, m: CollisionModelId, index: u32, lod: u32) -> GePhysicalMaterial {
-        with_world(|w| Models::material(w.collision(), m, index, lod))
-    }
-    fn triangle(&self, m: CollisionModelId, key: TriangleKey) -> [Ge3DPoint; 3] {
-        with_world(|w| Models::triangle(w.collision(), m, key))
-    }
-    fn sub_model_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::sub_model_count(w.collision(), m))
-    }
-    fn sub_model(&self, m: CollisionModelId, index: u32) -> CollisionModelId {
-        with_world(|w| Models::sub_model(w.collision(), m, index))
-    }
     fn entry_in_view(&self, entry: &EeGfxPickEntry, planes: &[Ge3DPlane; 4]) -> bool {
         debug_assert!(
-            entry.model.is_null() || !entry.collision_model.is_null(),
-            "pick entry for unit {} has a live GEModel ({:p}) without a registered CollisionModelId",
+            entry.model.is_none() || !entry.collision_model.is_null(),
+            "pick entry for unit {} has a loaded model ({:?}) without a registered CollisionModelId",
             entry.unit_id,
             entry.model
         );
-        with_world(|w| entry_in_view(w.collision(), entry, planes))
+        entry_in_view(self, entry, planes)
     }
 }
 
@@ -313,11 +221,11 @@ pub struct EeGfxPickView {
     pub window_width: u32,
 }
 
-fn priority<H: PickHost>(h: &mut H, unit: *mut c_void, facts: &EeGfxPickUnit, prefer: bool) -> i32 {
+fn priority<H: PickHost>(h: &mut H, unit: H::Candidate, facts: &EeGfxPickUnit, prefer: bool) -> i32 {
     pick::priority(facts, prefer, |q| h.ask(unit, q))
 }
 
-/// `FindUnit`: the unit under `point` (its outermost carrier), or null. The entries walked from the last: a bounding
+/// `FindUnit`: the unit under `point` (its outermost carrier), if any. The entries walked from the last: a bounding
 /// test (LOD 1) at the pick scale, then each hit retested exactly (LOD 2; a tree at its own scale) or measured on the
 /// screen; the ranking and choice are `pick.rs`'s.
 pub fn find_unit<H: PickHost, M: PickModels>(
@@ -327,10 +235,10 @@ pub fn find_unit<H: PickHost, M: PickModels>(
     view: &EeGfxPickView,
     point: Ge2DPoint,
     prefer_resources: bool,
-) -> *mut c_void {
+) -> Option<H::Picked> {
     let tolerances = pick::tolerances(&view.viewport, view.free_camera, view.window_width);
     if entries.is_empty() {
-        return std::ptr::null_mut();
+        return None;
     }
     let ray = pick::screen_ray(&view.viewport, view.orthographic, point);
     let line = Ge3DLine {
@@ -338,14 +246,12 @@ pub fn find_unit<H: PickHost, M: PickModels>(
         direction: GeVector { x: ray.rear.x - ray.front.x, y: ray.rear.y - ray.front.y, z: ray.rear.z - ray.front.z },
     };
     let mut hits: Vec<EeGfxPickHit> = Vec::new();
-    let mut units: Vec<*mut c_void> = Vec::new();
+    let mut units: Vec<H::Candidate> = Vec::new();
     for i in (0..entries.len()).rev() {
-        let unit = h.unit(i as u32);
-        if unit.is_null() {
+        let Some((unit, facts)) = h.find_unit(i as u32, entries[i].unit_id) else {
             continue;
-        }
+        };
         let saved = entries[i].scale;
-        let facts = h.find_unit(unit);
         let kind = priority(h, unit, &facts.facts, false);
         entries[i].scale = pick::pick_scale(kind, saved);
         let mut distance = 0.0f32;
@@ -374,7 +280,7 @@ pub fn find_unit<H: PickHost, M: PickModels>(
             hits[i].distance = distance;
             hits[i].exact = true;
         } else {
-            let pixels = h.pixel_size(e as u32);
+            let pixels = h.pixel_size(&entries[e]);
             hits[i].large = pick::is_large(pixels, tolerances.pixel, hits[i].kind);
         }
         if hits[i].kind == 2 {
@@ -382,11 +288,8 @@ pub fn find_unit<H: PickHost, M: PickModels>(
         }
     }
     let (first, second) = pick::rank(&hits, tolerances.tolerance, view.show_hidden);
-    match pick::choose(&hits, first, second, || h.group_nonempty()) {
-        // the hit's unit as the entry's id gives it now (the same object: no call in between frees it)
-        Some(best) => h.carrier(units[best]),
-        None => std::ptr::null_mut(),
-    }
+    let best = pick::choose(&hits, first, second, || h.group_nonempty())?;
+    h.carrier(units[best])
 }
 
 /// The unit categories and types the box selection leaves out or matches (`EEUnitClassIDs.h`).
@@ -416,17 +319,14 @@ pub fn pick_units_of_type<H: PickHost, M: PickModels>(
     planes: Option<&[Ge3DPlane; 4]>,
     player: *const c_void,
     kind: u32,
-    out: *mut c_void,
 ) {
     let mut units = Vec::new();
     let mut others = Vec::new();
     if let Some(planes) = planes {
         for i in (0..entries.len()).rev() {
-            let unit = h.unit(i as u32);
-            if unit.is_null() {
+            let Some(u) = h.box_unit(i as u32, entries[i].unit_id) else {
                 continue;
-            }
-            let u = h.box_unit(unit);
+            };
             if !u.complex
                 || !u.pickable
                 || !u.alive
@@ -447,14 +347,14 @@ pub fn pick_units_of_type<H: PickHost, M: PickModels>(
     if kind == 0 {
         if !units.is_empty() {
             for id in units {
-                h.push(out, id);
+                h.push(id);
             }
         } else if let Some(first) = others.first() {
-            h.push(out, *first);
+            h.push(*first);
         }
     } else {
         for id in units.into_iter().chain(others) {
-            h.push(out, id);
+            h.push(id);
         }
     }
 }
@@ -468,13 +368,12 @@ pub fn pick_units<H: PickHost, M: PickModels>(
     planes: Option<&[Ge3DPlane; 4]>,
     player: *const c_void,
     kind: u32,
-    out: *mut c_void,
 ) {
     if kind == TYPE_CITIZEN || kind == TYPE_FEMALE_CITIZEN {
-        pick_units_of_type(h, a, entries, planes, player, TYPE_CITIZEN, out);
-        pick_units_of_type(h, a, entries, planes, player, TYPE_FEMALE_CITIZEN, out);
+        pick_units_of_type(h, a, entries, planes, player, TYPE_CITIZEN);
+        pick_units_of_type(h, a, entries, planes, player, TYPE_FEMALE_CITIZEN);
     } else {
-        pick_units_of_type(h, a, entries, planes, player, kind, out);
+        pick_units_of_type(h, a, entries, planes, player, kind);
     }
 }
 
@@ -486,15 +385,12 @@ pub fn pick_units_in_rectangle<H: PickHost, M: PickModels>(
     entries: &[EeGfxPickEntry],
     planes: Option<&[Ge3DPlane; 4]>,
     kind: u32,
-    out: *mut c_void,
 ) {
     let Some(planes) = planes else { return };
     for i in (0..entries.len()).rev() {
-        let unit = h.unit(i as u32);
-        if unit.is_null() {
+        let Some(u) = h.box_unit(i as u32, entries[i].unit_id) else {
             continue;
-        }
-        let u = h.box_unit(unit);
+        };
         if !u.pickable {
             continue;
         }
@@ -507,75 +403,7 @@ pub fn pick_units_in_rectangle<H: PickHost, M: PickModels>(
         {
             continue;
         }
-        h.push(out, u.outer_id);
-    }
-}
-
-/// # Safety
-/// `entries` holds `count` entries (or `count` is 0).
-unsafe fn entries_mut<'a>(entries: *mut EeGfxPickEntry, count: u32) -> &'a mut [EeGfxPickEntry] {
-    if count == 0 {
-        &mut []
-    } else {
-        // SAFETY: the caller's contract
-        unsafe { std::slice::from_raw_parts_mut(entries, count as usize) }
-    }
-}
-
-/// # Safety
-/// `planes` is null or holds the frustum's six planes.
-unsafe fn side_planes(planes: *const Ge3DPlane) -> Option<[Ge3DPlane; 4]> {
-    // SAFETY: the caller's contract
-    (!planes.is_null()).then(|| unsafe { [*planes.add(2), *planes.add(3), *planes.add(4), *planes.add(5)] })
-}
-
-/// `FindUnit` for the C++ (under its lock).
-///
-/// # Safety
-/// `host`, `view` and `point` are valid; `entries` holds `count` entries the callbacks do not touch.
-pub unsafe fn ee_gfx_pick_find_unit(
-    host: *const EeGfxPickHost,
-    entries: *mut EeGfxPickEntry,
-    count: u32,
-    view: *const EeGfxPickView,
-    point: *const Ge2DPoint,
-    prefer_resources: bool,
-) -> *mut c_void {
-    // SAFETY: the function's contract
-    unsafe {
-        let view = *view;
-        let point = *point;
-        let entries = entries_mut(entries, count);
-        find_unit(&mut &*host, &WorldPickModels, entries, &view, point, prefer_resources)
-    }
-}
-
-/// `PickUnits` (`all` false) or `PickUnitsInRectangle` (`all` true; `player` unused) for the C++ (under its lock):
-/// the ids pushed onto `out` through the host. `planes` is the selection frustum's six planes, null when there are no
-/// entries.
-///
-/// # Safety
-/// `host` is valid; `entries` holds `count` entries; `planes` as said.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_gfx_pick_box(
-    host: *const EeGfxPickHost,
-    entries: *mut EeGfxPickEntry,
-    count: u32,
-    planes: *const Ge3DPlane,
-    all: bool,
-    player: *const c_void,
-    kind: u32,
-    out: *mut c_void,
-) {
-    // SAFETY: the function's contract
-    unsafe {
-        let planes = side_planes(planes);
-        let entries = entries_mut(entries, count);
-        if all {
-            pick_units_in_rectangle(&mut &*host, &WorldPickModels, entries, planes.as_ref(), kind, out);
-        } else {
-            pick_units(&mut &*host, &WorldPickModels, entries, planes.as_ref(), player, kind, out);
-        }
+        h.push(u.outer_id);
     }
 }
 
@@ -641,7 +469,7 @@ mod tests {
         location.m[0][3] = x;
         EeGfxPickEntry {
             location,
-            model: std::ptr::null(),
+            model: None,
             volumes: None,
             collision_model: CollisionModelId { index: model, generation: 1 },
             scale: 1.0,
@@ -671,53 +499,55 @@ mod tests {
         units: Vec<Option<EeGfxPickBoxUnit>>,
         facts: Vec<EeGfxPickFindUnit>,
         pixels: f32,
+        seen: Vec<(u32, u32)>,
         pushed: Vec<u32>,
-        on_unit_insert_world_model: bool,
+        insert_into_store: Option<std::sync::Arc<CollisionStore>>,
         inserted_models: Vec<CollisionModelId>,
     }
 
-    impl PickHost for Host {
-        fn unit(&mut self, index: u32) -> *mut c_void {
-            if self.on_unit_insert_world_model {
-                let extra = ee_sim::world::game_hooks::with_world_mut(|w| {
-                    w.collision_mut().insert(ee_sim::geom::collision::CollisionModel {
-                        has_parent: false,
-                        center: Ge3DPoint::default(),
-                        lod_count: 1,
-                        materials: vec![],
-                        lod_indices: vec![],
-                        vertex_arrays: vec![],
-                        frames: vec![],
-                        sub_models: vec![],
-                    })
+    impl Host {
+        fn visit(&mut self, index: u32, id: u32) {
+            self.seen.push((index, id));
+            if let Some(store) = &self.insert_into_store {
+                let extra = store.insert(ee_sim::geom::collision::CollisionModel {
+                    has_parent: false,
+                    center: Ge3DPoint::default(),
+                    lod_count: 1,
+                    materials: vec![],
+                    lod_indices: vec![],
+                    vertex_arrays: vec![],
+                    frames: vec![],
+                    sub_models: vec![],
                 });
                 self.inserted_models.push(extra);
             }
-            match self.units.get(index as usize) {
-                Some(Some(_)) => (index as usize + 1) as *mut c_void,
-                _ if (index as usize) < self.facts.len() => (index as usize + 1) as *mut c_void,
-                _ => std::ptr::null_mut(),
-            }
         }
-        fn find_unit(&mut self, unit: *mut c_void) -> EeGfxPickFindUnit {
-            self.facts[unit as usize - 1]
+    }
+
+    impl PickHost for Host {
+        type Candidate = usize;
+        type Picked = usize;
+        fn find_unit(&mut self, index: u32, id: u32) -> Option<(Self::Candidate, EeGfxPickFindUnit)> {
+            self.visit(index, id);
+            Some((index as usize + 1, *self.facts.get(index as usize)?))
         }
-        fn ask(&mut self, _unit: *mut c_void, question: EeGfxPickQuestion) -> bool {
+        fn ask(&mut self, _unit: Self::Candidate, question: EeGfxPickQuestion) -> bool {
             question == EeGfxPickQuestion::Ally
         }
         fn group_nonempty(&mut self) -> bool {
             false
         }
-        fn pixel_size(&mut self, _index: u32) -> f32 {
+        fn pixel_size(&mut self, _entry: &EeGfxPickEntry) -> f32 {
             self.pixels
         }
-        fn carrier(&mut self, unit: *mut c_void) -> *mut c_void {
-            ((unit as usize) * 10) as *mut c_void
+        fn carrier(&mut self, unit: Self::Candidate) -> Option<Self::Picked> {
+            Some(unit * 10)
         }
-        fn box_unit(&mut self, unit: *mut c_void) -> EeGfxPickBoxUnit {
-            self.units[unit as usize - 1].expect("a unit")
+        fn box_unit(&mut self, index: u32, id: u32) -> Option<EeGfxPickBoxUnit> {
+            self.visit(index, id);
+            *self.units.get(index as usize)?
         }
-        fn push(&mut self, _out: *mut c_void, id: u32) {
+        fn push(&mut self, id: u32) {
             self.pushed.push(id);
         }
     }
@@ -744,23 +574,23 @@ mod tests {
             units: vec![soldier(1, true), soldier(2, false), soldier(3, false), soldier(4, true)],
             ..Default::default()
         };
-        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0, std::ptr::null_mut());
+        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0);
         // walked from the last; entry 2 is out of view
         assert_eq!(h.pushed, [2]);
         h.pushed.clear();
         h.units[1].as_mut().unwrap().alive = false;
-        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0, std::ptr::null_mut());
+        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0);
         assert_eq!(h.pushed, [4]);
         h.pushed.clear();
         // a citizen type: both passes (male, then female: none here), units then buildings
-        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0x20, std::ptr::null_mut());
+        pick_units(&mut h, &a, &entries, Some(&p), std::ptr::null(), 0x20);
         assert_eq!(h.pushed, [4, 1]);
         h.pushed.clear();
         // the lasso: no life test, either citizen type
-        pick_units_in_rectangle(&mut h, &a, &entries, Some(&p), 0x1e0, std::ptr::null_mut());
+        pick_units_in_rectangle(&mut h, &a, &entries, Some(&p), 0x1e0);
         assert_eq!(h.pushed, [4, 2, 1]);
         h.pushed.clear();
-        pick_units_in_rectangle(&mut h, &a, &entries, None, 0, std::ptr::null_mut());
+        pick_units_in_rectangle(&mut h, &a, &entries, None, 0);
         assert!(h.pushed.is_empty());
     }
 
@@ -786,50 +616,49 @@ mod tests {
         let a = Models { radius: 1.0, hit: vec![(1, true), (2, true)] };
         let got = find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false);
         // entry 1 (model 99) never hits, entry 2 is off the map: entry 0's unit (1), its carrier 10
-        assert_eq!(got as usize, 10);
+        assert_eq!(got, Some(10));
+        assert_eq!(h.seen, [(2, 1), (1, 99), (0, 1)]);
         assert!(entries.iter().all(|e| e.scale == 1.0));
         // no exact hit, and the bounding hit large: nothing
         let a = Models { radius: 1.0, hit: vec![(1, true)] };
         h.pixels = 1000.0;
-        assert!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false).is_null());
+        assert!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false).is_none());
         h.pixels = 1.0;
-        assert_eq!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false) as usize, 10);
-        assert!(find_unit(&mut h, &a, &mut [], &view(), Ge2DPoint::default(), false).is_null());
+        assert_eq!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false), Some(10));
+        assert!(find_unit(&mut h, &a, &mut [], &view(), Ge2DPoint::default(), false).is_none());
     }
 
     #[test]
-    fn world_pick_models_never_holds_world_lock_across_callbacks() {
+    fn collision_store_pick_models_never_holds_lock_across_callbacks() {
         use ee_base::math::types::GeBoundingBox;
         use ee_sim::geom::collision::{CollisionFrame, CollisionMaterial, CollisionModel};
-        use ee_sim::world::game_hooks::with_world_mut;
 
-        let id = with_world_mut(|w| {
-            w.collision_mut().insert(CollisionModel {
-                has_parent: false,
-                center: Ge3DPoint::new(0.0, 0.0, 0.0),
-                lod_count: 1,
-                materials: vec![CollisionMaterial { vertex_start: 0, lod_ranges: vec![(0, 1)] }],
-                lod_indices: vec![vec![0, 1, 2]],
-                vertex_arrays: vec![vec![
-                    Ge3DPoint::new(-1.0, -1.0, 0.0),
-                    Ge3DPoint::new(1.0, -1.0, 0.0),
-                    Ge3DPoint::new(0.0, 1.0, 0.0),
-                ]],
-                frames: vec![CollisionFrame {
-                    internal_transform: GeTransformation::IDENTITY,
-                    radius: 2.0,
-                    bbox: GeBoundingBox::new(Ge3DPoint::new(-1.0, -1.0, -1.0), Ge3DPoint::new(1.0, 1.0, 1.0)),
-                    vertex_slot: Some(0),
-                }],
-                sub_models: vec![],
-            })
+        let store = std::sync::Arc::new(CollisionStore::new());
+        let id = store.insert(CollisionModel {
+            has_parent: false,
+            center: Ge3DPoint::new(0.0, 0.0, 0.0),
+            lod_count: 1,
+            materials: vec![CollisionMaterial { vertex_start: 0, lod_ranges: vec![(0, 1)] }],
+            lod_indices: vec![vec![0, 1, 2]],
+            vertex_arrays: vec![vec![
+                Ge3DPoint::new(-1.0, -1.0, 0.0),
+                Ge3DPoint::new(1.0, -1.0, 0.0),
+                Ge3DPoint::new(0.0, 1.0, 0.0),
+            ]],
+            frames: vec![CollisionFrame {
+                internal_transform: GeTransformation::IDENTITY,
+                radius: 2.0,
+                bbox: GeBoundingBox::new(Ge3DPoint::new(-1.0, -1.0, -1.0), Ge3DPoint::new(1.0, 1.0, 1.0)),
+                vertex_slot: Some(0),
+            }],
+            sub_models: vec![],
         });
 
         let mut loc = GeTransformation::IDENTITY;
         loc.m[0][3] = 3.0;
         let mut entries = [EeGfxPickEntry {
             location: loc,
-            model: std::ptr::null(),
+            model: None,
             volumes: None,
             collision_model: id,
             scale: 1.0,
@@ -843,19 +672,12 @@ mod tests {
                 tile_x: 1,
             }],
             pixels: 1.0,
-            on_unit_insert_world_model: true,
+            insert_into_store: Some(std::sync::Arc::clone(&store)),
             ..Default::default()
         };
-        let _ = find_unit(&mut h, &WorldPickModels, &mut entries, &view(), Ge2DPoint::default(), false);
-        pick_units(&mut h, &WorldPickModels, &entries, Some(&planes()), std::ptr::null(), 0, std::ptr::null_mut());
+        let _ = find_unit(&mut h, store.as_ref(), &mut entries, &view(), Ge2DPoint::default(), false);
+        pick_units(&mut h, store.as_ref(), &entries, Some(&planes()), std::ptr::null(), 0);
         assert_eq!(h.pushed, [42]);
         assert_eq!(h.inserted_models.len(), 2);
-
-        with_world_mut(|w| {
-            w.collision_mut().remove(id);
-            for extra in h.inserted_models {
-                w.collision_mut().remove(extra);
-            }
-        });
     }
 }

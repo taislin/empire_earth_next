@@ -42,13 +42,18 @@ pub fn take() -> Vec<Pending> {
     std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// The game clock in ms (0 without a world).
+fn game_time() -> i64 {
+    crate::world::game_hooks::with_world(|w| {
+        crate::world::WorldView::from_world(w).map_or(0, |v| v.game_time())
+    })
+}
+
 /// Puts every players' landfall start aboard: each of its ships (a naval transport) takes the citizens of the same
 /// player on its tile with `EEComplexUnit::LoadCargo` (the room ignored, the ship's capacity decides). Returns (ships,
 /// citizens) boarded; zero when none is found yet.
 #[cfg(not(test))]
 pub fn board_all_landfall() -> (usize, usize) {
-    use crate::units::cu_body::game::ee_units_cu_body;
-    use crate::units::cu_cargo::EE_UNITS_CU_DO_LOAD_CARGO;
     use crate::world::game_hooks::with_world;
 
     // (ship handle, citizen handles): every transport with citizens of its owner on its tile, not aboard yet
@@ -92,12 +97,12 @@ pub fn board_all_landfall() -> (usize, usize) {
         let mut got = 0;
         for citizen in citizens {
             // (the physics tick's safe point: live unit handles of the world)
-            let r = ee_units_cu_body(
-                EE_UNITS_CU_DO_LOAD_CARGO,
-                ship as usize as *mut core::ffi::c_void,
-                citizen as i64,
-                1,
-                0,
+            let r = crate::units::cu_cargo::load_cargo(
+                &mut crate::units::cu_body::game::Game::default(),
+                ship,
+                citizen,
+                true,
+                false,
             );
             if r == 0 {
                 got += 1;
@@ -119,7 +124,7 @@ pub fn board_if_pending() -> (usize, usize) {
         return (0, 0);
     }
     // (before the class table is installed nothing can be made or moved: do not count these ticks as tries)
-    if crate::units::goal_obj::game_time() < 2000 {
+    if game_time() < 2000 {
         return (0, 0);
     }
     place_ships();
@@ -140,7 +145,7 @@ fn place_ships() {
     use crate::world::game_hooks::with_world;
 
     // (the first ticks run before the class table is installed: wait for the game's clock)
-    if crate::units::goal_obj::game_time() < 2000 {
+    if game_time() < 2000 {
         return;
     }
     let pending = take();
@@ -169,9 +174,7 @@ fn place_ships() {
         if handle == 0 {
             // a space transport is not made with the map (its space regions are not ready): make it here, then put
             // it on its tile
-            let class = crate::units::goal_obj::with_world_read(|t| {
-                crate::world::view::ClassView::by_index(t, e.ship_class as usize).map(|c| c.handle())
-            });
+            let class = crate::world::game_hooks::with_world(|w| w.unit_classes().handle_at(e.ship_class as usize));
             if let Some(class) = class {
                 let mut m = ee_base::math::types::GeTransformation::IDENTITY.m;
                 m[0][3] = e.x as f32 + 0.5;

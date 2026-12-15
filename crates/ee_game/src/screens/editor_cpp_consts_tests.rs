@@ -1,6 +1,5 @@
-//! The C++ constants the editor's Rust numbers equal (once the editor's C++ `static_assert`s): the string ids
-//! (`ee/EEStringIDs.h`), the UI framework's alignments, display modes and control triggers (`rust/render/gestate.h`,
-//! `lle/UIControl.h`), the unit categories and movements (`ee/EEUnitClassIDs.h`), read from the headers themselves.
+//! Original editor string, text alignment, unit category and movement identifiers.
+//! Compare the remaining numeric aliases against their shared definitions.
 
 // the Rust numbers' types differ (u32, i32, i64): each is widened to compare
 #![allow(clippy::unnecessary_cast)]
@@ -10,10 +9,10 @@ use std::sync::OnceLock;
 
 use ee_sim::scenario::ids::*;
 
-use crate::screens::editor_events::EE_SCREENS_SEE_PER_PLAYER_LABEL_ID;
 use crate::screens::editor_form::*;
 use crate::screens::editor_ids::*;
 use crate::screens::editor_object::*;
+use crate::screens::editor_players::options::PER_PLAYER_COUNT;
 use crate::screens::editor_players::*;
 use crate::screens::editor_selt::*;
 use crate::screens::editor_seplx::*;
@@ -22,12 +21,8 @@ use crate::screens::editor_tscreen::*;
 use crate::screens::editor_unit::*;
 
 /// The headers the C++ names come from.
-const EE_SCREENS_SECC_HEADERS: [&str; 4] = [
-    "crates/ee_base/src/string_ids.rs",
-    "crates/ee_render/src/gestate.rs",
-    "crates/ee_ui/src/ids.rs",
-    "crates/ee_sim/src/unit_ids.rs",
-];
+const EE_SCREENS_SECC_HEADERS: [&str; 3] =
+    ["crates/ee_base/src/string_ids.rs", "crates/ee_render/src/gestate.rs", "crates/ee_sim/src/unit_ids.rs"];
 
 /// A C++ constant's value: `#define NAME value` or an enumerator `NAME = value,` of the headers.
 fn c(name: &str) -> i64 {
@@ -78,28 +73,6 @@ fn eeseloadthread_cpp_editor_selt_rs_s_numbers() {
     );
     assert_eq!(EE_SCREENS_SELTX_IDS_LCL_FILE_HAS_INVALID_VERSION as i64, c("IDS_LCL_FILE_HAS_INVALID_VERSION"));
     assert_eq!(EE_SCREENS_SELTX_LOCALIZATION_EDIT as i64, EE_SCREENS_SE_INSTRUCTIONS_LOCALIZATION_EDIT_BOX as i64);
-}
-
-/// Once EESERBUnitTypes.cpp's static_assert "the alignments".
-#[test]
-fn eeserbunittypes_cpp_the_alignments() {
-    assert_eq!(EE_SCREENS_SEPL_ALIGN_LEFT as i64, c("kTextAlignLeft"));
-    assert_eq!(EE_SCREENS_SEPL_ALIGN_CENTER as i64, c("kTextAlignCenter"));
-}
-
-/// Once EESERBUnitTypes.cpp's static_assert "modes".
-#[test]
-fn eeserbunittypes_cpp_modes() {
-    assert_eq!(EE_SCREENS_SEPL_SHOWN as i64, c("kDisplayModeShown"));
-    assert_eq!(EE_SCREENS_SEPL_HIDDEN as i64, c("kDisplayModeHidden"));
-}
-
-/// Once EESERBUnitTypes.cpp's static_assert "the triggers".
-#[test]
-fn eeserbunittypes_cpp_the_triggers() {
-    assert_eq!(EE_SCREENS_SEPL_TRIGGER_RANGE as i64, c("kControlTriggerRangeChanged"));
-    assert_eq!(EE_SCREENS_SEPL_TRIGGER_CHECKED as i64, c("kControlTriggerChecked"));
-    assert_eq!(EE_SCREENS_SEPL_TRIGGER_SELECTION as i64, c("kControlTriggerSelectionChanged"));
 }
 
 /// Once EESERBUnitTypes.cpp's static_assert "the strings".
@@ -155,10 +128,6 @@ fn eesetseffect_cpp_editor_effects_rs_s_values() {
     assert_eq!(EE_SCREENS_SE_TRIGGER_SCREEN_NAME_LABEL as i64, 0x7dc);
     assert_eq!(EE_SCREENS_SE_TRIGGER_SCREEN_DUPLICATE_BUTTON as i64, 0x7d6);
     assert_eq!(EE_SCREENS_SE_TRIGGER_SCREEN_DELETE_BUTTON as i64, 0x7d7);
-    assert_eq!(c("kControlTriggerRangeChanged"), 0x3e8);
-    assert_eq!(c("kControlTriggerChecked"), 0x3e9);
-    assert_eq!(c("kControlTriggerSelectionChanged"), 0x3eb);
-    assert_eq!(c("kControlTriggerButtonUp"), 0x3f0);
     assert_eq!(c("kTextAlignLeft"), 0);
     assert_eq!(c("kTextAlignCenter"), 1);
     assert_eq!(c("kTextAlignRight"), 2);
@@ -183,8 +152,6 @@ fn eesetseffect_cpp_editor_conditions_rs_s_values() {
     assert_eq!(EE_SCENARIO_SM_CONDITION_CHAT_MESSAGE_CONTAINS as i64, 7);
     assert_eq!(EE_SCREENS_SE_TS_CONDITION_TITLE_LABEL as i64, 0x8fc);
     assert_eq!(EE_SCREENS_SE_TS_CONDITION_TYPE_COMBO_BOX as i64, 0x8fd);
-    assert_eq!(c("kControlTriggerUnchecked"), 0x3ea);
-    assert_eq!(c("kControlTriggerEnterPressed"), 0x3f1);
 }
 
 /// Once EESETSEffect.cpp's static_assert "editor_trigx.rs's values".
@@ -332,7 +299,7 @@ fn eeuifsemap_cpp_editor_map_rs_s_ids() {
 /// Once EEUIFSETRBPaintType.cpp's static_assert "ee/EESEARust.h's event kinds".
 #[test]
 fn eeuifsetrbpainttype_cpp_ee_eesearust_h_s_event_kinds() {
-    assert_eq!(EE_SCREENS_SEE_PER_PLAYER_LABEL_ID as i64, EE_SCREENS_SE_RB_UNIT_TYPES_PER_PLAYER_COUNT_LABEL as i64);
+    assert_eq!(PER_PLAYER_COUNT as i64, EE_SCREENS_SE_RB_UNIT_TYPES_PER_PLAYER_COUNT_LABEL as i64);
 }
 
 /// Once EEUIFSETerrain.cpp's static_assert "editor_terrain.rs's ids".
@@ -371,7 +338,7 @@ fn eeuifscenarioeditor_cpp_editor_form_rs_s_numbers() {
     assert_eq!(c("IDS_CIVILIZATION_BUILDER_TOOL"), EE_SCREENS_SEFM_IDS_CIVILIZATION_BUILDER_TOOL as i64);
 }
 
-/// The constructor's music file name (`ee_screens_sefm_construct`).
+/// The constructor's music file name (`construct_editor`).
 #[test]
 fn the_form_music_none() {
     assert_eq!(EE_SCREENS_SEFM_IDS_SE_MAP_NONE as i64, c("IDS_SE_MAP_NONE"));

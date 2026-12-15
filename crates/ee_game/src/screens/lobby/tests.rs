@@ -47,12 +47,12 @@ fn the_single_player_setup() {
     assert_eq!((r.menu, r.text, r.controls), (1, EE_SCREENS_LOBBY_TEXT_COMPUTER, [2, 1, 2, 1]));
     // the host edits the computer's team, citizens and engine; nobody's ready box shows in a single-player game
     let p = player_plan(&computer, &c);
-    assert_eq!((p.ready, p.team, p.citizens, p.engine, p.ping), ([0, 0], [1, 0], [1, 0], [1, 0], 0));
+    assert_eq!((p.ready, p.team, p.citizens, p.engine), ([0, 0], [1, 0], [1, 0], [1, 0]));
     let p = player_plan(&human, &c);
     assert_eq!((p.ready, p.colour, p.team), ([0, 0], [0, 1], [0, 1]));
     // the computer's type box is the host's to change
     let n = name_plan(&computer, &c);
-    assert_eq!((n.box_mode, n.label_mode, n.colour, n.box_dirty), (1, 0, EE_SCREENS_LOBBY_WHITE, true));
+    assert_eq!((n.box_mode, n.label_mode), (1, 0));
     let closed = slot(4, 5, false);
     assert_eq!(host_row(&closed, &c).text, EE_SCREENS_LOBBY_TEXT_CLOSED);
 }
@@ -67,17 +67,12 @@ fn rows_past_eight_never_show() {
 }
 
 #[test]
-fn a_saved_games_open_slots_are_coloured_by_their_old_owner() {
+fn saved_games_show_open_slot_names_without_a_type_menu() {
     let c = EeScreensLobbyContext { load_type: 2, ..single_player() };
-    let mut open = slot(3, 2, false);
-    open.loaded_type = 1;
+    let open = slot(3, 2, false);
     let n = name_plan(&open, &c);
-    assert_eq!((n.colour, n.box_dirty, n.box_mode, n.label_mode), (EE_SCREENS_LOBBY_RED, false, 0, 1));
-    open.loaded_type = 0;
-    assert_eq!(name_plan(&open, &c).colour, EE_SCREENS_LOBBY_YELLOW);
+    assert_eq!((n.box_mode, n.label_mode), (0, 1));
     assert_eq!(host_row(&open, &c).text, EE_SCREENS_LOBBY_TEXT_NAME);
-    let observer = slot(2, 3, false);
-    assert_eq!(name_plan(&observer, &c).colour, EE_SCREENS_LOBBY_GREEN);
 }
 
 #[test]
@@ -105,7 +100,6 @@ fn a_clients_rows() {
     assert_eq!(client_row(&other, &c).controls, [0, 0, 0, 0]);
     assert_eq!(name_plan(&me, &c).box_mode, 1); // not ready yet: the own type box
     assert_eq!(name_plan(&other, &c).box_mode, 0);
-    assert_eq!(player_plan(&other, &c).ping, 1);
     assert_eq!(player_plan(&me, &c).ready, [1, 0]);
 }
 

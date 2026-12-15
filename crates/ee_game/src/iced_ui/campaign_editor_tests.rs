@@ -16,11 +16,14 @@ const SIZE: Size = Size::new(1024.0, 768.0);
 struct FakeCampaignEditorHost {
     strings: BTreeMap<u32, String>,
     edits: BTreeMap<u32, String>,
+    labels: BTreeMap<u32, String>,
     lists: BTreeMap<u32, Vec<String>>,
     selected: BTreeMap<u32, usize>,
     combos: BTreeMap<u32, Vec<String>>,
     combo_sel: BTreeMap<u32, usize>,
     unlocked: bool,
+    description_scroll: Option<EditScroll>,
+    description_top: Option<u32>,
 }
 
 impl FakeCampaignEditorHost {
@@ -84,6 +87,10 @@ impl CampaignEditorUiHost for FakeCampaignEditorHost {
         self.edits.get(&control).cloned().unwrap_or_default()
     }
 
+    fn label(&mut self, control: u32) -> String {
+        self.labels.get(&control).cloned().unwrap_or_default()
+    }
+
     fn list_lines(&mut self, control: u32) -> Vec<String> {
         self.lists.get(&control).cloned().unwrap_or_default()
     }
@@ -102,6 +109,14 @@ impl CampaignEditorUiHost for FakeCampaignEditorHost {
 
     fn is_unlocked(&mut self) -> bool {
         self.unlocked
+    }
+
+    fn description_scroll(&mut self) -> Option<EditScroll> {
+        self.description_scroll.clone()
+    }
+
+    fn description_top(&mut self) -> Option<u32> {
+        self.description_top
     }
 }
 
@@ -190,10 +205,12 @@ fn update_handles_metadata_scenario_reorder_and_matches_toolkit_event_ids() {
     assert_eq!(screen.update(Message::NewCampaign), vec![Action::Event(event_for_control(202))]);
     assert_eq!(screen.update(Message::SaveCampaign), vec![Action::Event(event_for_control(193))]);
     assert_eq!(screen.update(Message::DeleteCampaign), vec![Action::Event(event_for_control(191))]);
+    assert!(screen.update(Message::SelectCampaign(0)).is_empty(), "the initial row is already selected");
     assert_eq!(
         screen.update(Message::SelectCampaign(1)),
-        vec![Action::SelectListLine { control: CTL_FILE_LIST, line: 1 }, Action::Event(event_for_control(194))]
+        vec![Action::SelectListLine { control: CTL_FILE_LIST, line: 1 }]
     );
+    assert!(screen.update(Message::SelectCampaign(1)).is_empty(), "no second load on a double click");
     assert_eq!(screen.update(Message::OpenScenarioEditor), vec![Action::Event(event_for_control(199))]);
     assert_eq!(screen.update(Message::CloseToMainMenu), vec![Action::Event(event_for_control(198))]);
     screen.update(Message::PasswordChanged("secret".into()));
@@ -254,6 +271,90 @@ fn simulator_probes_and_clicks_campaign_editor() {
 }
 
 #[test]
+fn locked_campaign_shows_read_only_labels_and_keeps_common_controls_active() {
+    theme::load_test_fonts();
+    let mut host = FakeCampaignEditorHost::sample();
+    let mut screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    screen.update(Message::SelectAsset(0));
+    host.unlocked = false;
+    host.labels.insert(25, "Author from the label".into());
+    host.labels.insert(27, "A locked campaign".into());
+    screen.set_snapshot(Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().author, "Author from the label");
+    assert_eq!(screen.snapshot().description, "A locked campaign");
+    assert_eq!(screen.snapshot().background_label, "");
+    assert_eq!(screen.selected_asset, None);
+
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probes = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let keys: Vec<_> = probes.iter().map(|p| p.key).collect();
+    for key in [
+        "ce_input_name",
+        "ce_input_civ",
+        "ce_input_author",
+        "ce_input_email",
+        "ce_input_description",
+        "ce_bg_next",
+        "ce_btn_save",
+        "ce_btn_add",
+        "ce_btn_remove",
+        "ce_btn_move_up",
+        "ce_btn_move_down",
+        "ce_list_available",
+        "ce_list_scenarios",
+        "ce_list_assets",
+    ] {
+        assert!(!keys.contains(&key), "editable control present while locked: {key}");
+    }
+    for key in [
+        "ce_input_password",
+        "ce_btn_password_ok",
+        "ce_btn_new",
+        "ce_btn_delete",
+        "ce_list_campaigns",
+        "ce_btn_editor",
+        "ce_btn_main_menu",
+    ] {
+        assert!(keys.contains(&key), "missing common control: {key}");
+    }
+
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    // Save, Add and the first available scenario are now labels.
+    for (x, y) in [(225.0, 86.0), (512.0, 441.0), (50.0, 427.0)] {
+        let at = iced_core::Point::new(x, y);
+        ui.point_at(at);
+        ui.simulate(ee_iced::events::click_at(at));
+    }
+    ui.click("OK").expect("submit password");
+    ui.click("Back").expect("exit campaign editor");
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::SubmitPassword, Message::CloseToMainMenu]);
+
+    let locked = screen.snapshot().clone();
+    for message in [
+        Message::AuthorChanged("changed".into()),
+        Message::CycleBackground(1),
+        Message::SelectAvailable(0),
+        Message::AddScenario,
+        Message::SaveCampaign,
+    ] {
+        assert!(screen.update(message).is_empty());
+    }
+    assert_eq!(screen.snapshot(), &locked);
+    assert_eq!(
+        screen.update(Message::PasswordChanged("test".into())),
+        [Action::SetEditText { control: CTL_PASSWORD_EDIT, text: "test".into() }]
+    );
+    assert!(screen.update(Message::SubmitPassword).contains(&Action::Event(EE_SCREENS_CE_PASSWORD)));
+    assert!(screen.update(Message::SaveCampaign).is_empty(), "wait for the host to confirm");
+
+    host.unlocked = true;
+    screen.set_snapshot(Snapshot::read(&mut host));
+    assert_eq!(screen.snapshot().author, "Homer");
+    assert_eq!(screen.update(Message::SaveCampaign), [Action::Event(EE_SCREENS_CE_SAVE)]);
+}
+
+#[test]
 fn golden_snapshots_for_campaign_editor() {
     theme::load_test_fonts();
     let mut host = FakeCampaignEditorHost::sample();
@@ -282,4 +383,133 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let mut host = FakeCampaignEditorHost::sample();
     let screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("campaign_editor", |size| screen.view::<Cpu>(size));
+}
+
+#[test]
+fn the_assets_list_selects_a_line_as_the_toolkits_list_does() {
+    theme::load_test_fonts();
+    let mut host = FakeCampaignEditorHost::sample();
+    let mut screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let list = probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").bounds;
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let at = iced_core::Point::new(list.x + 20.0, list.y + 4.0);
+    ui.point_at(at);
+    ui.simulate(ee_iced::events::click_at(at));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SelectAsset(0)]);
+    // the line's selection is the list's own: no toolkit action; a line past the list clears it
+    assert_eq!(screen.update(Message::SelectAsset(1)), vec![]);
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let label = &probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").label;
+    assert_eq!(label, "briefing.mp3");
+    screen.update(Message::SelectAsset(9));
+    // new lines clear it
+    screen.update(Message::SelectAsset(1));
+    let mut other = FakeCampaignEditorHost::sample();
+    other.lists.insert(CTL_ASSETS_LIST, vec!["rome_bg.jpg".into()]);
+    screen.set_snapshot(Snapshot::read(&mut other));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let label = &probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").label;
+    assert_eq!(label, "1 items");
+}
+
+/// The description box's toolkit state with 30 lines, lines 4..19 shown, and its bar at the box's right (the
+/// thumb a third down).
+fn overflowing_description() -> EditScroll {
+    EditScroll {
+        lines: (1..=30).map(|i| format!("Description line {i}")).collect(),
+        scroll: edit_scroll::ListScroll { top: 4, shown: 15, thumb: Some([994, 200, 1012, 260]), track_top: None },
+        bar: [993, 137, 1012, 382],
+    }
+}
+
+#[test]
+fn the_description_box_shows_the_toolkits_lines_and_bar() {
+    theme::load_test_fonts();
+    let mut host = FakeCampaignEditorHost::sample();
+    // the lines fit: no bar, the box keeps the bar's 20 pixels
+    host.description_scroll = Some(EditScroll {
+        lines: vec!["A three-part Bronze Age campaign.".into()],
+        scroll: edit_scroll::ListScroll { top: 0, shown: 15, thumb: None, track_top: None },
+        bar: [993, 137, 1012, 382],
+    });
+    let screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let fitted = probed.iter().find(|p| p.key == "ce_input_description").expect("the description box").bounds;
+    assert!(!probed.iter().any(|p| p.key == "list_scroll_slider"), "no bar while the lines fit");
+
+    host.description_scroll = Some(overflowing_description());
+    let screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let wide = probed.iter().find(|p| p.key == "ce_input_description").expect("the description box").bounds;
+    assert!(wide.width > fitted.width + 15.0, "the box widens over the bar: {fitted:?} -> {wide:?}");
+    assert!(probed.iter().any(|p| p.key == "list_scroll_slider"), "the bar shows while the lines overflow");
+
+    // the arrows step the toolkit's bar
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    for at in [iced_core::Point::new(1002.0, 145.0), iced_core::Point::new(1002.0, 375.0)] {
+        ui.point_at(at);
+        ui.simulate(ee_iced::events::click_at(at));
+    }
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    let calls: Vec<Message> =
+        [-1, 1].map(|by| Message::DescriptionScroll(ListScrollCall::Step { control: CTL_DESCRIPTION_EDIT, by })).into();
+    assert_eq!(msgs, calls);
+    // an arrow steps the bar a line within its range (on another screen: this one's picture is the golden's)
+    let mut stepped = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(stepped.update(calls[1].clone()), vec![Action::DescriptionTop(5)]);
+    assert_eq!(stepped.update(calls[0].clone()), vec![Action::DescriptionTop(4)]);
+    // the wheel is not the box's
+    let wheel = Message::DescriptionScroll(ListScrollCall::Wheel { control: CTL_DESCRIPTION_EDIT, by: 1 });
+    assert_eq!(stepped.update(wheel), vec![]);
+
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    check_snapshot(&mut ui, "campaign_editor_description_scrolled");
+}
+
+#[test]
+fn the_model_backed_description_box_wraps_and_scrolls_its_text_as_the_toolkits_box() {
+    theme::load_test_fonts();
+    let mut host = FakeCampaignEditorHost::sample();
+    host.description_top = Some(0);
+    let screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let es = screen.snapshot().description_scroll.clone().expect("laid out from the text");
+    assert_eq!(es.lines, ["A three-part Bronze Age campaign."]);
+    assert_eq!((es.scroll.top, es.scroll.thumb), (0, None), "the lines fit: no bar");
+    assert!(es.scroll.shown > 10, "{es:?}");
+    // a long text wraps at word breaks into more lines than the box shows: its bar, its thumb at the top
+    let text: String = (0..60).map(|i| format!("word{i} ")).collect();
+    host.edits.insert(CTL_DESCRIPTION_EDIT, text.clone());
+    let mut screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let es = screen.snapshot().description_scroll.clone().unwrap();
+    assert!(es.lines.len() > 1 && es.lines.concat() == text, "{:?}", es.lines);
+    let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    host.edits.insert(CTL_DESCRIPTION_EDIT, text);
+    screen.set_snapshot(Snapshot::read(&mut host));
+    let es = screen.snapshot().description_scroll.clone().unwrap();
+    let thumb = es.scroll.thumb.expect("the bar");
+    assert_eq!(es.scroll.track_top, Some(thumb[1]));
+    // its arrows step the box's value, which the screen lays out again and hands to its model
+    let step = |by| Message::DescriptionScroll(ListScrollCall::Step { control: CTL_DESCRIPTION_EDIT, by });
+    assert_eq!(screen.update(step(1)), vec![Action::DescriptionTop(1)]);
+    let es = screen.snapshot().description_scroll.clone().unwrap();
+    assert_eq!(es.scroll.top, 1);
+    assert!(es.scroll.thumb.unwrap()[1] > thumb[1]);
+    // typing sets the text: the bar back at the top
+    screen.update(Message::DescriptionChanged("short".into()));
+    assert_eq!(screen.snapshot().description_top, Some(0));
+}
+
+#[test]
+fn the_buttons_events_are_their_triggers() {
+    assert_eq!(control_event(4), Some(crate::screens::campaign_editor::EE_SCREENS_CE_SAVE));
+    assert_eq!(control_event(21), Some(crate::screens::campaign_editor::EE_SCREENS_CE_MAIN_SCREEN));
+    assert_eq!(control_event(39), Some(crate::screens::campaign_editor::EE_SCREENS_CE_PASSWORD));
+    assert_eq!(control_event(10), None, "the campaign list's event is its selection's");
 }

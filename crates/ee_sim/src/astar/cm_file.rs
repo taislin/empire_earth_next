@@ -3,11 +3,7 @@
 //! EERestoreContinentRegions): a 32-bit size, then the bytes of `cm_io::write_regions`. A load keeps the block until
 //! the regions are put back at the game's start (`cm_restore.rs`); a failed read keeps none.
 
-use std::ffi::c_void;
-
-use ee_base::fs::{CppFile, FsFile, FsWrite};
-
-use crate::astar::cm::EeAStarCmRecord;
+use ee_base::fs::{FsFile, FsWrite};
 
 /// `kErrorOK`, `kErrorBeyondEnd` (lle/LowLevelEngineCore.h)
 const ERROR_OK: i32 = 0;
@@ -42,35 +38,24 @@ pub fn load(file: &mut impl FsFile) -> (i32, Vec<u8>) {
     (result, bytes)
 }
 
-impl EeAStarCmRecord {
-    /// `EESaveContinentRegions`: the manager's regions into the save.
-    ///
-    /// # Safety
-    /// `file` is the save's `FSFile*`, open for writing.
-    pub fn save_regions(&self, file: *mut c_void) -> i32 {
-        save(&mut CppFile(file), &crate::astar::cm_io::write_regions(self))
-    }
+/// Capture the manager registered by this save's world and the areas it owns.
+/// The caller writes these bytes only after releasing the world borrow.
+pub fn encode_regions(world: &crate::World) -> Vec<u8> {
+    let manager = super::world_view::RegisteredManager::in_world(world).record().expect("registered continent manager");
+    super::cm_io::write_regions_in(world, manager)
 }
 
-/// `EELoadContinentRegions`: the save's block, kept for the start of the game.
-///
-/// # Safety
-/// `file` is the save's C++ `FSFile*`, open for reading.
-pub fn ee_astar_cm_load_regions(file: *mut c_void) -> i32 {
-    crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions.clear());
-    let (result, bytes) = load(&mut CppFile(file));
-    crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions = bytes);
-    result
+/// Install a block read by [`load`] into this save's destination world.
+/// A failed or empty read must discard any block staged by a previous load.
+pub fn stage_regions(world: &mut crate::World, bytes: Vec<u8>) {
+    world.cm_loaded_regions = bytes;
 }
 
-/// `EEContinentRegionsPending`: a loaded block waits.
-pub fn ee_astar_cm_regions_pending() -> bool {
-    crate::world::game_hooks::with_world(|w| !w.cm_loaded_regions.is_empty())
-}
-
-/// The loaded block, taken (none left).
-pub fn take_loaded() -> Vec<u8> {
-    crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.cm_loaded_regions))
+/// Hand a pending save block to the startup sequence once. The caller keeps
+/// the owned bytes while players and the map are prepared, without a world borrow.
+pub fn take_regions(world: &mut crate::World) -> Option<Vec<u8>> {
+    let block = std::mem::take(&mut world.cm_loaded_regions);
+    (!block.is_empty()).then_some(block)
 }
 
 #[cfg(test)]
@@ -111,6 +96,16 @@ mod tests {
     }
 
     #[test]
+    fn pending_regions_are_consumed_once() {
+        let mut loaded = crate::World::new();
+        let mut other = crate::World::new();
+        stage_regions(&mut loaded, vec![1, 2, 3]);
+        assert!(take_regions(&mut other).is_none());
+        assert_eq!(take_regions(&mut loaded), Some(vec![1, 2, 3]));
+        assert!(take_regions(&mut loaded).is_none());
+    }
+
+    #[test]
     fn a_block_reads_back_as_written() {
         let mut m = Mem { data: Vec::new(), at: 0 };
         assert_eq!(save(&mut m, b"regions"), ERROR_OK);
@@ -126,7 +121,12 @@ mod tests {
     #[test]
     fn a_short_block_keeps_nothing() {
         let mut m = Mem { data: vec![9, 0, 0, 0, 1, 2, 3], at: 0 };
-        assert_eq!(load(&mut m), (ERROR_BEYOND_END, Vec::new()));
+        let mut world = crate::World::new();
+        stage_regions(&mut world, vec![8, 9]);
+        let (result, bytes) = load(&mut m);
+        assert_eq!(result, ERROR_BEYOND_END);
+        stage_regions(&mut world, bytes);
+        assert!(take_regions(&mut world).is_none());
         let mut none = Mem { data: vec![1, 0], at: 0 };
         assert_eq!(load(&mut none).0, ERROR_BEYOND_END);
     }

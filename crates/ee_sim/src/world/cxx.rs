@@ -13,10 +13,6 @@ pub struct EeCxxMap {
 pub struct EeCxxReadWriteLock {
     _opaque: [u8; 0],
 }
-/// `class TSCriticalSection` (the ghost units' lock).
-pub struct EeCxxCriticalSection {
-    _opaque: [u8; 0],
-}
 /// `class EEEffectManager`.
 pub struct EeCxxEffectManager {
     _opaque: [u8; 0],

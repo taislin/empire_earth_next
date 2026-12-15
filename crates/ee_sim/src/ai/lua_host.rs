@@ -27,7 +27,6 @@
 #![allow(clippy::missing_safety_doc)] // each function's contract is its doc's "Safety:"
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
@@ -77,7 +76,7 @@ pub fn status_name(s: u32) -> &'static CStr {
 }
 
 /// A line of script output (print).
-pub type WriteFn = fn(context: *mut c_void, text: &CStr);
+pub type WriteFn = Rc<dyn Fn(&CStr)>;
 /// The extension's setup (`EECPLuaConfig::mOpen`): called with the `ai` table on top; may raise a Lua error.
 pub(crate) type OpenFn = fn(l: LuaCtx<'_>, context: *mut c_void);
 /// Script file reader: given a game-relative path, returns the file bytes if present.
@@ -85,30 +84,39 @@ pub type ReadFn = Box<dyn FnMut(&str) -> Option<Vec<u8>>>;
 
 /// What the state is made with (`EECPLuaConfig`).
 pub struct Config {
+    /// The services associated with this script, shared with its simulation world.
+    pub session: std::sync::Arc<crate::ai::Session>,
     pub seed: u64,
     pub memory_limit: usize,
     pub budget: i64,
     pub read: Option<ReadFn>,
     pub write: Option<WriteFn>,
-    pub write_context: *mut c_void,
     pub check_memory: bool,
+    /// Only gameplay scripts install world bindings. Save checks and
+    /// standalone replay interpreters never inherit another state's world.
+    pub(crate) world: Option<(crate::world::view::WorldPublication, &'static dyn crate::world::game_hooks::GameWorld)>,
     pub(crate) open: Option<OpenFn>,
     pub open_context: *mut c_void,
 }
 
-/// Allocator accounting passed as Lua's `lua_Alloc` userdata (pinned in `Box<AllocState>`).
+/// Stable userdata held by LuaHost from before lua_newstate until lua_close returns.
+/// Allocation can occur while the host is borrowed. Its counters are disjoint from that borrow.
 struct AllocState {
+    // Keep the read outside the mutable host. A binding may call back into
+    // the host or raise via longjmp, so its stack cannot own this token.
+    world: Option<(crate::world::WorldRead, &'static dyn crate::world::game_hooks::GameWorld)>,
+    host: RefCell<Host>,
     bytes: AtomicUsize,
     peak: AtomicUsize,
     limit: usize,
     failed: AtomicBool,
 }
 
-/// One state, owned by [`LuaHost`] via `Rc<RefCell<Host>>` and indexed by `NonNull<lua_State>`
-/// in the thread-local [`HOSTS`] table for Lua callbacks.
+/// The mutable part of a single Lua state, shared only with that state's callbacks.
 struct Host {
+    #[cfg(test)]
+    replay_output: String,
     config: Config,
-    l: *mut lua_State,
     rng: u64,
     used: i64,
     over_budget: bool,
@@ -124,33 +132,16 @@ struct Host {
     sort_scratch: Vec<i64>,
 }
 
-thread_local! {
-    static HOSTS: RefCell<BTreeMap<NonNull<lua_State>, Rc<RefCell<Host>>>> = const { RefCell::new(BTreeMap::new()) };
-}
-
 /// Owning handle to a sandboxed Lua 5.5 state (`EECPLuaState`).
 pub struct LuaHost {
-    host: Rc<RefCell<Host>>,
-    alloc: Box<AllocState>,
+    state: Option<NonNull<lua_State>>,
+    alloc: Rc<AllocState>,
     error: Vec<u8>,
 }
 
 impl Drop for LuaHost {
     fn drop(&mut self) {
-        let l = {
-            let mut h = self.host.borrow_mut();
-            std::mem::replace(&mut h.l, ptr::null_mut())
-        };
-        if let Some(nn) = NonNull::new(l) {
-            HOSTS.with(|m| {
-                m.borrow_mut().remove(&nn);
-            });
-            // SAFETY: `l` was created by `lua_newstate` in `LuaHost::new` and is closed once here,
-            // while `self.alloc` is still alive until after `drop` finishes.
-            unsafe {
-                lua_close(l);
-            }
-        }
+        self.close();
     }
 }
 
@@ -210,12 +201,42 @@ impl JobOwned {
 
 const LOADED_KEY: &CStr = c"ee.ai.loaded"; // registry: module name -> its value (false while loading)
 
-/// Short-lived access to `l`'s `Host` (never held across a Lua call).
+/// Release the host borrow before invoking any service (which can call back
+/// into the host). Callers must drop the clone before any Lua operation that can raise.
+pub(crate) fn session(l: LuaCtx<'_>) -> std::sync::Arc<crate::ai::Session> {
+    with_host(l, |h| h.config.session.clone())
+}
+
+/// The token is immutable and does not hold a lock. Restrict the reference to
+/// this callback, even if the binding invokes another callback on the same host.
+pub(super) fn with_binding_read<R>(l: LuaCtx<'_>, f: impl FnOnce(Option<&crate::world::WorldRead>) -> R) -> R {
+    with_alloc(l, |alloc| f(alloc.world.as_ref().map(|(token, _)| token)))
+}
+
+/// The cell belongs to the VM's original game. It outlives the VM and the
+/// copy held by a binding carries no lease or guard across Lua errors.
+pub(super) fn binding_owner(l: LuaCtx<'_>) -> &'static dyn crate::world::game_hooks::GameWorld {
+    with_alloc(l, |alloc| alloc.world.as_ref().expect("unit binding requires gameplay").1)
+}
+
+/// Borrow only for the duration of a callback operation. Never carry the guard across a raise.
 fn with_host<R>(l: LuaCtx<'_>, f: impl FnOnce(&mut Host) -> R) -> R {
-    let nn = NonNull::new(l.raw()).expect("live lua_State");
-    let host = HOSTS.with(|m| m.borrow().get(&nn).cloned()).expect("registered LuaHost");
-    let mut guard = host.borrow_mut();
-    f(&mut guard)
+    with_alloc(l, |alloc| f(&mut alloc.host.borrow_mut()))
+}
+
+fn with_alloc<R>(l: LuaCtx<'_>, f: impl FnOnce(&AllocState) -> R) -> R {
+    let state = NonNull::new(l.raw()).expect("live Lua state");
+    let mut data = ptr::null_mut();
+    // SAFETY: the callback receives a live state. lua_getallocf only reads the allocator
+    // and writes its userdata. Only LuaHost::allocate installs our private allocator, always
+    // with the address of its Rc<AllocState>. It is never swapped. The Rc stays alive
+    // through lua_close, including setup failure. Reject foreign states before the cast.
+    let alloc = unsafe {
+        let allocator = lua_getallocf(state.as_ptr(), &mut data);
+        assert!(ptr::fn_addr_eq(allocator, lua_allocate as lua_Alloc) && !data.is_null(), "foreign Lua state");
+        &*data.cast::<AllocState>()
+    };
+    f(alloc)
 }
 
 // ---- the tree -> Lua (inside a protected call: may raise a memory error)
@@ -504,9 +525,11 @@ fn lua_print(ctx: LuaCtx<'_>) -> i32 {
         }
         luaL_pushresult(b);
     }
-    let (write_fn, write_ctx) = with_host(ctx, |h| (h.config.write, h.config.write_context));
-    if let (Some(w), Some(s)) = (write_fn, ctx.to_cstr(-1)) {
-        w(write_ctx, s);
+    // Finish the potentially raising Lua calls before cloning the writer.
+    // Release the host borrow before calling it, so a writer can run another script.
+    let Some(text) = ctx.to_cstr(-1) else { return 0 };
+    if let Some(write) = with_host(ctx, |h| h.config.write.clone()) {
+        write(text);
     }
     0
 }
@@ -1106,13 +1129,37 @@ const MEMORY_VERSION: u8 = 1;
 // ---- the state's entry points (`EECPLuaState`'s methods)
 
 impl LuaHost {
+    pub(crate) fn session(&self) -> std::sync::Arc<crate::ai::Session> {
+        self.host().config.session.clone()
+    }
+
     /// Makes a state (`EECPLuaState::EECPLuaState`): check [`is_open`].
     pub fn new(config: Config) -> LuaHost {
+        let mut host = Self::allocate(config);
+        let Some(state) = host.state else { return host };
+        // SAFETY: allocate returned a live state owned by host.
+        unsafe {
+            lua_atpanic(state.as_ptr(), host_cb::<CB_PANIC>);
+        }
+        let mut j = Job::new(JobKind::Setup);
+        if !host.call(&mut j, None, b"setup") {
+            let e = std::mem::take(&mut host.error);
+            host.close();
+            host.fail(Status::NoState, e);
+        }
+        host
+    }
+
+    /// Create a state before installing any libraries. The unit bindings'
+    /// golden driver installs a smaller set and measures every allocation.
+    fn allocate(mut config: Config) -> LuaHost {
+        let world = config.world.take().map(|(publication, owner)| (publication.read(), owner));
         let rng = config.seed;
         let limit = config.memory_limit;
-        let host_rc = Rc::new(RefCell::new(Host {
+        let host = RefCell::new(Host {
+            #[cfg(test)]
+            replay_output: String::new(),
             config,
-            l: ptr::null_mut(),
             rng,
             used: 0,
             over_budget: false,
@@ -1125,59 +1172,49 @@ impl LuaHost {
             active_job: None,
             job_found: false,
             sort_scratch: Vec::new(),
-        }));
-        let alloc = Box::new(AllocState {
+        });
+        let alloc = Rc::new(AllocState {
+            world,
+            host,
             bytes: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             limit,
             failed: AtomicBool::new(false),
         });
-        let mut host = LuaHost { host: host_rc, alloc, error: Vec::new() };
-        let alloc_ptr = ptr::from_ref(host.alloc.as_ref()).cast_mut().cast();
+        let mut host = LuaHost { state: None, alloc, error: Vec::new() };
+        let alloc_ptr = Rc::as_ptr(&host.alloc).cast_mut().cast();
         // SAFETY: `host.alloc` is heap-allocated and outlives the Lua state; Lua receives it as allocator ud.
         let l = unsafe { lua_newstate(lua_allocate, alloc_ptr, HASH_SEED) };
         let Some(nn) = NonNull::new(l) else {
             host.fail(Status::NoState, b"lua_newstate failed (memory limit too small?)".to_vec());
             return host;
         };
-        host.host.borrow_mut().l = l;
-        HOSTS.with(|m| {
-            m.borrow_mut().insert(nn, Rc::clone(&host.host));
-        });
-        // SAFETY: `l` is a live Lua state created above.
-        unsafe {
-            lua_atpanic(l, host_cb::<CB_PANIC>);
-        }
-        let mut j = Job::new(JobKind::Setup);
-        if !host.call(&mut j, None, b"setup") {
-            let e = std::mem::take(&mut host.error);
-            host.host.borrow_mut().l = ptr::null_mut();
-            HOSTS.with(|m| {
-                m.borrow_mut().remove(&nn);
-            });
-            // SAFETY: `l` is owned by `host`, removed from `HOSTS`, and no Lua call is active.
-            unsafe {
-                lua_close(l);
-            }
-            host.fail(Status::NoState, e);
-        }
+        host.state = Some(nn);
         host
+    }
+
+    fn close(&mut self) {
+        if let Some(state) = self.state.take() {
+            // SAFETY: only lua_newstate supplies this handle. Taking it closes it once,
+            // with no outstanding host borrow and with allocator userdata still live.
+            unsafe { lua_close(state.as_ptr()) }
+        }
     }
 
     /// Shared access to the inner `Host` while no Lua call is active.
     #[inline(always)]
     fn host(&self) -> Ref<'_, Host> {
-        self.host.borrow()
+        self.alloc.host.borrow()
     }
 
     /// Exclusive access to the inner `Host` while no Lua call is active (never held across a Lua API call).
     #[inline(always)]
     fn host_mut(&mut self) -> RefMut<'_, Host> {
-        self.host.borrow_mut()
+        self.alloc.host.borrow_mut()
     }
 
     fn fail(&mut self, status: Status, error: Vec<u8>) -> bool {
-        self.host.borrow_mut().status = status;
+        self.alloc.host.borrow_mut().status = status;
         self.error = error;
         false
     }
@@ -1189,7 +1226,7 @@ impl LuaHost {
     /// Runs a job in lua_pcall with the budget; with `result`, converts the job's result into it.
     fn call(&mut self, job: &mut Job<'_>, result: Option<&mut Value>, what: &[u8]) -> bool {
         self.error.clear();
-        let ctx = {
+        {
             let mut h = self.host_mut();
             h.status = Status::Ok;
             h.active_job = Some(JobOwned::from_job(job));
@@ -1198,8 +1235,8 @@ impl LuaHost {
             h.over_budget = false;
             h.no_file = false;
             h.syntax = false;
-            LuaCtx::from_raw(h.l)
-        };
+        }
+        let ctx = self.ctx();
         self.alloc.failed.store(false, Ordering::Relaxed);
         let base = ctx.get_top();
         ctx.push_cfunction(host_cb::<CB_MESSAGE>);
@@ -1208,11 +1245,11 @@ impl LuaHost {
         let status = ctx.pcall(0, 1, base + 1);
         ctx.set_hook(None, 0, 0);
         {
-            let mut h = self.host_mut();
+            let mut h = self.alloc.host.borrow_mut();
             job.found = h.job_found;
             h.active_job = None;
         }
-        let mut ok = true;
+        let mut failure = None;
         if status != LUA_OK {
             let msg = ctx.to_cstr(-1).map_or(&b"error"[..], CStr::to_bytes);
             let message = joined(what, msg);
@@ -1233,20 +1270,29 @@ impl LuaHost {
                     Status::Runtime
                 }
             };
-            ok = self.fail(s, message);
+            failure = Some((s, message));
         } else if let Some(out) = result {
             let mut c = Converter::new(ctx, b"result");
             match c.convert(-1) {
                 Some(v) => *out = v,
-                None => ok = self.fail(Status::BadValue, joined(what, &c.error)),
+                None => failure = Some((Status::BadValue, joined(what, &c.error))),
             }
         }
         ctx.set_top(base);
-        ok
+        match failure {
+            Some((status, message)) => self.fail(status, message),
+            None => true,
+        }
+    }
+
+    /// TEST ONLY: the raw Lua state for a parse-only test.
+    #[cfg(test)]
+    pub(crate) fn raw_state(&self) -> *mut lua_State {
+        self.state.map_or(std::ptr::null_mut(), |s| s.as_ptr())
     }
 
     pub fn is_open(&self) -> bool {
-        !self.host().l.is_null()
+        self.state.is_some()
     }
     pub fn status(&self) -> Status {
         self.host().status
@@ -1358,8 +1404,7 @@ impl LuaHost {
 
     #[inline(always)]
     fn ctx(&self) -> LuaCtx<'_> {
-        // SAFETY: `self.host().l` is open and owned by `self`.
-        LuaCtx::from_raw(self.host().l)
+        LuaCtx::from_raw(self.state.expect("open Lua state").as_ptr())
     }
 
     /// `GetMemory`: the memory table converted.
@@ -1451,6 +1496,35 @@ impl LuaHost {
     }
 }
 
+/// Run the unit helper golden with its own output and the same allocator,
+/// seed and close semantics as a script. No libraries are loaded implicitly.
+#[cfg(test)]
+pub(super) fn replay(run: impl FnOnce(LuaCtx<'_>, &LuaHost)) -> String {
+    let mut host = LuaHost::allocate(Config {
+        session: Default::default(),
+        world: None,
+        seed: 0,
+        memory_limit: usize::MAX,
+        budget: 0,
+        read: None,
+        write: None,
+        check_memory: false,
+        open: None,
+        open_context: ptr::null_mut(),
+    });
+    assert!(host.is_open());
+    run(host.ctx(), &host);
+    host.close();
+    assert_eq!(host.memory_used(), 0);
+    let mut state = host.host_mut();
+    std::mem::take(&mut state.replay_output)
+}
+
+#[cfg(test)]
+pub(super) fn replay_output(ctx: LuaCtx<'_>, text: &str) {
+    with_host(ctx, |host| host.replay_output.push_str(text));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1458,12 +1532,18 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    thread_local! {
-        static PRINTED: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
-    }
+    #[derive(Default)]
+    struct Printed(Rc<RefCell<Vec<Vec<u8>>>>);
 
-    fn capture(_: *mut c_void, text: &CStr) {
-        PRINTED.with(|p| p.borrow_mut().push(text.to_bytes().to_vec()));
+    impl Printed {
+        fn writer(&self) -> WriteFn {
+            let lines = Rc::clone(&self.0);
+            Rc::new(move |text| lines.borrow_mut().push(text.to_bytes().to_vec()))
+        }
+
+        fn take(&self) -> Vec<Vec<u8>> {
+            self.0.take()
+        }
     }
 
     fn lua_cost(ctx: LuaCtx<'_>) -> i32 {
@@ -1484,6 +1564,132 @@ mod tests {
         l.set_field(-2, c"cost");
         l.push_cfunction(test_cb::<1>);
         l.set_field(-2, c"used");
+    }
+
+    fn config(seed: u64) -> Config {
+        Config {
+            session: Default::default(),
+            world: None,
+            seed,
+            budget: 100_000,
+            memory_limit: 2_000_000,
+            read: None,
+            write: None,
+            check_memory: false,
+            open: Some(open_test),
+            open_context: ptr::null_mut(),
+        }
+    }
+
+    #[test]
+    fn world_binding_is_local_to_its_interpreter_and_releases_the_config_borrow() {
+        struct TestOwner;
+        impl crate::world::game_hooks::GameWorld for TestOwner {
+            fn read(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&crate::World)) {
+                f(&crate::World::new());
+            }
+            fn write(&self, _: &'static std::panic::Location<'static>, _: &mut dyn FnMut(&mut crate::World)) {
+                unreachable!()
+            }
+        }
+        let mut gameplay = config(10);
+        gameplay.world = Some((crate::world::WorldRead::unpublished().publication(), &TestOwner));
+        let script = LuaHost::new(gameplay);
+        let replay = LuaHost::new(config(11));
+        with_binding_read(script.ctx(), |world| {
+            let token = world.expect("configured world");
+            with_binding_read(replay.ctx(), |other| assert!(other.is_none()));
+            with_binding_read(script.ctx(), |nested| assert!(std::ptr::eq(token, nested.unwrap())));
+            let mut visited = false;
+            with_host(script.ctx(), |host| {
+                assert_eq!(host.config.seed, 10);
+                binding_owner(script.ctx()).read(std::panic::Location::caller(), &mut |_| visited = true);
+            });
+            assert!(visited);
+            assert!(token.view().is_none());
+        });
+    }
+
+    #[test]
+    fn state_and_callbacks_share_only_the_configured_session() {
+        let host = LuaHost::new(config(10));
+        let other = LuaHost::new(config(11));
+        let owner = host.session();
+        assert!(std::sync::Arc::ptr_eq(&owner, &session(host.ctx())));
+        assert!(!std::sync::Arc::ptr_eq(&owner, &session(other.ctx())));
+        super::super::chat::push(&owner, 3, b"hello");
+        assert_eq!(super::super::chat::poll(&other.session()), None);
+        assert_eq!(super::super::chat::poll(&session(host.ctx())), Some((3, b"hello".to_vec())));
+    }
+
+    #[test]
+    fn script_output_stays_with_its_writer_during_nested_execution() {
+        let inner = Printed::default();
+        let mut settings = config(15);
+        settings.write = Some(inner.writer());
+        let nested = RefCell::new(LuaHost::new(settings));
+
+        let outer = Printed::default();
+        let writer = outer.writer();
+        let mut settings = config(11);
+        settings.write = Some(Rc::new(move |text| {
+            if nested.borrow_mut().run(b"print('inside')", c"inner", &mut Value::Nil) {
+                writer(text);
+            }
+        }));
+        let mut host = LuaHost::new(settings);
+        assert!(host.run(b"print('first'); print('second')", c"outer", &mut Value::Nil));
+        assert_eq!(outer.take(), [b"first".to_vec(), b"second".to_vec()]);
+        assert_eq!(inner.take(), [b"inside".to_vec(), b"inside".to_vec()]);
+        drop(host);
+        assert_eq!(Rc::strong_count(&outer.0), 1);
+        assert_eq!(Rc::strong_count(&inner.0), 1);
+    }
+
+    #[test]
+    fn a_reader_can_run_and_close_a_different_state() {
+        let mut nested = Some(LuaHost::new(config(15)));
+        let closed = Rc::clone(&nested.as_ref().unwrap().alloc);
+        let mut settings = config(11);
+        settings.read = Some(Box::new(move |_| {
+            let mut host = nested.take()?;
+            let mut value = Value::Nil;
+            if host.run(b"ai.cost(123); return ai.random(2, 2)", c"nested", &mut value)
+                && value == Value::Int(2)
+                && host.used() == 123
+            {
+                Some(b"ai.cost(61); return ai.random(3, 3)".to_vec())
+            } else {
+                None
+            }
+        }));
+        let mut host = LuaHost::new(settings);
+        let mut value = Value::Nil;
+        assert!(host.run(b"return require('inner')", c"outer", &mut value));
+        assert_eq!(value, Value::Int(3));
+        assert_eq!(host.used(), 61);
+        assert_eq!(closed.bytes.load(Ordering::Relaxed), 0);
+        assert!(host.memory_used() > 0);
+        let mut expected = 11;
+        lua_value::splitmix(&mut expected);
+        assert_eq!(host.rng_state(), expected);
+    }
+
+    #[test]
+    fn failed_setup_releases_the_state_once() {
+        let mut settings = config(5);
+        settings.open = Some(|ctx, _| {
+            ctx.error_msg(c"setup failed");
+        });
+        let host = LuaHost::new(settings);
+        assert!(!host.is_open());
+        assert_eq!(host.status(), Status::NoState);
+        assert!(contains(host.error(), b"setup failed"));
+        assert!(host.memory_peak() > 0);
+        assert_eq!(host.memory_used(), 0);
+        let alloc = Rc::downgrade(&host.alloc);
+        drop(host);
+        assert!(alloc.upgrade().is_none());
     }
 
     fn make_reader(folder: PathBuf) -> ReadFn {
@@ -1542,7 +1748,7 @@ mod tests {
         String::from_utf8_lossy(&b[..end]).into_owned()
     }
 
-    fn report(out: &mut Vec<String>, hr: &LuaHost, what: &str, ok: bool, result: Option<&Value>) {
+    fn report(printed: &Printed, out: &mut Vec<String>, hr: &LuaHost, what: &str, ok: bool, result: Option<&Value>) {
         let mut line = format!(
             "{what} -> {} status={} instr={} mem={} peak={} rng={}",
             if ok { "ok" } else { "FAIL" },
@@ -1559,11 +1765,9 @@ mod tests {
         if !hr.error().is_empty() {
             out.extend(format!("  error: {}", c_text(hr.error())).split('\n').map(str::to_string));
         }
-        PRINTED.with(|p| {
-            for t in p.borrow_mut().drain(..) {
-                out.extend(format!("  print: {}", c_text(&t)).split('\n').map(str::to_string));
-            }
-        });
+        for t in printed.take() {
+            out.extend(format!("  print: {}", c_text(&t)).split('\n').map(str::to_string));
+        }
     }
 
     fn hex(b: &[u8]) -> String {
@@ -1573,6 +1777,7 @@ mod tests {
     /// golden_lua.txt's part B: the driver's commands (chunks.txt) on the Rust state.
     fn part_b(chunks: &str, folder: &std::path::Path) -> Vec<String> {
         let mut out = vec!["== part B".to_string()];
+        let printed = Printed::default();
         let lines: Vec<&str> = chunks.lines().collect();
         let mut h: Option<LuaHost> = None;
         let mut saved: Vec<u8> = Vec::new();
@@ -1589,19 +1794,20 @@ mod tests {
                 "new" => {
                     let flags = num(5);
                     let config = Config {
+                        session: Default::default(),
+                        world: None,
                         seed: num(1) as u64,
                         budget: num(2),
                         memory_limit: num(3) as usize,
                         check_memory: num(4) != 0,
                         read: if flags & 2 != 0 { None } else { Some(make_reader(folder.to_path_buf())) },
-                        write: if flags & 4 != 0 { None } else { Some(capture) },
-                        write_context: ptr::null_mut(),
+                        write: if flags & 4 != 0 { None } else { Some(printed.writer()) },
                         open: if flags & 1 != 0 { Some(open_test) } else { None },
                         open_context: ptr::null_mut(),
                     };
                     let host = LuaHost::new(config);
                     out.push(format!("new {} open={}", &l[4..], host.is_open() as i32));
-                    report(&mut out, &host, "new", host.is_open(), None);
+                    report(&printed, &mut out, &host, "new", host.is_open(), None);
                     h = Some(host);
                 }
                 "run" => {
@@ -1618,18 +1824,18 @@ mod tests {
                     // EECPLuaState::Run takes a C string (strlen)
                     let len = src.bytes().position(|c| c == 0).unwrap_or(src.len());
                     let ok = host.run(&src.as_bytes()[..len], &name, &mut r);
-                    report(&mut out, host, &format!("run {}", words[1]), ok, Some(&r));
+                    report(&printed, &mut out, host, &format!("run {}", words[1]), ok, Some(&r));
                 }
                 "load" => {
                     let host = h.as_mut().unwrap();
                     let m = std::ffi::CString::new(words[1]).unwrap();
                     let ok = host.load(Some(&m), false);
-                    report(&mut out, host, l, ok, None);
+                    report(&printed, &mut out, host, l, ok, None);
                 }
                 "reload" => {
                     let host = h.as_mut().unwrap();
                     let ok = host.load(None, true);
-                    report(&mut out, host, l, ok, None);
+                    report(&printed, &mut out, host, l, ok, None);
                 }
                 "init" | "step" => {
                     let host = h.as_mut().unwrap();
@@ -1638,7 +1844,7 @@ mod tests {
                     let mut found = false;
                     let name = if words[0] == "init" { c"init" } else { c"step" };
                     let ok = host.entry(name, words[0] == "init", &v, 0, &mut o, &mut found);
-                    report(&mut out, host, l, ok, Some(&o));
+                    report(&printed, &mut out, host, l, ok, Some(&o));
                 }
                 "opt" => {
                     let host = h.as_mut().unwrap();
@@ -1647,7 +1853,14 @@ mod tests {
                     let mut o = Value::Nil;
                     let mut found = true;
                     let ok = host.entry(&name, true, &v, num(3), &mut o, &mut found);
-                    report(&mut out, host, &format!("{l}{}", if found { " found" } else { " notfound" }), ok, Some(&o));
+                    report(
+                        &printed,
+                        &mut out,
+                        host,
+                        &format!("{l}{}", if found { " found" } else { " notfound" }),
+                        ok,
+                        Some(&o),
+                    );
                 }
                 "save" => {
                     let host = h.as_mut().unwrap();
@@ -1656,7 +1869,7 @@ mod tests {
                     if !ok {
                         b.clear();
                     }
-                    report(&mut out, host, l, ok, None);
+                    report(&printed, &mut out, host, l, ok, None);
                     out.push(format!("  bytes {} {}", b.len(), hex(&b)));
                     if ok {
                         saved = b;
@@ -1674,13 +1887,13 @@ mod tests {
                         b[n] ^= 0x41;
                     }
                     let ok = host.restore_memory(&b);
-                    report(&mut out, host, l, ok, None);
+                    report(&printed, &mut out, host, l, ok, None);
                 }
                 "getmem" => {
                     let host = h.as_mut().unwrap();
                     let m = host.get_memory();
                     let ok = m.is_some();
-                    report(&mut out, host, l, ok, Some(m.as_ref().unwrap_or(&Value::Nil)));
+                    report(&printed, &mut out, host, l, ok, Some(m.as_ref().unwrap_or(&Value::Nil)));
                 }
                 "rand" => out.push(format!("rand {}", h.as_mut().unwrap().random())),
                 _ => out.push(format!("unknown command {l}")),
@@ -1733,22 +1946,19 @@ mod tests {
         // globals are the game's). The path is the checkout's data/ai beside crates/ee_sim.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/ai");
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
             check_memory: false,
             read: None,
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
         let host = LuaHost::new(config);
-        let l = {
-            let h = host.host.borrow();
-            h.l
-        };
-        let ctx = LuaCtx::from_raw(l);
+        let ctx = LuaCtx::from_raw(host.raw_state());
         let mut checked = 0;
         let mut stack: Vec<std::path::PathBuf> = vec![root.clone()];
         while let Some(dir) = stack.pop() {
@@ -1781,6 +1991,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -1791,8 +2003,7 @@ mod tests {
                 let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
                 std::fs::read(read_root.join(rel)).ok()
             })),
-            write: Some(capture),
-            write_context: ptr::null_mut(),
+            write: None,
             open: Some(open_test),
             open_context: ptr::null_mut(),
         };
@@ -1825,6 +2036,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -1835,7 +2048,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -1930,6 +2142,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -1940,7 +2154,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2010,6 +2223,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2020,7 +2235,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2096,6 +2310,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -2106,7 +2322,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2144,6 +2359,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2154,7 +2371,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2249,6 +2465,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2259,7 +2477,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2344,6 +2561,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2354,7 +2573,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2390,6 +2608,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2400,7 +2620,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2482,6 +2701,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -2492,7 +2713,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2563,6 +2783,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -2573,7 +2795,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2658,6 +2879,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -2668,7 +2891,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2722,6 +2944,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -2732,7 +2956,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2807,6 +3030,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2817,7 +3042,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2930,6 +3154,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -2940,7 +3166,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -2990,6 +3215,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3000,7 +3227,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3040,6 +3266,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3050,7 +3278,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3093,6 +3320,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3103,7 +3332,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3165,6 +3393,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3175,7 +3405,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3209,6 +3438,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3219,7 +3450,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3256,6 +3486,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3266,7 +3498,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3316,6 +3547,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3326,7 +3559,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3372,6 +3604,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3382,7 +3616,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3424,6 +3657,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3434,7 +3669,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3500,6 +3734,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 8_000_000,
             memory_limit: 64 << 20,
@@ -3510,7 +3746,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3559,6 +3794,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3569,7 +3806,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3617,6 +3853,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3627,7 +3865,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3659,6 +3896,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3669,7 +3908,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3716,6 +3954,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3726,7 +3966,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3761,6 +4000,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3771,7 +4012,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3812,6 +4052,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3822,7 +4064,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3862,6 +4103,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3872,7 +4115,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3903,6 +4145,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3913,7 +4157,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -3955,6 +4198,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -3965,7 +4210,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };
@@ -4006,6 +4250,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
         let config = Config {
+            session: Default::default(),
+            world: None,
             seed: 1,
             budget: 4_000_000,
             memory_limit: 32 << 20,
@@ -4016,7 +4262,6 @@ mod tests {
                 std::fs::read(read_root.join(rel)).ok()
             })),
             write: None,
-            write_context: ptr::null_mut(),
             open: None,
             open_context: ptr::null_mut(),
         };

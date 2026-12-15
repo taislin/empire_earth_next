@@ -77,14 +77,6 @@ impl HotKeyHost for World {
             }
             EE_SCREENS_GAME_HK_SELECT_UNIT => self.line(format!("  local 72 255 {a}")),
             EE_SCREENS_GAME_HK_ADD_UNIT => self.line(format!("  local 118 255 {a}")),
-            EE_SCREENS_GAME_HK_CENTER => {
-                let c = self.units[a as usize].complex as usize;
-                let at = self.units[c].at;
-                self.line("  camchanged".into());
-                self.line(format!("  camlocation {:08x} {:08x} {:08x} 0 1", at[0], at[1], at[2]));
-                self.line("  minimaprefresh".into());
-                self.following = false;
-            }
             EE_SCREENS_GAME_HK_ALARM => {
                 if self.alarm {
                     self.line("  play 77 1 0 1 0 0".into());
@@ -93,6 +85,14 @@ impl HotKeyHost for World {
             _ => panic!("op {op:#x}"),
         }
         0
+    }
+    fn center(&mut self, index: usize) {
+        let c = self.units[index].complex as usize;
+        let at = self.units[c].at;
+        self.line("  camchanged".into());
+        self.line(format!("  camlocation {:08x} {:08x} {:08x} 0 1", at[0], at[1], at[2]));
+        self.line("  minimaprefresh".into());
+        self.following = false;
     }
     fn units(&mut self, aircraft: bool) -> Vec<EeScreensHotKeyUnit> {
         let (mut tx, mut ty) = (f32::from_bits(self.target.0), f32::from_bits(self.target.1));
@@ -247,4 +247,22 @@ fn golden_hot_keys() {
         assert_eq!(w.out.len(), expected.len(), "case {n}: extra lines {:?}", &w.out[expected.len()..]);
     }
     assert_eq!(kinds.len(), 6);
+}
+
+#[test]
+fn hud_idle_citizen_uses_captured_shift() {
+    let unit = Unit {
+        id: 17,
+        hp: 1,
+        tile: true,
+        category: CATEGORY_LAND_CITIZEN,
+        command: ACTION_IDLE.into(),
+        ..Unit::default()
+    };
+    for (shift, expected) in [(true, "  local 118 255 17"), (false, "  local 72 255 17")] {
+        let mut h = World { shift: i64::from(!shift), units: vec![unit.clone()], ..World::default() };
+        IdleUnit::Citizen.select(&mut h, shift);
+        assert!(h.out.iter().any(|s| s == expected));
+        assert!(!h.out.iter().any(|s| s == "  keyentity 225"));
+    }
 }

@@ -102,7 +102,7 @@ fn facts() -> EeGfxGraphicFacts {
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
     let mut x = LogRaster::default();
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 
@@ -132,6 +132,7 @@ fn projectile(h: &mut Host) -> EeGfxEffectRecord {
 #[test]
 fn the_projectile_flies_from_one_point_to_the_other() {
     let mut h = host();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     let mut r = projectile(&mut h);
     assert_ne!(seed, random_seed());
@@ -189,13 +190,12 @@ fn the_projectile_draws_its_orbitals_and_fades_at_the_end() {
             "pre 1",
             "pre 1",
             "own texture",
-            "prepare",
             "draw 1"
         ]
     );
     r.shot.draw_position = 0.9;
     let (_, x) = run(EeGfxEffect3DOp::DrawPass5, &mut r, &facts(), &mut h);
-    assert_eq!(x.calls[11..], [format!("opacity {}", (1.0f32 - 0.9) * 5.0), "draw 1".into(), "opacity 1".into()]);
+    assert_eq!(x.calls[10..], [format!("opacity {}", (1.0f32 - 0.9) * 5.0), "draw 1".into(), "opacity 1".into()]);
     for op in [EeGfxEffect3DOp::DrawPass2, EeGfxEffect3DOp::DrawPass4, EeGfxEffect3DOp::DrawPass6] {
         let (result, x) = run(op, &mut r, &facts(), &mut h);
         assert_eq!((result, x.calls.len()), (0, 0));
@@ -261,6 +261,7 @@ fn the_projectile_saves_and_loads_its_way_and_turns_new_orbitals() {
     assert_eq!(m.0.len(), 8);
     let mut back = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE);
     h.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     assert_eq!(effect3d_file(EeGfxEffect3DOp::Load, 5, &mut back, &mut Mem(m.0.clone(), 0), 0, 0, &mut h), 0);
     assert_ne!(seed, random_seed());
@@ -355,7 +356,7 @@ fn the_disease_and_the_virus_draw_their_frame_and_orbitals_fading_at_the_end() {
         assert_eq!(result, 0);
         let fade = format!("opacity {}", (1.0f32 - 0.95) * 10.0);
         let mut want = vec!["alpharef 0.5", "zbuffer 3", "blend 4 5", "shading 0", "lighting Unit", "transform 7 8 9"];
-        want.extend(["frame 3", "scale 1.5", "scroll u 0.25", "pre 1", "pre 1", "prepare", "own texture"]);
+        want.extend(["frame 3", "scale 1.5", "scroll u 0.25", "pre 1", "pre 1", "own texture"]);
         want.extend([fade.as_str(), "draw 1", "opacity 1", "restore u"]);
         if kind == EE_GFX_EFFECT_KIND_DISEASE {
             want.retain(|c| !c.contains(" u"));
@@ -419,8 +420,6 @@ fn the_scanner_reads_as_percent_f() {
 
 #[test]
 fn the_update_wraps_the_angle() {
-    let mut angle = 3.0f32;
-    // SAFETY: a local angle
-    ee_gfx_orbital_update(&mut angle, 1.0, 0.5);
+    let angle = advance_orbital(3.0, 1.0, 0.5);
     assert!((angle - (3.5 - 6.2831855)).abs() < 1e-6);
 }

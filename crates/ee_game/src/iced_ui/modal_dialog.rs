@@ -1,4 +1,4 @@
-//! Generic modal dialog (`EEUIFError`, `screens/dialog.rs` / `screens/shells_dialog.rs`) in iced.
+//! Generic modal dialog (`EEUIFError`, `screens/dialog.rs` / `screens/dialog/model.rs`) in iced.
 //!
 //! Renders all five `EEUIFError` modes (`Message`, `Question`, `YesNoCancel`, `Password`, `Cancel`) over the active
 //! game or menu screen using the toolkit's exact gold-framed parchment panel (`EEGenericBack_Gold`, fill
@@ -6,9 +6,8 @@
 //! translucent white 1-pixel beveled buttons (`kMessageButtonColor` / `kMessageFocusedColor`), and white/black/gold
 //! edit box for text/password prompts.
 //!
-//! State is read from the live `EEUIFError` toolkit form controls via [`ModalDialogHost`]; button clicks, edit-box
-//! changes, and Enter submissions route back through `bridge::dialogs` (`ButtonUp` on controls 1..=3 and `SetEditText`
-//! on control 4).
+//! The UI thread builds a snapshot and the callback routes from the same Display plan.
+//! Actions return to that dialog's model. Each push owns its own edit text and answer.
 
 use ee_iced::{Element, FlatButton, FlatButtonSkin, PanelSkin, PlacedGlyph, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{Border, Color, Length, Rectangle, Size};
@@ -18,7 +17,7 @@ use super::theme::{self, DESIGN};
 use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
 use super::ui_db::UiDb;
 
-/// Synthetic toolkit form ID assigned to `EEUIFError` shell forms (`screens/dialog_inputs_ffi.rs`).
+/// Synthetic form ID shared by modal entries on the navigation stack.
 /// Distinct from `dbuiforms.csv` IDs (`0..40`) and `FORM_SCENARIO_EDITOR` (`u32::MAX`).
 pub const FORM_MODAL_DIALOG: u32 = u32::MAX - 1;
 
@@ -121,7 +120,7 @@ impl TextAlign {
     }
 }
 
-/// Safe read-only host trait for inspecting a live `EEUIFError` toolkit form.
+/// Read-only view of a Display plan.
 pub trait ModalDialogHost {
     /// Returns the message label text (control 0).
     fn label_text(&mut self) -> String;
@@ -185,9 +184,9 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sync typed text into toolkit edit box control 4.
+    /// Update the current prompt before submitting it.
     SetEditText(String),
-    /// Trigger `ButtonUp` on toolkit button control (`CTL_OK`, `CTL_NO`, or `CTL_CANCEL`).
+    /// Press a visible button (`CTL_OK`, `CTL_NO`, or `CTL_CANCEL`).
     TriggerButton(u32),
 }
 

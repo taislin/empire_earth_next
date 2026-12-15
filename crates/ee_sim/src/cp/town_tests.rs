@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use super::herd::EeHerdIo;
 use super::town::*;
 
 const PLAYER: u64 = 0x7000;
@@ -10,12 +9,11 @@ const PLAYER: u64 = 0x7000;
 #[derive(Default)]
 struct World {
     units: BTreeMap<u64, EeTownUnit>,
-    tiles: Vec<(i64, i64)>,
-    patrol: bool,
+    tiles: Vec<Point>,
     patrol_points: usize,
     created: usize,
-    /// the connected continents: (id, category, the closest points' squared distance)
-    continents: Vec<(i64, i64, i64)>,
+    /// the connected continents: (id, category, the closest points' separation)
+    continents: Vec<(u16, i64, i32)>,
     closest_asked: usize,
 }
 
@@ -32,92 +30,91 @@ impl World {
         };
         self.units.insert(p, u);
     }
-    fn push(io: &mut TownIo, points: &[(i64, i64)]) {
-        for &(x, y) in points {
-            io.list.push([x, y, 0, 0]);
+}
+impl TownHost for World {
+    fn unit(&self, unit: u64) -> EeTownUnit {
+        self.units[&unit]
+    }
+    fn is_town_unit(&self, _: u64) -> bool {
+        true
+    }
+    fn has_tiles(&self) -> bool {
+        !self.tiles.is_empty()
+    }
+    fn hull_contains(&self, p: Point) -> bool {
+        self.tiles.contains(&p)
+    }
+    fn hull_points(&self) -> Vec<Point> {
+        self.tiles.clone()
+    }
+    fn insert_tile(&mut self, p: Point) {
+        if !self.contains_tile(p) {
+            self.tiles.push(p)
         }
+    }
+    fn contains_tile(&self, p: Point) -> bool {
+        self.tiles.contains(&p)
+    }
+    fn remove_tile(&mut self, p: Point) {
+        self.tiles.retain(|&q| q != p)
+    }
+    fn tiles(&self, _: Option<u64>) -> Vec<Point> {
+        self.tiles.clone()
+    }
+    fn create(&mut self, _: &[Point]) {
+        self.created += 1;
+    }
+    fn set_hull(&mut self, _: &[Point]) {
+        self.created += 1;
+    }
+    fn clear_hull(&mut self) {}
+    fn closest_hull(&self, _: Point) -> Point {
+        self.tiles.first().copied().unwrap_or_default()
+    }
+    fn continent_at(&self, _: Point) -> u16 {
+        1
+    }
+    fn connected(&self, _: u16) -> Vec<u16> {
+        self.continents.iter().map(|c| c.0).collect()
+    }
+    fn category(&self, id: u16) -> i64 {
+        self.continents.iter().find(|c| c.0 == id).map_or(-1, |c| c.1)
+    }
+    fn closest_points(&mut self, id: u16) -> Option<(Point, Point)> {
+        let d = self.continents.iter().find(|c| c.0 == id)?.2;
+        self.closest_asked += 1;
+        Some(((0, 0), (d, 0)))
+    }
+    fn find_patrol(&mut self, _: &mut EeTownFields) {}
+    fn new_patrol(&mut self, f: &mut EeTownFields) {
+        f.mPatrolGroup = crate::ids::PatrolGroupId::from_raw(0x1_0000_0001);
+    }
+    fn set_patrol(&mut self, _: &EeTownFields, points: &[Point]) {
+        self.patrol_points = points.len();
+    }
+    fn drop_patrol(&mut self, f: &mut EeTownFields) {
+        f.mPatrolGroup = None;
+    }
+    fn flags(&self) -> (bool, bool) {
+        (false, false)
     }
 }
 
-impl TownHost for World {
-    fn call(&mut self, _f: &mut EeTownFields, op: i32, a: u64, _b: u64, io: &mut TownIo) -> i64 {
-        let t = (io.v[0], io.v[1]);
-        match op {
-            EE_CP_TOWN_UNIT => {
-                let u = self.units[&a];
-                io.v[..7].copy_from_slice(&[
-                    i64::from(u.influence),
-                    i64::from(u.wonder),
-                    i64::from(u.wall),
-                    i64::from(u.unit_type),
-                    i64::from(u.area_x),
-                    i64::from(u.area_y),
-                    u.player as i64,
-                ]);
-                0
-            }
-            EE_CP_TOWN_IS_TOWN_UNIT => 1,
-            EE_CP_TOWN_PLAYER => PLAYER as i64,
-            EE_CP_TOWN_NUM_TILES => self.tiles.len() as i64,
-            // the hull: every tile (the fake's)
-            EE_CP_TOWN_HULL_CONTAINS | EE_CP_TOWN_TILE_CONTAINS => i64::from(self.tiles.contains(&t)),
-            EE_CP_TOWN_HULL_POINTS | EE_CP_TOWN_TILES => {
-                World::push(io, &self.tiles);
-                0
-            }
-            EE_CP_TOWN_TILE_INSERT => {
-                if !self.tiles.contains(&t) {
-                    self.tiles.push(t);
-                }
-                0
-            }
-            EE_CP_TOWN_TILE_REMOVE => {
-                self.tiles.retain(|&p| p != t);
-                0
-            }
-            EE_CP_TOWN_CREATE | EE_CP_TOWN_SET_HULL => {
-                self.created += 1;
-                0
-            }
-            EE_CP_TOWN_CLOSEST_HULL => {
-                let c = *self.tiles.first().unwrap_or(&(0, 0));
-                io.v[0] = c.0;
-                io.v[1] = c.1;
-                0
-            }
-            EE_CP_TOWN_CONTINENT_AT => 1,
-            EE_CP_TOWN_CONNECTED => {
-                let ids: Vec<(i64, i64)> = self.continents.iter().map(|c| (c.0, 0)).collect();
-                World::push(io, &ids);
-                0
-            }
-            EE_CP_TOWN_CONTINENT => {
-                let Some(&(_, category, d)) = self.continents.iter().find(|c| c.0 == io.v[0]) else { return -1 };
-                if io.v[1] != 0 {
-                    self.closest_asked += 1;
-                    io.v[2..7].copy_from_slice(&[1, 0, 0, d, 0]);
-                }
-                category
-            }
-            EE_CP_TOWN_HAS_PATROL => i64::from(self.patrol),
-            EE_CP_TOWN_NEW_PATROL => {
-                self.patrol = true;
-                0
-            }
-            EE_CP_TOWN_SET_PATROL => {
-                self.patrol_points = io.input.len();
-                0
-            }
-            EE_CP_TOWN_DROP_PATROL => {
-                self.patrol = false;
-                0
-            }
-            _ => 0,
-        }
+fn fields() -> EeTownFields {
+    EeTownFields {
+        mPlayer: crate::units::player_objects::HumanPlayerHandle::from_raw(PLAYER as usize),
+        ..Default::default()
     }
-    fn area(&mut self, _op: i32, _v: &[i64]) -> (i64, EeHerdIo) {
-        (0, EeHerdIo::default())
-    }
+}
+
+#[test]
+fn a_town_checks_the_owner_before_accepting_its_first_unit() {
+    let mut w = World::default();
+    w.building(7, 1, 2, 10, 0x24, false);
+    let mut f = EeTownFields::default();
+    assert!(!Town::new(&mut w, &mut f).can_take(7));
+    f = fields();
+    assert!(Town::new(&mut w, &mut f).can_take(7));
 }
 
 #[test]
@@ -126,7 +123,7 @@ fn buildings_count_and_walls_count_a_tenth() {
     w.building(0x100, 10, 10, 50, 0x24, false);
     w.building(0x200, 11, 10, 25, 0x30, true);
     w.building(0x300, 40, 40, 10, 0x30, false);
-    let mut f = EeTownFields::default();
+    let mut f = fields();
     let mut t = Town::new(&mut w, &mut f);
     t.reset();
     assert!(t.add_unit(0x100));
@@ -136,7 +133,7 @@ fn buildings_count_and_walls_count_a_tenth() {
     assert_eq!((f.mNumUnits, f.mNumDocks, f.mNumWalls, f.mL80, f.mValue), (2, 1, 1, 1, 52));
     assert_eq!((f.mContinent, f.mReach), (1, 0x100));
     // the second tile made a hull of two points: a patrol group with them
-    assert!(w.patrol);
+    assert!(f.mPatrolGroup.is_some());
     assert_eq!(w.patrol_points, 2);
 }
 
@@ -144,7 +141,7 @@ fn buildings_count_and_walls_count_a_tenth() {
 fn a_removal_counts_down_to_zero_at_least() {
     let mut w = World::default();
     w.building(0x100, 10, 10, 50, 0x42, false);
-    let mut f = EeTownFields::default();
+    let mut f = fields();
     let mut t = Town::new(&mut w, &mut f);
     t.reset();
     t.add_unit(0x100);

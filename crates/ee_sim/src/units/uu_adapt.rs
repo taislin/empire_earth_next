@@ -222,18 +222,6 @@ mod game {
 
 // The entry points (each the C++ adapter's whole body; every handle live or 0, every pointer writable).
 
-/// `EEGetDopplerPitch(unit, sound, outVolume, outPan, outPitch)`: the pitch of the unit's complex unit's velocity
-/// and location from the camera (`camera` the world's transformation's position).
-#[cfg(not(test))]
-pub(crate) fn doppler_pitch_of(unit: u64, volume: f32, camera: [f32; 3], pitch: &mut f32) {
-    let (velocity, location) = crate::units::unit_geom::with_unit(unit, |u| {
-        let c = u.complex_unit().expect("a unit's complex unit");
-        (c.complex_fields().mVelocity, c.transform())
-    })
-    .expect("a live unit");
-    crate::units::uu_ffi::doppler_pitch(unit, volume, velocity, &location, camera, pitch);
-}
-
 /// `EEFindFreeFarm`
 #[cfg(not(test))]
 pub fn ee_units_uu_find_free_farm_at(unit: u64, free_only: bool, ring: &mut i32) -> u64 {

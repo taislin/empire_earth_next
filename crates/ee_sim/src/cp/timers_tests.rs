@@ -52,52 +52,25 @@ fn a_shorter_or_longer_array_keeps_the_first_64_and_zero_after() {
     assert_eq!(load_timers(&mut file(&mut b)).1, None);
 }
 
-/// The host of the resource state's tests: zones by player, the pushes logged.
-#[derive(Default)]
-struct Zones {
-    file: Bytes,
-    zones: Vec<Vec<(i64, i64, i64)>>,
-    pushed: Vec<Vec<(i64, i64, i64)>>,
-    partial: [i64; 2],
-}
-
-fn state_file(h: &mut Zones) -> SaveFile<'_> {
-    SaveFile::from_fn(move |op, index, io| {
-        let p = index as usize;
-        match op {
-            EE_CP_STATE_ZONES => io.i = h.zones.get(p).map_or(0, |z| z.len() as i64),
-            EE_CP_STATE_ZONE => {
-                let z = h.zones[p][io.i as usize];
-                io.i = [z.0, z.1, z.2][io.b as usize];
-            }
-            EE_CP_STATE_PUSH_PLAYER => h.pushed.push(Vec::new()),
-            EE_CP_STATE_PUSH_ZONE => match io.b {
-                0 | 1 => h.partial[io.b as usize] = io.i,
-                _ => h.pushed[p].push((h.partial[0], h.partial[1], io.i)),
-            },
-            _ => return crate::cp::file::test_file::call(&mut h.file, op, io),
-        }
-        OK
-    })
-}
-
 #[test]
 fn the_resource_state_holds_the_claims_and_every_player_s_zones() {
     let t = sample();
-    let mut h = Zones { zones: vec![vec![], vec![(3, -4, 500), (7, 8, 900)], vec![]], ..Default::default() };
-    // three players: the third has no computer player (no entry), so it writes 0
-    assert_eq!(save_resource_state(&mut state_file(&mut h), &t, 3), OK);
-    assert_eq!(h.file.data.len(), 2 * (4 + 64 * 4) + 4 + 4 + (4 + 2 * 12) + 4);
-    let mut back = Zones { file: Bytes { data: h.file.data.clone(), at: 0 }, ..Default::default() };
-    let (r, claims) = load_resource_state(&mut state_file(&mut back));
+    let zones = [EeCpDangerZone { x: 3, y: -4, time: 500 }, EeCpDangerZone { x: 7, y: 8, time: 900 }];
+    let mut bytes = Bytes::default();
+    assert_eq!(save_resource_state(&mut file(&mut bytes), &t, 3, |p| if p == 1 { &zones } else { &[] }), OK);
+    assert_eq!(bytes.data.len(), 2 * (4 + 64 * 4) + 4 + 4 + (4 + 2 * 12) + 4);
+    let mut back = Bytes { data: bytes.data.clone(), at: 0 };
+    let mut pushed = Vec::new();
+    let (r, claims) = load_resource_state(&mut file(&mut back), &mut pushed);
     assert_eq!(r, OK);
     assert_eq!(claims, Some((t.claim_steps, t.claim_last)));
-    assert_eq!(back.pushed, vec![vec![], vec![(3, -4, 500), (7, 8, 900)], vec![]]);
-    // cut inside the second zone: an error, the zone pushed with what was read
+    assert_eq!(pushed, vec![vec![], zones.to_vec(), vec![]]);
+    // Cut inside the second zone. Keep the fields read before the failure.
     let cut = 2 * (4 + 64 * 4) + 4 + 4 + 4 + 12 + 4;
-    let mut short = Zones { file: Bytes { data: h.file.data[..cut + 2].to_vec(), at: 0 }, ..Default::default() };
-    let (r, claims) = load_resource_state(&mut state_file(&mut short));
+    let mut short = Bytes { data: bytes.data[..cut + 2].to_vec(), at: 0 };
+    pushed.clear();
+    let (r, claims) = load_resource_state(&mut file(&mut short), &mut pushed);
     assert_ne!(r, OK);
     assert_eq!(claims, None);
-    assert_eq!(short.pushed, vec![vec![], vec![(3, -4, 500), (7, 0, 0)]]);
+    assert_eq!(pushed, vec![vec![], vec![zones[0], EeCpDangerZone { x: 7, y: 0, time: 0 }]]);
 }

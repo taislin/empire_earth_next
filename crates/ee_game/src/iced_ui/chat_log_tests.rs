@@ -1,27 +1,55 @@
 //! Unit tests (Levels 1–3) for the iced in-game chat log dialog (form 29, `chat_log_form`).
 
 use super::*;
-use iced_core::{Settings, Theme};
+use iced_core::{Point, Settings, Theme};
 use iced_test::simulator::Simulator;
 
 type Cpu = iced_tiny_skia::Renderer;
 
 const SIZE: Size = Size::new(1024.0, 768.0);
 
+/// The game's chat log and the screen's model: the open event's log ops land on the model's label, as the formless
+/// host's (`screens::chat_ffi::log_op` / `log_put`) do.
 struct FakeChatHost {
     player: String,
     entries: Vec<(String, String)>,
+    model: crate::iced_ui::nav::Model,
+}
+
+impl FakeChatHost {
+    fn new(player: &str, entries: &[(&str, &str)]) -> FakeChatHost {
+        FakeChatHost {
+            player: player.into(),
+            entries: entries.iter().map(|&(n, t)| (n.into(), t.into())).collect(),
+            model: Default::default(),
+        }
+    }
+
+    /// The dialog's open event run, then its texts read from the model.
+    fn opened(mut self) -> Texts {
+        assert_eq!(crate::screens::chat::dispatch(&mut self, crate::screens::chat::EE_SCREENS_CL_OPEN), Some(0));
+        let (log, centered) = (self.model.label(CTL_LOG), self.model.label_centered(CTL_LOG));
+        Texts::read(&mut self, &log, centered)
+    }
 }
 
 impl ChatHost for FakeChatHost {
     fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+        use crate::screens::chat::*;
         match op {
-            EE_SCREENS_GAME_CL_COUNT => self.entries.len() as u32,
-            _ => 0,
+            EE_SCREENS_GAME_CL_COUNT => return self.entries.len() as u32,
+            EE_SCREENS_OP_CL_BEGIN => {
+                self.model.set_label(CTL_LOG, b"");
+                self.model.set_label_centered(CTL_LOG, false);
+            }
+            EE_SCREENS_OP_CL_CENTER => self.model.set_label_centered(CTL_LOG, true),
+            _ => {}
         }
+        0
     }
 
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
+        use crate::screens::chat::*;
         match which {
             EE_SCREENS_TEXT_CL_PLAYER => self.player.as_bytes().to_vec(),
             EE_SCREENS_TEXT_CL_NAME => {
@@ -34,7 +62,11 @@ impl ChatHost for FakeChatHost {
         }
     }
 
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+    fn put_text(&mut self, which: u32, _arg: u32, text: &[u8]) {
+        if which == crate::screens::chat::EE_SCREENS_TEXT_CL_APPEND {
+            self.model.label_append(CTL_LOG, text);
+        }
+    }
 
     fn string(&mut self, id: u32) -> Vec<u8> {
         format!("S{id}").into_bytes()
@@ -73,16 +105,9 @@ fn close_message_emits_cl_close_event() {
 }
 
 #[test]
-fn texts_read_formats_system_self_and_other_messages() {
-    let mut host = FakeChatHost {
-        player: "Caesar".into(),
-        entries: vec![
-            (String::new(), "Game started.".into()),
-            ("Caesar".into(), "Attack!".into()),
-            ("Alexander".into(), "Ready.".into()),
-        ],
-    };
-    let t = Texts::read(&mut host);
+fn the_open_event_fills_the_model_with_system_self_and_other_messages() {
+    let host = FakeChatHost::new("Caesar", &[("", "Game started."), ("Caesar", "Attack!"), ("Alexander", "Ready.")]);
+    let t = host.opened();
     assert_eq!(t.title, "S7133");
     assert_eq!(t.close_label, "S31706");
     assert_eq!(t.empty_message, "S31707");
@@ -90,11 +115,30 @@ fn texts_read_formats_system_self_and_other_messages() {
 }
 
 #[test]
-fn texts_read_handles_empty_log() {
-    let mut host = FakeChatHost { player: "Caesar".into(), entries: Vec::new() };
-    let t = Texts::read(&mut host);
+fn the_open_event_of_an_empty_log_centres_its_message() {
+    let mut host = FakeChatHost::new("Caesar", &[]);
+    assert_eq!(crate::screens::chat::dispatch(&mut host, crate::screens::chat::EE_SCREENS_CL_OPEN), Some(0));
+    assert!(host.model.label_centered(CTL_LOG));
+    assert_eq!(host.model.label(CTL_LOG), b"S31707\n");
+    let t = host.opened();
     assert!(t.lines.is_empty());
     assert_eq!(t.empty_message, "S31707");
+}
+
+#[test]
+fn a_reopened_log_starts_over_left_aligned() {
+    let mut host = FakeChatHost::new("Caesar", &[]);
+    crate::screens::chat::dispatch(&mut host, crate::screens::chat::EE_SCREENS_CL_OPEN);
+    host.entries.push(("Caesar".into(), "Hi".into()));
+    let t = host.opened();
+    assert_eq!(t.lines, vec!["  <Caesar> Hi"]);
+}
+
+#[test]
+fn close_is_the_close_buttons_control_event() {
+    assert_eq!(control_event(2), Some(EE_SCREENS_CL_CLOSE));
+    assert_eq!(control_event(0), None);
+    assert_eq!(control_event(1), None);
 }
 
 #[test]
@@ -125,6 +169,28 @@ fn close_button_clicks_to_close_message_and_probe_matches() {
     assert_eq!(found[0].key, "close");
     assert_eq!(found[0].label, "Close");
     assert_eq!(found[0].bounds, close_button_rect(SIZE));
+}
+
+/// A press outside the form's rectangle closes the log (`EE_SCREENS_CL_MOUSE_PRESSED`); one inside it does nothing.
+#[test]
+fn a_press_outside_the_form_closes_the_log() {
+    theme::load_test_fonts();
+    let s = ChatLogDialog::new(Assets::synthetic(), texts_with_messages());
+    let panel = theme::scale_frac_rect(PANEL_RECT, SIZE);
+    let mut ui = simulator(&s);
+    // inside the panel, off the close button: the form keeps the press
+    let inside = Point::new(panel.x + 20.0, panel.y + panel.height * 0.5);
+    ui.point_at(inside);
+    ui.simulate(ee_iced::events::click_at(inside));
+    // below the panel: outside the form
+    let outside = Point::new(SIZE.width * 0.5, panel.y + panel.height + 40.0);
+    ui.point_at(outside);
+    ui.simulate(ee_iced::events::click_at(outside));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::PressedOutside]);
+
+    let mut s = s;
+    assert_eq!(s.update(Message::PressedOutside), Some(EE_SCREENS_CL_CLOSE));
 }
 
 #[test]

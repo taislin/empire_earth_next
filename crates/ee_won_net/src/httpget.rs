@@ -82,70 +82,29 @@ pub const EE_WON_HTTPGET_PROXY: i32 = 22;
 /// Toggle automatic redirect following (number; default 1)
 pub const EE_WON_HTTPGET_AUTO_REDIRECT: i32 = 23;
 
-/// `URL`'s types (`URLType`), retained for `ee_won_lobby` / `ee_won_gui` URL classification.
+/// Scheme tags used by lobby document loading.
 pub const EE_WON_URL_NONE: i32 = 0;
 pub const EE_WON_URL_FILE: i32 = 1;
 pub const EE_WON_URL_HTTP: i32 = 2;
 pub const EE_WON_URL_FTP: i32 = 3;
 
-/// Minimal parsed URL (`URL::URL`), retained for `ee_won_gui::browserobj`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Url {
-    pub kind: i32,
-    pub absolute: bool,
-    pub address: Vec<u8>,
-    pub path: Vec<u8>,
-}
-
-impl Url {
-    /// Parses `s` into a [`Url`] using caller-provided `[none, http, ftp, file]` kind tags.
-    pub fn parse(s: &[u8], kinds: [i32; 4]) -> Self {
-        let mut u = Self { kind: kinds[0], ..Default::default() };
-        if let Some(end) = s.windows(3).position(|w| w == b"://") {
-            let raw = &s[..end];
-            let protocol = match raw.iter().position(|&c| c == 0) {
-                Some(n) => &raw[..n],
-                None => raw,
-            };
-            u.kind = if protocol.eq_ignore_ascii_case(b"http") || protocol.eq_ignore_ascii_case(b"https") {
-                kinds[1]
-            } else if protocol.eq_ignore_ascii_case(b"ftp") {
-                kinds[2]
-            } else if protocol.eq_ignore_ascii_case(b"file") {
-                kinds[3]
-            } else {
-                return Self { kind: kinds[0], ..Default::default() };
-            };
-            u.absolute = true;
-            let a = end + 3;
-            match s[a..].iter().position(|&c| c == b'/') {
-                None => {
-                    u.address = s[a..].to_vec();
-                    u.path = b"/".to_vec();
-                }
-                Some(n) => {
-                    u.address = s[a..a + n].to_vec();
-                    u.path = s[a + n..].to_vec();
-                }
-            }
-        } else {
-            u.kind = kinds[3];
-            u.path = s.to_vec();
-        }
-        if u.kind == kinds[3] {
-            for c in &mut u.path {
-                if *c == b'\\' {
-                    *c = b'/';
-                }
-            }
-        }
-        u
-    }
-}
-
-/// Classifies a URL string by scheme (`EE_WON_URL_FILE` when no scheme is present).
+/// Classify the scheme without constructing a browser address or copying the path.
+/// As in the original URL reader, a missing scheme denotes a local path.
 pub fn url_kind(text: &[u8]) -> i32 {
-    Url::parse(text, [EE_WON_URL_NONE, EE_WON_URL_HTTP, EE_WON_URL_FTP, EE_WON_URL_FILE]).kind
+    let Some(end) = text.windows(3).position(|w| w == b"://") else {
+        return EE_WON_URL_FILE;
+    };
+    let prefix = &text[..end];
+    let protocol = &prefix[..prefix.iter().position(|&c| c == 0).unwrap_or(end)];
+    if protocol.eq_ignore_ascii_case(b"http") || protocol.eq_ignore_ascii_case(b"https") {
+        EE_WON_URL_HTTP
+    } else if protocol.eq_ignore_ascii_case(b"ftp") {
+        EE_WON_URL_FTP
+    } else if protocol.eq_ignore_ascii_case(b"file") {
+        EE_WON_URL_FILE
+    } else {
+        EE_WON_URL_NONE
+    }
 }
 
 /// Returns the sidecar ETag file path beside `local_path` (e.g. `foo.txt` -> `foo.txt.etag`).
@@ -957,6 +916,8 @@ mod tests {
         assert_eq!(url_kind(b"ftp://host/file"), EE_WON_URL_FTP);
         assert_eq!(url_kind(b"file:///tmp/a.html"), EE_WON_URL_FILE);
         assert_eq!(url_kind(b"local/path.html"), EE_WON_URL_FILE);
+        assert_eq!(url_kind(b"http\0extra://host/path"), EE_WON_URL_HTTP);
+        assert_eq!(url_kind(b""), EE_WON_URL_FILE);
         assert_eq!(url_kind(b"gopher://old/"), EE_WON_URL_NONE);
     }
 

@@ -10,9 +10,6 @@ use iced_widget::{button, column, container, image, scrollable, Space, Stack};
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{self, Align, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
-use crate::screens::custom_campaign::{
-    EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
-};
 use crate::screens::scenario_screens::{
     ScenarioHost, EE_SCREENS_CS_BACK, EE_SCREENS_CS_DIFFICULTY, EE_SCREENS_CS_SELECT_SCENARIO, EE_SCREENS_CS_START,
     EE_SCREENS_GAME_CAMPAIGN_ALL_OPEN_GET, EE_SCREENS_GAME_DIFFICULTY, EE_SCREENS_TEXT_CS_COMPLETED,
@@ -25,6 +22,18 @@ pub const FORM_CAMPAIGN_SCENARIO: u32 = SC_FORM_SELECT;
 pub const CTL_SCENARIO_LIST: u32 = 2;
 /// Difficulty combo box control ID (`dbuicontrols.csv`, `cs_difficulty_combo_box`).
 pub const CTL_DIFFICULTY_COMBO: u32 = 6;
+/// The Start Game and Back buttons (`cs_start_button`, `cs_back_button`).
+const CTL_START: u32 = 7;
+const CTL_BACK: u32 = 8;
+
+/// The screen event of form 33's control `control` (the fixture's `click 33 n`, EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    match control {
+        CTL_START => Some(EE_SCREENS_CS_START),
+        CTL_BACK => Some(EE_SCREENS_CS_BACK),
+        _ => None,
+    }
+}
 
 /// String IDs (`dbuicontrols.csv` & `screens::scenario_screens`).
 const IDS_TITLE_FALLBACK: u32 = 7056;
@@ -78,6 +87,17 @@ pub enum Action {
     Event(u32),
 }
 
+impl Action {
+    /// Update the screen model and return the one event to run before the next action in the batch.
+    pub(super) fn apply(self, model: &mut super::nav::Model) -> Option<u32> {
+        match self {
+            Self::SelectScenario(line) => model.list_select(CTL_SCENARIO_LIST, line, true),
+            Self::SelectDifficulty(level) => model.combo_select(CTL_DIFFICULTY_COMBO, level),
+            Self::Event(event) => Some(event),
+        }
+    }
+}
+
 /// Snapshot of localized labels, scenarios, difficulty, and description (read on the UI thread).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -100,7 +120,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Reads campaign title, scenario list, description, difficulty, and labels from `host`.
+    pub(super) fn read_model(&mut self, model: &super::nav::Model) {
+        (self.scenarios, self.selected_scenario) = model.campaign_list(CTL_SCENARIO_LIST);
+        self.backdrop = model.backdrop();
+    }
+
+    /// Read game state and localized labels outside the navigation lock.
     pub fn read(host: &mut impl ScenarioHost) -> Snapshot {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
         let title = string(IDS_TITLE_FALLBACK);
@@ -112,34 +137,6 @@ impl Snapshot {
         let no_description = string(IDS_NO_DESCRIPTION);
         let difficulties: Vec<String> = IDS_DIFFICULTIES.iter().map(|&id| string(id)).collect();
         drop(string);
-
-        let count = host.call(
-            FORM_CAMPAIGN_SCENARIO,
-            EE_SCREENS_OP_FORM_LIST_COUNT,
-            FORM_CAMPAIGN_SCENARIO,
-            CTL_SCENARIO_LIST,
-            0,
-            0,
-        );
-        let mut scenarios = Vec::with_capacity(count as usize);
-        for line in 0..count {
-            let arg = FORM_CAMPAIGN_SCENARIO << 24 | CTL_SCENARIO_LIST << 16 | (line & 0xffff);
-            let raw = host.text(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_TEXT_FORM_LIST_DATA, arg);
-            scenarios.push(String::from_utf8_lossy(&raw).into_owned());
-        }
-        let selected_scenario = if count == 0 {
-            None
-        } else {
-            let sel = host.call(
-                FORM_CAMPAIGN_SCENARIO,
-                EE_SCREENS_OP_FORM_LIST_SELECTION,
-                FORM_CAMPAIGN_SCENARIO,
-                CTL_SCENARIO_LIST,
-                0,
-                0,
-            ) as usize;
-            Some(sel.min(scenarios.len().saturating_sub(1)))
-        };
 
         let description =
             String::from_utf8_lossy(&host.text(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_TEXT_CS_DESCRIPTION, 0)).into_owned();
@@ -173,8 +170,8 @@ impl Snapshot {
             back_label,
             no_description,
             progress_label,
-            scenarios,
-            selected_scenario,
+            scenarios: Vec::new(),
+            selected_scenario: None,
             description,
             difficulties,
             difficulty,
@@ -491,7 +488,7 @@ impl CampaignScenarioScreen {
         } else {
             &self.snapshot.description
         };
-        // `UITextLabel` with `label_type == 1` (`ee_ui::labelobj::EeUiLabel::new`) sets
+        // `UITextLabel` with `label_type == 1` sets
         // `text_rect.left = r.left + border + 1`, `text_rect.right = r.right - SCROLL_BAR_WIDTH - 1`
         // (reserving the 20 px scrollbar strip even when no scrollbar is shown, with no right-side border
         // deduction), so `text_rect.width() = (r.right - r.left) - border - 22 = ir.width - border - 23`.

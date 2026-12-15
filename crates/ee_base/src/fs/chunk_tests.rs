@@ -15,10 +15,6 @@ fn golden(kind: &str, name: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn free(c: &mut EeFsChunk) {
-    unsafe { c.free() }
-}
-
 // what the C++ test persistent wrote: a dword length and the bytes, through FSFile
 fn payload(name: &str) -> Vec<u8> {
     let bytes = match name {
@@ -56,8 +52,6 @@ fn save_and_file_bytes_equal_the_cpp() {
         let mut skip = EeFsChunk::new();
         assert_eq!(skip.skip(&mut out).to_string(), golden("chunk-skip", name)[0][2]);
         assert_eq!(out.position().to_string(), golden("chunk-skip", name)[0][3]);
-        free(&mut chunk);
-        free(&mut loaded);
     }
 }
 
@@ -97,9 +91,8 @@ fn a_chunk_without_data_cannot_load_a_persistent() {
 #[test]
 fn begin_save_only_makes_one_payload_and_is_idempotent() {
     let mut c = EeFsChunk::new();
-    assert!(c.begin_save().is_some());
-    assert!(c.begin_save().is_none());
-    free(&mut c);
+    assert!(c.begin_save_mut().is_some());
+    assert!(c.begin_save_mut().is_none());
 }
 
 #[test]
@@ -113,7 +106,7 @@ fn save_without_data_reports_not_open() {
 #[test]
 fn write_errors_pass_through_in_order() {
     let mut c = EeFsChunk::new();
-    c.begin_save();
+    c.begin_save_mut();
     c.finish_save(1, 2, 3);
     for failing in 0..4 {
         let mut f = ScriptFile::failing_at(failing);
@@ -121,17 +114,25 @@ fn write_errors_pass_through_in_order() {
     }
     let mut f = ScriptFile::failing_at(4);
     assert_eq!(c.save_to_file(&mut f), status::FAILED); // the payload write
-    free(&mut c);
 }
 
 #[test]
 fn loading_again_keeps_existing_data() {
     let mut c = EeFsChunk::new();
-    c.begin_save();
+    c.begin_save_mut();
     c.finish_save(1, 2, 3);
     let mut file = ScriptFile::with(vec![1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 8]);
     c.header_loaded = false;
     assert_eq!(c.load_from_file(&mut file), status::OK); // header read, data untouched
     assert_eq!(file.pos, 16);
-    free(&mut c);
+}
+
+#[test]
+fn skipping_a_truncated_payload_reports_the_short_read() {
+    let mut file = ScriptFile::with(vec![1, 2]);
+    file.short_reads = true;
+    let mut c = EeFsChunk { header_loaded: true, chunk_size: 1_000_000, ..EeFsChunk::new() };
+    assert_eq!(c.skip(&mut file), status::END_OF_FILE);
+    assert!(c.data_loaded);
+    assert_eq!(file.pos, 2);
 }

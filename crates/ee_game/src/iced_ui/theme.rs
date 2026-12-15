@@ -598,9 +598,14 @@ pub fn load_gold_panel_skin() -> Result<PanelSkin, String> {
 #[derive(Clone, Debug)]
 pub struct ControlSkins {
     pub checkbox: ToggleSkin,
+    /// UIManager's CheckNot frame for three-state filters.
+    pub check_not: iced_core::image::Handle,
     pub radio: ToggleSkin,
     pub slider: SliderSkin,
     pub combo: ComboSkin,
+    /// A scroll bar's up and down arrows (`UIScrollBar`'s normal bitmaps); its thumb is the slider's.
+    pub scroll_up: iced_core::image::Handle,
+    pub scroll_down: iced_core::image::Handle,
 }
 
 /// Border colour of toolkit framed controls (buttons, sliders, combo boxes).
@@ -612,6 +617,7 @@ pub fn control_skins(sheet: &Rgba) -> ControlSkins {
     let s = if sheet.width >= 128 && sheet.width.is_multiple_of(128) { sheet.width / 128 } else { 1 };
     let cell = |x0: u32, x1: u32, y0: u32, y1: u32| sheet.cut(x0 * s..x1 * s, y0 * s..y1 * s).handle();
     ControlSkins {
+        check_not: cell(0, 20, 60, 80),
         checkbox: ToggleSkin {
             checked: cell(0, 20, 0, 20),
             checked_pressed: cell(20, 40, 0, 20),
@@ -653,6 +659,8 @@ pub fn control_skins(sheet: &Rgba) -> ControlSkins {
             text_color: Color::WHITE,
             focus_color: BUTTON_FOCUS_COLOR,
         },
+        scroll_up: cell(40, 60, 20, 40),
+        scroll_down: cell(80, 100, 20, 40),
     }
 }
 
@@ -683,7 +691,7 @@ pub fn scale_rect(rect: [f32; 4], size: Size) -> Rectangle {
 }
 
 /// Scales a fractional `[left, top, right, bottom]` rectangle (0.0..=1.0 of form size) to `size`,
-/// matching `ee_ui::layout::Layout::calculate` (inclusive `0..=W-1` / `0..=H-1` rounded to whole pixels).
+/// matching `ee_base::plat_ui::layout::Layout::calculate` (inclusive `0..=W-1` / `0..=H-1` rounded to whole pixels).
 pub fn scale_frac_rect(rect: [f32; 4], size: Size) -> Rectangle {
     let [x0, y0, x1, y1] = rect;
     let max_x = (size.width - 1.0).max(0.0);
@@ -697,7 +705,7 @@ pub fn scale_frac_rect(rect: [f32; 4], size: Size) -> Rectangle {
 
 /// A form's dynamic map backdrop (`EEUIBMapBackground`, id -2): the picture its `LoadBackground` decoded and the
 /// picture's size in pixels.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapBackdrop {
     pub handle: iced_core::image::Handle,
     pub width: u32,
@@ -800,6 +808,28 @@ pub fn place<'a, M: 'a, R: UiRenderer + 'a>(
     column![Space::new().height(y), row![Space::new().width(x), container(content).width(width).height(height)]].into()
 }
 
+/// A form's help delay (`dbuiforms.csv` `mHelpTextTimeDelay`): the toolkit's form starts its help poll when the
+/// pointer enters a control with help, and shows that help once the poll has run this long (`UIFormObj`
+/// `SetMouseOverControl` / `UpdateHelpText`). Leaving the control, or the form losing the top (`Deactivate`), starts
+/// the wait again; moving within the control or pressing it does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelpDelay(std::time::Duration);
+
+impl HelpDelay {
+    pub const fn ms(ms: u64) -> HelpDelay {
+        HelpDelay(std::time::Duration::from_millis(ms))
+    }
+
+    /// The help to show of the hovered control's `help`, the pointer at rest for `rested`: none before the delay.
+    pub fn shown<T>(self, help: Option<T>, rested: std::time::Duration) -> Option<T> {
+        help.filter(|_| rested >= self.0)
+    }
+}
+
+/// A hovered control's identity for the help delay (`Runtime`'s `PointerRest`): the same control keeps its wait,
+/// another one starts it again.
+pub type HelpKey = u64;
+
 /// A tooltip/help banner styled like the toolkit's `*_tool_tips` control.
 pub fn help_banner<'a, M: 'a, R: UiRenderer + 'a>(help: &str, sx: f32, sy: f32) -> Element<'a, M, R> {
     container(text(help.to_owned()).size(11.0 * sy).font(sans(iced_core::font::Weight::Normal)).color(HELP_TEXT_COLOR))
@@ -808,10 +838,18 @@ pub fn help_banner<'a, M: 'a, R: UiRenderer + 'a>(help: &str, sx: f32, sy: f32) 
         .into()
 }
 
+/// Use the same eight-bit values as the original iced skins.
+const fn bevel_color([r, g, b]: [f32; 3]) -> Color {
+    const fn channel(v: f32) -> u8 {
+        (v * 255.0 + 0.5) as u8
+    }
+    Color::from_rgb8(channel(r), channel(g), channel(b))
+}
+
 /// Toolkit 3D bevel highlight (`EEUIControl` raised top/left, sunken bottom/right).
-pub const BEVEL_LIGHT: Color = Color::from_rgb8(176, 194, 193);
+pub const BEVEL_LIGHT: Color = bevel_color(ee_base::plat_ui::control::BEVEL_LIGHT);
 /// Toolkit 3D bevel shadow (`EEUIControl` sunken top/left, raised bottom/right).
-pub const BEVEL_DARK: Color = Color::from_rgb8(89, 101, 100);
+pub const BEVEL_DARK: Color = bevel_color(ee_base::plat_ui::control::BEVEL_DARK);
 
 /// Wraps `content` in a crisp `thickness`-pixel 3D bevel (sunken when `sunken == true`, raised otherwise).
 pub fn bevel_frame<'a, M: 'a, R: UiRenderer + 'a>(
@@ -939,6 +977,12 @@ pub(crate) fn synthetic_control_skins() -> ControlSkins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_bevel_colors_match_the_original_iced_skins() {
+        assert_eq!(BEVEL_DARK, Color::from_rgb8(89, 101, 100));
+        assert_eq!(BEVEL_LIGHT, Color::from_rgb8(176, 194, 193));
+    }
 
     /// Encodes a minimal valid uncompressed RGBA PNG of `width` x `height` filled with `rgba` (no external crate).
     fn encode_test_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {

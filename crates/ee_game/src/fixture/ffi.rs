@@ -13,8 +13,3 @@ pub fn ee_fixture_configure() {
 pub fn ee_fixture_start() {
     super::poll::start();
 }
-
-/// The WON lobby's work on its own message loop (EETestFixture.cpp's UserEvent; lobby.rs).
-pub extern "C" fn ee_fixture_lobby_work(_param: std::ffi::c_int) {
-    super::lobby::work();
-}
