@@ -160,7 +160,7 @@ fn pool_or_none(entry: *const c_void, pool: usize, stride: usize) -> i32 {
 /// (`labels`: the labels' pass, else the scene's).
 ///
 /// # Safety
-/// The frame's pointers are live (the fill's lists, under the world's read lock); `scene`'s viewport valid.
+/// The frame's pointers are live (the fill's lists, under the world's read lock).
 pub unsafe fn draw_lists(raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxUnitsScene<'_>, labels: bool) {
     let (units_pool, unit_stride) = (f.units as usize, std::mem::size_of::<EeGfxListUnit>());
     let (shadows_pool, shadow_stride) = (f.shadows as usize, std::mem::size_of::<EeGfxFillObject>());

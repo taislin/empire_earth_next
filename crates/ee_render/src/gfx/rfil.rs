@@ -341,8 +341,26 @@ fn model_name(model: Option<ModelHandle>) -> u32 {
     text32(Some(&crate::gfx::effect_reads::model_info(Some(model)).name))
 }
 
-fn class_name(world: &ee_sim::World, class: usize) -> u32 {
-    ClassView::from_world_handle(world, class as u64).map_or(0, |c| c.unit_type() as u32)
+/// Class type names from the same arena that supplied this frame's world
+/// key. Missing or retired handles keep their pointer order but have name zero.
+#[derive(Default)]
+pub struct ClassNames(BTreeMap<u64, u32>);
+
+impl ClassNames {
+    pub fn capture(world: &ee_sim::World, handles: impl IntoIterator<Item = u64>) -> Self {
+        let mut names = Self::default();
+        for handle in handles {
+            names
+                .0
+                .entry(handle)
+                .or_insert_with(|| ClassView::from_world_handle(world, handle).map_or(0, |c| c.unit_type() as u32));
+        }
+        names
+    }
+
+    fn name(&self, handle: u64) -> u32 {
+        self.0.get(&handle).copied().unwrap_or_default()
+    }
 }
 
 fn floats_bytes(v: &[f32]) -> Vec<u8> {
@@ -354,7 +372,7 @@ fn transformation_bytes(t: &GeTransformation) -> Vec<u8> {
 }
 
 struct Ctx<'a> {
-    world: &'a ee_sim::World,
+    classes: &'a ClassNames,
 }
 
 impl Ctx<'_> {
@@ -385,7 +403,7 @@ impl Ctx<'_> {
         let name = unit.name_bytes();
         d.u32(name.len() as u32);
         d.bytes(name);
-        d.pointer(u.info as usize, class_name(self.world, u.info as usize));
+        d.pointer(u.info as usize, self.classes.name(u.info));
         d.pointer(u.source as usize, object_name(u.source as usize));
         d.pointer(u.source2 as usize, object_name(u.source2 as usize));
         for f in [
@@ -435,7 +453,7 @@ impl Ctx<'_> {
         let mut d = Digest::new(w);
         d.bytes(&transformation_bytes(&u.transformation));
         d.floats(&u.player_color);
-        d.pointer(u.info as usize, class_name(self.world, u.info as usize));
+        d.pointer(u.info as usize, self.classes.name(u.info));
         d.pointer(u.source as usize, object_name(u.source as usize));
         d.pointer(u.source2 as usize, object_name(u.source2 as usize));
         d.f32(u.scale);
@@ -488,7 +506,7 @@ fn shadow_digest(w: &mut Writer, s: &EeGfxFillObject) -> u64 {
 ///
 /// # Safety
 /// The frame's pointers are live (the fill's lists, under the world's read lock).
-pub unsafe fn record(world: &ee_sim::World, f: &EeGfxRfilFrame) -> Vec<u8> {
+pub unsafe fn record(classes: &ClassNames, f: &EeGfxRfilFrame) -> Vec<u8> {
     // SAFETY: the caller's contract (the pools and lists live for the call)
     let (unit_list, ghosts, lines) = unsafe {
         (
@@ -497,7 +515,7 @@ pub unsafe fn record(world: &ee_sim::World, f: &EeGfxRfilFrame) -> Vec<u8> {
             slice(f.lines.data as *const EeGfxListLine, f.lines.count),
         )
     };
-    let c = Ctx { world };
+    let c = Ctx { classes };
     let unit_stride = std::mem::size_of::<EeGfxListUnit>();
     let shadow_stride = std::mem::size_of::<EeGfxFillObject>();
     let (units, shadows) = (f.units as usize, f.shadows as usize);
@@ -586,11 +604,11 @@ pub fn active() -> bool {
 ///
 /// # Safety
 /// As [`record`].
-pub unsafe fn write(world: &ee_sim::World, frame: &EeGfxRfilFrame) {
+pub unsafe fn write(classes: &ClassNames, frame: &EeGfxRfilFrame) {
     let mut file = file().lock().unwrap();
     let Some(out) = file.as_mut() else { return };
     // SAFETY: the caller's contract
-    let data = unsafe { record(world, frame) };
+    let data = unsafe { record(classes, frame) };
     let mut bytes = Vec::with_capacity(data.len() + 8);
     bytes.extend_from_slice(&EE_GFX_RFIL_TAG.to_le_bytes());
     bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());

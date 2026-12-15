@@ -34,9 +34,7 @@ pub use crate::tech::area_effect::{
     EeAreaEffectTemplateLinks, EeAreaEffectTemplateList,
 };
 pub use crate::tech::calamity_class::EeCalamityClassFields;
-pub use crate::tech::calamity_record::{
-    EeCalamityFields, EeCalamityLinks, EeCalamityManagerFields, EeCalamityTail, EeCalamityTile,
-};
+pub use crate::tech::calamity_record::{EeCalamityFields, EeCalamityLinks, EeCalamityTail, EeCalamityTile};
 pub use crate::tech::contagion_functor::EeContagionFunctorFields;
 pub use crate::tech::nodes::{EeTechNodeFields, EeTechTreeFields};
 pub use crate::units::group_obj::EeUnitsGroup;
@@ -56,28 +54,6 @@ pub use crate::world::unit_fields::{
 pub use crate::units::atc::EeUnitsAtc;
 pub use crate::units::goals::EeUnitsGoalQueue;
 pub use crate::units::group_obj::EeUnitsPlayerGroups;
-pub use crate::units::patrol_group::EeUnitsPatrolGroup;
-pub use crate::units::player::EeUnitsPlayerRefs;
-pub use crate::units::player_events::{EeUnitsPlayerEvent, EeUnitsPlayerEventList, EeUnitsPlayerEvents};
-pub use crate::units::player_lists::{EeUnitsOffMapInfo, EeUnitsPlayerLists};
-pub use crate::units::player_save::EeUnitsPlayerSaveIo;
-pub use crate::units::player_stats::{EeUnitsPlayerStatistics, EeUnitsPlayerStats, EeUnitsStatPoint};
-pub use crate::units::unit_save::EeUnitsUnitSaveIo;
-pub use crate::units::waypoints::{EeUnitsWaypoint, EeUnitsWaypoints};
-// the unit kind bits and the class bodies' rows (ee/EEUnitKind.h's templates and their callers read them)
-pub use crate::units::cls_dispatch::{
-    EE_UNITS_BODY_ACTION_CHANGED, EE_UNITS_BODY_ADD_TO_REGION, EE_UNITS_BODY_ADD_TO_TILE, EE_UNITS_BODY_ADJUST_PATH,
-    EE_UNITS_BODY_BADLY_HURT, EE_UNITS_BODY_CALL_PARATROOP_PLANE, EE_UNITS_BODY_CAN_ATTACK_MOVE,
-    EE_UNITS_BODY_CARGO_ADDED, EE_UNITS_BODY_CARGO_REMOVED, EE_UNITS_BODY_CARGO_UNLOADED,
-    EE_UNITS_BODY_CHECK_GROUND_IMPACT, EE_UNITS_BODY_CHECK_WATER_IMPACT, EE_UNITS_BODY_COUNT,
-    EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_CREATE_UNIT_AT, EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_GATE_REPLACED,
-    EE_UNITS_BODY_GET_SOUND_PARAMETERS, EE_UNITS_BODY_GET_UNLOAD_FAILED_TEXT_ID, EE_UNITS_BODY_GROUND_LOCATION,
-    EE_UNITS_BODY_HAS_SUNK, EE_UNITS_BODY_IS_BUILDING, EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNITS_BODY_IS_PART_LEFT_OUT,
-    EE_UNITS_BODY_IS_PICKABLE, EE_UNITS_BODY_IS_SELECTABLE, EE_UNITS_BODY_LAUNCH_PROJECTILE, EE_UNITS_BODY_LOAD_MEDIA,
-    EE_UNITS_BODY_LOCATION_TO_TILE, EE_UNITS_BODY_REMOVE_FROM_REGION, EE_UNITS_BODY_REMOVE_FROM_TILE,
-    EE_UNITS_BODY_SIMPLE_UNIT_CREATED, EE_UNITS_BODY_UNIT_CREATED, EE_UNITS_BODY_UNLOAD_AT, EE_UNITS_BODY_UNLOAD_MEDIA,
-    EE_UNITS_BODY_UPDATE, EE_UNITS_BODY_UPDATE_EFFECTS, EE_UNITS_BODY_VIRTUAL70,
-};
 pub use crate::units::kinds::{
     EE_CLASS_KIND_AIRPLANE, EE_CLASS_KIND_AIR_ANIMAL, EE_CLASS_KIND_AMBIENT, EE_CLASS_KIND_BASIC_CITIZEN,
     EE_CLASS_KIND_BASIC_PRIEST, EE_CLASS_KIND_BOMB, EE_CLASS_KIND_BUILDING, EE_CLASS_KIND_BUILDING_PRIEST,
@@ -94,6 +70,13 @@ pub use crate::units::kinds::{
     EE_GOAL_KIND_LOAD_TRANSPORT, EE_GOAL_KIND_LOCATION, EE_GOAL_KIND_PATROL, EE_GOAL_KIND_UNLOAD_TRANSPORT,
     EE_OBJECT_COMPLEX_UNIT, EE_OBJECT_KIND_COMPLEX_UNIT, EE_OBJECT_KIND_UNIT, EE_OBJECT_RTS_UNIT, EE_OBJECT_UNIT,
 };
+pub use crate::units::patrol_group::EeUnitsPatrolGroup;
+pub use crate::units::player::EeUnitsPlayerRefs;
+pub use crate::units::player_events::{EeUnitsPlayerEvent, EeUnitsPlayerEventList, EeUnitsPlayerEvents};
+pub use crate::units::player_lists::{EeUnitsOffMapInfo, EeUnitsPlayerLists};
+pub use crate::units::player_save::EeUnitsPlayerSaveIo;
+pub use crate::units::player_stats::{EeUnitsPlayerStatistics, EeUnitsPlayerStats, EeUnitsStatPoint};
+pub use crate::units::waypoints::{EeUnitsWaypoint, EeUnitsWaypoints};
 
 // ---- the game core's records (defined here; game core rounds 18-19)
 // The game core's data records (the data records pass, census/PLAN.md): the plain members of the game's C++
@@ -108,7 +91,7 @@ pub use crate::units::kinds::{
 // - [`EeGameStateFields`]: `EEGameState`'s plain members (its second base, after `TSLockable`); the options, the map
 //   centre last; the checksum and the file spec stay C++ members;
 // - [`EeServerFields`], [`EeClientFields`]: the session objects' plain tails (votes, loads, selection ids, flags);
-// - [`EeEnvironmentFields`]: the weather manager's numbers and its storms (a Rust vector, gamecpp weather.rs).
+// - [`EeEnvironmentFields`]: the weather manager's numbers. Storms live in the world's environment.
 
 use crate::world::cxx as x;
 use ee_base::math::types as m;
@@ -143,8 +126,8 @@ pub struct EeRtsWorldFields {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EeWorldFields {
-    /// `CreateCriticalSection` in the constructor
-    pub mGhostUnitsLock: *mut x::EeCxxCriticalSection,
+    /// Preserve record offsets. The shared World owns the placement lock.
+    pub mReservedGhostLock: usize,
     /// what ee/EEEffectManager.h calls gEffectManager
     pub mEffectManager: *mut x::EeCxxEffectManager,
     pub mInfluenceTable: *mut x::EeCxxInfluenceTable,
@@ -157,10 +140,8 @@ pub struct EeWorldFields {
     pub mUB30: [i32; 10],
     /// 2
     pub mUB58: i32,
-    /// "HerdIDCounter"
-    pub mHerdIDCounter: u16,
-    /// "TownIDCounter"
-    pub mTownIDCounter: i32,
+    /// Preserve the header offsets after moving both area sequences into World.
+    pub mReservedAreaIds: [u32; 2],
     pub mSavedGameSpeed: f32,
     /// "TheTimeOfDay"
     pub mTimeOfDay: f32,
@@ -188,7 +169,7 @@ pub struct EeWorldFields {
     pub mShowCollisionSpheres: bool,
     /// true
     pub mBB9D: bool,
-    pub mExecutingLocalSelection: bool,
+    pub mReservedSelectionFlag: bool,
     /// "TheTeamsLocked"
     pub mTeamsLocked: bool,
     /// the wheel/hot-key zoom skip the camera-mode reset
@@ -310,10 +291,10 @@ pub struct EeClientFields {
     pub mWasBooted: bool,
 }
 
-/// `EEEnvironmentManager`'s plain members (its colours last), in the class's order (ee/EEEnvironmentManager.h; the
+/// `EEEnvironmentManager`'s numeric prefix, in the class's order (ee/EEEnvironmentManager.h; the
 /// original's +0x30..+0x59; the manager's second base, after `FSPersistent`; gamecpp weather.rs).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct EeEnvironmentFields {
     pub mState: i32,
     pub mWind: f32,
@@ -333,9 +314,9 @@ pub struct EeEnvironmentFields {
     /// the storm colours (`gStormColor` on a reset; Load and Save: the colour's own)
     pub mC18: m::GeColor,
     pub mC24: m::GeColor,
-    /// the storms (was `std::vector<EEEMStorm*> mStorms`): a `Box<Vec<_>>` of ee_game gamecpp weather.rs' storms,
-    /// 0 until the first one (game core round 25)
-    pub mStorms: usize,
+    /// Kept through loading, activation and teardown. Only the preceding
+    /// weather values are serialized by the manager's field-wise codec.
+    pub environment: std::sync::Arc<crate::world::environment::Environment>,
 }
 
 impl Default for EeGameStateFields {
@@ -395,7 +376,7 @@ impl Default for EeWorldFields {
     /// All zero (no managers, every flag false).
     fn default() -> Self {
         Self {
-            mGhostUnitsLock: core::ptr::null_mut(),
+            mReservedGhostLock: 0,
             mEffectManager: core::ptr::null_mut(),
             mInfluenceTable: core::ptr::null_mut(),
             mScenarioManager: core::ptr::null_mut(),
@@ -403,8 +384,7 @@ impl Default for EeWorldFields {
             mCalamityHelper: core::ptr::null_mut(),
             mUB30: [0; 10],
             mUB58: 0,
-            mHerdIDCounter: 0,
-            mTownIDCounter: 0,
+            mReservedAreaIds: [0; 2],
             mSavedGameSpeed: 0.0,
             mTimeOfDay: 0.0,
             mWindYaw: 0.0,
@@ -423,7 +403,7 @@ impl Default for EeWorldFields {
             mUnitImprovementsAllowed: false,
             mShowCollisionSpheres: false,
             mBB9D: false,
-            mExecutingLocalSelection: false,
+            mReservedSelectionFlag: false,
             mTeamsLocked: false,
             mInCinematic: false,
             mMediaLoaded: false,
@@ -450,6 +430,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(EeRtsWorldFields, mLock), 17 * std::mem::size_of::<usize>());
         assert_eq!(std::mem::offset_of!(EeWorldFields, mUB30), 6 * std::mem::size_of::<usize>());
         let l = std::mem::size_of::<i32>();
+        assert_eq!(std::mem::offset_of!(EeWorldFields, mSavedGameSpeed), 6 * std::mem::size_of::<usize>() + 13 * l);
         assert_eq!(std::mem::offset_of!(EeWorldFields, mUB58), 6 * std::mem::size_of::<usize>() + 10 * l);
     }
 }

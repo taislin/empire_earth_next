@@ -36,11 +36,7 @@ where
 
 // ---- the fake objects (any layout: the test registers it)
 
-#[derive(Default)]
-pub(crate) struct FCommand {
-    #[allow(dead_code)] // read via UnitView::command_type at offset 0
-    pub(crate) kind: u32,
-}
+pub(crate) use ee_sim::units::script::Action as FCommand;
 
 pub(crate) type FClass = ee_sim::world::unit_class::UnitClass;
 pub(crate) type FStats = ee_sim::world::unit_class_upgrade::UnitClassUpgrade;
@@ -489,7 +485,7 @@ fn build(g: &Golden, f: &KFrame) -> World {
                 u.complex.mActiveGoal = ee_sim::ids::GoalId::from_raw(goal);
             }
             if c.command >= 0 {
-                w.commands.push(Box::new(FCommand { kind: c.command as u32 }));
+                w.commands.push(Box::new(FCommand::new(c.command as u32)));
                 u.complex.mCommand = ee_sim::ids::ActionHandle::from_raw(addr(&**w.commands.last().unwrap()));
             }
         }

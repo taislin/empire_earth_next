@@ -82,31 +82,11 @@ pub fn game_options_ptr() -> usize {
     records::lobby_options_ptr()
 }
 
-/// `gWorld.mGhostUnitsLock->Enter()`.
-pub fn ghosts_lock_enter() {
-    crate::gamecpp::ghost_lock(true)
-}
-
-/// `gWorld.mGhostUnitsLock->Leave()`.
-pub fn ghosts_lock_leave() {
-    crate::gamecpp::ghost_lock(false)
-}
-
 // ---- plain globals
 
 /// `gLocalPlayerOut = value`.
 pub fn set_local_player_out(value: bool) {
     set!(gLocalPlayerOut, value);
-}
-
-/// `gCameraFollowing = following`.
-pub fn set_camera_following(following: bool) {
-    set!(gCameraFollowing, following);
-}
-
-/// `gFreeCamera`.
-pub fn gv_free_camera() -> bool {
-    get!(gFreeCamera)
 }
 
 /// `gCameraMaxZoom`.
@@ -676,25 +656,9 @@ pub fn current_player() -> usize {
     records::world_current_player(records::g_world())
 }
 
-/// `EEFormation::Create(kind)` (ee_sim formations units.rs).
-pub fn formation_new(kind: i32) -> usize {
-    ee_sim::formations::units::formation_new(kind as i32) as usize
-}
-
-/// `formation->mB5C = true`.
-pub fn formation_set_b5c(formation: usize) {
-    crate::gamecpp::msg_direct::formation_set_b5c(formation, true);
-}
-
-/// `formation->Dereference()`.
-pub fn formation_dereference(formation: usize) {
-    ee_sim::formations::units::formation_dereference(formation as u64);
-}
-
 /// `gWorld.GetCurrentPlayer()->GetSelectedGroup()->GetFormation()->GetType()`.
 pub fn mg_formation_type() -> i64 {
-    let group = crate::gamecpp::message::selected_group(current_player());
-    crate::gamecpp::msg_direct::group_formation_type(group) as i64
+    ee_sim::units::group_obj::selected_formation_type(current_player() as u64) as i64
 }
 
 /// `gWorld.GetUnit(id)`.
@@ -827,7 +791,7 @@ pub fn uh_has_scenario() -> bool {
 
 /// `(EEUnit*)gWorld.mUnits.mFirst`.
 pub fn sc_units_first() -> usize {
-    records::world_units_first()
+    records::read_unit(records::UnitKey::FirstPlaced, |_, u| Some(u.as_handle() as usize)).unwrap_or_default()
 }
 
 // ---- the mixer's conductor, the rasterizers, the output devices
@@ -944,17 +908,16 @@ pub fn rc_save_post() {
 
 // ---- the selection
 
-/// `ee_units_selection(gWorld.GetCurrentPlayer(), 0, NULL, 0, NULL, 0, true, false)` (UpdateSelection).
 pub fn sc_hk_update_selection() {
-    ee_sim::units::group_host::ee_units_selection(
-        current_player() as *mut c_void,
-        0,
-        core::ptr::null_mut(),
-        0,
-        &[],
-        true,
-        false,
-    );
+    super::hud_views::dispatch(|screen| {
+        let Some(owner) = screen.owner else { return };
+        ee_sim::units::selection::update_selection(
+            &mut ee_sim::units::group_host::GameGroups::for_owner(owner),
+            current_player() as u64,
+            0,
+            true,
+        );
+    });
 }
 
 /// `EEShimOut(out, UWideString(GOPT(options)->mMapType))` (the copy's text is the string's).
@@ -1104,47 +1067,6 @@ pub fn hk_target_x() -> f32 {
 
 pub fn hk_target_y() -> f32 {
     super::scratch::geometry::HOT_KEY_TARGET.get().y
-}
-
-/// The last snapshot's complex units (the original's `std::vector<EEComplexUnit*>` scratch).
-static HK_UNITS: std::sync::Mutex<Vec<Option<ee_sim::ids::UnitId>>> = std::sync::Mutex::new(Vec::new());
-
-fn hk_units<R>(f: impl FnOnce(&mut Vec<Option<ee_sim::ids::UnitId>>) -> R) -> R {
-    f(&mut HK_UNITS.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-pub fn hk_units_clear() {
-    hk_units(|u| u.clear());
-}
-
-pub fn hk_units_push(unit: u64) {
-    let id = crate::gamecpp::records::arena_unit_id(unit);
-    hk_units(|u| u.push(id));
-}
-
-/// Unit `index`'s `mPhysicalModel.GetLocation()` (zeros past the end).
-fn hot_key_unit(index: u32) -> [f32; 3] {
-    let Some(id) = hk_units(|u| u.get(index as usize).copied().flatten()) else {
-        return [0.0; 3];
-    };
-    crate::gamecpp::records::with_units(|units| {
-        units.get(id).map_or([0.0; 3], |u| {
-            let m = u.physical_model.location.m;
-            [m[0][3], m[1][3], m[2][3]]
-        })
-    })
-}
-
-pub fn hot_key_unit_x(index: u32) -> f32 {
-    hot_key_unit(index)[0]
-}
-
-pub fn hot_key_unit_y(index: u32) -> f32 {
-    hot_key_unit(index)[1]
-}
-
-pub fn hot_key_unit_z(index: u32) -> f32 {
-    hot_key_unit(index)[2]
 }
 
 // ---- lobby counters used by the start and boot flows
@@ -1615,9 +1537,7 @@ fn with_map_type<R>(options: usize, read: impl FnOnce(&[u8]) -> R) -> R {
 
 /// `EERMFindGenerator(GOPT(options)->GetMapType(), *line)`.
 pub fn find_generator(options: usize, line: crate::screens::game_cpp::EeScreensShimULongOut) -> i32 {
-    let index = with_map_type(options, |name| {
-        crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().find_index(name))
-    });
+    let index = with_map_type(options, |name| crate::screens::ui_objects::map_generators().find_index(name));
     match index {
         Some(index) => {
             *line.0 = index;
@@ -1629,23 +1549,21 @@ pub fn find_generator(options: usize, line: crate::screens::game_cpp::EeScreensS
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(GOPT(options)->GetMapType())))`.
 pub fn le_map_display(options: usize, o: EeScreensShimOut) {
-    with_map_type(options, |name| {
-        match crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().display_by_name(name)) {
-            Some(display) => o.0.extend_from_slice(display.as_bytes()),
-            None => o.0.extend_from_slice(name),
-        }
+    with_map_type(options, |name| match crate::screens::ui_objects::map_generators().display_by_name(name) {
+        Some(display) => o.0.extend_from_slice(display.as_bytes()),
+        None => o.0.extend_from_slice(name),
     });
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(index)))`.
 pub fn tt_generator_display(index: u32, o: EeScreensShimOut) {
-    let text = crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().text(index, true));
+    let text = crate::screens::ui_objects::map_generators().text(index, true);
     o.0.extend_from_slice(text.as_bytes());
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorName(index)))`.
 pub fn tt_generator_name(index: u32, o: EeScreensShimOut) {
-    let text = crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().text(index, false));
+    let text = crate::screens::ui_objects::map_generators().text(index, false);
     o.0.extend_from_slice(text.as_bytes());
 }
 

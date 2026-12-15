@@ -260,7 +260,15 @@ fn iced_camera_outline_closes_in_order_for_game_and_editor_on_a_wide_window() {
 
 #[test]
 fn signal_uses_the_map_projection_only_while_visible() {
-    let signal = |on, free| signal_point(on, free, &[1.0, -1.0, 64.0, 0.5, 0.5, 2.0], [16.0, 4.0]);
+    let mut map = ee_sim::app::minimap_state::EeRtsMiniMapFields::default();
+    map.layers.map_to_pixel.m[0] = [1.0, -1.0, 0.0, 64.0];
+    map.layers.map_to_pixel.m[1] = [0.5, 0.5, 0.0, 2.0];
+    map.mU1216C.x = 16.0;
+    map.mU1216C.y = 4.0;
+    let mut signal = |on, free| {
+        map.mB12185 = on;
+        signal_point(&map, free)
+    };
     assert_eq!(signal(true, false), Some([76.0, 12.0]));
     assert_eq!(signal(false, false), None);
     assert_eq!(signal(true, true), None);

@@ -5,7 +5,7 @@
 //! sounds). The records and their copies are ee_data's (tables.rs), the use count pattern is ee_data's media.rs.
 //!
 //! Game core round 27: the objects are Rust allocations ([`EeGameTerrain`], [`EeGameCliff`], [`EeGameButton`],
-//! [`EeGameAnimal`], [`EeGameTerrainColor`]); their C++ classes are views over them (never constructed in C++), and
+//! [`EeGameTerrainColor`]); their C++ classes are views over them (never constructed in C++), and
 //! the C++ calls the bodies made (textures, files, media) are ee_base's and ee_render's functions on the
 //! objects' Rust parts (EEDataTextFile.cpp, which held their cases, is gone). The use counts' lock is one Rust
 //! section (was that unit's `sDatabaseLock`).
@@ -13,17 +13,18 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{c_void, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ee_base::math::types::GeColor;
 use ee_base::ustring::EeUStringObj;
-use ee_data::db_tables::{animals, buttons, cliff_terrains, terrain_colors, terrains};
+use ee_data::db_tables::{animals, buttons, cliff_terrains, terrain_colors, terrains, Animal};
 use ee_data::media::{self, EeDataMediaLock, EeDataMediaUse};
 use ee_data::tables::{
     ee_data_animal_from_record, ee_data_animal_record_size, ee_data_button_from_record, ee_data_button_record_size,
     ee_data_cliff_terrain_from_record, ee_data_cliff_terrain_record_size, ee_data_terrain_from_record,
-    ee_data_terrain_record_size, terrain_default, terrain_texture_file, EeDataAnimalFields, EeDataAnimalMedia,
-    EeDataButtonFields, EeDataCliffTerrainFields, EeDataName, EeDataTerrainExtra, EeDataTerrainFields,
+    ee_data_terrain_record_size, terrain_default, terrain_texture_file, EeDataAnimalMedia, EeDataButtonFields,
+    EeDataCliffTerrainFields, EeDataName, EeDataTerrainExtra, EeDataTerrainFields,
 };
 use ee_render::ge::cppobj::surface_logical_size;
 use ee_render::ge::texobj::EeGeTextureDescription;
@@ -97,47 +98,12 @@ pub struct EeGameCliff {
     pub members: EeGameCliffMembers,
 }
 
-/// `EEButtonObject`'s members after its records.
-#[repr(C)]
-#[allow(non_snake_case)]
-pub struct EeGameButtonMembers {
-    /// The texture file's name.
-    pub mName: EeUStringObj,
-    /// The texture (a `GETexture*`, referenced; NULL while unloaded).
-    pub mTexture: *mut c_void,
-}
-
-/// An `EEButtonObject` (db\dbbuttons.dat's row).
-#[repr(C)]
+/// A command image owns one texture reference while loaded.
 pub struct EeGameButton {
-    pub fields: EeDataButtonFields,
-    pub usage: EeDataMediaUse,
-    pub members: EeGameButtonMembers,
-}
-
-/// `EEAnimal`'s members after its record.
-#[repr(C)]
-#[allow(non_snake_case)]
-pub struct EeGameAnimalMembers {
-    /// Its media (an `EEMedia*`, loaded; NULL for none).
-    pub mMedia: *mut c_void,
-    /// Its sounds and list (Rust's).
-    pub mLists: *mut c_void,
-}
-
-/// An `EEAnimal` (db\dbanimals.dat's row).
-#[repr(C)]
-pub struct EeGameAnimal {
-    pub fields: EeDataAnimalFields,
-    pub members: EeGameAnimalMembers,
-}
-
-/// An animal's lists (were its `std::vector`s): the record's positive list values (`mL04`, which nothing reads) and
-/// its loaded sounds (`mSounds`, `EEMedia*`s).
-#[derive(Default)]
-struct AnimalLists {
-    list: Vec<i32>,
-    sounds: Vec<P>,
+    fields: EeDataButtonFields,
+    usage: EeDataMediaUse,
+    name: CString,
+    texture: AtomicUsize,
 }
 
 /// An `EETerrainColorTable` (one colour of the terrain palette).
@@ -357,7 +323,11 @@ pub(crate) fn editor_terrain_media(index: i32) -> Option<(usize, i32, Box<[i32]>
 }
 
 pub(super) fn terrain_texture_set_id(t: P) -> i32 {
-    terrain_obj(t).members.mTextureSetID
+    if t == 0 {
+        0
+    } else {
+        terrain_obj(t).members.mTextureSetID
+    }
 }
 
 pub(super) fn terrain_set_texture_set_id(t: P, id: i32) {
@@ -573,6 +543,9 @@ fn attach(t: P, set: &mut TerrainTextureSet) {
 /// and attaches them to the map's terrain's texture set (`render`'s); the last detaches and releases them.
 pub fn ee_gamecpp_db_terrain_mesh(terrain: *mut c_void, render: &mut TerrainRender, load: bool) {
     let t = terrain as P;
+    if t == 0 {
+        return;
+    }
     let lock = media_lock();
     let usage = &terrain_obj(t).usage;
     let id = TextureSetId(terrain_obj(t).members.mTextureSetID as u32);
@@ -671,7 +644,7 @@ pub(crate) fn terrain_preview_name(t: P) -> Option<String> {
     if button == 0 {
         return None;
     }
-    stem(&String::from_utf8_lossy(button_obj(button).members.mName.bytes()))
+    stem(&buttons().lookup(button)?.name().to_string_lossy())
 }
 
 fn load_texture(t: P, n: i32) -> Option<AnimatedTextureId> {
@@ -742,36 +715,19 @@ pub fn ee_gamecpp_db_cliff_unload() -> i32 {
 
 // ---- the button images
 
-/// Texture acquisition can mutate the media record independently of the
-/// command palette. Publish only immutable row values to UI readers.
-static BUTTON_FIELDS: std::sync::RwLock<std::collections::BTreeMap<P, EeDataButtonFields>> =
-    std::sync::RwLock::new(std::collections::BTreeMap::new());
-
 pub(crate) fn button_fields(button: P) -> Option<EeDataButtonFields> {
-    BUTTON_FIELDS.read().unwrap().get(&button).copied()
+    buttons().lookup(button).map(|row| row.fields())
 }
 
-/// Parse the complete record before exposing its identity to a tech node.
-fn new_button(record: &[u8]) -> P {
-    let mut button = Box::new(EeGameButton {
-        fields: EeDataButtonFields::default(),
+fn new_button(record: &[u8]) -> EeGameButton {
+    let mut fields = EeDataButtonFields::default();
+    let name = ee_data_button_from_record(record, &mut fields);
+    EeGameButton {
+        fields,
         usage: EeDataMediaUse::default(),
-        members: EeGameButtonMembers { mName: new_string(), mTexture: std::ptr::null_mut() },
-    });
-    let name = ee_data_button_from_record(record, &mut button.fields);
-    copy_name(&mut button.members.mName, &name);
-    let fields = button.fields;
-    let address = Box::into_raw(button) as P;
-    BUTTON_FIELDS.write().unwrap().insert(address, fields);
-    address
-}
-
-fn button_obj<'a>(b: P) -> &'a mut EeGameButton {
-    super::records::at_head_mut(b, 0)
-}
-
-fn button_use<'a>(b: P) -> &'a EeDataMediaUse {
-    &button_obj(b).usage
+        name: CString::new(name.as_bytes()).expect("database names end at the first NUL"),
+        texture: AtomicUsize::new(0),
+    }
 }
 
 /// One mip level dropped at 800 pixels wide or less.
@@ -783,17 +739,13 @@ fn button_mip_drop() -> i32 {
     }
 }
 
-/// `delete button`: its texture released, its name freed (NULL: nothing).
-fn button_delete(b: P) {
-    if b == 0 {
-        return;
+impl Drop for EeGameButton {
+    fn drop(&mut self) {
+        let texture = *self.texture.get_mut();
+        if texture != 0 {
+            tex_dereference(texture);
+        }
     }
-    BUTTON_FIELDS.write().unwrap().remove(&b);
-    let mut o = super::take_boxed::<EeGameButton>(b);
-    if !o.members.mTexture.is_null() {
-        tex_dereference(o.members.mTexture as P);
-    }
-    super::wstr::free_narrow(&mut o.members.mName);
 }
 
 /// EEButtonObject::Load: the button images (stopping at the first read error).
@@ -802,14 +754,13 @@ pub fn ee_gamecpp_db_button_load(file: *mut c_void) -> i32 {
         file as P,
         ee_data_button_record_size(),
         &mut |count| {
-            BUTTON_FIELDS.write().unwrap().clear();
-            buttons().resize(count as usize);
+            buttons().reset(count as usize);
             true
         },
         &mut |_| {},
         &mut |i, record| {
             let button = new_button(record);
-            buttons().set(i as usize, button as *mut c_void);
+            buttons().set(i as usize, button);
         },
         true,
     ) as i32
@@ -817,63 +768,55 @@ pub fn ee_gamecpp_db_button_load(file: *mut c_void) -> i32 {
 
 /// EEButtonObject::Unload: every button image destroyed, the table emptied.
 pub fn ee_gamecpp_db_button_unload() {
-    let count = buttons().len();
-    for i in 0..count {
-        button_delete(buttons().at(i) as P);
-    }
-    buttons().resize(0);
+    buttons().reset(0);
 }
 
 /// EEButtonObject::DumpAllLoadedMedia: each referenced button image.
 pub fn ee_gamecpp_db_button_dump(file: *mut c_void) {
     let file = file as P;
     print(file, b"\n\n**********Button Database Table*********\n\n");
-    let count = buttons().len();
-    for i in 0..count {
-        let b = buttons().at(i) as P;
-        if b != 0 && use_count(button_use(b)) > 0 {
+    for row in buttons().snapshot() {
+        let count = row.count() as i32;
+        if count != 0 {
             let mut line = b"\t".to_vec();
-            line.extend(button_obj(b).members.mName.bytes());
-            line.extend(format!(" (filename) has a media count of {}\n", use_count(button_use(b)) as i32).bytes());
+            line.extend(row.name().to_bytes());
+            line.extend(format!(" (filename) has a media count of {count}\n").bytes());
             print(file, &line);
         }
     }
 }
 
-fn button_acquire(b: P) -> i32 {
-    let lock = media_lock();
-    let load = || ee_gamecpp_db_button_load_texture(b as *mut c_void);
-    media::acquire(button_use(b), &lock, load, || {}, true)
-}
+impl ee_data::db_tables::Button for EeGameButton {
+    fn fields(&self) -> EeDataButtonFields {
+        self.fields
+    }
+    fn name(&self) -> &std::ffi::CStr {
+        &self.name
+    }
+    fn count(&self) -> u32 {
+        self.usage.count()
+    }
 
-fn button_release(b: P) -> i32 {
-    let lock = media_lock();
-    let unload = || {
-        let m = &mut button_obj(b).members;
-        tex_dereference(std::mem::replace(&mut m.mTexture, std::ptr::null_mut()) as P);
-        true
-    };
-    media::release(button_use(b), &lock, unload);
-    0
-}
-
-/// EEButtonObject::Acquire: a reference; the first loads the texture (a failed load leaves the count at 0).
-pub fn ee_gamecpp_db_button_acquire(button: *mut c_void) -> i32 {
-    button_acquire(button as P)
-}
-
-/// EEButtonObject::Release: a reference dropped once any load is done, the texture released with the last; 0.
-pub fn ee_gamecpp_db_button_release(button: *mut c_void) -> i32 {
-    button_release(button as P)
+    fn load_media(&self, load: bool) -> i32 {
+        let lock = media_lock();
+        if load {
+            media::acquire(&self.usage, &lock, || button_load_texture(self), || {}, true)
+        } else {
+            media::release(&self.usage, &lock, || {
+                tex_dereference(self.texture.swap(0, Ordering::Relaxed));
+                true
+            });
+            0
+        }
+    }
 }
 
 /// EEButtonObject::LoadTexture: the texture (a mip level dropped at 800 pixels wide or less, alpha for ids below 50).
 /// Returns 3 when the texture is missing.
-pub fn ee_gamecpp_db_button_load_texture(button: *mut c_void) -> i32 {
-    let b = button as P;
+fn button_load_texture(b: &EeGameButton) -> i32 {
     let pixel_depth = pixel_depth();
     let mip_levels_to_drop = button_mip_drop();
-    let fields = button_obj(b).fields;
+    let fields = b.fields;
     let description = EeGeTextureDescription {
         surface_volatility: 1,
         frame_format: 0,
@@ -885,8 +828,8 @@ pub fn ee_gamecpp_db_button_load_texture(button: *mut c_void) -> i32 {
         create_mipmaps: false,
         use_texture_pack: true,
     };
-    let texture = super::texture_manager::load(button_obj(b).members.mName.as_cstr(), &description);
-    button_obj(b).members.mTexture = texture as *mut c_void;
+    let texture = super::texture_manager::load(&b.name, &description);
+    b.texture.store(texture, Ordering::Relaxed);
     if texture == 0 {
         return DB_NO_TEXTURE;
     }
@@ -917,15 +860,14 @@ pub fn ee_gamecpp_db_button_reload() -> i32 {
     description.pixel_depth = pixel_depth();
     description.create_mipmaps = false;
     description.num_mip_levels_to_drop = button_mip_drop();
-    let count = buttons().len();
-    let mut i = 0;
-    while i < count && result == DB_OK {
-        let b = buttons().at(i) as P;
-        if b != 0 && use_count(button_use(b)) > 0 {
-            description.has_alpha = button_obj(b).fields.mID < 50;
-            result = super::texture_manager::reload(button_obj(b).members.mName.as_cstr(), &description) as i64;
+    for row in buttons().snapshot() {
+        if result != DB_OK {
+            break;
         }
-        i += 1;
+        if row.count() > 0 {
+            description.has_alpha = row.fields().mID < 50;
+            result = super::texture_manager::reload(row.name(), &description) as i64;
+        }
     }
     lock_leave(lock);
     result as i32
@@ -933,71 +875,21 @@ pub fn ee_gamecpp_db_button_reload() -> i32 {
 
 // ---- the animal types
 
-fn animal_obj<'a>(a: P) -> &'a mut EeGameAnimal {
-    super::records::at_head_mut(a, 0)
-}
-
-fn animal_lists<'a>(a: P) -> &'a mut AnimalLists {
-    super::records::at_head_mut(animal_obj(a).members.mLists as P, 0)
-}
-
-/// The animal type's destructor (`with_media`: its sounds and then its media released) and ClearSounds (its sounds
-/// released, last first, and the list emptied).
-pub fn ee_gamecpp_db_animal_free(animal: *mut c_void, with_media: bool) {
-    let a = animal as P;
-    let sounds = std::mem::take(&mut animal_lists(a).sounds);
-    for &sound in sounds.iter().rev() {
-        crate::preload_media::media_load(sound, false);
-    }
-    if with_media {
-        let media = animal_obj(a).members.mMedia as P;
-        if media != 0 {
-            crate::preload_media::media_load(media, false);
-        }
-    }
-}
-
-/// `delete animal`: its sounds and media released, its lists freed.
-fn animal_delete(a: P) {
-    if a == 0 {
-        return;
-    }
-    ee_gamecpp_db_animal_free(a as *mut c_void, true);
-    let o = super::take_boxed::<EeGameAnimal>(a);
-    drop(super::take_boxed::<AnimalLists>(o.members.mLists as P));
-}
-
 /// EEAnimal::Load: the animal types (any loaded ones unloaded first), each one's media and up to three sounds loaded.
 pub fn ee_gamecpp_db_animal_load(file: *mut c_void) -> i32 {
-    if !animals().is_empty() {
-        ee_gamecpp_db_animal_unload();
-    }
+    ee_gamecpp_db_animal_unload();
     read_records(
         file as P,
         ee_data_animal_record_size(),
-        &mut |count| {
-            animals().resize(count as usize);
-            ee_data::db_tables::resize_animal_unit_types(count as usize);
-            true
-        },
+        &mut |_| true,
         &mut |_| {},
-        &mut |i, record| {
-            let a = Box::into_raw(Box::new(EeGameAnimal {
-                fields: EeDataAnimalFields::default(),
-                members: EeGameAnimalMembers {
-                    mMedia: std::ptr::null_mut(),
-                    mLists: Box::into_raw(Box::<AnimalLists>::default()) as *mut c_void,
-                },
-            })) as P;
+        &mut |_, record| {
+            let mut animal = Animal::default();
             let mut m = EeDataAnimalMedia::default();
-            // SAFETY: a whole record; the animal's record and the media are live
-            ee_data_animal_from_record(record, &mut animal_obj(a).fields, &mut m);
-            animals().set(i as usize, a as *mut c_void);
-            let fields = &animal_obj(a).fields;
-            ee_data::db_tables::set_animal_unit_type(i as usize, fields);
+            ee_data_animal_from_record(record, &mut animal.fields, &mut m);
             if m.media >= 0 {
                 let media = crate::preload_media::media_get(m.media as u32 as u64);
-                animal_obj(a).members.mMedia = media as *mut c_void;
+                animal.media = media;
                 if media != 0 {
                     crate::preload_media::media_load(media, true);
                 }
@@ -1007,14 +899,15 @@ pub fn ee_gamecpp_db_animal_load(file: *mut c_void) -> i32 {
                     if m.sounds[k] >= 0 { crate::preload_media::media_get(m.sounds[k] as u32 as u64) } else { 0 };
                 if sound != 0 {
                     crate::preload_media::media_load(sound, true);
-                    animal_lists(a).sounds.push(sound);
+                    animal.sounds.push(sound);
                 }
             }
             for k in 0..4 {
                 if m.list[k] > 0 {
-                    animal_lists(a).list.push(m.list[k] as i32);
+                    animal.list.push(m.list[k] as i32);
                 }
             }
+            animals().push(animal);
         },
         false,
     ) as i32
@@ -1022,12 +915,14 @@ pub fn ee_gamecpp_db_animal_load(file: *mut c_void) -> i32 {
 
 /// EEAnimal::Unload: every animal type destroyed (last first), the table emptied.
 pub fn ee_gamecpp_db_animal_unload() {
-    let count = animals().len();
-    for i in (0..count).rev() {
-        animal_delete(animals().at(i) as P);
+    for animal in animals().take().into_iter().rev() {
+        for sound in animal.sounds.into_iter().rev() {
+            crate::preload_media::media_load(sound, false);
+        }
+        if animal.media != 0 {
+            crate::preload_media::media_load(animal.media, false);
+        }
     }
-    animals().resize(0);
-    ee_data::db_tables::resize_animal_unit_types(0);
 }
 
 // ---- the terrain colours
@@ -1125,10 +1020,18 @@ mod tests {
         let mut row = vec![0; ee_data_button_record_size()];
         let id = offset_of!(DbButton, mID);
         row[id..id + 4].copy_from_slice(&417i32.to_le_bytes());
-        let handle = new_button(&row);
-        let copy = button_fields(handle).unwrap();
-        button_delete(handle);
-        assert!(button_fields(handle).is_none());
+        let table = ee_data::db_tables::ButtonTable::default();
+        table.reset(2);
+        table.set(0, new_button(&row));
+        let handle = table.at(0);
+        let reader = table.lookup(handle).unwrap();
+        let copy = reader.fields();
+        assert_eq!(table.at(1), 0);
+        table.set(0, new_button(&row));
+        assert!(table.lookup(handle).is_none());
+        table.reset(0);
+        assert!(table.snapshot().is_empty());
+        assert_eq!(reader.fields().mID, 417);
         assert_eq!(copy.mID, 417);
     }
 

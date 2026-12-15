@@ -253,7 +253,13 @@ pub fn apply_port_g_prefs() {
 /// apply the persisted value or the value committed by the settings host.
 static MUTE_IN_BACKGROUND: AtomicBool = AtomicBool::new(true);
 
-pub(crate) fn publish_background_audio(settings: &EeAppSettingsFields) {
+pub(crate) fn publish_settings(
+    settings: &EeAppSettingsFields,
+    effects: Option<&ee_sim::world::graphic_effects::GraphicEffects>,
+) {
+    if let Some(effects) = effects {
+        effects.set_detail(settings.mEffectDetail as u32);
+    }
     MUTE_IN_BACKGROUND.store(settings.mMuteInBackground, Ordering::Relaxed);
 }
 
@@ -264,7 +270,7 @@ pub(crate) fn mute_in_background() -> bool {
 /// `EEGamePreferences::Load` but its full-screen line: every setting read from config.yaml (the default written
 /// for each missing value; no blood in Korean), the settings that are not stored, the port's switches, then the
 /// game options -> their result.
-pub fn load_g_prefs() -> i32 {
+pub fn load_g_prefs(effects: &ee_sim::world::graphic_effects::GraphicEffects) -> i32 {
     let s = gobj::settings() as P;
     let defaults = default_settings_object();
     read_settings(false);
@@ -272,7 +278,7 @@ pub fn load_g_prefs() -> i32 {
     let d = *super::records::at_head_mut::<EeAppSettingsFields>(defaults, 0);
     let changed = gobj::with_pref(|loaded| {
         let rewrite = settings::after_load(loaded, &d, korean);
-        publish_background_audio(loaded);
+        publish_settings(loaded, Some(effects));
         rewrite.then_some(loaded.mTextureResolution)
     });
     if let Some(resolution) = changed {

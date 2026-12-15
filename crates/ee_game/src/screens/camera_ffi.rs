@@ -11,7 +11,12 @@ static GRABS: Mutex<CameraGrabs> = Mutex::new([CameraGrab { grabbing: false }; 2
 
 /// One of the camera events and its result; `None` for another form's.
 pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
-    crate::screens::camera::dispatch(host, &GRABS, event)
+    if !super::camera::is_camera_event(event) {
+        return None;
+    }
+    let Some(owner) = super::ui_objects::manager() else { return Some(0) };
+    let camera = crate::gamecpp::camera_io::CameraIoHost::new(owner.owner, &owner.session.camera);
+    super::camera::dispatch(&mut Input { form: host, camera }, &GRABS, event)
 }
 
 /// Route wheel and middle-button input for the active world view.
@@ -33,9 +38,34 @@ pub(crate) fn pointer(view: super::camera::View) {
     }
 }
 
-impl CameraHost for Form {
+/// Retain one manager's camera across a gesture, including any reentrant form calls.
+struct Input<'a> {
+    form: &'a mut Form,
+    camera: crate::gamecpp::camera_io::CameraIoHost<'a>,
+}
+
+impl CameraHost for Input<'_> {
+    fn revolve(&mut self, yaw: f32, pitch: f32) {
+        self.camera.revolve(yaw, pitch);
+    }
+    fn rotate(&mut self, yaw: f32, pitch: f32) {
+        self.camera.rotate(yaw, pitch);
+    }
+    fn scroll(&mut self, dx: f32, dy: f32) {
+        self.camera.scroll(dx, dy);
+    }
+    fn set_zoom(&mut self, zoom: f32) {
+        self.camera.set_zoom(zoom);
+    }
+    fn reset_zoom(&mut self) {
+        self.camera.set_zoom(1.);
+    }
+    fn set_changed(&mut self) {
+        self.camera.set_changed();
+    }
+
     fn call(&mut self, op: u32, a: u32, b: u32) -> u32 {
-        self.op(op, a, b, 0, 0)
+        self.form.op(op, a, b, 0, 0)
     }
 }
 

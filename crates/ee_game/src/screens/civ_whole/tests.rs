@@ -55,7 +55,6 @@ pub(crate) struct Fake {
     pub player_civ: usize,
     pub chosen: bool,
     pub locked: bool,
-    pub free_camera: bool,
     pub can_buy: bool,
     pub custom: bool,
     pub current: i64,
@@ -96,7 +95,6 @@ impl Fake {
             player_civ: CIV,
             chosen: false,
             locked: false,
-            free_camera: false,
             can_buy: false,
             custom: false,
             current: -1,
@@ -337,7 +335,6 @@ impl CbHost for Fake {
                 }
                 0
             }
-            EE_SCREENS_CBW_FREE_CAMERA => self.free_camera as i64,
             EE_SCREENS_CBW_CAN_BUY => self.can_buy as i64,
             EE_SCREENS_CBW_CAMPAIGN_NAME => 0,
             EE_SCREENS_CBW_CUSTOM_CIVS => self.custom as i64,
@@ -520,9 +517,10 @@ aircraft_fighters.attack]\n";
 /// (One test: the builder's state is the process' own.)
 #[test]
 fn builder_flow() {
+    let camera = ee_sim::world::camera_targets::CameraTargets::default();
     let mut h = Fake::new();
     // the creator over the civilization (no free camera: points)
-    assert_eq!(create_civilization(&mut h, CIV, false), 0);
+    assert_eq!(create_civilization(&mut h, &camera, CIV, false), 0);
     let e = editable().expect("an edit");
     assert_eq!(e.creator, Some(false));
     assert_eq!(e.name(), b"Old");
@@ -611,9 +609,8 @@ fn builder_flow() {
 
     // ---- the edit of the player's civilization: the timer with custom civilizations, then accept with a name
     h.custom = true;
-    h.free_camera = false;
     h.can_buy = false;
-    assert_eq!(process_timer_expired(&mut h), 0);
+    assert_eq!(process_timer_expired(&mut h, &camera), 0);
     let e = editable().expect("an edit");
     assert_eq!(e.creator, None);
     assert!(h.chosen);
@@ -627,10 +624,10 @@ fn builder_flow() {
     h.custom = false;
     h.chosen = false;
     h.stack.clear();
-    assert_eq!(process_timer_expired(&mut h), 0);
+    assert_eq!(process_timer_expired(&mut h, &camera), 0);
     assert_eq!(h.stack, vec![FORM_CHOICE]);
     assert!(h.chosen && h.locked);
-    assert_eq!(process_timer_expired(&mut h), 0, "the choice form on top");
+    assert_eq!(process_timer_expired(&mut h, &camera), 0, "the choice form on top");
     assert_eq!(h.stack, vec![FORM_CHOICE]);
 }
 

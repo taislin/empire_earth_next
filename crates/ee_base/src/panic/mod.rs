@@ -5,9 +5,6 @@
 
 use std::panic::{self, Location};
 
-/// Receives one log line. May be called from any thread.
-pub type LogFn = fn(line: &str);
-
 /// The log line for a panic. Interior NULs are dropped.
 pub fn format_panic(message: &str, location: Option<&Location<'_>>) -> String {
     let line = match location {
@@ -29,7 +26,7 @@ pub fn payload_text(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// Replaces the panic hook: `log` is called, then the default hook runs (stderr, when there is one).
-pub fn install(log: LogFn) {
+pub fn install(log: impl Fn(&str) + Send + Sync + 'static) {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         let line = format_panic(payload_text(info.payload()), info.location());

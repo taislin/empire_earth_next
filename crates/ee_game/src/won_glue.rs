@@ -262,9 +262,7 @@ pub fn ee_app_won_glue_init() {
 fn eegame_layer(op: ee_won_lobby::eegame::EeWonEeGameOp) -> Option<isize> {
     use ee_won_lobby::eegame::EeWonEeGameOp as G;
     match op {
-        G::NumMapTypes => {
-            Some(crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::generator_catalog).count() as isize)
-        }
+        G::NumMapTypes => Some(crate::screens::ui_objects::map_generators().count() as isize),
         G::VersionChecksum => Some(crate::gamecpp::globals::get!(gBinaryChecksum) as isize),
         // `NewGUIStringData(StringToWString(std::string(gGameVersion), -1))` (no reference; R6 WON round 52)
         G::VersionTextNew => {
@@ -496,10 +494,7 @@ fn game_host(op: Op, a: isize, b: isize) -> Option<isize> {
             #[cfg(not(test))]
             {
                 let adapter = crate::gamecpp::global_objects::with_pref(|p| p.mNetworkAdapter as u32);
-                crate::gamecpp::globals::set!(
-                    gCommunications,
-                    crate::gamecpp::session_objs::server_new(b"TestGame", adapter, 0, 0, false, false)
-                );
+                crate::gamecpp::session_objs::server_new(b"TestGame", adapter, 0, 0, false, false);
             }
             0
         }
@@ -523,9 +518,7 @@ fn game_host(op: Op, a: isize, b: isize) -> Option<isize> {
         }
         // the map type: a generator's name, a name's generator
         Op::OptionMapTypeGenerator => {
-            let name = crate::gamecpp::with_world_read_lock(|| {
-                ee_sim::rmap::object::generator_catalog().text(a as u32, false)
-            });
+            let name = crate::screens::ui_objects::map_generators().text(a as u32, false);
             crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name.as_bytes());
             0
         }
@@ -536,9 +529,7 @@ fn game_host(op: Op, a: isize, b: isize) -> Option<isize> {
         Op::OptGetMapTypeIndex => {
             let mut index = MAP_INDEX.load(Ordering::Relaxed) as u32;
             let name = crate::gamecpp::wstr::bytes(p(a) + gobj::OPT_MAP_TYPE);
-            if let Some(found) =
-                crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().find_index(&name))
-            {
+            if let Some(found) = crate::screens::ui_objects::map_generators().find_index(&name) {
                 index = found;
             }
             MAP_INDEX.store(index as usize, Ordering::Relaxed);
@@ -886,7 +877,7 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
     if let Some(r) = lobby_host(op, a, b) {
         return Some(r);
     }
-    use crate::gamecpp::globals::{have, set};
+    use crate::gamecpp::globals::have;
     use ee_base::input::system as input;
     use ee_base::plat_winit::exports::PlatCursorSet;
     use ee_base::plat_winit::exports::PlatCursorShow;
@@ -894,8 +885,7 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
     use ee_base::plat_winit::exports::PlatTextInputStart;
     use ee_won_lobby::gluesplit::game as lobby_game;
     let map_name = |i: isize| {
-        let text =
-            crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_catalog().text(i as u32, true));
+        let text = crate::screens::ui_objects::map_generators().text(i as u32, true);
         lobby_game::held_utf8(text.as_bytes())
     };
     let w = |x: isize| x as *mut c_void;
@@ -924,9 +914,7 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
             0
         }
         // the random map types
-        Op::NumMapTypes => {
-            crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::generator_catalog).count() as isize
-        }
+        Op::NumMapTypes => crate::screens::ui_objects::map_generators().count() as isize,
         Op::MapTypeTextHeld => map_name(a),
         // the lobby's run functions (lobbyrun.rs over WONLobbyPrv.cpp's host; LobbyRun itself is driven from the
         // game's pump: eeglue's `drive_run`)
@@ -1071,7 +1059,7 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
         // the communications and the user interface (their pointers)
         Op::CommExists => have!(gCommunications) as isize,
         Op::CommClear => {
-            set!(gCommunications, core::ptr::null_mut());
+            crate::gamecpp::session_objs::clear_communications();
             0
         }
         Op::HasUserInterface => have!(gUserInterface) as isize,

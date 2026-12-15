@@ -7,75 +7,14 @@
 //! Units are handles (the `EEUnit*`'s address, 0 for none). Between `Load` and `RepairPointers` the target and attacker
 //! hold the saved ids (`USavedID`: the id in the pointer's place), as the original's members did.
 
-use crate::combat::goal_objects::{goal_drop, set_goal_kind, with_goal_kind, EeCombatGoalArgs, GoalHost};
+use super::goal_objects::{load_point, save_point};
+use crate::combat::goal_objects::{goal_drop, set_goal_kind, GoalHost};
+use crate::units::goal_obj::GoalFile;
 use crate::world::goal::GoalKind;
 
-// ---- the host's operations (goal_objects.rs's numbering goes on)
-
-/// `inUnit->mTileNode != NULL`.
-pub const EE_COMBAT_G_ON_TILE: i32 = 1020;
-/// `inUnit->mComplexUnit` (a handle).
-pub const EE_COMBAT_G_COMPLEX: i32 = 1021;
-/// the attacker's flags: `EE_COMBAT_G_HUMAN` (`mPlayer->IsHuman()`), `EE_COMBAT_G_PROJECTILE` (its class's
-/// `mIsProjectile`), `EE_COMBAT_G_PRIEST` (its class's `IsPriest()`).
-pub const EE_COMBAT_G_ATTACKER_FLAGS: i32 = 1022;
-pub const EE_COMBAT_G_HUMAN: i64 = 1;
-pub const EE_COMBAT_G_PROJECTILE: i64 = 2;
-pub const EE_COMBAT_G_PRIEST: i64 = 4;
-/// the complex unit's `mNumAttackers`; with `args[0]` non-zero, adds it first.
-pub const EE_COMBAT_G_NUM_ATTACKERS: i32 = 1023;
-/// the complex unit's parts: 1 `mNextPart != NULL`, 2 `mPreviousPart != NULL`.
-pub const EE_COMBAT_G_PARTS: i32 = 1024;
-/// `EEGetAttackPart(unit, args[0])` (a handle).
-pub const EE_COMBAT_G_ATTACK_PART: i32 = 1025;
-/// `unit->Reference()`, `unit->Dereference()`.
-pub const EE_COMBAT_G_REFERENCE: i32 = 1026;
-pub const EE_COMBAT_G_DEREFERENCE: i32 = 1027;
-/// `mTileX`, `mTileY` into `args[0]`, `args[1]`; `GetTileX()`, `GetTileY()` (the location's tile) into `args[2]`, `args[3]`.
-pub const EE_COMBAT_G_TILE: i32 = 1028;
-/// the unit's class's `mFamily`.
-pub const EE_COMBAT_G_FAMILY: i32 = 1029;
-/// the attacker's player's attacks: `args[0]` 1 begins one (the first sets the combat state 2), -1 ends one (the last
-/// sets it 1), 2 a loaded one (`args[1]`: the save has the live state; see `repair`).
-pub const EE_COMBAT_G_PLAYER_ATTACK: i32 = 1030;
-/// SetTarget's checks (`ESVERIFY`: the target class targetable by the attacker, its weapon in the table).
-pub const EE_COMBAT_G_VERIFY_TARGET: i32 = 1031;
-/// `::gWorld.GetUnit(args[0])` (a handle); with `args[1]` non-zero, `EEUnitCast<EEComplexUnit>` of it.
-pub const EE_COMBAT_G_FIND_UNIT: i32 = 1032;
-/// `EEFindLoadedGhostUnit(args[0])`.
-pub const EE_COMBAT_G_FIND_GHOST: i32 = 1033;
-/// `mUnitID` (`GetUnitID()`).
-pub const EE_COMBAT_G_ID: i32 = 1034;
-/// `mHitPoints`.
-pub const EE_COMBAT_G_HIT_POINTS: i32 = 1035;
-/// the class's `mCategory`.
-pub const EE_COMBAT_G_CATEGORY: i32 = 1036;
-/// the complex unit's `mVelocity` (float bits).
-pub const EE_COMBAT_G_VELOCITY: i32 = 1037;
-/// `EEGetLeadPosition(unit, args[0], p)` (args[1] 0) or `EEGetFiringPosition(unit, args[0], p)` (args[1] 1) on the
-/// caller's point `p` (its bits in `args[2..5]`: both may leave parts of it as they were): the point's bits into
-/// `args[0..3]`.
-pub const EE_COMBAT_G_POSITION: i32 = 1038;
-/// Suits' reads: `mPlayer` of the unit (a handle), the class's `mAmmoType`, the class's `CanBeAttacked()`.
-pub const EE_COMBAT_G_PLAYER: i32 = 1039;
-pub const EE_COMBAT_G_AMMO_TYPE: i32 = 1040;
-pub const EE_COMBAT_G_CAN_BE_ATTACKED: i32 = 1041;
-/// a player's `mPlayerID`; with `args[0]` set to 1, `mEnemies[args[1]]` instead.
-pub const EE_COMBAT_G_PLAYER_READ: i32 = 1042;
-/// the file's typed calls (the result answered; a read's value in and out of `args[0]`): `unsigned long`, `long`,
-/// `bool`.
-pub const EE_COMBAT_G_WRITE_U32: i32 = 1012;
-pub const EE_COMBAT_G_READ_U32: i32 = 1013;
-pub const EE_COMBAT_G_WRITE_I32: i32 = 1014;
-pub const EE_COMBAT_G_READ_I32: i32 = 1015;
-pub const EE_COMBAT_G_WRITE_BOOL: i32 = 1016;
-pub const EE_COMBAT_G_READ_BOOL: i32 = 1017;
-
-use crate::combat::goal_objects::{EE_COMBAT_G_READ_F32, EE_COMBAT_G_TELL_GROUP, EE_COMBAT_G_WRITE_F32};
-
 /// `kUnitFamilyAnimal` (0x11), `kUnitCategoryGate` (0x19; ee/EEUnitClassIDs.h), the off-map tile.
-const FAMILY_ANIMAL: i64 = 0x11;
-const CATEGORY_GATE: i64 = 0x19;
+const FAMILY_ANIMAL: u32 = 0x11;
+const CATEGORY_GATE: u32 = 0x19;
 const OFF_MAP: i32 = -10000;
 const NO_ID: u32 = 0xffff_ffff;
 
@@ -95,28 +34,19 @@ pub struct EeCombatAttackGoal {
     pub convert: u8,
 }
 
-pub fn attack_of(goal: u64) -> EeCombatAttackGoal {
-    with_goal_kind(goal, |k| match k {
+pub(crate) fn attack_of_for(owner: Option<&dyn crate::world::game_hooks::GameWorld>, goal: u64) -> EeCombatAttackGoal {
+    crate::combat::goal_objects::with_goal_kind_for(owner, goal, |k| match k {
         Some(GoalKind::AttackUnit(a)) => *a,
         _ => EeCombatAttackGoal::default(),
     })
 }
 
+pub fn attack_of(goal: u64) -> EeCombatAttackGoal {
+    attack_of_for(None, goal)
+}
+
 pub(crate) fn put(goal: u64, a: EeCombatAttackGoal) {
     set_goal_kind(goal, GoalKind::AttackUnit(a));
-}
-
-fn op<H: GoalHost>(h: &mut H, code: i32, unit: u64, a0: i64, a1: i64) -> i64 {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    args[0] = a0;
-    args[1] = a1;
-    h.op(code, unit, &mut args)
-}
-
-fn tile<H: GoalHost>(h: &mut H, unit: u64) -> [i64; 4] {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    h.op(EE_COMBAT_G_TILE, unit, &mut args);
-    [args[0], args[1], args[2], args[3]]
 }
 
 /// `EEUGAttackUnit(inAttacker, inTarget, inArg3, inIsConvert)`'s body after the base goal: the AI attacker count on a
@@ -125,33 +55,30 @@ fn tile<H: GoalHost>(h: &mut H, unit: u64) -> [i64; 4] {
 pub fn create<H: GoalHost>(h: &mut H, goal: u64, attacker: u64, target: u64, convert: bool) {
     let mut a = EeCombatAttackGoal { attacker, convert: u8::from(convert), ..Default::default() };
     let mut chosen = target;
-    if op(h, EE_COMBAT_G_ON_TILE, target, 0, 0) != 0 {
-        let complex = op(h, EE_COMBAT_G_COMPLEX, target, 0, 0) as u64;
+    if h.on_tile(target) {
+        let complex = h.complex(target);
         if attacker != 0 {
-            let flags = op(h, EE_COMBAT_G_ATTACKER_FLAGS, attacker, 0, 0);
-            if flags & EE_COMBAT_G_HUMAN == 0 && flags & EE_COMBAT_G_PROJECTILE == 0 {
-                op(h, EE_COMBAT_G_NUM_ATTACKERS, complex, 1, 0);
+            let flags = h.attacker(attacker);
+            if !flags.human && !flags.projectile {
+                h.add_attacker(complex);
             }
         }
         // (the original reads the attacker's class unchecked here)
-        if op(h, EE_COMBAT_G_PARTS, complex, 0, 0) == 1
-            && op(h, EE_COMBAT_G_ATTACKER_FLAGS, attacker, 0, 0) & EE_COMBAT_G_PRIEST == 0
-        {
-            chosen = op(h, EE_COMBAT_G_ATTACK_PART, attacker, complex as i64, 0) as u64;
+        if h.linked_parts(complex) == 1 && !h.attacker(attacker).priest {
+            chosen = h.attack_part(attacker, complex);
         }
     }
     a.target = chosen;
     if chosen != 0 {
-        op(h, EE_COMBAT_G_REFERENCE, chosen, 0, 0);
-        let t = tile(h, chosen);
-        a.tile = [t[0] as i32, t[1] as i32];
+        h.reference(chosen);
+        a.tile = h.tile(chosen);
     } else {
         a.tile = [OFF_MAP, OFF_MAP];
     }
-    let t = tile(h, target);
-    a.location = [(t[2] as f32 + 0.5).to_bits(), (t[3] as f32 + 0.5).to_bits(), 0.0f32.to_bits()];
-    if attacker != 0 && chosen != 0 && op(h, EE_COMBAT_G_FAMILY, chosen, 0, 0) != FAMILY_ANIMAL {
-        op(h, EE_COMBAT_G_PLAYER_ATTACK, attacker, 1, 0);
+    let t = h.tile(target);
+    a.location = [(t[0] as f32 + 0.5).to_bits(), (t[1] as f32 + 0.5).to_bits(), 0.0f32.to_bits()];
+    if attacker != 0 && chosen != 0 && h.family(chosen) != FAMILY_ANIMAL {
+        h.begin_attack(attacker, false);
     }
     a.sidestep = 0;
     put(goal, a);
@@ -166,23 +93,20 @@ pub fn create_empty(goal: u64) {
 /// record goes.
 pub fn destroy<H: GoalHost>(h: &mut H, goal: u64) {
     let a = attack_of(goal);
-    if a.attacker != 0 && a.target != 0 && op(h, EE_COMBAT_G_FAMILY, a.target, 0, 0) != FAMILY_ANIMAL {
-        op(h, EE_COMBAT_G_PLAYER_ATTACK, a.attacker, -1, 0);
+    if a.attacker != 0 && a.target != 0 && h.family(a.target) != FAMILY_ANIMAL {
+        h.end_attack(a.attacker);
     }
     if a.target != 0 {
         if a.attacker != 0 {
-            let flags = op(h, EE_COMBAT_G_ATTACKER_FLAGS, a.attacker, 0, 0);
-            if flags & EE_COMBAT_G_HUMAN == 0 {
-                let complex = op(h, EE_COMBAT_G_COMPLEX, a.target, 0, 0) as u64;
-                if complex != 0
-                    && flags & EE_COMBAT_G_PROJECTILE == 0
-                    && op(h, EE_COMBAT_G_NUM_ATTACKERS, complex, 0, 0) > 0
-                {
-                    op(h, EE_COMBAT_G_NUM_ATTACKERS, complex, -1, 0);
+            let flags = h.attacker(a.attacker);
+            if !flags.human {
+                let complex = h.complex(a.target);
+                if complex != 0 && !flags.projectile && h.attackers(complex) > 0 {
+                    h.remove_attacker(complex);
                 }
             }
         }
-        op(h, EE_COMBAT_G_DEREFERENCE, a.target, 0, 0);
+        h.dereference(a.target);
     }
     goal_drop(goal);
 }
@@ -191,14 +115,13 @@ pub fn destroy<H: GoalHost>(h: &mut H, goal: u64) {
 pub fn set_target<H: GoalHost>(h: &mut H, goal: u64, target: u64) {
     let mut a = attack_of(goal);
     if a.target != 0 {
-        op(h, EE_COMBAT_G_DEREFERENCE, a.target, 0, 0);
+        h.dereference(a.target);
     }
     a.target = target;
     if target != 0 {
-        op(h, EE_COMBAT_G_VERIFY_TARGET, a.attacker, target as i64, 0);
-        op(h, EE_COMBAT_G_REFERENCE, target, 0, 0);
-        let t = tile(h, target);
-        a.tile = [t[0] as i32, t[1] as i32];
+        h.verify_target(a.attacker, target);
+        h.reference(target);
+        a.tile = h.tile(target);
     } else {
         a.tile = [OFF_MAP, OFF_MAP];
     }
@@ -208,9 +131,9 @@ pub fn set_target<H: GoalHost>(h: &mut H, goal: u64, target: u64) {
 /// `RetargetGatePart`: a gate target becomes the part `EEGetAttackPart` gives.
 pub fn retarget_gate_part<H: GoalHost>(h: &mut H, goal: u64) {
     let a = attack_of(goal);
-    if op(h, EE_COMBAT_G_CATEGORY, a.target, 0, 0) == CATEGORY_GATE {
-        let complex = op(h, EE_COMBAT_G_COMPLEX, a.target, 0, 0);
-        let part = op(h, EE_COMBAT_G_ATTACK_PART, a.attacker, complex, 0) as u64;
+    if h.category(a.target) == CATEGORY_GATE {
+        let complex = h.complex(a.target);
+        let part = h.attack_part(a.attacker, complex);
         set_target(h, goal, part);
     }
 }
@@ -218,8 +141,7 @@ pub fn retarget_gate_part<H: GoalHost>(h: &mut H, goal: u64) {
 /// `UpdateTargetTile`: the target's tile now.
 pub fn update_target_tile<H: GoalHost>(h: &mut H, goal: u64) {
     let mut a = attack_of(goal);
-    let t = tile(h, a.target);
-    a.tile = [t[0] as i32, t[1] as i32];
+    a.tile = h.tile(a.target);
     put(goal, a);
 }
 
@@ -229,11 +151,11 @@ pub fn replace_unit<H: GoalHost>(h: &mut H, goal: u64, old: u64, new: u64) {
     if old == a.attacker {
         a.attacker = new;
     } else if a.target != 0 {
-        let complex = op(h, EE_COMBAT_G_COMPLEX, a.target, 0, 0) as u64;
+        let complex = h.complex(a.target);
         if complex != 0 && complex == old {
-            op(h, EE_COMBAT_G_DEREFERENCE, a.target, 0, 0);
+            h.dereference(a.target);
             a.target = new;
-            op(h, EE_COMBAT_G_REFERENCE, new, 0, 0);
+            h.reference(new);
         }
     } else {
         return;
@@ -246,25 +168,16 @@ pub fn replace_unit<H: GoalHost>(h: &mut H, goal: u64, old: u64, new: u64) {
 /// target's tile; the unit's group told. Returns the point's bits.
 pub fn destination<H: GoalHost>(h: &mut H, goal: u64, unit: u64, inout: [u32; 3]) -> [u32; 3] {
     let a = attack_of(goal);
-    let complex = op(h, EE_COMBAT_G_COMPLEX, a.target, 0, 0) as u64;
-    let moving = complex != 0 && f32::from_bits(op(h, EE_COMBAT_G_VELOCITY, complex, 0, 0) as u32) > 0.0;
-    let mut args: EeCombatGoalArgs = [0; 8];
-    args[0] = a.target as i64;
-    args[1] = i64::from(!moving);
-    for (slot, b) in args[2..5].iter_mut().zip(inout) {
-        *slot = i64::from(b);
-    }
-    h.op(EE_COMBAT_G_POSITION, a.attacker, &mut args);
-    let out = [args[0] as u32, args[1] as u32, args[2] as u32];
+    let complex = h.complex(a.target);
+    let moving = complex != 0 && h.velocity(complex) > 0.0;
+    let mut point = inout.map(f32::from_bits);
+    h.attack_position(a.attacker, a.target, !moving, &mut point);
+    let out = point.map(f32::to_bits);
     let mut a = attack_of(goal);
     a.location = out;
     put(goal, a);
     update_target_tile(h, goal);
-    let mut args: EeCombatGoalArgs = [0; 8];
-    for (slot, b) in args.iter_mut().zip(out) {
-        *slot = i64::from(b);
-    }
-    h.op(EE_COMBAT_G_TELL_GROUP, unit, &mut args);
+    h.tell_group(unit, out);
     out
 }
 
@@ -275,21 +188,19 @@ pub fn suits<H: GoalHost>(h: &mut H, goal: u64, unit: u64) -> bool {
     if a.target == 0 {
         return false;
     }
-    let (own, other) = (op(h, EE_COMBAT_G_PLAYER, unit, 0, 0), op(h, EE_COMBAT_G_PLAYER, a.target, 0, 0));
+    let (own, other) = (h.player(unit), h.player(a.target));
     if other == own {
         return false;
     }
-    let other_id = op(h, EE_COMBAT_G_PLAYER_READ, other as u64, 0, 0);
-    if op(h, EE_COMBAT_G_PLAYER_READ, own as u64, 1, other_id) == 0 {
+    let other_id = h.player_id(other);
+    if !h.is_enemy(own, other_id) {
         return false;
     }
-    let kind = op(h, EE_COMBAT_G_AMMO_TYPE, unit, 0, 0);
+    let kind = h.ammo_type(unit);
     if kind < 0 {
         return true;
     }
-    let family = op(h, EE_COMBAT_G_FAMILY, a.target, 0, 0);
-    op(h, EE_COMBAT_G_CAN_BE_ATTACKED, a.target, 0, 0) != 0
-        && crate::combat::damage_table::ee_combat_damage_factor(family as i32, kind as i32) > 0.0
+    h.can_damage(a.target, kind)
 }
 
 /// The checksum's own part: the location's raw bits, the attacker's and target's ids, the target's last tile.
@@ -300,24 +211,12 @@ pub fn checksum<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
         sum = sum.wrapping_add(b as i32);
     }
     if a.attacker != 0 {
-        sum = sum.wrapping_add(op(h, EE_COMBAT_G_ID, a.attacker, 0, 0) as i32);
+        sum = sum.wrapping_add(h.unit_id(a.attacker) as i32);
     }
     if a.target != 0 {
-        sum = sum.wrapping_add(op(h, EE_COMBAT_G_ID, a.target, 0, 0) as i32);
+        sum = sum.wrapping_add(h.unit_id(a.target) as i32);
     }
     sum.wrapping_add(a.tile[0].wrapping_add(a.tile[1]))
-}
-
-fn write<H: GoalHost>(h: &mut H, code: i32, value: i64) -> i32 {
-    op(h, code, 0, value, 0) as i32
-}
-
-fn read<H: GoalHost>(h: &mut H, code: i32, value: &mut i64) -> i32 {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    args[0] = *value;
-    let result = h.op(code, 0, &mut args) as i32;
-    *value = args[0];
-    result
 }
 
 /// `Save`'s own part after the base goal's: the target's id while the goal holds it (alive, or dying with the goal
@@ -325,34 +224,29 @@ fn read<H: GoalHost>(h: &mut H, code: i32, value: &mut i64) -> i32 {
 /// state (`live`), the destination and the sidestep count. The first error is answered.
 pub fn save<H: GoalHost>(h: &mut H, goal: u64, live: bool, ghosts: bool) -> i32 {
     let a = attack_of(goal);
-    let held = a.target != 0 && ((op(h, EE_COMBAT_G_HIT_POINTS, a.target, 0, 0) as i32) > 0 || ghosts);
-    let id = if held { op(h, EE_COMBAT_G_ID, a.target, 0, 0) } else { i64::from(NO_ID) };
-    let mut r = write(h, EE_COMBAT_G_WRITE_U32, id);
+    let held = a.target != 0 && (h.hit_points(a.target) > 0 || ghosts);
+    let id = if held { h.unit_id(a.target) } else { NO_ID };
+    let mut r = h.file().write_u32(id);
     if r != 0 {
         return r;
     }
-    let id = if a.attacker != 0 { op(h, EE_COMBAT_G_ID, a.attacker, 0, 0) } else { i64::from(NO_ID) };
-    r = write(h, EE_COMBAT_G_WRITE_U32, id);
+    let id = if a.attacker != 0 { h.unit_id(a.attacker) } else { NO_ID };
+    r = h.file().write_u32(id);
     if r != 0 {
         return r;
     }
-    r = write(h, EE_COMBAT_G_WRITE_I32, i64::from(a.tile[0]));
-    if r != 0 {
-        return r;
-    }
-    r = write(h, EE_COMBAT_G_WRITE_I32, i64::from(a.tile[1]));
-    if r == 0 {
-        r = write(h, EE_COMBAT_G_WRITE_BOOL, i64::from(a.convert));
-    }
-    if r == 0 && live {
-        for b in a.location {
-            r = write(h, EE_COMBAT_G_WRITE_F32, i64::from(b));
-            if r != 0 {
-                break;
-            }
+    let mut file = h.file();
+    for coord in a.tile {
+        r = file.write_i32(coord);
+        if r != 0 {
+            return r;
         }
+    }
+    r = file.write_bool(a.convert != 0);
+    if r == 0 && live {
+        r = save_point(&mut file, a.location);
         if r == 0 {
-            r = write(h, EE_COMBAT_G_WRITE_U32, i64::from(a.sidestep));
+            r = file.write_u32(a.sidestep);
         }
     }
     r
@@ -367,50 +261,36 @@ pub fn load<H: GoalHost>(h: &mut H, goal: u64, major: u32, minor: u32, live: boo
         put(goal, a);
         r
     };
-    let mut id = 0i64;
-    let r = read(h, EE_COMBAT_G_READ_U32, &mut id);
+    let mut file = h.file();
+    let mut id = 0;
+    let r = file.read_u32(&mut id);
     if r != 0 {
         return finish(a, r);
     }
-    a.target = id as u32 as u64;
-    let r = read(h, EE_COMBAT_G_READ_U32, &mut id);
+    a.target = u64::from(id);
+    let r = file.read_u32(&mut id);
     if r != 0 {
         return finish(a, r);
     }
-    a.attacker = id as u32 as u64;
-    let mut v = i64::from(a.tile[0]);
-    let r = read(h, EE_COMBAT_G_READ_I32, &mut v);
-    a.tile[0] = v as i32;
-    if r != 0 {
-        return finish(a, r);
-    }
-    let mut v = i64::from(a.tile[1]);
-    let r = read(h, EE_COMBAT_G_READ_I32, &mut v);
-    a.tile[1] = v as i32;
-    if r != 0 {
-        return finish(a, r);
+    a.attacker = u64::from(id);
+    for coord in &mut a.tile {
+        let r = file.read_i32(coord);
+        if r != 0 {
+            return finish(a, r);
+        }
     }
     let mut r = 0;
     if major == 0 && minor < 0xee {
         a.convert = 0;
     } else {
-        let mut v = i64::from(a.convert);
-        r = read(h, EE_COMBAT_G_READ_BOOL, &mut v);
-        a.convert = u8::from(v != 0);
+        let mut convert = a.convert != 0;
+        r = file.read_bool(&mut convert);
+        a.convert = u8::from(convert);
     }
     if r == 0 && live {
-        for slot in a.location.iter_mut() {
-            let mut v = i64::from(*slot);
-            r = read(h, EE_COMBAT_G_READ_F32, &mut v);
-            *slot = v as u32;
-            if r != 0 {
-                break;
-            }
-        }
+        r = load_point(&mut file, &mut a.location);
         if r == 0 {
-            let mut v = i64::from(a.sidestep);
-            r = read(h, EE_COMBAT_G_READ_U32, &mut v);
-            a.sidestep = v as u32;
+            r = file.read_u32(&mut a.sidestep);
         }
     }
     finish(a, r)
@@ -424,24 +304,20 @@ pub fn repair<H: GoalHost>(h: &mut H, goal: u64, live: bool) -> i32 {
     let mut result = 3;
     let target_id = a.target as u32;
     if target_id != NO_ID {
-        let mut target = op(h, EE_COMBAT_G_FIND_UNIT, 0, i64::from(target_id), 0) as u64;
-        if target == 0 {
-            target = op(h, EE_COMBAT_G_FIND_GHOST, 0, i64::from(target_id), 0) as u64;
-        }
+        let target = h.restore_target(target_id);
         a.target = target;
         if target != 0 {
-            op(h, EE_COMBAT_G_REFERENCE, target, 0, 0);
+            h.reference(target);
             result = 0;
             if a.tile == [0, 0] {
-                let t = tile(h, target);
-                a.tile = [t[0] as i32, t[1] as i32];
+                a.tile = h.tile(target);
             }
             let attacker_id = a.attacker as u32;
             if attacker_id != NO_ID {
-                a.attacker = op(h, EE_COMBAT_G_FIND_UNIT, 0, i64::from(attacker_id), 1) as u64;
+                a.attacker = h.find_unit(attacker_id, true);
                 if a.attacker != 0 {
-                    if !live || op(h, EE_COMBAT_G_FAMILY, target, 0, 0) != FAMILY_ANIMAL {
-                        op(h, EE_COMBAT_G_PLAYER_ATTACK, a.attacker, 2, i64::from(live));
+                    if !live || h.family(target) != FAMILY_ANIMAL {
+                        h.begin_attack(a.attacker, live);
                     }
                     result = 0;
                 }
@@ -472,15 +348,48 @@ pub fn ee_combat_attack_of(goal: u64) -> EeCombatAttackGoal {
     attack_of(goal)
 }
 
-/// `SetAttacker(attacker)` (`which` 0) or `SetSidestepCount(count)` (1): one field of the record.
-pub fn ee_combat_attack_set_field(goal: u64, which: i32, value: u64) {
+pub fn set_attacker(goal: u64, attacker: u64) {
     let mut r = attack_of(goal);
-    if which == 0 {
-        r.attacker = value;
-    } else {
-        r.sidestep = value as u32;
-    }
+    r.attacker = attacker;
     put(goal, r);
+}
+
+/// A completed detour also charges eight attempts to the path goal.
+#[derive(Clone, Copy)]
+pub enum Sidestep {
+    Reset,
+    Blocked,
+    Completed { path: u64 },
+}
+
+impl Sidestep {
+    #[cfg(not(test))]
+    pub(crate) fn apply_for(self, owner: Option<&dyn crate::world::game_hooks::GameWorld>, attack: u64) {
+        super::world_views::update_or_global(owner, |world| self.apply_in(world, attack));
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn apply(self, attack: u64) {
+        self.apply_for(None, attack);
+    }
+
+    pub(crate) fn apply_in(self, world: &mut crate::World, attack: u64) {
+        // Resolve the attack after charging the path. The handles can alias.
+        if let Self::Completed { path } = self {
+            crate::units::goal_obj::goal_add_path_attempts_in(world, path, 8);
+        }
+        let goals = world.goals_mut();
+        let mut state = match goals.kind_state(attack) {
+            Some(GoalKind::AttackUnit(r)) => *r,
+            _ => EeCombatAttackGoal::default(),
+        };
+        state.sidestep = match self {
+            Self::Reset => 0,
+            Self::Blocked => 1,
+            Self::Completed { .. } => state.sidestep.wrapping_add(1),
+        };
+        goals.set_kind_state(attack, GoalKind::AttackUnit(state));
+    }
 }
 
 #[cfg(test)]

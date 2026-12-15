@@ -79,18 +79,9 @@ impl EeURandom {
         self.seed
     }
 
-    /// `URandom::Generate()`: the next value in [0, 1), divided in `double` by the generator's modulus; the trace hook
-    /// sees the generator after the draw.
+    /// `URandom::Generate()`: divide in double precision before rounding to float.
     pub fn generate(&mut self) -> f32 {
         self.next_in_series();
-        if HAS_TRACE_HOOK.load(Ordering::Acquire) {
-            // The trace can disable itself after its last draw or an I/O error.
-            // Copy the callback before invoking it so it can take the write lock.
-            let hook = *TRACE_HOOK.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(trace) = hook {
-                trace(self);
-            }
-        }
         (f64::from(self.seed) / f64::from(self.modulus)) as f32
     }
 
@@ -107,22 +98,69 @@ impl EeURandom {
     }
 }
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex};
 
-/// `gURandomTraceHook` (TEST ONLY, EESim.cpp's RNG trace): called after each `Generate` draw.
-pub type EeURandomTraceHook = Option<fn(random: &EeURandom)>;
+/// A single game-owned stream. Save/load and every draw use the same state.
+/// Tracing is specific to this stream and never intercepts other generators.
+#[derive(Default)]
+pub struct RandomStream {
+    state: Mutex<StreamState>,
+}
 
-/// The trace hook (null in the game; EE-SIM's --rng-trace sets it: sim_driver stdio.rs). Fast-pathed with an
-/// `AtomicBool` so normal draws never touch the lock.
-static HAS_TRACE_HOOK: AtomicBool = AtomicBool::new(false);
-static TRACE_HOOK: RwLock<EeURandomTraceHook> = RwLock::new(None);
+type Observer = Arc<dyn Fn(&RandomStream, u32) + Send + Sync>;
 
-/// Sets or clears the RNG trace hook (TEST ONLY).
-pub fn set_trace_hook(hook: EeURandomTraceHook) {
-    let mut current = TRACE_HOOK.write().unwrap_or_else(|e| e.into_inner());
-    *current = hook;
-    HAS_TRACE_HOOK.store(hook.is_some(), Ordering::Release);
+#[derive(Default)]
+struct StreamState {
+    generator: EeURandom,
+    observer: Option<Observer>,
+}
+
+impl std::fmt::Debug for RandomStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RandomStream").field("seed", &self.seed()).finish_non_exhaustive()
+    }
+}
+
+impl RandomStream {
+    pub fn seed(&self) -> u32 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).generator.seed
+    }
+
+    pub fn set_seed(&self, seed: u32) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).generator.seed = seed;
+    }
+
+    pub fn set_trace(&self, observer: Option<Observer>) {
+        let old = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut state.observer, observer)
+        };
+        drop(old);
+    }
+
+    pub fn generate(&self) -> f32 {
+        let (draw, seed, observer) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let draw = state.generator.generate();
+            (draw, state.generator.seed, state.observer.clone())
+        };
+        // Trace callbacks may inspect the stream or disable themselves.
+        if let Some(trace) = observer {
+            trace(self, seed);
+        }
+        draw
+    }
+
+    pub fn generate_int(&self, min: i32, max: i32) -> i32 {
+        let limit = max.wrapping_add(1);
+        let value = self.generate() * limit.wrapping_sub(min) as f32 + min as f32;
+        let result = crate::math::um::lrintf(value);
+        if result == limit {
+            max
+        } else {
+            result
+        }
+    }
 }
 
 #[cfg(test)]
@@ -225,26 +263,44 @@ mod tests {
 
     #[test]
     fn trace_can_disable_itself_after_observing_the_advanced_seed() {
-        use std::cell::Cell;
-        thread_local! {
-            static EXPECTED: Cell<usize> = const {Cell::new(0)};
-            static SEEN: Cell<Option<u32>> = const {Cell::new(None)};
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_trace = seen.clone();
+        let stream = RandomStream::default();
+        stream.set_trace(Some(Arc::new(move |source, seed| {
+            assert_eq!(source.seed(), seed);
+            *seen_by_trace.lock().unwrap() = Some(seed);
+            source.set_trace(None);
+        })));
+        stream.generate();
+        let first = stream.seed();
+        stream.generate();
+        assert_ne!(stream.seed(), first);
+        assert_eq!(*seen.lock().unwrap(), Some(first));
+    }
+
+    #[test]
+    fn session_seed_restore_preserves_both_draw_forms_including_zero() {
+        let stream = RandomStream::default();
+        let other = RandomStream::default();
+        let mut expected = EeURandom { seed: 0, ..Default::default() };
+        stream.set_seed(0);
+        for _ in 0..200 {
+            assert_eq!(stream.generate().to_bits(), expected.generate().to_bits());
+            assert_eq!(stream.generate_int(-12, 15), expected.generate_int(-12, 15));
         }
-        fn trace(r: &EeURandom) {
-            if EXPECTED.get() == std::ptr::from_ref(r) as usize {
-                SEEN.set(Some(r.seed));
-                set_trace_hook(None);
-            }
-        }
-        let mut r = EeURandom { seed: 1, multiplier: MULTIPLIER, modulus: MODULUS, increment: INCREMENT };
-        EXPECTED.set(std::ptr::from_ref(&r) as usize);
-        set_trace_hook(Some(trace));
-        r.generate();
-        let first = r.seed;
-        r.generate();
-        set_trace_hook(None);
-        assert_ne!(r.seed, first);
-        assert_eq!(SEEN.get(), Some(first));
+        let saved = stream.seed();
+        let next = stream.generate();
+        stream.set_seed(saved);
+        assert_eq!(stream.generate().to_bits(), next.to_bits());
+        assert_eq!(other.seed(), 1);
+    }
+
+    #[test]
+    fn physics_integer_draw_uses_the_engine_conversion_at_the_signed_boundary() {
+        let stream = RandomStream::default();
+        // A value rounded to 2^31 wraps on the engine's lrintf path.
+        let near_limit = i32::MAX - 1;
+        assert_eq!(stream.generate_int(near_limit, near_limit), i32::MIN);
     }
 
     #[test]

@@ -34,7 +34,9 @@ pub enum GoalKind {
     AttackGround(GroundGoal),
     Build(Build),
     Gather(Gather),
-    Load(Load),
+    /// Orders can retain immutable manifests across host calls. Only a
+    /// concurrent snapshot requires copying the passenger vectors on edit.
+    Load(std::sync::Arc<Load>),
     Unload(Unload),
     Patrol(Patrol),
     Explore(Explore),
@@ -77,6 +79,7 @@ impl Default for Goal {
 /// Arena of live simulation goals and the monotonic `sGoalCounter` (H7).
 #[derive(Debug)]
 pub struct Goals {
+    pub(crate) service: Option<crate::units::goal_obj::GoalServiceFn>,
     arena: Arena<GoalId, Goal>,
     counter: u32,
     /// Unit-test fallback for synthetic non-arena `u64` goal handles passed directly to kind-table helpers.
@@ -91,9 +94,15 @@ impl Default for Goals {
 }
 
 impl Goals {
+    /// Attach this session's game operations. Standalone worlds have no game callbacks.
+    pub fn set_service(&mut self, service: crate::units::goal_obj::GoalServiceFn) {
+        self.service = Some(service);
+    }
+
     /// Creates an empty goal arena with `sGoalCounter = 0`.
     pub fn new() -> Self {
         Self {
+            service: None,
             arena: Arena::new(),
             counter: 0,
             #[cfg(test)]
@@ -209,6 +218,18 @@ impl Goals {
         None
     }
 
+    /// Borrow kind state for an in-place edit. A stale id never addresses its replacement.
+    pub(crate) fn kind_state_mut(&mut self, raw: u64) -> Option<&mut GoalKind> {
+        if let Some(g) = GoalId::from_raw(raw).and_then(|id| self.arena.get_mut(id)) {
+            return Some(&mut g.state);
+        }
+        #[cfg(test)]
+        if let Some(s) = self.test_fallback.get_mut(&raw) {
+            return Some(s);
+        }
+        None
+    }
+
     /// Stores the [`GoalKind`] state for a transitional `u64` goal handle.
     pub fn set_kind_state(&mut self, raw: u64, state: GoalKind) {
         if let Some(g) = self.get_raw_mut(raw) {
@@ -222,12 +243,20 @@ impl Goals {
     /// Resets the [`GoalKind`] state for a transitional `u64` goal handle to [`GoalKind::Empty`] and returns the
     /// previous state if any.
     pub fn take_kind_state(&mut self, raw: u64) -> Option<GoalKind> {
+        self.replace_kind_state(raw, None)
+    }
+
+    /// Install or clear a goal's state before returning the old references to the caller for release.
+    pub(crate) fn replace_kind_state(&mut self, raw: u64, state: Option<GoalKind>) -> Option<GoalKind> {
         if let Some(g) = self.get_raw_mut(raw) {
-            return Some(std::mem::take(&mut g.state));
+            return Some(std::mem::replace(&mut g.state, state.unwrap_or_default()));
         }
         #[cfg(test)]
         {
-            self.test_fallback.remove(&raw)
+            match state {
+                Some(state) => self.test_fallback.insert(raw, state),
+                None => self.test_fallback.remove(&raw),
+            }
         }
         #[cfg(not(test))]
         None

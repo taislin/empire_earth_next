@@ -64,8 +64,7 @@ pub(crate) fn unload() {
 }
 
 #[cfg(not(test))]
-pub(crate) fn current(w: u32, h: u32, rect_w: f32, rect_h: f32) -> Option<MinimapFlare> {
-    let point = crate::screens::mm_direct::signal_flare();
+pub(crate) fn current(point: Option<[f32; 2]>, w: u32, h: u32, rect_w: f32, rect_h: f32) -> Option<MinimapFlare> {
     let scale = crate::screens::mini_map::fractional_scale(w, h, rect_w, rect_h);
     SPRITE.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.next(point, scale)
 }

@@ -34,6 +34,20 @@ pub(crate) fn call<C: Cpp + ?Sized>(
     b: i64,
     io: &mut EeScreensMainFormIo,
 ) -> Option<i64> {
+    if rec.session.is_none()
+        && matches!(
+            op,
+            EE_SCREENS_MF_OP_PREVIEW_PLACEMENT
+                | EE_SCREENS_MF_OP_MD_PREVIEW
+                | EE_SCREENS_MF_OP_MD_GATE_PREVIEW
+                | EE_SCREENS_MF_OP_PREVIEW_GATE
+                | EE_SCREENS_MF_OP_GHOST
+                | EE_SCREENS_MF_OP_GHOST_LOCK
+                | EE_SCREENS_MF_OP_CLEAR_GHOSTS
+        )
+    {
+        return Some(0);
+    }
     let (x, y) = (io.f[0], io.f[1]);
     Some(match op {
         // ---- the mouse modes' (mouse_modes.rs)
@@ -88,14 +102,14 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         }
         EE_SCREENS_MF_OP_MD_GHOST => {
             if a < 0 {
-                return Some(c.ghost_count() as i64);
+                return Some(c.ghost_count(rec) as i64);
             }
             let g = a as u32;
             match b {
-                EE_SCREENS_MF_GHOST_CAN_PLACE => c.ghost_can_place(g) as i64,
-                EE_SCREENS_MF_GHOST_TYPE => c.ghost_type(g) as i64,
-                EE_SCREENS_MF_GHOST_TILE_X => c.ghost_tile_x(g),
-                _ => c.ghost_tile_y(g),
+                EE_SCREENS_MF_GHOST_CAN_PLACE => c.ghost_can_place(rec, g) as i64,
+                EE_SCREENS_MF_GHOST_TYPE => c.ghost_type(rec, g) as i64,
+                EE_SCREENS_MF_GHOST_TILE_X => c.ghost_tile_x(rec, g),
+                _ => c.ghost_tile_y(rec, g),
             }
         }
         EE_SCREENS_MF_OP_MD_BUILD => {
@@ -104,11 +118,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         EE_SCREENS_MF_OP_MD_CAMERA => {
-            if a == 0 {
-                c.camera_clear_unit_a();
-                c.camera_clear_unit_b();
-            } else {
-                c.camera_follow(0, false);
+            if let (Some(owner), Some(session)) = (rec.owner, &rec.session) {
+                let mut camera = crate::gamecpp::camera_io::CameraIoHost::new(owner, &session.camera);
+                if a == 0 {
+                    camera.clear_targets();
+                } else {
+                    camera.stop_following();
+                }
             }
             0
         }
@@ -167,7 +183,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         EE_SCREENS_MF_OP_MD_GATE_PREVIEW => {
             let mut direction = io.n[0] as i32;
             c.mf_gate_create_ghost(rec);
-            c.gate_preview(x, y, OutL::of(&mut direction));
+            c.gate_preview(rec, x, y, OutL::of(&mut direction));
             io.n[0] = direction as i64;
             0
         }
@@ -229,15 +245,17 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         EE_SCREENS_MF_OP_PREVIEW_GATE => {
             let mut direction = io.n[0] as i32;
             c.mf_form_gate_create_ghost(rec);
-            c.gate_preview_at_mouse(OutL::of(&mut direction));
+            c.gate_preview_at_mouse(rec, OutL::of(&mut direction));
             io.n[0] = direction as i64;
             0
         }
         EE_SCREENS_MF_OP_GHOST_LOCK => {
-            if a != 0 {
-                c.ghosts_lock_enter();
-            } else {
-                c.ghosts_lock_leave();
+            if let Some(session) = &rec.session {
+                if a != 0 {
+                    session.ghost_units.section.enter()
+                } else {
+                    session.ghost_units.section.leave()
+                }
             }
             0
         }
@@ -246,22 +264,12 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             io.f[1] = c.mf_wall_start_y(rec);
             0
         }
-        EE_SCREENS_MF_OP_COUNTDOWN => {
-            let mut value: u32 = 0;
-            let winner = c.team_wonder_countdown(a as u32, &mut value);
-            io.n[0] = value as i64;
-            winner as i64
-        }
         EE_SCREENS_MF_OP_INFO_SET_TEXT => {
             c.mf_info_set_text(rec);
             crate::iced_ui::hud_model::record_visible(EE_SCREENS_MF_CTL_DIALOG_MESSAGE as u32, true);
             0
         }
-        EE_SCREENS_MF_OP_INFO_HAS_BUTTON => {
-            // (a class past the table is no portrait)
-            let kind = c.mf_info_unit_type(rec);
-            (kind < c.unit_class_count() && c.unit_class_exists(kind) && c.player_class_has_button(kind)) as i64
-        }
+        EE_SCREENS_MF_OP_INFO_HAS_BUTTON => c.mf_info_has_button(rec) as i64,
         EE_SCREENS_MF_OP_INFO_PORTRAIT => {
             let id = c.mf_info_portrait_id(rec);
             crate::iced_ui::hud_model::record_dialog_portrait(id);
@@ -481,16 +489,15 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             found as i64
         }
         EE_SCREENS_MF_OP_CLEAR_GHOSTS => {
-            c.mf_clear_ghosts();
+            c.mf_clear_ghosts(rec);
             0
         }
         EE_SCREENS_MF_OP_PREVIEW_PLACEMENT => {
-            c.mf_preview_placement_mouse();
+            c.mf_preview_placement_mouse(rec);
             0
         }
         EE_SCREENS_MF_OP_POPULATION => c.mf_population(),
         EE_SCREENS_MF_OP_POPULATION_LIMIT => c.mf_population_limit(),
-        EE_SCREENS_MF_OP_NUM_TEAMS => c.mf_num_teams(),
         EE_SCREENS_MF_OP_LABEL_PLAYER_COLOR => {
             c.mf_label_player_color(rec, a, b);
             0
@@ -506,7 +513,9 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         }
         EE_SCREENS_MF_OP_HAS_COMMS => c.gv_comms() as i64,
         EE_SCREENS_MF_OP_COMMS_PAUSED => c.mf_comms_paused() as i64,
-        EE_SCREENS_MF_OP_HAS_TEAMS => c.mf_has_teams() as i64,
+        EE_SCREENS_MF_OP_HAS_TEAMS => i64::from(
+            rec.owner.is_some_and(|owner| owner.inspect(std::panic::Location::caller(), ee_sim::World::has_teams)),
+        ),
         EE_SCREENS_MF_OP_PAUSE_TEXT => {
             c.mf_pause_text(rec, a);
             0
@@ -638,7 +647,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             _ => 0,
         },
         EE_SCREENS_MF_OP_MD_DAMAGE => {
-            io.f[0] = c.md_damage(a, b);
+            io.f[0] = c.md_damage(rec, a, b);
             0
         }
         EE_SCREENS_MF_OP_MD_FIRST_FIELD => {

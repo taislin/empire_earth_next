@@ -10,7 +10,6 @@
 //! EECPDemandSplitOn) ask here.
 
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
 
 /// The cheats' names in their bits' order (gameoptions.yaml ai_cheats; EERules.cpp kEEAICheatNames)
 pub const CHEAT_NAMES: [&str; 7] = ["cost", "reveal", "epochs", "extra", "popband", "catchup", "retire"];
@@ -98,61 +97,14 @@ pub fn experiment(s: &Switches, id: u64, name: &str) -> bool {
     pick(&s.experiments, id).is_some_and(|set| set.to_str().is_ok_and(|t| t.contains(&format!(",{name},"))))
 }
 
-static SWITCHES: OnceLock<Switches> = OnceLock::new();
-
-fn switches() -> &'static Switches {
-    SWITCHES.get_or_init(Switches::default)
-}
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
-}
-
-/// Reads the switches from the environment (once; later calls do nothing). `find` gives a personality's position
-/// in the rules (-1: unknown), `out` writes a line to the game's debug output.
-pub fn init(mut find: impl FnMut(&str) -> i32, mut out: impl FnMut(&CStr)) {
-    SWITCHES.get_or_init(|| {
-        let mut warn = |line: String| {
-            let c = CString::new(line).unwrap_or_default();
-            out(&c);
-        };
-        parse(
-            env("EE_AI_PERSONALITY").as_deref(),
-            env("EE_AI_DEMAND").as_deref(),
-            env("EE_AI_CHEATS").as_deref(),
-            env("EE_AI_EXP").as_deref(),
-            &mut find,
-            &mut warn,
-        )
-    });
-}
-
-/// Whether the player `id`'s experiments (the environment's, once read) name `name`.
-pub fn experiment_of(id: u64, name: &str) -> bool {
-    experiment(switches(), id, name)
-}
-
-/// `EECPExperimentNames`: the player's set as ",a,b," ("-": none or empty); the text lives as long as the game.
-pub fn experiment_names(id: u64) -> &'static CStr {
-    match pick(&switches().experiments, id) {
-        Some(set) if set.as_bytes().len() > 2 => set.as_c_str(),
-        _ => c"-",
+impl Switches {
+    /// The seat's set as ",a,b," or "-" for no experiments.
+    pub fn experiment_names(&self, id: u64) -> &CStr {
+        match pick(&self.experiments, id) {
+            Some(set) if set.as_bytes().len() > 2 => set.as_c_str(),
+            _ => c"-",
+        }
     }
-}
-
-/// `EE_AI_DEMAND`'s value for the player: 1, 0, or -1 when not set.
-pub fn ee_ai_switch_demand(id: u64) -> i32 {
-    pick(&switches().demand, id).map_or(-1, |&v| v as i32)
-}
-
-/// `EE_AI_PERSONALITY`'s position for the player (-1: not set).
-pub fn ee_ai_switch_personality(id: u64) -> i32 {
-    pick(&switches().personalities, id).copied().unwrap_or(-1)
-}
-
-/// `EE_AI_CHEATS`'s set for the player (`kAICheatAll` when not set).
-pub fn ee_ai_switch_cheats(id: u64) -> i32 {
-    pick(&switches().cheats, id).copied().unwrap_or(CHEAT_ALL)
 }
 
 /// The cheats of `bits` by name

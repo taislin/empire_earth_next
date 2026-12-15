@@ -1,6 +1,7 @@
 //! A scenario object's unit class filter (`EESMObject::AcceptsClass`) and its choice of a class to create
 //! (`PickUnitType`) over the host's reads of the unit class table and the unit sets.
 
+use crate::scenario::host::ScenarioRead;
 use crate::scenario::host::*;
 
 /// `kUnitCategory*` a scenario object never takes: projectiles, bombs, missiles, torpedoes.
@@ -23,13 +24,13 @@ fn family_matches<H: Host>(host: &mut H, family: u32, class: i32, set_value: i32
     if family == 0 {
         Some(true)
     } else if family <= 0xf {
-        Some(family == (host.read(EE_SCENARIO_READ_CLASS_EPOCH, class, 0) as u32).wrapping_add(1))
+        Some(family == (host.read(ScenarioRead::ClassEpoch(class)) as u32).wrapping_add(1))
     } else if family <= 0x4b {
-        Some(family - 0x10 == host.read(EE_SCENARIO_READ_CLASS_FAMILY, class, 0) as u32)
+        Some(family - 0x10 == host.read(ScenarioRead::ClassFamily(class)) as u32)
     } else if family <= 0x74 {
-        Some(family - 0x4c == host.read(EE_SCENARIO_READ_CLASS_AI_KIND, class, 0) as u32)
-    } else if family <= (host.read(EE_SCENARIO_READ_UNIT_SET_COUNT, 0, 0) as u32).wrapping_add(0x74) {
-        let has = host.read(EE_SCENARIO_READ_UNIT_SET_HAS, (family - 0x75) as i32, set_value);
+        Some(family - 0x4c == host.read(ScenarioRead::ClassAiKind(class)) as u32)
+    } else if family <= (host.read(ScenarioRead::UnitSetCount) as u32).wrapping_add(0x74) {
+        let has = host.read(ScenarioRead::UnitSetHas((family - 0x75) as i32, set_value));
         if has < 0 {
             None
         } else {
@@ -47,12 +48,10 @@ fn is_shot(category: u32) -> bool {
 /// `EESMObject::AcceptsClass`: whether a unit class passes the object's filter.
 pub fn accepts_class<H: Host>(host: &mut H, o: &EeScenarioObjectFilter, class: u32) -> bool {
     let c = class as i32;
-    let mut result =
-        if o.class != 0 { o.class == class } else { host.read(EE_SCENARIO_READ_CLASS_SELECTABLE, c, 0) != 0 };
-    if result && host.read(EE_SCENARIO_READ_CLASS_EXISTS, c, 0) != 0 {
-        let category = host.read(EE_SCENARIO_READ_CLASS_CATEGORY, c, 0) as u32;
-        if is_shot(category)
-            || host.read(EE_SCENARIO_READ_CATEGORY_IN_SET, category as i32, EE_SCENARIO_K_EXCLUDED_SET) != 0
+    let mut result = if o.class != 0 { o.class == class } else { host.read(ScenarioRead::ClassSelectable(c)) != 0 };
+    if result && host.read(ScenarioRead::ClassExists(c)) != 0 {
+        let category = host.read(ScenarioRead::ClassCategory(c)) as u32;
+        if is_shot(category) || host.read(ScenarioRead::CategoryInSet(category as i32, EE_SCENARIO_K_EXCLUDED_SET)) != 0
         {
             result = false;
         } else if let Some(m) = family_matches(host, o.family, c, c) {
@@ -66,35 +65,42 @@ pub fn accepts_class<H: Host>(host: &mut H, o: &EeScenarioObjectFilter, class: u
 /// own pick, the object's class, or a random class of the filter; -1 for none.
 pub fn pick_unit_type<H: Host>(host: &mut H, o: &EeScenarioObjectFilter) -> i32 {
     let parent = o.parent as i32;
-    if host.read(EE_SCENARIO_READ_OBJECT_EXISTS, parent, 0) != 0 && o.parent != 0 {
-        return if host.read(EE_SCENARIO_READ_OBJECT_SELECT_ON_MAP, parent, 0) != 0 {
-            host.read(EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE, parent, 0) as i32
+    if host.read(ScenarioRead::ObjectExists(parent)) != 0 && o.parent != 0 {
+        return if host.read(ScenarioRead::ObjectSelectOnMap(parent)) != 0 {
+            host.read(ScenarioRead::ObjectFirstUnitType(parent)) as i32
         } else {
-            host.read(EE_SCENARIO_READ_OBJECT_PICK, parent, 0) as i32
+            host.read(ScenarioRead::ObjectPick(parent)) as i32
         };
     }
     if o.class != 0 {
         return o.class as i32;
     }
-    let mut classes = Vec::new();
-    let count = host.read(EE_SCENARIO_READ_CLASS_COUNT, 0, 0) as i32;
-    for i in 0..count {
-        if host.read(EE_SCENARIO_READ_CLASS_EXISTS, i, 0) == 0 {
-            continue;
-        }
-        if is_shot(host.read(EE_SCENARIO_READ_CLASS_CATEGORY, i, 0) as u32) {
-            continue;
-        }
-        let kind = host.read(EE_SCENARIO_READ_CLASS_TYPE, i, 0) as i32;
-        if family_matches(host, o.family, i, kind) == Some(true) {
-            classes.push(kind);
-        }
-    }
+    let classes = host.eligible_classes(o.family);
     if classes.is_empty() {
         -1
     } else {
-        classes[host.read(EE_SCENARIO_READ_RANDOM, 0, classes.len() as i32 - 1) as usize]
+        classes[host.read(ScenarioRead::Random(0, classes.len() as i32 - 1)) as usize]
     }
+}
+
+/// Collect type numbers in table order. Keep duplicates and signed values so
+/// the subsequent random draw has the original bounds and weighting.
+pub(super) fn eligible_classes<H: Host>(host: &mut H, family: u32) -> Vec<i32> {
+    let mut classes = Vec::new();
+    let count = host.read(ScenarioRead::ClassCount) as i32;
+    for i in 0..count {
+        if host.read(ScenarioRead::ClassExists(i)) == 0 {
+            continue;
+        }
+        if is_shot(host.read(ScenarioRead::ClassCategory(i)) as u32) {
+            continue;
+        }
+        let kind = host.read(ScenarioRead::ClassType(i)) as i32;
+        if family_matches(host, family, i, kind) == Some(true) {
+            classes.push(kind);
+        }
+    }
+    classes
 }
 
 #[cfg(test)]
@@ -107,38 +113,38 @@ mod tests {
         classes: Vec<(bool, bool, u32, i32, u32, u32, i32)>,
         objects: Vec<(bool, bool, i64, i64)>,
         draws: Vec<i64>,
-        log: Vec<(u32, i32, i32)>,
+        log: Vec<ScenarioRead>,
     }
 
     impl Host for World {
-        fn read4(&mut self, op: u32, a: i32, b: i32, _c: i32, _d: i32) -> i64 {
-            self.log.push((op, a, b));
-            let c = self.classes.get(a as usize).copied().unwrap_or((false, false, 0, 0, 0, 0, 0));
-            let o = self.objects.get(a as usize).copied().unwrap_or((false, false, -1, -1));
+        fn read(&mut self, op: ScenarioRead) -> i64 {
+            self.log.push(op);
+            let c = |a: i32| self.classes.get(a as usize).copied().unwrap_or((false, false, 0, 0, 0, 0, 0));
+            let o = |a: i32| self.objects.get(a as usize).copied().unwrap_or((false, false, -1, -1));
             match op {
-                EE_SCENARIO_READ_CLASS_COUNT => self.classes.len() as i64,
-                EE_SCENARIO_READ_CLASS_EXISTS => c.0 as i64,
-                EE_SCENARIO_READ_CLASS_SELECTABLE => c.1 as i64,
-                EE_SCENARIO_READ_CLASS_CATEGORY => c.2 as i64,
-                EE_SCENARIO_READ_CLASS_EPOCH => c.3 as i64,
-                EE_SCENARIO_READ_CLASS_FAMILY => c.4 as i64,
-                EE_SCENARIO_READ_CLASS_AI_KIND => c.5 as i64,
-                EE_SCENARIO_READ_CLASS_TYPE => c.6 as i64,
-                EE_SCENARIO_READ_CATEGORY_IN_SET => (a == 7 && b == 0x79) as i64,
-                EE_SCENARIO_READ_UNIT_SET_COUNT => 1,
-                EE_SCENARIO_READ_UNIT_SET_HAS => {
+                ScenarioRead::ClassCount => self.classes.len() as i64,
+                ScenarioRead::ClassExists(a) => c(a).0 as i64,
+                ScenarioRead::ClassSelectable(a) => c(a).1 as i64,
+                ScenarioRead::ClassCategory(a) => c(a).2 as i64,
+                ScenarioRead::ClassEpoch(a) => c(a).3 as i64,
+                ScenarioRead::ClassFamily(a) => c(a).4 as i64,
+                ScenarioRead::ClassAiKind(a) => c(a).5 as i64,
+                ScenarioRead::ClassType(a) => c(a).6 as i64,
+                ScenarioRead::CategoryInSet(a, b) => (a == 7 && b == 0x79) as i64,
+                ScenarioRead::UnitSetCount => 1,
+                ScenarioRead::UnitSetHas(a, b) => {
                     if a == 0 {
                         (b == 3 || b == 5) as i64
                     } else {
                         -1
                     }
                 }
-                EE_SCENARIO_READ_OBJECT_EXISTS => o.0 as i64,
-                EE_SCENARIO_READ_OBJECT_SELECT_ON_MAP => o.1 as i64,
-                EE_SCENARIO_READ_OBJECT_FIRST_UNIT_TYPE => o.2,
-                EE_SCENARIO_READ_OBJECT_PICK => o.3,
-                EE_SCENARIO_READ_RANDOM => self.draws.remove(0),
-                _ => panic!("unexpected read {op}"),
+                ScenarioRead::ObjectExists(a) => o(a).0 as i64,
+                ScenarioRead::ObjectSelectOnMap(a) => o(a).1 as i64,
+                ScenarioRead::ObjectFirstUnitType(a) => o(a).2,
+                ScenarioRead::ObjectPick(a) => o(a).3,
+                ScenarioRead::Random(_a, _b) => self.draws.remove(0),
+                _ => panic!("unexpected read {op:?}"),
             }
         }
     }
@@ -193,7 +199,7 @@ mod tests {
         // every class but the projectile and the missing one: 0, 1, 3, 5; draw 3 of 0..=3
         w.draws = vec![3];
         assert_eq!(pick_unit_type(&mut w, &f(0, 0, 0)), 5);
-        assert_eq!(w.log.last(), Some(&(EE_SCENARIO_READ_RANDOM, 0, 3)));
+        assert_eq!(w.log.last(), Some(&ScenarioRead::Random(0, 3)));
         w.draws = vec![1];
         assert_eq!(pick_unit_type(&mut w, &f(0, 0x75, 0)), 5);
         assert_eq!(pick_unit_type(&mut w, &f(0, 0x30, 0)), -1);

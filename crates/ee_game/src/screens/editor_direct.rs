@@ -20,6 +20,12 @@ pub fn seet(condition: bool, op: u32, call: &mut Statement<'_>, i: &[i32; 4]) ->
     Some(match op {
         // class i2's name string (`gUnitClassTable[i2]`'s record)
         EE_SCREENS_SEET_OP_UNIT_NAME => {
+            #[cfg(not(test))]
+            let c = match super::editor_form_ffi::editor_owner(0) {
+                Some(owner) => crate::gamecpp::records::uc_at_in(owner, i[2] as usize),
+                None => crate::gamecpp::records::uc_at(i[2] as usize),
+            };
+            #[cfg(test)]
             let c = crate::gamecpp::records::uc_at(i[2] as usize);
             if c == 0 {
                 return Some(0);

@@ -18,13 +18,11 @@ fn not_here() {
 #[test]
 fn the_hot_keys_and_chat() {
     let mut f = Fake::default();
-    f.answer("hot_key_unit_x", &[0]).answer("hot_key_unit_y", &[2]).answer("hot_key_unit_z", &[3]);
-    run(&mut f, EE_SCREENS_GAME_HK_CENTER, 4, 0, 0, 0);
-    assert_eq!(
-        f.calls(),
-        "hot_key_unit_x(4)\nhot_key_unit_y(4)\nhot_key_unit_z(4)\ncamera_set_changed()\n\
-         camera_set_location(0.0, 2.0, 3.0, false, true)\nmini_map_refresh()\nset_camera_following(false)"
-    );
+    let camera = ee_sim::world::camera_targets::CameraTargets::default();
+    camera.set_following(true);
+    center(&mut f, &camera, [0., 2., 3.]);
+    assert_eq!(f.calls(), "camera_set_changed()\ncamera_set_location(0.0, 2.0, 3.0, false, true)\nmini_map_refresh()");
+    assert!(!camera.following());
     let mut f = Fake::default();
     f.answer("hot_key_new", &[7]).answer("screen_event_new", &[8]);
     assert_eq!(run(&mut f, EE_SCREENS_OP_CH_SEND_KEYS, 0x33, 0, 0, 0), None);
@@ -57,7 +55,7 @@ fn the_main_game() {
     assert_eq!(run(&mut f, EE_SCREENS_GAME_MG_TO_EDITOR, 0, 0, 0, 0), Some(6));
     assert_eq!(
         f.calls(),
-        "protocol_clear()\nghosts_lock_enter()\nworld_clear_ghosts()\nghosts_lock_leave()\nprotocol_load()\n\
+        "protocol_clear()\nsc_mg_clear_ghosts(256)\nprotocol_load()\n\
          world_move_player_to_editor()\nphysics_post(1026)\npost_enter_scenario_editor()\npost_pause_information(true)"
     );
     let mut f = Fake::default();
@@ -87,14 +85,13 @@ fn the_main_game() {
     assert_eq!(run(&mut f, EE_SCREENS_GAME_MG_SELECTED_COMMAND, 2, 0, 0, 0), Some(0));
     assert_eq!(f.calls(), "main_group_selected_unit()\nunit_has_complex(5)");
     let mut f = Fake::default();
-    f.answer("formation_new", &[70]);
     run(&mut f, EE_SCREENS_GAME_MG_SET_FORMATION, 3, 0, 0, 0);
-    assert_eq!(
-        f.calls(),
-        "formation_new(3)\nsend_change_formation(3)\nmain_form_group_disable(8)\n\
-         main_form_background_visible(152, false)\nformation_set_b5c(70)\nselected_group_set_formation(70)\n\
-         formation_dereference(70)"
-    );
+    let calls = f.calls();
+    let pending = calls.strip_prefix(
+        "send_change_formation(3)\nmain_form_group_disable(8)\nmain_form_background_visible(152, false)\nselected_group_take_formation(",
+    ).expect("post before closing the menu and handing off the formation");
+    assert!(pending.contains("mType: 3,"));
+    assert!(pending.contains("references: 1"));
     let mut f = Fake::default();
     run(&mut f, EE_SCREENS_GAME_MG_SHIFT, 1, 0, 0, 0);
     run(&mut f, EE_SCREENS_GAME_MG_SHIFT, 0, 0, 0, 0);
@@ -135,7 +132,7 @@ fn the_civ_choice() {
     let mut f = Fake::default();
     f.answer("civ_request_new", &[5]);
     run(&mut f, EE_SCREENS_GAME_PDCS_REQUEST, 0, 0, 0, 0);
-    assert_eq!(f.calls(), "civ_request_new()\ncomms_multiplayer()\nmessage_execute(5)\nmessage_dereference(5)");
+    assert_eq!(f.calls(), "civ_request_new()\ncomms_multiplayer()\nciv_request_execute(5)\nmessage_dereference(5)");
     let mut f = Fake::default();
     f.answer("civ_request_new", &[5]).answer("comms_multiplayer", &[1]);
     run(&mut f, EE_SCREENS_GAME_PDCS_REQUEST, 0, 0, 0, 0);

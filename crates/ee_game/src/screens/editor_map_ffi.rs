@@ -21,7 +21,7 @@ pub fn ee_screens_semp_new(form: *mut c_void, index: &mut u32) -> Arc<MapTab> {
     model.lock().map_start = Some(*index);
     *index += MapRow::ALL.len() as u32;
     let tab = MapTab::from_tables(&mut Host, model.clone());
-    let catalog = crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::generator_catalog);
+    let catalog = crate::screens::ui_objects::map_generators();
     let styles = (0..catalog.count()).map(|i| catalog.text(i, true).to_string_lossy().into_owned()).collect();
     let sizes = ee_data::ffi::game_rules().game_options.map_sizes.iter().map(|s| s.name_id as u32).collect();
     {

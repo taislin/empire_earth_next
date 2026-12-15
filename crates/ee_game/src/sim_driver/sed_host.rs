@@ -34,27 +34,15 @@ pub enum EeSimDriverSed {
     PlayerResourceCap,
     PlayerEnemy,
     NodeUnitPlayer,
-    // the ghosts
-    GhostsChanged,
-    GhostCount,
-    GhostAt,
-    GhostCreate,
-    GhostUnitType,
-    GhostTileSize,
-    GhostSetFarmSlot,
-    GhostSetPosition,
-    GhostFillSquare = Self::GhostSetPosition as u32 + 2,
-    GhostLocationToTile,
-    // the scenario manager
-    SmTimedCount,
+    // the scenario manager (retain trace numbers after removing placement operations)
+    SmTimedCount = Self::NodeUnitPlayer as u32 + 12,
     SmTimedEffect,
     SmTimedTime,
     SmFindCondition = Self::SmTimedTime as u32 + 2,
     SmFindEffect,
     SmFindObject,
     SmObjectIndex,
-    SmGetTrigger,
-    SmGetObject,
+    SmGetObject = Self::SmObjectIndex as u32 + 2,
     SmGetArea,
     SmExportText,
     SmImportText,
@@ -70,17 +58,7 @@ pub enum EeSimDriverSed {
     SmMoveEntry,
     SmDeleteEntry,
     SmDuplicateEntry,
-    TriggerName,
-    TriggerText,
-    TriggerConditionCount,
-    TriggerConditionAt,
-    TriggerEffectCount,
-    TriggerEffectAt,
-    TriggerGetConditionCount,
-    TriggerGetConditionAt,
-    TriggerGetEffectCount,
-    TriggerGetEffectAt,
-    TriggerSetIsOn,
+    TriggerSetIsOn = Self::SmDuplicateEntry as u32 + 11,
     TriggerSetIsLooping,
     TriggerSetConditionDuration,
     TriggerSetName,
@@ -131,11 +109,6 @@ use EeSimDriverSed as O;
 /// The condition form reserves this index for the model-owned hour slider.
 pub(crate) const CONDITION_HOUR_INDEX: u32 = 173;
 
-/// cbindgen:ignore
-mod sys {
-    pub(crate) use ee_sim::units::ghost_body::game::fill_ghost_square;
-}
-
 // the editor's Rust objects (ee_screens; their declarations with plain pointers)
 pub use screens_sys::*;
 
@@ -143,8 +116,6 @@ pub use screens_sys::*;
 #[allow(clippy::too_many_arguments, clippy::missing_safety_doc)]
 mod screens_sys {
     use crate::screens::mouse_modes::{EeScreensBuildGateFields, EeScreensBuildWallFields, Placement};
-    #[cfg(not(test))]
-    use core::ffi::c_void;
 
     macro_rules! fwd {
         ($body:expr) => {{
@@ -255,16 +226,21 @@ mod screens_sys {
             crate::screens::editor_whole_ffi::ee_screens_sew_rotate(&a, yaw);
         })
     }
-    pub fn ee_screens_sew_pick_up(action: usize, id: u32) {
-        let _ = (action, id);
+    pub(crate) fn ee_screens_sew_pick_up(
+        action: usize,
+        id: u32,
+        session: crate::gamecpp::ghost_preview::PlacementOwner,
+    ) {
+        let _ = (action, id, &session);
         fwd!(if let Some(a) = sew_ref(action) {
-            crate::screens::editor_whole_ffi::ee_screens_sew_pick_up(&a, id);
+            crate::screens::editor_whole_ffi::ee_screens_sew_pick_up(&a, id, session);
         })
     }
-    pub fn ee_screens_sew_put_down(action: usize) {
+    pub(crate) fn ee_screens_sew_put_down(action: usize, session: crate::gamecpp::ghost_preview::PlacementOwner) {
+        let _ = session;
         let _ = action;
         fwd!(if let Some(a) = sew_ref(action) {
-            crate::screens::editor_whole_ffi::ee_screens_sew_put_down(&a);
+            crate::screens::editor_whole_ffi::ee_screens_sew_put_down(&a, session);
         })
     }
     pub fn ee_screens_sew_wall(action: usize, x0: f32, y0: f32, x1: f32, y1: f32, player: i32, technology: i32) {
@@ -273,15 +249,30 @@ mod screens_sys {
             crate::screens::editor_whole_ffi::ee_screens_sew_wall(&a, x0, y0, x1, y1, player, technology);
         })
     }
-    pub fn ee_screens_sew_gate(action: usize, x: i32, y: i32, player: i32, technology: i32, direction: i32) -> u8 {
+    pub(crate) fn ee_screens_sew_gate(
+        action: usize,
+        x: i32,
+        y: i32,
+        player: i32,
+        technology: i32,
+        direction: i32,
+        session: crate::gamecpp::ghost_preview::PlacementOwner,
+    ) -> u8 {
+        let _ = session;
         let _ = (action, x, y, player, technology, direction);
         fwd!(sew_ref(action).map_or(0, |a| {
-            crate::screens::editor_whole_ffi::ee_screens_sew_gate(&a, x, y, player, technology, direction)
+            crate::screens::editor_whole_ffi::ee_screens_sew_gate(&a, x, y, player, technology, direction, session)
         }))
     }
-    pub fn ee_screens_sew_place_unit(action: usize, player: i32) -> u8 {
+    pub(crate) fn ee_screens_sew_place_unit(
+        action: usize,
+        player: i32,
+        session: crate::gamecpp::ghost_preview::PlacementOwner,
+    ) -> u8 {
+        let _ = session;
         let _ = (action, player);
-        fwd!(sew_ref(action).map_or(0, |a| crate::screens::editor_whole_ffi::ee_screens_sew_place_unit(&a, player)))
+        fwd!(sew_ref(action)
+            .map_or(0, |a| crate::screens::editor_whole_ffi::ee_screens_sew_place_unit(&a, player, session)))
     }
     pub fn ee_screens_sew_cancel(action: usize) {
         let _ = action;
@@ -458,10 +449,6 @@ mod screens_sys {
         let _ = gate;
         fwd!(crate::screens::placement_ffi::ee_screens_gate_cancel(gate))
     }
-    pub fn ee_rts_world_flush_queued_placements(world: usize) {
-        let _ = world;
-        fwd!(crate::rts::world::ffi::ee_rts_world_flush_queued_placements(world as *mut c_void))
-    }
 }
 
 fn c_text(text: &[u8]) -> CString {
@@ -486,36 +473,47 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
     use ee_sim::scenario::entry as en;
     let _ = f;
     let cpp = p as *mut c_void;
-    let null = std::ptr::null_mut::<c_void>();
+    use ee_sim::scenario::lists;
+    let manager =
+        || lists::LiveLists::new(ee_sim::ids::ScenarioManagerId::from_raw(p as u64).expect("live manager id"));
     let r = match op {
-        // the world, the ghosts, the brush (the Rust bodies the C++ forwarded to)
+        // the world, the brush (the Rust bodies the C++ forwarded to)
         O::WorldMap => gc::map::world_map() as i64,
         O::NodeUnitPlayer => gc::records::unit_player(p) as i64,
-        O::GhostCount => ee_sim::app::ghosts::ee_app_ghost_count() as u32 as i64,
-        // the ghost crosses the answer as its id (`to_raw`, 0 past the end)
-        O::GhostAt => ee_sim::app::ghosts::at(a[0] as usize).map_or(0, |g| g.to_raw() as i64),
-        O::GhostFillSquare => {
-            sys::fill_ghost_square(cpp as usize as u64);
-            0
-        }
         // the scenario manager's lists and texts (ee_sim scenario entry.rs)
         O::SmObjectIndex => {
-            let objects = ee_sim::scenario::lists::EE_SCENARIO_LIST_OBJECTS;
-            en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_INDEX_OF, objects, 0, 0, a[0] as *mut c_void) as i32 as i64
+            let objects = ee_sim::scenario::lists::ScenarioElementKind::Objects;
+            lists::index_of(&mut manager(), objects, a[0] as *mut c_void) as i64
         }
-        O::SmExportText => en::ee_scenario_en_text(cpp, a[0] as *mut c_void, true, 0, false) as i64,
-        O::SmImportText => en::ee_scenario_en_text(cpp, a[0] as *mut c_void, false, a[1] as u32, a[2] != 0) as i64,
+        O::SmExportText | O::SmImportText => crate::sim_world::WorldScope::with_current(|scope| {
+            let export = matches!(op, O::SmExportText);
+            en::transfer_text::<gc::scenario_text::Language>(
+                scope.view(),
+                Some(ee_sim::ids::ScenarioManagerId::from_raw(p as u64).expect("live text manager")),
+                ee_base::fs::CppFile(a[0] as *mut c_void),
+                export,
+                if export { 0 } else { a[1] as u32 },
+                !export && a[2] != 0,
+            ) as i64
+        }),
         O::SmAddPendingCopy => {
-            en::ee_scenario_en_round(cpp, en::EE_SCENARIO_MN_ADD_PENDING, a[0] as *const c_void, 0, 0);
+            en::add_pending_copy(
+                ee_sim::ids::ScenarioManagerId::from_raw(cpp as usize as u64).expect("live manager"),
+                ee_sim::ids::ScenarioElementId::from_raw(a[0] as u64),
+            );
             0
         }
         O::SmSortList => {
-            en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_SORT, a[0] as u32, 0, 0, null);
+            lists::sort(&mut manager(), lists::ScenarioElementKind::from_slot(a[0] as u32));
             0
         }
         O::SmMoveEntry => {
-            let (list, from, up) = (a[0] as u32, a[1] as u32 as i64, (a[2] != 0) as i64);
-            en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_MOVE, list, from, up, null);
+            lists::move_entry(
+                &mut manager(),
+                lists::ScenarioElementKind::from_slot(a[0] as u32),
+                a[1] as u32,
+                a[2] != 0,
+            );
             0
         }
         _ => return crate::test_fixture::sed_direct(op, p, a, f, s),
@@ -533,7 +531,6 @@ fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Op
     use ee_sim::wide_text::WideText;
     use ee_sim::world::unit_arrays::VecMember;
     let e = p as *mut c_void;
-    let null = std::ptr::null_mut::<c_void>();
     let index = a[0] as usize;
     let elem_id = || ScenarioElementId::from_raw(p as u64).expect("live scenario element id");
     let bytes = || s.map_or(&[][..], CStr::to_bytes);
@@ -542,13 +539,15 @@ fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Op
     // `*string = UWideString(s)`
     let set_wide = |w: &mut WideText| w.assign_bytes(bytes());
     let mgr_id = || ee_sim::ids::ScenarioManagerId::from_raw(p as u64).expect("live manager id");
-    let at = |list: u32| {
+    let at = |list: ScenarioElementKind| {
         store::with_manager(mgr_id(), |mgr| {
             mgr.lists.list(list).get(a[0] as u32 as usize).map_or(0, |id| id.to_raw() as i64)
         })
         .unwrap_or(0)
     };
-    let find = |list: u32| en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_FIND, list, a[0] as i32 as i64, 0, null);
+    use ee_sim::scenario::lists;
+    let manager = || lists::LiveLists::new(mgr_id());
+    let find = |list: ScenarioElementKind| lists::find(&mut manager(), list, a[0] as i32) as usize as i64;
     Some(match op {
         O::SmTimedCount => store::with_manager(mgr_id(), |mgr| mgr.timed.entries.len() as u32 as i64).unwrap_or(0),
         O::SmTimedEffect => {
@@ -562,12 +561,11 @@ fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Op
             store::with_manager_mut(mgr_id(), |mgr| mgr.timed.add(a[0] as i32, a[1] as u32, false));
             0
         }
-        O::SmFindCondition => find(EE_SCENARIO_LIST_CONDITIONS),
-        O::SmFindEffect => find(EE_SCENARIO_LIST_EFFECTS),
-        O::SmFindObject => find(EE_SCENARIO_LIST_OBJECTS),
-        O::SmGetTrigger => at(EE_SCENARIO_LIST_TRIGGERS),
-        O::SmGetObject => at(EE_SCENARIO_LIST_OBJECTS),
-        O::SmGetArea => at(EE_SCENARIO_LIST_AREAS),
+        O::SmFindCondition => find(ScenarioElementKind::Conditions),
+        O::SmFindEffect => find(ScenarioElementKind::Effects),
+        O::SmFindObject => find(ScenarioElementKind::Objects),
+        O::SmGetObject => at(ScenarioElementKind::Objects),
+        O::SmGetArea => at(ScenarioElementKind::Areas),
         O::SmClearImportErrors => {
             store::with_manager_mut(mgr_id(), |mgr| mgr.data.mImportErrors.clear());
             0
@@ -576,29 +574,15 @@ fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Op
             store::with_manager(mgr_id(), |mgr| mgr.data.mImportErrors.items.len() as i64).unwrap_or(0)
         }
         O::SmNewEntry => {
-            en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_NEW, a[0] as u32, 0, 0, null);
+            lists::new(&mut manager(), lists::ScenarioElementKind::from_slot(a[0] as u32));
             0
         }
         O::SmDeleteEntry => {
-            let i = a[1] as u32 as i64;
-            (en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_DELETE, a[0] as u32, i, 0, null) != 0) as i64
+            lists::delete(&mut manager(), lists::ScenarioElementKind::from_slot(a[0] as u32), a[1] as u32) as i64
         }
         O::SmDuplicateEntry => {
-            let i = a[1] as u32 as i64;
-            en::ee_scenario_en_list(e, en::EE_SCENARIO_LS_DUPLICATE, a[0] as u32, i, 0, null);
+            lists::duplicate(&mut manager(), lists::ScenarioElementKind::from_slot(a[0] as u32), a[1] as u32);
             0
-        }
-        O::TriggerConditionCount | O::TriggerGetConditionCount => {
-            store::with_trigger(elem_id(), |tr| tr.mConditions.items.len() as i64).unwrap_or(0)
-        }
-        O::TriggerConditionAt | O::TriggerGetConditionAt => {
-            store::with_trigger(elem_id(), |tr| tr.mConditions.items[index].to_raw() as i64).unwrap_or(0)
-        }
-        O::TriggerEffectCount | O::TriggerGetEffectCount => {
-            store::with_trigger(elem_id(), |tr| tr.mEffects.items.len() as i64).unwrap_or(0)
-        }
-        O::TriggerEffectAt | O::TriggerGetEffectAt => {
-            store::with_trigger(elem_id(), |tr| tr.mEffects.items[index].to_raw() as i64).unwrap_or(0)
         }
         O::TriggerSetIsOn => {
             store::with_trigger_mut(elem_id(), |tr| tr.mFields.mIsOn = a[0] != 0);
@@ -682,8 +666,6 @@ fn scenario_text(op: O, p: usize, a: i64) -> Option<Vec<u8>> {
     }
     let id = ScenarioElementId::from_raw(p as u64)?;
     match op {
-        O::TriggerName => store::with_trigger(id, |t| t.mName.bytes_vec()),
-        O::TriggerText => store::with_trigger(id, |t| t.mText.bytes_vec()),
         O::ConditionName => store::with_condition(id, |c| c.mName.bytes_vec()),
         O::ConditionText => store::with_condition(id, |c| c.mText.bytes_vec()),
         O::ConditionChatText => store::with_condition(id, |c| c.mChatText.bytes_vec()),
@@ -1024,7 +1006,7 @@ pub fn sm() -> usize {
 }
 
 /// The scenario manager's name list `which` (GetNames).
-pub fn sm_names(which: i64) -> Vec<String> {
+pub fn sm_names(which: ee_sim::scenario::lists::NameList) -> Vec<String> {
     #[cfg(test)]
     {
         let _ = which;
@@ -1032,8 +1014,9 @@ pub fn sm_names(which: i64) -> Vec<String> {
     }
     #[cfg(not(test))]
     {
-        let mut names: ee_sim::scenario::entry::EeScenarioNames = Vec::new();
-        ee_sim::scenario::entry::ee_scenario_en_list_names(sm() as *mut c_void, which as u32, &mut names);
+        use ee_sim::scenario::lists::names;
+        let mid = ee_sim::ids::ScenarioManagerId::from_raw(sm() as u64).expect("live manager");
+        let names = names(mid, which);
         names.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect()
     }
 }

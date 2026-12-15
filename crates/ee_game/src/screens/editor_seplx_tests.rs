@@ -2,7 +2,6 @@ use super::*;
 
 #[derive(Default)]
 struct Rec {
-    premade: i32,
     stems: Vec<Vec<u8>>,
     file: Vec<u8>,
     writes: Vec<(i32, Vec<u8>)>,
@@ -12,7 +11,6 @@ struct Rec {
 impl CivHost for Rec {
     fn step(&mut self, op: u32, player: i32) -> i32 {
         match op {
-            EE_SCREENS_SEPX_CIV_COUNT => self.premade,
             EE_SCREENS_SEPX_FILES_COUNT => self.stems.len() as i32,
             EE_SCREENS_SEPX_FILES_CLEAR | EE_SCREENS_SEPX_FILES_LIST => 0,
             EE_SCREENS_SEPX_PLAYER_APPLY_CIV => {
@@ -40,15 +38,14 @@ impl CivHost for Rec {
 
 #[test]
 fn civ_catalog_keeps_built_in_and_custom_file_ids_separate_from_labels() {
-    let mut r = Rec { premade: 2, stems: vec![b"My Civilization".to_vec()], ..Rec::default() };
-    let premade = |index: u32| {
+    let mut r = Rec { stems: vec![b"My Civilization".to_vec()], ..Rec::default() };
+    let premade = [b"a.civ", b"b.civ"].map(|name| {
         let mut entry = ee_sim::tech::civ::EeTechCivEntry::default();
-        let name = [b"a.civ", b"b.civ"][index as usize];
         entry.mFileName[..5].copy_from_slice(&name.map(|c| c as core::ffi::c_char));
         entry.mFileName[6] = 1; // Bytes after the terminator are outside the filename.
-        Some(entry)
-    };
-    let catalog = civ_catalog(&mut r, premade);
+        entry
+    });
+    let catalog = civ_catalog(&mut r, &premade);
     assert_eq!(catalog.entries.len(), 4);
     assert_eq!(catalog.entries[3].0, "My Civilization");
     let mut row = civs::Civilization::default();
@@ -96,7 +93,7 @@ fn civ_apply_sets_clears_or_keeps() {
 fn long_non_utf8_file_stem_survives_catalog_and_apply() {
     let name = vec![0xff; 777];
     let mut r = Rec { stems: vec![name.clone()], ..Rec::default() };
-    let catalog = civ_catalog(&mut r, |_| None);
+    let catalog = civ_catalog(&mut r, &[]);
     assert_eq!(catalog.entries[1].1, name);
     assert!(civ_apply(&mut r, 2, Some(&catalog.entries[1].1)));
     assert_eq!(r.applied, [(2, name)]);

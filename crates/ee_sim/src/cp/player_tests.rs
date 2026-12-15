@@ -81,8 +81,10 @@ fn scale_cost_only_while_cheating_and_never_below_zero() {
     p.mIsCheating = true;
     assert_eq!(p.scale_cost(101), 121); // 121.2 rounded
     assert_eq!(p.scale_cost(-5), 0);
+    let prepared = p.cost_scale();
     p.mDifficulty = HARD;
     assert_eq!(p.scale_cost(5), 4);
+    assert_eq!(prepared.apply(5), 6);
 }
 
 #[test]

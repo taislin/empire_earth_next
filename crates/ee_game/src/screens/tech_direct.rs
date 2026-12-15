@@ -23,8 +23,12 @@ pub(crate) fn sh_tech_name_id(technology: i64) -> i64 {
 
 /// `gUnitClassTable[gTechTree.Get(technology)->mData->mUnitClass]->mNameStringID`.
 pub(crate) fn sh_tech_class_name_id(technology: i64) -> i64 {
-    let index = data(global_tree(), technology).mUnitClass;
-    crate::gamecpp::records::with_class_at(index as usize, |c| c.unit_class().fields.mNameStringID as i64).unwrap_or(0)
+    let index = data(global_tree(), technology).mUnitClass as usize;
+    let read = |c: ee_sim::world::view::ClassView<'_>| c.unit_class().fields.mNameStringID as i64;
+    match super::ui_objects::ui() {
+        Some(ui) => crate::gamecpp::records::with_class_at_in(ui.owner, index, read).unwrap_or(0),
+        None => crate::gamecpp::records::with_class_at(index, read).unwrap_or(0),
+    }
 }
 
 /// `gWorld.mPlayers[selection + 1]->GetTechTree()`.
@@ -70,12 +74,4 @@ pub(crate) fn group_start_epoch() -> i32 {
 /// `gWorld.GetCurrentPlayer()->GetTechTree()->mEndEpoch`.
 pub(crate) fn group_end_epoch() -> i32 {
     with_tree(player_tree(current_player()), |t| t.mEndEpoch as i32)
-}
-
-/// `gWorld.GetCurrentPlayer()->mUnitClassUpgrades[kind]->mButton != NULL` (player_upgrades.rs, the stats view).
-pub(crate) fn player_class_has_button(kind: u32) -> bool {
-    let upgrade = ee_sim::units::player_upgrades::at(current_player() as u64, kind as usize);
-    // SAFETY: as above; the player's live upgrade (the C++ statement dereferenced it)
-    let t = crate::gamecpp::records::world_read();
-    { ee_sim::world::StatsView::of(&t, upgrade) }.is_some_and(|s| s.button_handle() != 0)
 }

@@ -194,12 +194,17 @@ pub(crate) fn with_outgoing<R>(m: P, run: impl FnOnce(u32, &Outgoing<'_>) -> R) 
 
 /// `EEMRecord::Execute` (`framing` 0), `EEMessage::ExecuteSelectionMessage` (1), `ExecuteMessage` (2): the
 /// type's body (ee_netmsg bodies.rs) over the record and its list (was EEMessage.cpp's EENetMsgExecute).
-pub fn execute(m: P, framing: u8) {
+pub fn execute(
+    owner: &dyn ee_sim::world::game_hooks::GameWorld,
+    m: P,
+    framing: u8,
+    shared: &ee_sim::world::game_hooks::SharedWorld,
+) {
     let (kind, slot, fast) =
         RECORDS.with(m, |r| (r.header.message_type, r.header.originating_slot, r.fast_selection_id));
     execute_body(m, |fields, list| {
         ee_sim::netmsg::bodies::ee_netmsg_execute(
-            super::msg_host::netmsg_host,
+            &mut super::msg_host::Network { owner, shared },
             m as u64,
             kind,
             slot,

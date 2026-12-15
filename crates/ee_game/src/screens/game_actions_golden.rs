@@ -234,6 +234,13 @@ fn call(rec: &mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str
         }
         _ => {}
     }
+    // Historic replays read the class bound as their first lasso operation.
+    let selection_type = if (kind, a[0]) == (EE_SCREENS_GA_LASSO, "L") {
+        let count = host.op(EE_SCREENS_GA_OP_CLASS_COUNT, rec, 0, &mut [0; 8], &mut [0.; 8]);
+        lasso_type(n(6) as u32, count as usize)
+    } else {
+        None
+    };
     let mut g = Ga::new(rec, host);
     match (kind, a[0]) {
         (_, "V") => g.run(),
@@ -244,7 +251,7 @@ fn call(rec: &mut EeScreensGaFields, host: &mut Replay<'_>, lookup: impl Fn(&str
         (EE_SCREENS_GA_LASSO, "L") => g.lasso_select(
             ee_base::math::types::GeRectangle { left: x(1), top: x(2), right: x(3), bottom: x(4) },
             n(5) as i32,
-            n(6) as u32,
+            selection_type,
             n(7) as i32,
         ),
         (EE_SCREENS_GA_BUILD, "B") => g.build(x(1), x(2)),

@@ -22,6 +22,7 @@ mod golden;
 mod golden_mesh;
 #[cfg(test)]
 mod golden_view;
+pub mod ground;
 pub mod mesh;
 pub mod raise;
 pub mod view;

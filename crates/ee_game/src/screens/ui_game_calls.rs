@@ -16,7 +16,6 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         EE_SCREENS_UG_OP_PATH_RESET => c.ug_path_reset(),
         EE_SCREENS_UG_OP_SIGHT_ON => c.ug_sight_on(),
         EE_SCREENS_UG_OP_RESTART_UNITS => c.ug_restart_units(),
-        EE_SCREENS_UG_OP_LAND_CONTINENTS => c.ug_land_continents(),
         EE_SCREENS_UG_OP_RESIZE_GAME => c.ug_resize_game(ui, a != 0, b != 0),
         EE_SCREENS_UG_OP_PHYSICS_POST => c.ug_physics_post(a as u64),
         EE_SCREENS_UG_OP_MUSIC => c.ug_music(),
@@ -24,10 +23,8 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         EE_SCREENS_UG_OP_SAVE_SCENARIO => return c.ug_save_scenario(),
         EE_SCREENS_UG_OP_SAVE_ERROR => c.ug_save_error(),
         EE_SCREENS_UG_OP_MAX_PLAYERS => c.ug_max_players(),
-        EE_SCREENS_UG_OP_COLLECT_COMPUTERS => c.ug_collect_computers(),
         EE_SCREENS_UG_OP_APPLY_ENGINES => c.ug_apply_engines(),
         EE_SCREENS_UG_OP_TIMER_RUNNING => return c.ug_timer_running() as i64,
-        EE_SCREENS_UG_OP_STATE_CLEAR => c.ug_state_clear(),
         EE_SCREENS_UG_OP_STOP_SOUNDS => c.ug_stop_sounds(),
         EE_SCREENS_UG_OP_OPTIONS_DEFAULTS => c.ug_options_defaults(),
         // a: the file; its name holds the scenario extension
@@ -35,13 +32,9 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
             let length = c.ug_file_name_length(file);
             return (c.ug_file_scenario_at(file) < length) as i64;
         }
-        EE_SCREENS_UG_OP_POST_LOAD => c.ug_post_load(a != 0, b != 0),
         EE_SCREENS_UG_OP_DELETE_FILE => c.ug_delete_file(file),
-        EE_SCREENS_UG_OP_UPDATE_INTERFACE => c.ug_update_interface(ui),
-        EE_SCREENS_UG_OP_FREE_CAMERA => return c.ug_free_camera() as i64,
         EE_SCREENS_UG_OP_SIM_RUN => return c.ug_sim_run() as i64,
         EE_SCREENS_UG_OP_WAIT_PRELOAD => c.ug_wait_preload(),
-        EE_SCREENS_UG_OP_WORLD_CLEAR => c.ug_world_clear(),
         EE_SCREENS_UG_OP_SCREEN_INACTIVE => c.ug_screen_active(false),
         EE_SCREENS_UG_OP_RESIZE_MENU => c.ug_resize_menu(ui, a != 0, b != 0),
         EE_SCREENS_UG_OP_ONE_RECORD => return c.ug_one_record() as i64,
@@ -57,12 +50,6 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         EE_SCREENS_UG_OP_GRAPHICS_PAUSED => return c.ug_graphics_paused() as i64,
         EE_SCREENS_UG_OP_CAN_BUY_CIV => return c.ug_can_buy_civ() as i64,
         EE_SCREENS_UG_OP_CUSTOM_CIVS => return c.ug_custom_civs() as i64,
-        EE_SCREENS_UG_OP_CIV_EDIT => {
-            c.ug_civ_edit();
-        }
-        EE_SCREENS_UG_OP_CIV_CREATE => {
-            c.ug_civ_create(file, b != 0);
-        }
         _ => {}
     }
     0
@@ -94,8 +81,7 @@ mod tests {
         let mut fake = Fake::default();
         ui_game(&mut fake, 1, EE_SCREENS_UG_OP_SCREEN_INACTIVE, 0, 0);
         ui_game(&mut fake, 1, EE_SCREENS_UG_OP_RESIZE_MENU, 1, 0);
-        ui_game(&mut fake, 1, EE_SCREENS_UG_OP_CIV_CREATE, 7, 1);
-        assert_eq!(fake.calls(), "ug_screen_active(false)\nug_resize_menu(1, true, false)\nug_civ_create(7, true)");
+        assert_eq!(fake.calls(), "ug_screen_active(false)\nug_resize_menu(1, true, false)");
         assert_eq!(ui_game(&mut fake, 1, 9999, 0, 0), 0);
     }
 }

@@ -13,9 +13,10 @@ use crate::tech::calamity_update::{
 
 /// Which `CanCastAt` runs (`EeCalamityCast::mode`).
 #[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum EeCalamityCastMode {
     /// `EECalamityClass::CanCastAt`: the caster, its power, the tile, its sight, the area effects.
+    #[default]
     Base = 0,
     /// `EEGlobalCalamityClass` and `EECCLineOfSight`: always 0.
     Global,
@@ -28,7 +29,7 @@ pub enum EeCalamityCastMode {
 }
 
 /// One `CanCastAt`, `IsValidLocation` or `IsValidTarget` question.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct EeCalamityCast {
     pub mode: EeCalamityCastMode,
     pub class_enum: i32,

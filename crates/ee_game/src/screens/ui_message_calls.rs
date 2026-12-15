@@ -1,6 +1,6 @@
 //! `ee_screenscpp_ui_message`'s cases whole in Rust over one-statement shims (UI lane round 11; the C++ host,
 //! `User Interface Thread/EEUserInterface.cpp`, is gone): the graphics' pause and resume, the
-//! resizes, the screen capture's wait, the error box's callbacks, the chat entries, the information, the icon bar's
+//! resizes, the screen capture's wait, the error box's callbacks, the information, the icon bar's
 //! update, the rasterizer change, the posted events, the editor's tab, the saved groups, the server choice and the
 //! message of the day. `ui_thread_ffi.rs`' host answers the other ops before these.
 
@@ -15,7 +15,7 @@ use crate::screens::ui_thread::*;
 const CAPTURE_VERIFY_LINE: u32 = 1956;
 
 /// The main game form (0 without the UI manager).
-fn main_form<C: Cpp + ?Sized>(c: &mut C) -> usize {
+pub(super) fn main_form<C: Cpp + ?Sized>(c: &mut C) -> usize {
     if c.uim_has_manager() {
         c.uim_main_form()
     } else {
@@ -32,7 +32,6 @@ pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64,
         EE_SCREENS_UI_OP_RESIZE_GAME => c.uim_resize_game(ui),
         EE_SCREENS_UI_OP_RESIZE_MENU => c.uim_resize_menu(ui),
         EE_SCREENS_UI_OP_SCREEN_ACTIVE => c.uim_screen_active(),
-        EE_SCREENS_UI_OP_POST_LOAD_GAME => c.uim_post_load_game(),
         EE_SCREENS_UI_OP_BACKGROUND_MEDIA => {
             let main = main_form(c);
             c.uim_main_rust(main, EE_SCREENS_MF_DO_UPDATE_MEDIA, 1);
@@ -59,13 +58,6 @@ pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64,
         EE_SCREENS_UI_OP_ERROR_CALLBACK => c.uim_error_callback(p),
         EE_SCREENS_UI_OP_DELETE_FORM => c.uim_delete_form(p),
         EE_SCREENS_UI_OP_DELETE_ERROR_DATA => c.uim_delete_error_data(p),
-        EE_SCREENS_UI_OP_CHAT_SHOW => {
-            let main = main_form(c);
-            c.uim_chat_show(main, p);
-        }
-        EE_SCREENS_UI_OP_CHAT_TYPE => return c.uim_chat_type(p),
-        EE_SCREENS_UI_OP_CHAT_LOG => c.uim_chat_log(p),
-        EE_SCREENS_UI_OP_DELETE_CHAT => c.uim_delete_chat(p),
         EE_SCREENS_UI_OP_SHOW_INFORMATION => {
             let main = main_form(c);
             c.uim_show_information(main, p);
@@ -151,8 +143,7 @@ mod tests {
     #[test]
     fn the_answers_and_an_unknown_op() {
         let mut fake = Fake::default();
-        fake.answer("uim_chat_type", &[3]).answer("uim_gfx_paused", &[1]);
-        assert_eq!(ui_message(&mut fake, 1, EE_SCREENS_UI_OP_CHAT_TYPE, 4, 0, 0), 3);
+        fake.answer("uim_gfx_paused", &[1]);
         assert_eq!(ui_message(&mut fake, 1, EE_SCREENS_UI_OP_GFX_PAUSED, 0, 0, 0), 1);
         assert_eq!(ui_message(&mut fake, 1, 9999, 0, 0, 0), 0);
     }

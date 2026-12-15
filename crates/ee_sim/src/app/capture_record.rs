@@ -2,7 +2,7 @@
 //! capture.rs): a record's little-endian fields, the FNV-1a digests the records hold, and the hulls' and areas'
 //! geometry records (HULL, AREA; lle/U2DPolygon.h), moved from EEAIContinentCapture.cpp in the game's leaves round 1.
 
-use super::capture::{self, Recording};
+use super::capture::Recording;
 use std::sync::Arc;
 
 /// The FNV-1a 64 basis the captures' digests use.
@@ -20,24 +20,62 @@ pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-/// `EESimCaptureRecord::Active()`: the capture file is open.
-pub fn active() -> bool {
-    capture::ee_app_capture_active()
+/// The FNV-1a of the C++ capture (`Fnv`, `FnvValue`).
+#[derive(Clone, Copy)]
+pub struct Fnv(pub u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(FNV_BASIS)
+    }
 }
 
-/// `EESimCaptureRecord::Keeps(tag)`
-pub fn keeps(tag: u32) -> bool {
-    capture::ee_app_capture_keeps(tag)
+impl Fnv {
+    pub fn bytes(&mut self, data: &[u8]) {
+        self.0 = fnv(self.0, data);
+    }
+    pub fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    pub fn f32(&mut self, v: f32) {
+        self.bytes(&v.to_le_bytes());
+    }
 }
 
-/// `EESimCaptureRecord::Commit()` of a payload.
-pub fn commit(tag: u32, payload: &[u8]) {
-    capture::commit(tag, payload);
+/// A record's payload being written (the C++'s `U32`, `I32`, `F32`, `Hash64`).
+#[derive(Default)]
+pub struct Payload(pub Vec<u8>);
+
+impl Payload {
+    pub fn u32(&mut self, v: u32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn i32(&mut self, v: i32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn f32(&mut self, v: f32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    pub fn hash64(&mut self, v: u64) -> &mut Self {
+        self.u32(v as u32).u32((v >> 32) as u32)
+    }
 }
 
-/// `EESimCaptureRecord::Flush()`
-pub fn flush() {
-    capture::ee_app_capture_flush();
+/// The capture's tag of a four-letter name (`EECaptureTag`).
+pub fn tag(name: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*name)
 }
 
 /// A record being built (`EESimCaptureRecord`): little-endian fields.
@@ -51,16 +89,13 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn new(tag: u32) -> Record {
-        Self { tag, data: Vec::new(), owner: capture::active_recording() }
+    /// Build just the bytes when the surrounding capture supplies the sink.
+    pub(crate) fn payload(tag: u32) -> Self {
+        Self { tag, data: Vec::new(), owner: None }
     }
 
-    /// Skip field construction entirely when the legacy caller has no capture.
-    pub(crate) fn begin(tag: u32) -> Option<Self> {
-        Some(Self::for_recording(tag, capture::active_recording()?))
-    }
-
-    pub(crate) fn for_recording(tag: u32, owner: Arc<Recording>) -> Self {
+    /// Bind a record to its originating session before running callbacks.
+    pub fn for_recording(tag: u32, owner: Arc<Recording>) -> Self {
         Self { tag, data: Vec::new(), owner: Some(owner) }
     }
 
@@ -169,7 +204,7 @@ mod tests {
 
     #[test]
     fn record_fields_are_little_endian() {
-        let mut r = Record::new(0x4b43_5756);
+        let mut r = Record::payload(0x4b43_5756);
         r.u32(1);
         r.i32(-2);
         r.f32(1.0);
@@ -190,7 +225,7 @@ mod tests {
         assert_eq!(rec.tag, 0x4c4c_5548);
         assert_eq!(other.tag, 0x4145_5241);
         assert_eq!(other.data, [4, 0, 0, 0, 0, 0, 192, 63]);
-        let mut want = Record::new(0x4c4c_5548);
+        let mut want = Record::payload(0x4c4c_5548);
         want.u32(6);
         want.i32(-1);
         want.i32(2);
@@ -206,14 +241,5 @@ mod tests {
             h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
         }
         assert_eq!(geom_points_hash([(1, 2)]), h);
-    }
-
-    #[test]
-    fn off_without_the_variable() {
-        // the test runner sets no EE_SIM_CAPTURE: nothing is kept, a commit is a no-op
-        if std::env::var_os("EE_SIM_CAPTURE").is_none() {
-            assert!(!active() && !keeps(1));
-            commit(1, b"x");
-        }
     }
 }

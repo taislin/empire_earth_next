@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -19,15 +20,90 @@ def rows(text, **extra):
 
 
 class CensusTests(unittest.TestCase):
+    def test_trait_services_and_declaration_specific_physics_models(self):
+        sites = rows('', **{'units/player.rs': """
+            static PLAYER_HOST: std::sync::OnceLock<&'static dyn PlayerServices> = init();
+            static OTHER: std::sync::OnceLock<&'static dyn PlayerServices> = init();
+        """, 'units/pm.rs': """
+            static MODELS: [Kind; 12] = init();
+            static EXTRA: [Kind; 12] = init();
+            static LOCK: Mutex<[Kind; 12]> = init();
+        """})
+        self.assertEqual({s['name']: s['category'] for s in sites}, {
+            'PLAYER_HOST': 'service', 'OTHER': 'service', 'MODELS': 'immutable',
+            'EXTRA': 'ambiguous', 'LOCK': 'mutable',
+        })
+
+    def test_simulation_has_no_workspace_host_dependency(self):
+        # Cargo resolves renamed and inherited dependencies. Inspect all platform
+        # declarations, including build scripts, without fetching dependencies.
+        packages = json.loads(subprocess.check_output(
+            ['cargo', 'metadata', '--format-version=1', '--no-deps', '--offline'],
+            cwd=sim['ROOT'], text=True, encoding='utf-8'))['packages']
+        graph = {p['name']: p['dependencies'] for p in packages}
+        pending = [('ee_sim',)]
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path[-1] in seen:
+                continue
+            seen.add(path[-1])
+            for edge in graph[path[-1]]:
+                target = edge['name']
+                if target not in graph or edge['kind'] == 'dev':
+                    continue
+                chain = (*path, target)
+                self.assertFalse(target in {'ee_game', 'ee_render', 'ee_audio', 'ee_iced', 'ee_net'}
+                                 or target.startswith(('ee_net_', 'ee_won_')), ' -> '.join(chain))
+                pending.append(chain)
+
     def test_workspace_global_storage(self):
         # Keep the absolute limit even when the PR base predates the cleanup.
         # Remove the exception once the remaining test callers pass an owner.
         sites = sim['census'](sim['sources'](sim['ROOT']))
         for site in sites:
+            if site['scope'] == 'production':
+                self.assertNotIn(site['category'], ('once', 'environment', 'registration', 'shutdown', 'wall_clock', 'process_exit'), site)
+            if site['category'] == 'service' and site['scope'] == 'production':
+                self.assertEqual((site['path'], site['name']), (SRC + 'world/game_hooks.rs', 'HOOKS'), site)
             if site['category'] in ('mutable', 'ambiguous'):
                 self.assertEqual((site['scope'], site['path'], site['name'], site['type'], site['category']),
                                  ('test', SRC + 'world/game_hooks.rs', 'TEST_WORLD', 'WorldAccess', 'mutable'),
                                  site)
+
+    def test_process_input_calls_exclude_comments_and_test_helpers(self):
+        sites = rows('''
+            fn read() { std::env::var_os("A"); game_hooks::is_installed(); }
+            fn poll() { ee_base::time::ee_time_get(); active.then(std::time::Instant::now); ee_util_shutdown_in_progress(); }
+            fn fail() { std::process::exit(3); }
+            // std::env::vars()
+            #[cfg(test)]
+            fn helper() { std::env::var("B"); }
+        ''')
+        counts = sim['summarize'](sites)
+        self.assertEqual(counts['production']['process_exit'], 1)
+        self.assertEqual(counts['production']['shutdown'], 1)
+        self.assertEqual(counts['production']['wall_clock'], 2)
+        self.assertEqual(counts['production']['environment'], 1)
+        self.assertEqual(counts['production']['registration'], 1)
+        self.assertEqual(counts['test']['environment'], 1)
+
+    def test_remaining_registry_cannot_gain_services(self):
+        # The count of OnceLock declarations cannot see an extra callback or
+        # another resource getter hidden behind the existing trait object.
+        code = sim['clean']((sim['ROOT'] / SRC / 'world/game_hooks.rs').read_text())
+        def members(decl, pattern):
+            match = re.search(decl, code)
+            if not match:
+                return set()
+            start = match.end() - 1
+            end = sim['end_of'](code, start, '')
+            return set(re.findall(pattern, code[start + 1:end - 1]))
+
+        hooks = members(r'\bstruct\s+GameHooks\b[^{;]*\{', r'\b(\w+)\s*:(?!:)')
+        owner = members(r'\btrait\s+GameWorld\b[^{;]*\{', r'\bfn\s+(\w+)')
+        self.assertFalse(hooks - {'world'}, hooks)
+        self.assertFalse(owner - {'read', 'write'}, owner)
 
     def test_legacy_combat_folders_hold_mutable_batches(self):
         sites = rows('', **{'combat/capture_fold.rs': 'static FOLDERS: [Folder; 6] = init();'})
@@ -155,8 +231,23 @@ class CensusTests(unittest.TestCase):
             static THING: OnceLock<Arc<UnsafeCell<u32>>> = x;
         """)
         self.assertEqual([s['category'] for s in sites],
-                         ['once', 'once', 'ambiguous', 'ambiguous', 'mutable', 'mutable'])
+                         ['service', 'once', 'ambiguous', 'ambiguous', 'mutable', 'mutable'])
         self.assertEqual(sites[-2]['tags'], ['rwlock'])
+
+    def test_only_callback_tables_are_immutable(self):
+        sites = rows("""
+            struct Services {
+                pub apply: fn(Command<'_>),
+                pub zoom: fn() -> f32,
+                pub progress: fn() -> (u32, u32),
+            }
+            struct Mixed { pub apply: fn(), pub state: Opaque }
+            struct Locked { pub zoom: fn() -> f32, pub state: Mutex<u32> }
+            static A: OnceLock<Services> = x;
+            static B: OnceLock<Mixed> = x;
+            static C: OnceLock<Locked> = x;
+        """)
+        self.assertEqual([s['category'] for s in sites], ['service', 'ambiguous', 'mutable'])
 
     def test_aliases_and_reviewed_wrappers(self):
         sites = rows("""
@@ -185,7 +276,9 @@ class CensusTests(unittest.TestCase):
             with redirect_stdout(log):
                 for decl, expected in [
                     ('#[cfg(test)] static A: Mutex<X> = x;', 0),
-                    ('static A: OnceLock<u64> = x;', 0),
+                    ('static A: OnceLock<u64> = x;', 1),
+                    ('static A: [u32; 1] = [1];', 0),
+                    ('static A: OnceLock<fn()> = x;', 1),
                     ('static A: OnceLock<Unknown> = x;', 1),
                     ('static A: AtomicBool = x;', 1),
                 ]:

@@ -44,16 +44,10 @@ pub const EE_SCREENS_GAME_CAM_FREEZE: u32 = 0x280; // (frozen) gMouse->mIsFrozen
 pub const EE_SCREENS_GAME_CAM_MOUSE_PRESENT: u32 = 0x281; // (axis) -> the mouse has the entity
 pub const EE_SCREENS_GAME_CAM_MOUSE_VALUE: u32 = 0x282; // (axis, normalized) -> its GetValue / GetNormalizedValue
 pub const EE_SCREENS_GAME_CAM_FREE: u32 = 0x283; // -> gFreeCamera
-pub const EE_SCREENS_GAME_CAM_REVOLVE: u32 = 0x284; // (x, y) the camera's Revolve(x, y, 0)
-pub const EE_SCREENS_GAME_CAM_ROTATE: u32 = 0x285; // (x, y) Rotate(x, y, 0)
 pub const EE_SCREENS_GAME_CAM_ZOOM: u32 = 0x286; // -> the camera's zoom
 pub const EE_SCREENS_GAME_CAM_GRAB_SPEED: u32 = 0x287; // -> the settings' grab scroll speed
-pub const EE_SCREENS_GAME_CAM_SCROLL: u32 = 0x288; // (dx, dy) Scroll
 pub const EE_SCREENS_GAME_CAM_ZOOM_ENABLED: u32 = 0x289; // (wheel) -> gZoomEnabled (wheel) or the settings' (keys)
 pub const EE_SCREENS_GAME_CAM_CINEMATIC: u32 = 0x28a; // -> gWorld.mInCinematic
-pub const EE_SCREENS_GAME_CAM_RESET_ZOOM: u32 = 0x28b; // ResetZoom
-pub const EE_SCREENS_GAME_CAM_CHANGED: u32 = 0x28c; // SetChanged
-pub const EE_SCREENS_GAME_CAM_SET_ZOOM: u32 = 0x28d; // (zoom) SetZoom
 pub const EE_SCREENS_GAME_CAM_MAX_ZOOM: u32 = 0x28e; // -> gCameraMaxZoom (the port's farther zoom-out)
 pub const EE_SCREENS_GAME_CAM_COS: u32 = 0x28f; // (angle) -> UMCos
 #[cfg(test)]
@@ -126,6 +120,13 @@ pub type CameraGrabs = [CameraGrab; 2];
 
 /// The camera's, the mouse's and the settings' calls of the camera events.
 pub trait CameraHost {
+    fn revolve(&mut self, yaw: f32, pitch: f32);
+    fn rotate(&mut self, yaw: f32, pitch: f32);
+    fn scroll(&mut self, dx: f32, dy: f32);
+    fn set_zoom(&mut self, zoom: f32);
+    fn reset_zoom(&mut self);
+    fn set_changed(&mut self);
+
     /// `EE_SCREENS_OP_*` / `EE_SCREENS_GAME_*` with up to two arguments and an answer.
     fn call(&mut self, op: u32, a: u32, b: u32) -> u32;
 }
@@ -159,8 +160,8 @@ fn min(a: f32, b: f32) -> f32 {
 fn leave_zoom_mode<H: CameraHost + ?Sized>(h: &mut H) -> bool {
     if op(h, EE_SCREENS_GAME_CAM_CINEMATIC) == 0 && op(h, EE_SCREENS_GAME_MG_CAMERA_MODE) == MODE_ZOOM {
         h.call(EE_SCREENS_GAME_MG_SET_CAMERA_MODE, 0, 0);
-        op(h, EE_SCREENS_GAME_CAM_RESET_ZOOM);
-        op(h, EE_SCREENS_GAME_CAM_CHANGED);
+        h.reset_zoom();
+        h.set_changed();
         return true;
     }
     false
@@ -182,8 +183,11 @@ fn turn<H: CameraHost + ?Sized>(h: &mut H, revolve: bool) {
         ay = -ay;
     }
     if op(h, EE_SCREENS_GAME_MG_CAMERA_MODE) == MODE_FREE && op(h, EE_SCREENS_GAME_CAM_FREE) != 0 {
-        let call = if revolve { EE_SCREENS_GAME_CAM_REVOLVE } else { EE_SCREENS_GAME_CAM_ROTATE };
-        h.call(call, ax.to_bits(), ay.to_bits());
+        if revolve {
+            h.revolve(ax, ay);
+        } else {
+            h.rotate(ax, ay);
+        }
     }
 }
 
@@ -198,7 +202,7 @@ fn keyboard_scroll<H: CameraHost + ?Sized>(h: &mut H, direction: u32) {
         2 => dx = -((zoom + 0.5) * ((speed + 0.5) * KEYBOARD_SCROLL_FACTOR)),
         _ => dx = (speed + 0.5) * (zoom + 0.5) * KEYBOARD_SCROLL_FACTOR,
     }
-    h.call(EE_SCREENS_GAME_CAM_SCROLL, dx.to_bits(), dy.to_bits());
+    h.scroll(dx, dy);
 }
 
 /// `EEUIEHotKeyZoom`: one step in or out (the step grows with the zoom), clamped to 0..the farthest zoom; in mode 3
@@ -214,7 +218,7 @@ fn hot_key_zoom<H: CameraHost + ?Sized>(h: &mut H, out: bool) {
     step = step * ZOOM_STEP_SCALE + ZOOM_STEP_MINIMUM;
     zoom = if out { zoom + step } else { zoom - step };
     zoom = min(max(zoom, 0.0), float(h, EE_SCREENS_GAME_CAM_MAX_ZOOM));
-    h.call(EE_SCREENS_GAME_CAM_SET_ZOOM, zoom.to_bits(), 0);
+    h.set_zoom(zoom);
 }
 
 /// `EEUIEWheelZoom`: the wheel's motion zooms (clamped to 0..the farthest zoom); in mode 3 outside a cinematic the
@@ -234,7 +238,7 @@ fn wheel_zoom<H: CameraHost + ?Sized>(h: &mut H) {
     } else if zoom > farthest {
         zoom = farthest;
     }
-    h.call(EE_SCREENS_GAME_CAM_SET_ZOOM, zoom.to_bits(), 0);
+    h.set_zoom(zoom);
 }
 
 /// `EEUIEGrabScroll`: while the middle button is held the camera scrolls by the mouse's motion (scaled by the zoom
@@ -253,7 +257,7 @@ fn grab_scroll<H: CameraHost + ?Sized>(h: &mut H, grabs: &Mutex<CameraGrabs>, fo
         let y = value(h, AXIS_Y, false);
         let dy = -(y as f32 * (speed + 0.5) * (zoom + 0.5) * GRAB_SCROLL_FACTOR);
         if dx != 0.0 || dy != 0.0 {
-            h.call(EE_SCREENS_GAME_CAM_SCROLL, dx.to_bits(), dy.to_bits());
+            h.scroll(dx, dy);
         }
         if value(h, MIDDLE_BUTTON, false) == 0 {
             grabs.lock().unwrap()[form].grabbing = false;

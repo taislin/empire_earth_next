@@ -72,9 +72,10 @@ fn sync_minimap(rect_w_frac: f32, rect_h_frac: f32) {
     }
     let rect_w = if rect_w_frac > 0.0 { w as f32 * rect_w_frac } else { 128.0 };
     let rect_h = if rect_h_frac > 0.0 { h as f32 * rect_h_frac } else { 128.0 };
-    if let Some((width, height, pixels, camera_lines)) =
-        crate::screens::mm_direct::minimap_snapshot(w, h, rect_w, rect_h)
-    {
+    let Some(manager) = crate::screens::ui_objects::manager() else { return };
+    let snapshot =
+        manager.session.minimap.visit(|map| crate::screens::mm_direct::minimap_snapshot(map, w, h, rect_w, rect_h));
+    if let Some((width, height, pixels, camera_lines)) = snapshot {
         let mut desc = ee_render::renderer::minimap::MinimapDesc {
             width,
             height,

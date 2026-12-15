@@ -3,50 +3,43 @@
 //! the caller. Each edit uses the supplied unit or World for its whole lifetime.
 
 use crate::ids::{BehaviorId, HerdHandle, PatrolGroupId};
-use crate::units::dop_repair::RepairBuffers;
-use crate::units::obj_fields::doppelganger_id;
+use crate::units::obj_fields::{doppelganger_id, EeUnitsComplexDopFields};
 use crate::units::rec;
+use crate::units::waypoints::EeUnitsWaypoint;
 use crate::world::unit_class_fields::GraphicObjectHandle;
-use crate::world::unit_fields::{EeUnitsProductionEntry, EeUnitsTilePoint};
+use crate::world::unit_fields::EeUnitsProductionEntry;
 use crate::world::Unit;
 use crate::World;
 use ee_base::math::types::{Ge3DPoint, GeOrientation, GeTransformation};
 
-pub(super) enum UnitEdit<'a> {
-    ClearBuild,
-    RestoreResearch(&'a mut RepairBuffers),
+pub(super) enum UnitEdit {
+    SavedLink(crate::units::unit_load::Link, u32),
+    Frame(u32),
+    CollisionX(i32),
+    CollisionY(i32),
+    Location(GeTransformation),
+    Scale(f32),
+    ClearWaypoints,
+    PushWaypoint(EeUnitsWaypoint),
+    BuildQueue(Vec<EeUnitsProductionEntry>),
     ClearCitizens,
-    ClearIgnored,
     ClearCargo,
-    RestoreCargo(&'a mut RepairBuffers),
+    RestoreCargo(Vec<Option<crate::ids::UnitId>>),
+    ClearClassless,
+    ResizeTurrets(usize),
     Patrol(Option<PatrolGroupId>),
     CurrentResearch(i32),
     Behavior(Option<BehaviorId>),
     Herd(Option<HerdHandle>),
     EraseHeld(usize),
-    ClearTiles,
-    PushTile(EeUnitsTilePoint),
     PhysicsAction(u32),
     ProductionTime(i32),
-    ClearTurrets,
-    Turrets(Vec<f32>),
     TurretAngle(usize, f32),
     WeaponTag(u32),
+    ClearReleasedEffects,
     AreaEffects(u32),
     RottingTime(i32),
     Resource(i32),
-    AnimationFraction(f32),
-    NextFrame(i32),
-    CollisionRadius(f32),
-    PushX(f32),
-    PushY(f32),
-    F24C(f32),
-    AIState(i32),
-    TriggerTime(u32),
-    FlightTime(i32),
-    LastHitPoints(i32),
-    GarrisonCount(i32),
-    Power(i32),
     PushCitizen(u32),
     PushBuild(EeUnitsProductionEntry),
     ResizeHeld(usize),
@@ -69,26 +62,47 @@ pub(super) enum UnitEdit<'a> {
     ContactZ(f32),
 }
 
-impl UnitEdit<'_> {
+impl UnitEdit {
     pub(super) fn apply(self, u: &mut Unit) {
         let x = &mut u.complex;
         match self {
-            Self::ClearBuild => x.mBuildQueue.clear(),
-            Self::RestoreResearch(buffer) => buffer.assign_research(x),
+            Self::SavedLink(link, id) => link.save_id(u, id),
+            Self::Frame(frame) => u.physical_model.frame = frame,
+            Self::CollisionX(xpos) => x.mCollisionTile.mX = xpos,
+            Self::CollisionY(ypos) => x.mCollisionTile.mY = ypos,
+            Self::Location(t) => u.physical_model.location = t,
+            Self::Scale(v) => u.physical_model.scale = v,
+            Self::ClearWaypoints => {
+                if let Some(ws) = u.waypoints.as_deref_mut() {
+                    ws.clear();
+                }
+            }
+            Self::PushWaypoint(point) => {
+                if let Some(ws) = u.waypoints.as_deref_mut() {
+                    ws.push_back(point);
+                }
+            }
+            Self::BuildQueue(queue) => x.mBuildQueue = queue,
             Self::ClearCitizens => {
                 x.mCitizenBuildQueue.clear();
                 if let Some(p) = u.pending_load_refs.as_deref_mut() {
                     p.citizen_build_queue.clear();
                 }
             }
-            Self::ClearIgnored => x.mIgnoredTargets.clear(),
             Self::ClearCargo => {
                 x.mCargo.clear();
                 if let Some(p) = u.pending_load_refs.as_deref_mut() {
                     p.cargo.clear();
                 }
             }
-            Self::RestoreCargo(buffer) => buffer.assign_cargo(x),
+            Self::RestoreCargo(cargo) => {
+                x.mCargo = cargo;
+                if let Some(p) = u.pending_load_refs.as_deref_mut() {
+                    p.cargo.clear();
+                }
+            }
+            Self::ClearClassless => crate::units::dop_repair::clear_classless(u),
+            Self::ResizeTurrets(parts) => crate::units::dop_repair::resize_turrets(x, parts),
             Self::Patrol(id) => x.mPatrolGroup = id,
             Self::CurrentResearch(v) => x.mCurrentResearch = v,
             Self::Behavior(id) => x.mBehavior = id,
@@ -96,29 +110,14 @@ impl UnitEdit<'_> {
             Self::EraseHeld(i) => {
                 x.mHeldUnits.remove(i);
             }
-            Self::ClearTiles => x.mBoundedPathTiles.clear(),
-            Self::PushTile(tile) => x.mBoundedPathTiles.push(tile),
             Self::PhysicsAction(v) => x.mCurrentPhysicsAction = v,
             Self::ProductionTime(v) => x.mProductionTime = v,
-            Self::ClearTurrets => x.mTurretAngles.clear(),
-            Self::Turrets(v) => x.mTurretAngles = v,
             Self::TurretAngle(i, v) => x.mTurretAngles[i] = v,
             Self::WeaponTag(v) => x.mWeaponTagPoint = v,
+            Self::ClearReleasedEffects => x.mAreaEffects.clear(),
             Self::AreaEffects(v) => x.mNumAreaEffects = v,
             Self::RottingTime(v) => x.mRottingAwayTime = v,
             Self::Resource(v) => u.unit.mResourceAmount = v,
-            Self::AnimationFraction(v) => x.mAnimationFraction = v,
-            Self::NextFrame(v) => x.mNextFrame = v,
-            Self::CollisionRadius(v) => x.mCollisionRadius = v,
-            Self::PushX(v) => x.mPushVelocityX = v,
-            Self::PushY(v) => x.mPushVelocityY = v,
-            Self::F24C(v) => x.mF24C = v,
-            Self::AIState(v) => x.mAIState = v,
-            Self::TriggerTime(v) => x.mNextTriggerTime = v,
-            Self::FlightTime(v) => x.mFlightTime = v,
-            Self::LastHitPoints(v) => x.mLastHitPoints = v,
-            Self::GarrisonCount(v) => x.mGarrisonCount = v,
-            Self::Power(v) => x.mPower = v,
             Self::PushCitizen(id) => {
                 x.mCitizenBuildQueue.push(None);
                 u.pending_load_refs_mut().citizen_build_queue.push(id);
@@ -156,83 +155,63 @@ impl UnitEdit<'_> {
     }
 }
 
-/// A doppelganger may copy another record in its own arena. Snapshot the
-/// source before resolving the mutable target so self-copy is well defined.
-pub(super) enum DopEdit {
-    Transformation(GeTransformation),
-    Position([f32; 3]),
-    Foundation(bool),
-    Packed(i32),
-    MarkBuilt,
-    Frame(u32),
-    Animation(u32),
-    Scale(f32),
-    TileX(i32),
-    TileY(i32),
-    Model(GraphicObjectHandle),
+pub(super) enum Appearance {
+    Complex(u64),
+    Simple { scale: f32, position: [f32; 3] },
 }
 
-impl DopEdit {
-    pub(super) fn apply(self, world: &mut World, target: u64) {
-        let Some(d) = doppelganger_id(target).and_then(|id| world.doppelganger_mut(id)) else { return };
-        let x = &mut d.complex;
-        match self {
-            Self::Transformation(m) => x.mTransformation = m,
-            Self::Position(pos) => {
-                for (row, v) in x.mTransformation.m.iter_mut().zip(pos) {
+/// Resolve the observed unit and the destination generation again after the model
+/// lookup. Only a surviving image acquires a reference to the returned graphic.
+pub(super) struct Observation {
+    pub unit: u64,
+    pub model: GraphicObjectHandle,
+    pub appearance: Appearance,
+}
+
+impl RecordUpdate for Observation {
+    type Output = Option<GraphicObjectHandle>;
+    fn apply(self, world: &mut World, target: u64) -> Self::Output {
+        let Self { unit, model, appearance } = self;
+        let id = doppelganger_id(target)?;
+        let mut view = world.doppelganger(id)?.complex;
+        view.mModel = model;
+        match appearance {
+            Appearance::Complex(source) => {
+                let u = rec::unit_in(world, source);
+                view.mFrame = u.map_or(0, |u| u.physical_model.frame);
+                view.mAnimation = u.map_or(0, |u| u.complex.mAnimation);
+                if u.is_some_and(|u| u.complex.mIsBuilt) {
+                    view.mPackedHitPoints |= i32::MIN;
+                }
+                view.mTransformation = u.map(|u| u.physical_model.location).unwrap_or_default();
+                view.mScale = u.map_or(0., |u| u.physical_model.scale);
+                view.mIsFoundation = u.is_some_and(|u| {
+                    u.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT && u.complex.mIsFoundation
+                });
+            }
+            Appearance::Simple { scale, position } => {
+                crate::units::dop_file::place_simple(&mut view, scale);
+                for (row, v) in view.mTransformation.m.iter_mut().zip(position) {
                     row[3] = v;
                 }
             }
-            Self::Foundation(v) => x.mIsFoundation = v,
-            Self::Packed(v) => x.mPackedHitPoints = v,
-            Self::MarkBuilt => x.mPackedHitPoints |= i32::MIN,
-            Self::Frame(v) => x.mFrame = v,
-            Self::Animation(v) => x.mAnimation = v,
-            Self::Scale(v) => x.mScale = v,
-            Self::TileX(v) => x.mTileX = v,
-            Self::TileY(v) => x.mTileY = v,
-            Self::Model(v) => x.mModel = v,
         }
+        (view.mTileX, view.mTileY) =
+            rec::unit_in(world, unit).map(|u| (u.rts.mTileX, u.rts.mTileY)).unwrap_or_default();
+        world.doppelganger_mut(id)?.complex = view;
+        Some(view.mModel)
     }
 }
 
-pub(super) enum CopyField {
-    Transformation,
-    DoppelgangerTransformation,
-    Foundation,
-    Resource,
-    HitPoints,
-    Frame,
-    Animation,
-    Scale,
-    ClassScale,
+/// A legacy foundation's media must be unloaded after releasing the arena.
+#[derive(Debug, PartialEq)]
+pub(super) struct FoundationMedia {
+    pub player: u64,
+    pub kind: u32,
 }
 
-impl CopyField {
-    pub(super) fn read(self, world: &World, source: u64) -> Option<DopEdit> {
-        let u = rec::unit_in(world, source);
-        Some(match self {
-            Self::Transformation => DopEdit::Transformation(u.map(|v| v.physical_model.location).unwrap_or_default()),
-            Self::DoppelgangerTransformation => {
-                DopEdit::Transformation(world.doppelganger(doppelganger_id(source)?)?.complex.mTransformation)
-            }
-            Self::Foundation => DopEdit::Foundation(u.is_some_and(|v| {
-                v.rts.mObjectKind.mValue == crate::units::kinds::EE_OBJECT_COMPLEX_UNIT && v.complex.mIsFoundation
-            })),
-            Self::Resource => DopEdit::Packed(u.map_or(0, |v| v.unit.mResourceAmount) | i32::MIN),
-            Self::HitPoints => DopEdit::Packed(u.map_or(0, |v| v.unit.mHitPoints)),
-            Self::Frame => DopEdit::Frame(u.map_or(0, |v| v.physical_model.frame)),
-            Self::Animation => DopEdit::Animation(u.map_or(0, |v| v.complex.mAnimation)),
-            Self::Scale => DopEdit::Scale(u.map_or(0.0, |v| v.physical_model.scale)),
-            Self::ClassScale => {
-                DopEdit::Scale(u.and_then(|u| world.class(u.unit.mUnitClass?)).map_or(0.0, |cls| cls.fields.mScale))
-            }
-        })
-    }
-}
-
-pub(super) fn finish_fractions(world: &mut World, unit: u64) {
-    let Some(u) = rec::unit_in(world, unit) else { return };
+fn finish_fractions(world: &mut World, unit: u64, legacy: bool) -> Option<FoundationMedia> {
+    let u = rec::unit_in(world, unit)?;
     let stats = world.upgrade(crate::ids::StatsHandle::opt_u64(u.unit.mStats));
     let class = u.unit.mUnitClass.and_then(|id| world.class(id));
     let input = crate::units::unit_load::EeUnitsFinishLoadIn {
@@ -241,34 +220,233 @@ pub(super) fn finish_fractions(world: &mut World, unit: u64) {
         power: stats.map_or(0, |s| s.fields.mPower),
         garrison_capacity: class.map_or(0, |c| c.fields.mGarrisonCapacity),
     };
-    if let Some(u) = rec::unit_mut_in(world, unit) {
-        crate::units::unit_load::finish_fractions(&mut u.complex, &input);
+    let kind = class.map_or(0, |c| c.fields.mUnitType);
+    let land =
+        legacy && class.is_some_and(|c| crate::units::cls_dispatch::is_land_building(c.fields.mCategory as usize));
+    let u = rec::unit_mut_in(world, unit)?;
+    crate::units::unit_load::finish_fractions(&mut u.complex, &input);
+    if !legacy || !crate::units::dop_more::old_foundation(u, land, kind) {
+        return None;
     }
+    let owner = u.rts.mPlayer;
+    Some(FoundationMedia { player: rec::player_handle_in(world, owner), kind })
 }
 
-pub(super) enum RecordEdit<'a> {
-    Unit(UnitEdit<'a>),
-    Doppelganger(DopEdit),
-    Copy(CopyField, u64),
-    FinishFractions,
+/// The replacement for a complex image's model record. A copy may name
+/// the destination itself, so snapshot the source before mutating the target.
+pub(super) enum ModelView {
+    Copy(u64),
+    Decoded(EeUnitsComplexDopFields),
+    Unloaded,
+}
+
+pub(super) enum RecordEdit {
+    Unit(UnitEdit),
+    PackAmount(u64),
+    Model(ModelView),
+    FinishFractions { legacy: bool },
+    LauncherClass(u32),
+    Scale { saved: f32, scenario: bool },
     ClassDeletability,
 }
 
-impl RecordEdit<'_> {
-    pub(super) fn apply(self, world: &mut World, target: u64) {
+/// A repair phase owns its inputs and returns only data independent of the
+/// borrowed arena. Media and goal calls belong between phases.
+pub(super) trait RecordUpdate: Sized {
+    type Output;
+    fn apply(self, world: &mut World, target: u64) -> Self::Output;
+    fn commit_in(self, owner: &dyn crate::world::game_hooks::GameWorld, target: u64) -> Self::Output {
+        owner.update(|world| self.apply(world, target))
+    }
+    fn commit_for(self, owner: Option<&dyn crate::world::game_hooks::GameWorld>, target: u64) -> Self::Output {
+        match owner {
+            Some(owner) => self.commit_in(owner, target),
+            None => self.commit(target),
+        }
+    }
+    fn commit(self, target: u64) -> Self::Output {
+        self.commit_in(&crate::astar::world_view::RegisteredWorld, target)
+    }
+}
+
+/// Read the pending ID, find its owning player's route and transfer the
+/// unit reference without exposing an unretained group between operations.
+pub(super) struct RestorePatrol(pub i32);
+
+impl RecordUpdate for RestorePatrol {
+    type Output = i32;
+
+    fn apply(self, world: &mut World, target: u64) -> i32 {
+        use super::player::PlayerQuery;
+        use super::player_body::PatrolById;
+        let Some(unit) = rec::unit_in(world, target) else { return 3 };
+        let saved = unit.pending_load_refs().map_or(0, |p| p.patrol_group);
+        let id = if saved == u32::MAX {
+            None
+        } else {
+            let player = rec::player_handle_in(world, unit.rts.mPlayer);
+            PatrolGroupId::from_raw(PatrolById(saved).read(world, player))
+        };
+        UnitEdit::Patrol(id).apply(rec::unit_mut_in(world, target).expect("live patrol unit"));
+        if let Some(group) = id {
+            world.patrol_groups_mut().get_raw_mut(group.to_raw()).expect("live patrol group handle").retain();
+        } else if saved != u32::MAX {
+            return 3;
+        }
+        self.0
+    }
+}
+
+/// A live image inherits its owner's footprint and tile. Save records
+/// supply their own kind before the links are read from disk.
+pub(super) enum NewImage {
+    Live,
+    Saved(bool),
+}
+pub(super) struct CreatedImage {
+    pub id: u64,
+    pub tile: u64,
+    pub complex: u64,
+}
+impl RecordUpdate for NewImage {
+    type Output = CreatedImage;
+    fn apply(self, world: &mut World, unit: u64) -> CreatedImage {
+        let (large, tile, complex) = match self {
+            Self::Saved(large) => (large, 0, 0),
+            Self::Live => {
+                let raw = rec::unit_in(world, unit);
+                let tile = rec::tile_handle_in(world, raw.and_then(|u| u.rts.mTile));
+                let complex = world.units().handle_of_opt(raw.and_then(|u| u.unit.mComplexUnit));
+                let large = raw.is_some_and(|u| {
+                    u.rts.mObjectKind.mValue >= crate::units::kinds::EE_OBJECT_UNIT
+                        && (complex != 0
+                            || u.unit.mUnitClass.and_then(|id| world.class(id)).is_some_and(|c| c.fields.mTileSize > 1))
+                });
+                (large, tile, complex)
+            }
+        };
+        let mut obj = super::obj_fields::DoppelgangerObj::default();
+        obj.base.mIsComplex = large;
+        if large {
+            obj.complex.reset();
+        }
+        CreatedImage { id: world.register_doppelganger(obj).to_raw(), tile, complex }
+    }
+}
+
+/// Register an image after its nested load and before attaching its tile.
+/// The queue only appends an ID here. Actual repair runs later, outside
+/// both the queue lock and the arena borrow.
+pub(super) struct QueueImage {
+    pub tile: u64,
+}
+
+impl RecordUpdate for QueueImage {
+    type Output = ();
+    fn apply(self, world: &mut World, target: u64) {
+        let Some(id) = doppelganger_id(target) else { return };
+        world.shared.restorables.push(crate::world::restore::Restorable::Doppelganger(id));
+        super::dm_dop::Links { tile: Some(self.tile), ..Default::default() }.apply(world, target);
+    }
+}
+
+impl RecordUpdate for super::dm_dop::Links {
+    type Output = super::dm_dop::LinkedImage;
+    fn apply(self, w: &mut World, target: u64) -> Self::Output {
+        use crate::units::player_objects::{HumanPlayerHandle, UnitPtrHandle};
+        let tile = self.tile.map(|t| if t == 0 { None } else { w.map()?.array_index_of_handle(t) });
+        let Some(d) = doppelganger_id(target).and_then(|id| w.doppelganger_mut(id)) else {
+            return Self::Output::default();
+        };
+        if let Some(unit) = self.unit {
+            d.base.mUnit = UnitPtrHandle::from_raw(unit as usize);
+        }
+        if let Some(player) = self.player {
+            d.base.mPlayer = HumanPlayerHandle::from_raw(player as usize);
+        }
+        if let Some(tile) = tile {
+            d.base.mTile = tile;
+        }
+        super::dm_dop::LinkedImage { unit: d.base.mUnit.raw() as u64, complex: d.base.mIsComplex.then_some(d.complex) }
+    }
+}
+
+/// On destruction the second clear normally finds no model. Unlink
+/// and retire the generation together unless a callback installed media.
+pub(super) enum RetireImage {
+    Unlink,
+    AfterUnload,
+}
+impl RecordUpdate for RetireImage {
+    type Output = Option<GraphicObjectHandle>;
+    fn apply(self, world: &mut World, target: u64) -> Self::Output {
+        if let Self::Unlink = self {
+            let image = super::dm_dop::Links::CLEAR.apply(world, target);
+            if let Some(model) = image.complex.map(|c| c.mModel).filter(|m| !m.is_null()) {
+                return Some(model);
+            }
+        }
+        world.remove_doppelganger(doppelganger_id(target)?);
+        None
+    }
+}
+
+impl RecordUpdate for RecordEdit {
+    type Output = Option<FoundationMedia>;
+    fn apply(self, world: &mut World, target: u64) -> Self::Output {
         match self {
             Self::Unit(edit) => {
                 if let Some(u) = rec::unit_mut_in(world, target) {
                     edit.apply(u);
                 }
             }
-            Self::Doppelganger(edit) => edit.apply(world, target),
-            Self::Copy(field, source) => {
-                if let Some(edit) = field.read(world, source) {
-                    edit.apply(world, target);
+            Self::PackAmount(source) => {
+                let amount = rec::unit_in(world, source).map_or(0, |u| {
+                    let class = u.unit.mUnitClass.and_then(|id| world.class(id));
+                    if class.is_some_and(|c| {
+                        c.fields.mCategory == crate::unit_ids::EEUnitCategory::kUnitCategoryResource as u32
+                    }) {
+                        u.unit.mResourceAmount | i32::MIN
+                    } else {
+                        u.unit.mHitPoints
+                    }
+                });
+                if let Some(d) = doppelganger_id(target).and_then(|id| world.doppelganger_mut(id)) {
+                    d.complex.mPackedHitPoints = amount;
                 }
             }
-            Self::FinishFractions => finish_fractions(world, target),
+            Self::Model(source) => {
+                let view = match source {
+                    ModelView::Copy(other) => {
+                        doppelganger_id(other).and_then(|id| world.doppelganger(id)).map(|d| d.complex)
+                    }
+                    ModelView::Decoded(fields) => Some(fields),
+                    ModelView::Unloaded => None,
+                };
+                let target = &mut world.doppelganger_mut(doppelganger_id(target)?)?.complex;
+                if let Some(view) = view {
+                    *target = view;
+                } else if matches!(source, ModelView::Unloaded) {
+                    target.reset();
+                } else {
+                    *target = EeUnitsComplexDopFields { mTransformation: target.mTransformation, ..Default::default() };
+                }
+            }
+            Self::FinishFractions { legacy } => return finish_fractions(world, target, legacy),
+            Self::LauncherClass(index) => {
+                if let Some(id) = world.units().id_of_handle(target) {
+                    crate::units::unit_load::restore_launcher_class(world, id, index);
+                }
+            }
+            Self::Scale { saved, scenario } => {
+                let scale = crate::units::unit_load::saved_scale(saved, scenario, || {
+                    let class = rec::unit_in(world, target)?.unit.mUnitClass?;
+                    Some(world.class(class)?.fields.mScale)
+                });
+                if let Some(u) = rec::unit_mut_in(world, target) {
+                    UnitEdit::Scale(scale).apply(u);
+                }
+            }
             Self::ClassDeletability => {
                 let deletable = rec::unit_in(world, target)
                     .and_then(|u| world.class(u.unit.mUnitClass?))
@@ -278,67 +456,94 @@ impl RecordEdit<'_> {
                 }
             }
         }
-    }
-}
-
-pub(super) enum SaveQuery {
-    TurretCount,
-    TurretAngle(usize),
-    GoalQueueCount,
-    Herd,
-    CitizenCount,
-    CitizenValid(usize),
-    CitizenId(usize),
-    IgnoredCount,
-    IgnoredTileX(usize),
-    IgnoredTileY(usize),
-    IgnoredFromX(usize),
-    IgnoredFromY(usize),
-    IgnoredUnitId(usize),
-    IgnoredTime(usize),
-    HasClass,
-    ClassScale,
-    LastAttacker,
-    Owner,
-}
-
-impl SaveQuery {
-    /// Only the requested scalar is written. Some callers pass the angle
-    /// index in the integer channel and read the result from the float channel.
-    pub(super) fn read(self, world: &World, unit: u64, io: &mut crate::units::unit_save::EeUnitsUnitSaveIo) {
-        let u = rec::unit_in(world, unit);
-        let x = u.map(|u| &u.complex);
-        let citizen = |i: usize| world.units().get(x?.mCitizenBuildQueue[i]?);
-        match self {
-            Self::TurretAngle(i) => io.f = x.map_or(0.0, |x| x.mTurretAngles[i]),
-            Self::ClassScale => io.f = u.and_then(|u| world.class(u.unit.mUnitClass?)).map_or(0.0, |c| c.fields.mScale),
-            Self::TurretCount => {
-                io.i = x.filter(|x| !x.mTurretAngles.is_empty()).map_or(0, |x| i64::from(x.mNumTurretAngles))
-            }
-            Self::GoalQueueCount => io.i = u.map_or(0, |u| u.goal_queues().len() as i64),
-            Self::Herd => io.i = i64::from(x.is_some_and(|x| x.mHerd.is_some())),
-            Self::CitizenCount => io.i = x.map_or(0, |x| x.mCitizenBuildQueue.len() as i64),
-            Self::CitizenValid(i) => io.i = i64::from(citizen(i).is_some_and(|t| t.rts.mIsValid)),
-            Self::CitizenId(i) => io.i = citizen(i).map_or(0, |t| i64::from(t.rts.mUnitID)),
-            Self::IgnoredCount => io.i = x.map_or(0, |x| x.mIgnoredTargets.len() as i64),
-            Self::IgnoredTileX(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mTileX)),
-            Self::IgnoredTileY(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mTileY)),
-            Self::IgnoredFromX(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mFromX)),
-            Self::IgnoredFromY(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mFromY)),
-            Self::IgnoredUnitId(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mUnitID)),
-            Self::IgnoredTime(i) => io.i = x.map_or(0, |x| i64::from(x.mIgnoredTargets[i].mTime)),
-            Self::HasClass => io.i = i64::from(u.is_some_and(|u| u.unit.mUnitClass.is_some())),
-            Self::LastAttacker => io.i = i64::from(x.is_some_and(|x| x.mLastAttacker.is_some())),
-            Self::Owner => io.i = i64::from(x.is_some_and(|x| x.mOwner.is_some())),
-        }
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::unit_save::EeUnitsUnitSaveIo;
+
     use crate::world::unit_fields::EeUnitsIgnoredTarget;
+
+    #[test]
+    fn repair_queue_and_tile_are_owned_by_the_loading_world() {
+        use crate::world::restore::Restorable;
+        let mut w = World::new();
+        let mut map = Box::new(crate::world::Map::new(1.));
+        map.reserve_tiles(2);
+        map.take_next_tile(0.).unwrap();
+        let (index, tile) = map.take_next_tile(0.).unwrap();
+        w.install_map(map);
+        let image = NewImage::Saved(true).apply(&mut w, 0);
+        let id = doppelganger_id(image.id).unwrap();
+        w.shared.restorables.push(Restorable::Effects(3));
+        QueueImage { tile }.apply(&mut w, 0);
+        QueueImage { tile }.apply(&mut w, image.id);
+        assert_eq!(w.doppelganger(id).unwrap().base.mTile, Some(index));
+        assert_eq!(w.shared.restorables.at(0), Some(Restorable::Effects(3)));
+        assert_eq!(w.shared.restorables.at(1), Some(Restorable::Doppelganger(id)));
+        assert_eq!(w.shared.restorables.at(2), None);
+        assert_eq!(World::new().shared.restorables.at(0), None);
+    }
+
+    #[test]
+    fn retirement_waits_for_a_reentrant_model_and_cannot_release_a_reused_slot() {
+        let mut w = World::new();
+        let mut unit = Box::new(Unit::new(true));
+        unit.rts.mIsValid = true;
+        unit.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+        let (uid, handle) = w.units_mut().insert(unit, false);
+        w.units_mut().get_mut(uid).unwrap().unit.mComplexUnit = Some(uid);
+        let live = NewImage::Live.apply(&mut w, handle);
+        assert_eq!((live.tile, live.complex), (0, handle));
+        assert!(w.doppelganger(doppelganger_id(live.id).unwrap()).unwrap().base.mIsComplex);
+        let empty = NewImage::Saved(false).apply(&mut w, 0);
+        assert_eq!(RetireImage::Unlink.apply(&mut w, empty.id), None);
+        assert!(w.doppelganger(doppelganger_id(empty.id).unwrap()).is_none());
+        let saved = NewImage::Saved(true).apply(&mut w, 0);
+        let id = doppelganger_id(saved.id).unwrap();
+        let obj = w.doppelganger_mut(id).unwrap();
+        assert_eq!(obj.complex.mTileX, -10000);
+        let model = GraphicObjectHandle::from_raw(53);
+        obj.complex.mModel = model;
+        obj.base.mUnit = crate::units::player_objects::UnitPtrHandle::from_raw(handle as usize);
+        assert_eq!(RetireImage::Unlink.apply(&mut w, saved.id), Some(model));
+        assert_eq!(w.remove_doppelganger(id).unwrap().base.mUnit.raw(), 0);
+        let other = NewImage::Saved(false).apply(&mut w, 0);
+        assert!(RetireImage::AfterUnload.apply(&mut w, saved.id).is_none());
+        assert!(w.doppelganger(doppelganger_id(other.id).unwrap()).is_some());
+    }
+    #[test]
+    fn load_resolves_the_class_and_only_reconstructs_old_foundations() {
+        let mut world = World::new();
+        let mut class = crate::world::UnitClass::new();
+        class.fields.mUnitType = 43;
+        class.fields.mCategory = 2;
+        class.fields.mScale = 1.25;
+        let id = crate::ids::ClassId::new(3);
+        world.unit_classes_mut().insert(id, class);
+        let mut unit = Box::new(Unit::new(true));
+        unit.unit.mUnitClass = Some(id);
+        unit.unit.mHitPoints = 1;
+        unit.complex.mIsBuilt = false;
+        unit.complex.mIsFoundation = false;
+        let (_, handle) = world.units_mut().insert(unit, false);
+        RecordEdit::Scale { saved: 2.0, scenario: true }.apply(&mut world, handle);
+        RecordEdit::LauncherClass(3).apply(&mut world, handle);
+        let result = RecordEdit::FinishFractions { legacy: false }.apply(&mut world, handle);
+        assert_eq!(result, None);
+        let u = rec::unit_in(&world, handle).unwrap();
+        assert!(!u.complex.mIsFoundation);
+        assert_eq!(u.physical_model.scale, 1.25);
+        assert_eq!(u.complex.mLauncherClass, Some(id));
+        RecordEdit::Scale { saved: 2.0, scenario: false }.apply(&mut world, handle);
+        let result = RecordEdit::FinishFractions { legacy: true }.apply(&mut world, handle);
+        assert_eq!(result, Some(FoundationMedia { player: 0, kind: 43 }));
+        let u = rec::unit_in(&world, handle).unwrap();
+        assert!(u.complex.mIsFoundation);
+        assert_eq!(u.physical_model.scale, 2.0);
+    }
 
     #[test]
     fn loaded_ids_remain_pending_until_repair_and_clears_reset_both_lists() {
@@ -357,24 +562,22 @@ mod tests {
         assert_eq!(unit.complex.mCitizenBuildQueue, [None]);
         assert_eq!(unit.complex.mUnitVariables, [0, -42]);
         assert_eq!(unit.complex.mBuildQueue, [entry]);
-        for edit in [ClearCitizens, ClearCargo, ClearBuild, EraseHeld(0)] {
+        for edit in [ClearCitizens, ClearCargo, BuildQueue(Vec::new()), EraseHeld(0)] {
             edit.apply(&mut unit);
         }
         assert!(unit.complex.mCitizenBuildQueue.is_empty());
         let pending = unit.pending_load_refs().unwrap();
         assert!(pending.citizen_build_queue.is_empty() && pending.cargo.is_empty());
         assert_eq!(unit.complex.mHeldUnits, [None]);
-        let mut buffer = RepairBuffers { research: vec![entry], cargo: vec![None], ..Default::default() };
-        RestoreResearch(&mut buffer).apply(&mut unit);
-        RestoreCargo(&mut buffer).apply(&mut unit);
-        assert!(buffer.research.is_empty() && buffer.cargo.is_empty());
+        RestoreCargo(vec![None]).apply(&mut unit);
+        assert!(unit.complex.mBuildQueue.is_empty());
+        BuildQueue(vec![entry]).apply(&mut unit);
         assert_eq!(unit.complex.mBuildQueue, [entry]);
         assert_eq!(unit.complex.mCargo, [None]);
     }
 
     #[test]
     fn save_queries_resolve_citizens_in_the_supplied_world_and_preserve_scalar_widths() {
-        use SaveQuery::*;
         let mut w = World::new();
         let mut target = Box::new(Unit::new(true));
         target.rts.mIsValid = true;
@@ -391,45 +594,16 @@ mod tests {
             mUnitID: u32::MAX,
             mTime: 33,
         });
-        UnitEdit::Turrets(vec![1.0, 2.0]).apply(&mut u);
+        u.complex.mTurretAngles = vec![1.0, 2.0];
         UnitEdit::TurretAngle(1, -3.25).apply(&mut u);
         let (_, h) = w.units_mut().insert(u, false);
-        let mut io = EeUnitsUnitSaveIo { i: 1, f: 0.0, b: 7 };
-        TurretAngle(1).read(&w, h, &mut io);
-        assert_eq!((io.i, io.f, io.b), (1, -3.25, 7));
-        for (q, expected) in [
-            (CitizenCount, 2),
-            (CitizenId(0), i64::from(u32::MAX - 1)),
-            (CitizenValid(0), 1),
-            (CitizenValid(1), 0),
-            (IgnoredCount, 1),
-            (IgnoredTileX(0), -3),
-            (IgnoredTileY(0), 5),
-            (IgnoredFromX(0), 71),
-            (IgnoredFromY(0), -1),
-            (IgnoredUnitId(0), i64::from(u32::MAX)),
-            (IgnoredTime(0), 33),
-            (TurretCount, 2),
-            (HasClass, 0),
-            (Herd, 0),
-            (LastAttacker, 0),
-            (Owner, 0),
-            (GoalQueueCount, 0),
-        ] {
-            q.read(&w, h, &mut io);
-            assert_eq!(io.i, expected);
-            assert_eq!((io.f, io.b), (-3.25, 7));
-        }
-        ClassScale.read(&w, h, &mut io);
-        assert_eq!(io.f, 0.0);
-        CitizenId(0).read(&World::new(), h, &mut io);
-        assert_eq!(io.i, 0);
-        RecordEdit::Unit(UnitEdit::ClearTurrets).apply(&mut w, h);
-        RecordEdit::Unit(UnitEdit::ClearIgnored).apply(&mut w, h);
-        TurretCount.read(&w, h, &mut io);
-        assert_eq!(io.i, 0);
-        IgnoredCount.read(&w, h, &mut io);
-        assert_eq!(io.i, 0);
+        let saved = rec::unit_in(&w, h).unwrap();
+        assert_eq!(saved.complex.mTurretAngles[1], -3.25);
+        assert_eq!(crate::units::dop_save::citizen_id(&w, saved.complex.mCitizenBuildQueue[0]), Some(u32::MAX - 1));
+        assert_eq!(crate::units::dop_save::citizen_id(&w, saved.complex.mCitizenBuildQueue[1]), None);
+        assert_eq!(crate::units::dop_save::citizen_id(&World::new(), saved.complex.mCitizenBuildQueue[0]), None);
+        RecordEdit::Unit(UnitEdit::ResizeTurrets(0)).apply(&mut w, h);
+        assert!(rec::unit_in(&w, h).unwrap().complex.mTurretAngles.is_empty());
     }
 
     #[test]
@@ -448,45 +622,51 @@ mod tests {
             PhysicsAction(u32::MAX),
             ProductionTime(3),
             WeaponTag(84),
+            ClearReleasedEffects,
             AreaEffects(3),
             RottingTime(-3),
             Resource(50),
-            AnimationFraction(0.75),
-            NextFrame(-1),
-            CollisionRadius(2.5),
-            PushX(-1.0),
-            PushY(0.5),
-            F24C(7.0),
-            AIState(7),
-            TriggerTime(981),
-            FlightTime(half),
-            LastHitPoints(0),
-            GarrisonCount(half),
-            Power(0),
-            ClearTiles,
-            PushTile(EeUnitsTilePoint { mX: 5, mY: -9 }),
         ] {
             RecordEdit::Unit(e).apply(&mut w, h);
         }
+        let x = &mut rec::unit_mut_in(&mut w, h).unwrap().complex;
+        x.mFlightTime = half;
+        x.mGarrisonCount = half;
+        x.mLastHitPoints = 0;
+        x.mPower = 0;
         RecordEdit::ClassDeletability.apply(&mut w, h);
-        RecordEdit::FinishFractions.apply(&mut w, h);
+        assert_eq!((RecordEdit::FinishFractions { legacy: false }).apply(&mut w, h), None);
         let u = rec::unit_in(&w, h).unwrap();
         let x = &u.complex;
         assert!(!x.mIsDeletable);
         assert_eq!((x.mLastHitPoints, x.mFlightTime, x.mGarrisonCount, x.mPower), (0, 1, 1, 0));
         assert_eq!((x.mCurrentPhysicsAction, x.mCurrentResearch, x.mProductionTime), (u32::MAX, -2, 3));
         assert_eq!((x.mWeaponTagPoint, x.mNumAreaEffects, x.mRottingAwayTime, u.unit.mResourceAmount), (84, 3, -3, 50));
-        assert_eq!((x.mAnimationFraction, x.mNextFrame, x.mCollisionRadius), (0.75, -1, 2.5));
-        assert_eq!(
-            (x.mPushVelocityX, x.mPushVelocityY, x.mF24C, x.mAIState, x.mNextTriggerTime),
-            (-1.0, 0.5, 7.0, 7, 981)
-        );
-        assert_eq!(x.mBoundedPathTiles, [EeUnitsTilePoint { mX: 5, mY: -9 }]);
+    }
+
+    #[test]
+    fn loaded_model_tail_and_late_unload_respect_the_image_generation() {
+        let mut world = World::new();
+        let image = world.register_doppelganger(Default::default());
+        let mut tail = EeUnitsComplexDopFields { mFrame: 9, mTileX: 42, ..Default::default() };
+        tail.mTransformation.m[0][3] = 4.5;
+        RecordEdit::Model(ModelView::Decoded(tail)).apply(&mut world, image.to_raw());
+        assert_eq!(world.doppelganger(image).unwrap().complex, tail);
+        RecordEdit::Model(ModelView::Unloaded).apply(&mut world, image.to_raw());
+        let reset = &world.doppelganger(image).unwrap().complex;
+        assert_eq!((reset.mTileX, reset.mFrame), (-10000, 0));
+        assert_eq!(reset.mTransformation, tail.mTransformation);
+        world.remove_doppelganger(image).unwrap();
+        let replacement = world.register_doppelganger(Default::default());
+        let original = world.doppelganger(replacement).unwrap().complex;
+        for source in [ModelView::Decoded(tail), ModelView::Unloaded] {
+            RecordEdit::Model(source).apply(&mut world, image.to_raw());
+            assert_eq!(world.doppelganger(replacement).unwrap().complex, original);
+        }
     }
 
     #[test]
     fn doppelganger_copies_the_seen_unit_and_can_copy_its_own_transform() {
-        use CopyField::*;
         let mut w = World::new();
         let mut u = Box::new(Unit::new(true));
         u.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
@@ -499,29 +679,64 @@ mod tests {
         let (_, source) = w.units_mut().insert(u, false);
         let id = w.register_doppelganger(Default::default());
         let h = id.to_raw();
-        for field in [Transformation, Foundation, Resource, Frame, Animation, Scale] {
-            RecordEdit::Copy(field, source).apply(&mut w, h);
-        }
+        let cid = crate::ids::ClassId::new(3);
+        let mut cls = crate::world::unit_class::UnitClass::new();
+        cls.fields.mCategory = crate::unit_ids::EEUnitCategory::kUnitCategoryResource as u32;
+        w.unit_classes_mut().insert(cid, cls);
+        rec::unit_mut_in(&mut w, source).unwrap().unit.mUnitClass = Some(cid);
+        RecordEdit::PackAmount(source).apply(&mut w, h);
+        let model = GraphicObjectHandle::from_raw(37);
+        assert_eq!(
+            Observation { unit: source, model, appearance: Appearance::Complex(source) }.apply(&mut w, h),
+            Some(model)
+        );
         let d = &w.doppelganger(id).unwrap().complex;
         assert!(d.mIsFoundation);
+        assert_eq!(d.mModel.raw(), 37);
         assert_eq!((d.mPackedHitPoints, d.mFrame, d.mAnimation, d.mScale), (i32::MIN | 55, 11, 48, 1.25));
-        RecordEdit::Copy(HitPoints, source).apply(&mut w, h);
-        RecordEdit::Copy(ClassScale, source).apply(&mut w, h);
-        for edit in [
-            DopEdit::MarkBuilt,
-            DopEdit::TileX(-10000),
-            DopEdit::TileY(8),
-            DopEdit::Model(GraphicObjectHandle::NONE),
-            DopEdit::Position([1.0, 2.0, 3.0]),
-        ] {
-            RecordEdit::Doppelganger(edit).apply(&mut w, h);
-        }
-        RecordEdit::Copy(DoppelgangerTransformation, h).apply(&mut w, h);
-        RecordEdit::Copy(DoppelgangerTransformation, 0).apply(&mut w, h);
+        rec::unit_mut_in(&mut w, source).unwrap().unit.mUnitClass = None;
+        RecordEdit::PackAmount(source).apply(&mut w, h);
+        let rts = &mut rec::unit_mut_in(&mut w, source).unwrap().rts;
+        (rts.mTileX, rts.mTileY) = (-10000, 8);
+        let simple = Appearance::Simple { scale: 0., position: [1., 2., 3.] };
+        assert_eq!(Observation { unit: source, model, appearance: simple }.apply(&mut w, h), Some(model));
+        RecordEdit::Model(ModelView::Copy(h)).apply(&mut w, h);
+        let other = w.register_doppelganger(Default::default());
+        RecordEdit::Model(ModelView::Copy(h)).apply(&mut w, other.to_raw());
+        assert_eq!(w.doppelganger(other).unwrap().complex, w.doppelganger(id).unwrap().complex);
+        RecordEdit::Model(ModelView::Copy(0)).apply(&mut w, other.to_raw());
+        assert_eq!(
+            w.doppelganger(other).unwrap().complex.mTransformation,
+            w.doppelganger(id).unwrap().complex.mTransformation
+        );
         let d = &w.doppelganger(id).unwrap().complex;
         assert_eq!((d.mTileX, d.mTileY, d.mScale, d.mPackedHitPoints), (-10000, 8, 0.0, i32::MIN | 9));
         let m = &d.mTransformation.m;
         assert_eq!([m[0][3], m[1][3], m[2][3]], [1.0, 2.0, 3.0]);
+        w.remove_doppelganger(id).unwrap();
+        let replacement = w.register_doppelganger(Default::default());
+        assert_eq!(Observation { unit: source, model, appearance: Appearance::Complex(source) }.apply(&mut w, h), None);
+        assert!(w.doppelganger(replacement).unwrap().complex.mModel.is_null());
+    }
+
+    #[test]
+    fn loaded_waypoints_require_complex_storage_and_keep_the_model_transform() {
+        use UnitEdit::*;
+        let mut u = Unit::new(true);
+        let mut t = GeTransformation::IDENTITY;
+        t.m[1][3] = -4.0;
+        Location(t).apply(&mut u);
+        Scale(1.25).apply(&mut u);
+        let point = EeUnitsWaypoint { distance: 5.0, ..Default::default() };
+        PushWaypoint(point).apply(&mut u);
+        assert!(u.waypoints.is_none());
+        u.waypoints = Some(Box::default());
+        PushWaypoint(point).apply(&mut u);
+        assert_eq!(u.waypoints.as_ref().unwrap().front().unwrap().distance, 5.0);
+        ClearWaypoints.apply(&mut u);
+        assert!(u.waypoints.as_ref().unwrap().is_empty());
+        assert_eq!(u.physical_model.location.m[1][3], -4.0);
+        assert_eq!(u.physical_model.scale, 1.25);
     }
 
     #[test]

@@ -27,10 +27,9 @@ use ee_render::renderer::terrain_state::TerrainRender;
 use ee_sim::terrain::TerrainField;
 use ee_sim::world::map_fields::EeMapColoredRectangle;
 
-use super::globals;
 use super::rast::{
-    frame_viewport, rast, scene, view_rectangle, world_render_terrain_mut, world_terrain, BLEND_INV_SRC_ALPHA,
-    BLEND_SRC_ALPHA, COMPARE_LESS_EQUAL, CULL_NONE, Z_BUFFER_TEST_ONLY,
+    frame_viewport, rast, scene, world_render_terrain_mut, world_terrain, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA,
+    COMPARE_LESS_EQUAL, CULL_NONE, Z_BUFFER_TEST_ONLY,
 };
 use super::render_object::apply_lighting;
 use super::ro_raster::ee_gamecpp_ro_raster as raster;
@@ -64,11 +63,9 @@ pub fn ee_gamecpp_gu_frame_starting() {
 
 /// EEROUserInterface::SceneStarting: the z buffer cleared under the bottom-right panel, and under the unit panel when
 /// it is shown, so the world draws behind them (not with the free camera or in UI state 0x11).
-pub fn ee_gamecpp_gu_scene_starting() {
-    let zero = view_rectangle(frame_viewport());
-    if crate::gamecpp::globals::get!(gFreeCamera)
-        || super::records::with_main_form(|m| i64::from(m.mUIState)).unwrap_or(0) == GU_STATE_NO_PANELS
-    {
+pub fn ee_gamecpp_gu_scene_starting(camera: &ee_sim::world::camera_targets::CameraTargets) {
+    let zero = frame_viewport().view_rectangle;
+    if camera.free() || super::records::with_main_form(|m| i64::from(m.mUIState)).unwrap_or(0) == GU_STATE_NO_PANELS {
         return;
     }
     let width = (super::records::settings().mGameWindowWidth as i64) as u32 as f32;
@@ -244,8 +241,9 @@ fn te_media() -> EeGfxTerrainMedia {
 
 /// EEROTerrain::FrameStarting: the sky colours and models, the clouds (a black fog on space maps instead), the fog
 /// of war (all seen for see-all or the free camera), the map's grid runs and the terrain's snapshot.
-pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
-    super::render_object::ee_gamecpp_ro_fn10c036(ro);
+pub fn ee_gamecpp_te_frame_starting(session: &ee_sim::world::game_hooks::SharedWorld) {
+    let camera = &session.camera;
+    super::render_object::ee_gamecpp_ro_fn10c036(camera);
     let (time_of_day, cloud_offset) = super::render_object::time_of_day_and_cloud_offset();
     let dimensions = crate::gamecpp::records::world_map_rts();
     let frame = EeGfxTerrainFrame {
@@ -262,9 +260,8 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
     let current = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
     let (runs, mesh) = {
         super::render_object::set_terrain_atmosphere(out.fog, out.cloud_offset);
-        super::render_object::ee_gamecpp_ro_fn10e8d1(ro);
-        let all_seen =
-            super::records::ref_of(crate::gamecpp::records::pl_rts(current)).mSeesAll || globals::get!(gFreeCamera);
+        super::render_object::ee_gamecpp_ro_fn10e8d1(camera);
+        let all_seen = super::records::ref_of(crate::gamecpp::records::pl_rts(current)).mSeesAll || camera.free();
         let mesh = world_render_terrain_mut();
         mesh.update_fog_of_war(world_terrain(), all_seen);
         let runs = crate::rts::map::map(super::map::world_map())
@@ -374,7 +371,7 @@ fn te_terrain_frame(frame: &EeGfxTerrainFrame, mesh: &TerrainRender) {
         (highlights, s.grid_runs.clone())
     };
     let grid_mode = crate::rts::render_objects::grid_mode() != 0;
-    let grid_phase = globals::get!(gU4E9330);
+    let grid_phase = super::globals::get!(gU4E9330);
     let sampler = TerrainSampler::for_settings(
         frame.media.trilinear,
         super::global_objects::with_pref(|p| p.mTextureFiltering) as u32,
@@ -513,7 +510,7 @@ pub(crate) fn te_terrain_ripple(ripple: (ee_render::renderer::terrain::Ripple, f
 #[cfg(not(test))]
 pub fn te_place_terrain() {
     use ee_render::renderer::terrain::{polyline_3d_corners, LineDraw};
-    let viewport = *super::rast::frame_viewport_mut();
+    let viewport = super::rast::frame_viewport();
     let orthographic = orthographic();
     let fog = super::render_object::scene_fog();
     let lines: Vec<_> = super::ro_lists::lines_snapshot().into_iter().collect();
@@ -544,7 +541,7 @@ pub fn te_place_terrain() {
 #[cfg(not(test))]
 pub fn te_place_sky() {
     let (fade, cloud) = super::render_object::sky_lights();
-    let viewport = *super::rast::frame_viewport_mut();
+    let viewport = super::rast::frame_viewport();
     let orthographic = orthographic();
     ee_render::gx::ffi::with_renderer(|r| {
         if let Some(sky) = r.frame_mut().and_then(|f| f.sky.as_mut()) {
@@ -727,7 +724,7 @@ pub fn ee_gamecpp_mo_load(mouse: *mut c_void, screen: *mut c_void) -> i32 {
 enum RvCmd<'a> {
     #[cfg(not(test))]
     MouseLoad(usize, usize),
-    RfilWrite(&'a ee_sim::World, &'a rfil::EeGfxRfilFrame),
+    RfilWrite(&'a rfil::ClassNames, &'a rfil::EeGfxRfilFrame),
     StormMove(*mut c_void, i32, i32, &'a mut [i32; 4]),
 }
 
@@ -737,8 +734,8 @@ fn exec_rv(cmd: RvCmd<'_>) -> i32 {
         match cmd {
             #[cfg(not(test))]
             RvCmd::MouseLoad(mouse, screen) => crate::rts::mouse::ffi::load_direct(mouse, screen, &MO_POINTER_FILES),
-            RvCmd::RfilWrite(w, f) => {
-                rfil::write(w, f);
+            RvCmd::RfilWrite(classes, f) => {
+                rfil::write(classes, f);
                 0
             }
             RvCmd::StormMove(effect, x, y, b) => {
@@ -759,41 +756,60 @@ pub fn ee_gamecpp_mo_release(mouse: *mut c_void) -> i32 {
 
 /// RFIL's fill record of the frame (EERenderObject::FillRenderLists, under the world's read lock): the render lists'
 /// view and the world's key. `info` is FillRenderLists' frame state (EERenderFrameInfo).
-pub fn rc_fill(picked_unit: P, yaw: f32, fighting: f32, frame: u32, ambient: bool, sway: u32, unit_count: f32) {
+pub(super) fn rc_fill(
+    owner: &crate::sim_world::WorldCell,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+    info: &super::render_object::FrameInfo,
+    sway: u32,
+    unit_count: f32,
+) {
     if !rfil::active() {
         return;
     }
     let mut f = lists_view();
-    f.frame = frame;
+    f.frame = info.frame;
     f.ticks = if super::globals::have!(gPhysics) {
         (crate::gamecpp::records::g_physics_rts().mTicksRun as i64) as u32
     } else {
         0
     };
     f.sway = sway;
-    f.yaw = yaw;
+    f.yaw = info.yaw;
     f.world_transformation = super::records::g_rts().mTransformation;
-    f.flags = (if crate::gamecpp::globals::get!(gFreeCamera) { 1 } else { 0 })
+    f.flags = (if camera.free() { 1 } else { 0 })
         | (if super::orthographic() { 2 } else { 0 })
-        | (if ambient { 4 } else { 0 });
-    f.picked = if picked_unit != 0 { super::unit_id(picked_unit) as i32 } else { -1 };
-    f.world_key = super::render_object::ee_gamecpp_ro_world_key();
-    f.fighting = fighting;
+        | (if info.ambient { 4 } else { 0 });
+    f.fighting = info.fighting;
     f.unit_count = unit_count;
-    crate::sim_world::with_world(|w| exec_rv(RvCmd::RfilWrite(w, &f)));
+
+    // Snapshot list identities before borrowing the simulation. Resolving
+    // model names and writing the record may acquire unrelated locks.
+    let handles = super::ro_lists::with_pools(|p| {
+        p.units[..p.unit_count as usize]
+            .iter()
+            .map(|u| u.head.info)
+            .chain(p.ghosts.iter().map(|g| g.unit.head.info))
+            .collect::<Vec<_>>()
+    });
+    use ee_sim::units::group_obj::{GroupHost, GroupRecords};
+    let classes = ee_sim::units::group_host::GameGroups::for_owner(owner).inspect(|world, groups| {
+        let (player, group) = groups.current_selection().expect("RFIL player");
+        f.picked = if info.picked_unit == 0 {
+            -1
+        } else {
+            world.units().get_by_handle(info.picked_unit as u64).expect("live picked unit").rts.mUnitID as i32
+        };
+        f.world_key = super::render_object::world_key(world, player, group);
+        rfil::ClassNames::capture(world, handles)
+    });
+    exec_rv(RvCmd::RfilWrite(&classes, &f));
 }
 
 // ---- EEEffect's storm bounds (EEEffectHost.cpp)
 
-/// A `U2DRectangle<long>` as the C++ stores it: bottom, left, right, top.
-pub struct EeGameCppTileBounds {
-    bottom: i32,
-    left: i32,
-    right: i32,
-    top: i32,
-}
+use ee_sim::world::environment::StormRect;
 
-fn fx_put_bounds(out: &mut EeGameCppTileBounds, b: &[i32; 4]) {
+fn fx_put_bounds(out: &mut StormRect, b: &[i32; 4]) {
     out.left = b[0] as i32;
     out.top = b[1] as i32;
     out.right = b[2] as i32;
@@ -805,7 +821,7 @@ fn fx_put_bounds(out: &mut EeGameCppTileBounds, b: &[i32; 4]) {
 ///
 /// # Safety
 /// `effect` is a live effect, `bounds` its caller's rectangle.
-pub fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, out: &mut EeGameCppTileBounds) {
+pub fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, out: &mut StormRect) {
     let mut b = [out.left as i32, out.top as i32, out.right as i32, out.bottom as i32];
     if exec_rv(RvCmd::StormMove(effect, x as i32, y as i32, &mut b)) != 0 {
         fx_put_bounds(out, &b);
@@ -813,7 +829,7 @@ pub fn ee_gamecpp_fx_storm_move(effect: *mut c_void, x: i32, y: i32, out: &mut E
 }
 
 /// EEEffect::GetBounds: the storm's tiles' bounds, written when it has tiles.
-pub fn ee_gamecpp_fx_storm_bounds(record: *const c_void, bounds: &mut EeGameCppTileBounds) {
+pub fn ee_gamecpp_fx_storm_bounds(record: *const c_void, bounds: &mut StormRect) {
     let mut b = [0i32; 4];
     if ee_gfx_storm_bounds(super::records::ref_of(record.cast::<EeGfxEffectRecord>()), &mut b) {
         fx_put_bounds(bounds, &b);

@@ -35,9 +35,7 @@ pub(super) fn call(model: &SharedEditorModel, slot: i32) {
         refresh(model);
         return;
     }
-    let Some(mid) =
-        ee_sim::ids::ScenarioManagerId::from_raw(super::editor_trigx_ffi::scenario_manager() as usize as u64)
-    else {
+    let Some(mid) = crate::screens::editor_world::current_manager() else {
         return;
     };
     if slot == EE_SCREENS_SEFM_GROUP_LOAD {

@@ -308,7 +308,7 @@ mod game_view_ffi;
 mod golden_record;
 pub mod hot_keys;
 #[cfg(not(test))]
-mod hot_keys_ffi;
+pub(crate) mod hot_keys_ffi;
 pub(crate) mod hotkeyobj;
 pub mod hud;
 pub mod hud_ctl;
@@ -426,9 +426,9 @@ pub(crate) mod area_effect_capture;
 pub(crate) mod area_effect_ffi;
 pub(crate) mod area_effect_host;
 pub(crate) mod area_effect_lists;
-pub(crate) mod area_effect_manager;
 pub(crate) mod area_effect_obj;
 pub(crate) mod area_effect_running;
+#[cfg(test)]
 mod area_effect_store;
 pub(crate) mod civ_capture;
 #[cfg(not(test))]

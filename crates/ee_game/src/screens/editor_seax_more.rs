@@ -51,9 +51,7 @@ pub(crate) fn more(op: u32, p: usize, q: usize, i: &[i32]) -> Option<isize> {
         calls::sefm_call(what, a, p, None);
     };
     // the selection's unit `index` (`GetSelectedUnit`: the registry's unit of its id)
-    let selected = |index: u32| {
-        crate::rts::units::ee_rts_unit_resolve(super::editor_form_ffi::selected_unit_id(index)) as usize as isize
-    };
+    let selected = |index: u32| super::editor_form_ffi::selected_unit(index) as isize;
     Some(match op {
         // ---- the actions posted (`gUserInterface->PostAction`)
         SEW_POST | SEP_POST | SEU_POST | EE_SCREENS_SEAX_POST_ACTION => {

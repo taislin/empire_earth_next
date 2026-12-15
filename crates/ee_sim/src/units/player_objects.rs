@@ -9,8 +9,6 @@
 
 #![allow(non_snake_case)]
 
-use super::group_obj::EeUnitsPlayerGroups;
-use super::player_lists::EeUnitsPlayerLists;
 use crate::units::obj_fields::EeCxxPlayer;
 use crate::wide_text::WideText;
 use crate::world::unit_fields::{
@@ -29,10 +27,6 @@ pub(crate) use crate::world::unit_class_fields::define_opaque_handle as define_p
 define_player_handle! {
     /// Opaque handle to a player's linked `EEUnit` (`mFirstUnit`, `mLastUnit`).
     UnitPtrHandle => EeCxxUnit;
-    /// Opaque handle to `EeUnitsPlayerLists`.
-    PlayerListsHandle => EeUnitsPlayerLists;
-    /// Opaque handle to `EeUnitsPlayerGroups`.
-    PlayerGroupsHandle => EeUnitsPlayerGroups;
     /// Opaque handle to a player hot-key `EEGroup`.
     GroupHandle => EeCxxGroup;
     /// Opaque handle to a `EEComputerPlayer`.
@@ -95,10 +89,6 @@ pub struct EeUnitsPlayerObjects {
     /// its units, linked through `RTSUnit::mNext` (`RTSPlayer::RemoveKilledUnits` fixes both ends)
     pub mFirstUnit: UnitPtrHandle,
     pub mLastUnit: UnitPtrHandle,
-    /// the private lists (player_lists.rs; made by the constructors, freed by the destructor)
-    pub mLists: PlayerListsHandle,
-    /// the running, pending and finished groups (group_obj.rs; made by the constructors, freed by the destructor)
-    pub mGroupLists: PlayerGroupsHandle,
     /// the saved (hot-key) groups, indexed by a byte
     pub mGroups: [GroupHandle; EE_UNITS_PLAYER_HOT_KEY_GROUPS],
     /// non-null for a computer player (its `EEComputerPlayer`), for a human player (itself; player/tech round 9:
@@ -134,8 +124,6 @@ impl Default for EeUnitsPlayerObjects {
         EeUnitsPlayerObjects {
             mFirstUnit: UnitPtrHandle::NONE,
             mLastUnit: UnitPtrHandle::NONE,
-            mLists: PlayerListsHandle::NONE,
-            mGroupLists: PlayerGroupsHandle::NONE,
             mGroups: [GroupHandle::NONE; EE_UNITS_PLAYER_HOT_KEY_GROUPS],
             mComputerPlayer: ComputerPlayerHandle::NONE,
             mHumanPlayer: HumanPlayerHandle::NONE,
@@ -189,11 +177,6 @@ pub type EePlayerUnitBuckets = [EeRtsUnitBucket; EE_UNITS_PLAYER_UNIT_BUCKETS];
 /// The number of `EEPlayer::mUnitBuckets`.
 pub const EE_UNITS_PLAYER_UNIT_BUCKETS: usize = 128;
 
-/// Player `p`'s unit buckets (`mUnitBuckets`, its head's member: ee_game rts units.rs).
-pub fn buckets_of(p: usize) -> *mut EeRtsUnitBucket {
-    p.wrapping_add(std::mem::offset_of!(EePlayerHead, buckets)) as *mut EeRtsUnitBucket
-}
-
 /// Reset the series owned by this player without following the compatibility
 /// pointer exported to the game.
 pub(crate) fn clear_statistics(pl: &mut crate::world::Player) {
@@ -212,9 +195,29 @@ pub(crate) fn take_resource(pl: &mut crate::world::Player, resource: i64, amount
     false
 }
 
-/// Player `p`'s statistics (`&mSavedGroups`, an `EEPlayerStatistics*`: its record is the class).
-pub fn statistics_of(p: u64) -> *mut crate::units::player_stats::EeUnitsPlayerStatistics {
-    (p as usize).wrapping_add(std::mem::offset_of!(EePlayerHead, statistics)) as *mut _
+/// The denial chat and the synchronization draw belong to the same game.
+/// Keep owned names and the stream across both reentrant sends.
+pub struct CivRefusal {
+    pub requester: Vec<u8>,
+    pub local: Vec<u8>,
+    pub random: std::sync::Arc<ee_base::random::RandomStream>,
+}
+
+struct RefusalNames(u64);
+
+impl super::player::PlayerQuery for RefusalNames {
+    type Output = CivRefusal;
+    fn read(self, world: &crate::World, requester: u64) -> CivRefusal {
+        let name = |handle| world.player_by_handle(handle).map(|p| p.names.mName.bytes_vec()).unwrap_or_default();
+        CivRefusal { requester: name(requester), local: name(self.0), random: world.shared.random.clone() }
+    }
+}
+
+impl CivRefusal {
+    pub fn snapshot(requester: u64, local: u64) -> Self {
+        use super::player::PlayerQuery;
+        RefusalNames(local).query(requester)
+    }
 }
 
 enum PlayerText {
@@ -323,7 +326,6 @@ mod tests {
     #[test]
     fn clearing_statistics_resets_the_owned_store_with_no_legacy_pointer() {
         let mut player = crate::world::Player::new();
-        player.statistics.mStats = crate::units::player_stats::PlayerStatsHandle::NONE;
         player.statistics.mName = crate::wide_text::WideText::from_bytes(b"player");
         player.statistics.mEndTime = 12;
         player.stats_store.set(3, 17, 5, 0);
@@ -406,6 +408,26 @@ mod tests {
         assert_eq!(player.civilization.mPurchasedUpgrades.mCount, 0);
         assert!(player.civilization.mPurchasedUpgrades.as_slice().is_empty());
         assert_eq!(player.civilization.mDeferredUpgrades.as_slice(), &[11]);
+    }
+
+    #[test]
+    fn refusal_keeps_the_names_and_stream_across_chat_callbacks() {
+        use crate::units::player::PlayerQuery;
+        let mut game = crate::World::new();
+        let mut requester = Box::<crate::world::Player>::default();
+        requester.names.mName = WideText::new();
+        requester.names.mName.assign_bytes(b"requester");
+        let remote = game.register_unplaced_player(requester);
+        let mut local = Box::<crate::world::Player>::default();
+        local.names.mName = WideText::new();
+        local.names.mName.assign_bytes(b"local");
+        let current = game.register_unplaced_player(local);
+        let snapshot = RefusalNames(current).read(&game, remote);
+        let random = game.shared.random.clone();
+        drop(game);
+        assert_eq!(snapshot.requester, b"requester");
+        assert_eq!(snapshot.local, b"local");
+        assert!(std::sync::Arc::ptr_eq(&snapshot.random, &random));
     }
 
     #[test]

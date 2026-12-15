@@ -2,7 +2,7 @@
 //! carrier (the `mPreviousPart` chain) and the velocity setter (`mVelocity`, `mF21C` against the stats' `mBC`). Both
 //! read only record fields, so they are Rust's whole; the C++ members are one call each.
 
-use crate::world::unit_fields::{EeCxxComplexUnit, EeUnitsComplexUnitFields, EeUnitsUnitFields};
+use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
 
 /// `SetVelocity(value)`: the velocity (written only when it changes) and `mF21C`, at least the stats' `mBC`
 /// (the original's `max(value, mBC)`: `value` unless `mBC` is greater).
@@ -13,23 +13,18 @@ pub fn set_velocity(cx: &mut EeUnitsComplexUnitFields, bc: f32, value: f32) {
     cx.mF21C = if value > bc { value } else { bc };
 }
 
-/// `EEComplexUnit::GetOutermostCarrier`.
-///
-/// # Safety
-/// `unit` and its carriers are live complex units.
-pub fn ee_units_cu_outermost_carrier(unit: *mut EeCxxComplexUnit) -> *mut EeCxxComplexUnit {
-    if unit.is_null() {
-        return unit;
+/// A stale predecessor invalidates the walk. Return the original unit, not the
+/// last predecessor that happened to resolve before the broken link.
+pub fn outermost_carrier<'a>(
+    units: &'a crate::world::unit::Units,
+    unit: &'a crate::world::Unit,
+) -> &'a crate::world::Unit {
+    let mut head = unit;
+    while let Some(id) = head.complex.mPreviousPart {
+        let Some(previous) = units.get(id) else { return unit };
+        head = previous;
     }
-    crate::units::rec::with_units(|units| {
-        let Some(mut cur_id) = units.id_of_handle(unit as u64) else {
-            return unit;
-        };
-        while let Some(carrier_id) = units.get(cur_id).and_then(|u| u.complex.mPreviousPart) {
-            cur_id = carrier_id;
-        }
-        units.handle_of(cur_id).map_or(unit, |h| std::ptr::with_exposed_provenance_mut(h as usize))
-    })
+    head
 }
 
 /// `EEComplexUnit::SetVelocity`: `unit` and `cx` are the unit's two records, its `mStats` a live class upgrade.

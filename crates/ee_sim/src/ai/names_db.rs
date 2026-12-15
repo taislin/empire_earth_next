@@ -4,7 +4,7 @@
 use std::sync::RwLock;
 
 use super::names::Names;
-use crate::world::view::ClassView;
+use crate::world::ClassView;
 
 /// The two tables: 0 dbobjects (the classes), 1 dbtechtree (the techs).
 const TABLES: [(&[u8], &[u8]); 2] = [(b"dbobjects", b"dbobjects_"), (b"dbtechtree", b"dbtechtree_")];
@@ -47,32 +47,18 @@ pub fn tech_name(session: &super::Session, tech: i64) -> Vec<u8> {
     lookup(session, 1, |table| table.name_of(tech).into_owned())
 }
 
-/// `EECPNextClassByName`: the class of a data id, -1 for none or a class the game does not have.
-pub fn class_by_name(session: &super::Session, name: &[u8]) -> i64 {
-    let class = lookup(session, 0, |table| table.key_of(name));
-    if class < 0 {
-        return -1;
-    }
-    crate::ai::ai_world_read(|t| {
-        if (class as u64) < ClassView::count(t) as u64 && ClassView::by_index(t, class as usize).is_some() {
-            class
-        } else {
-            -1
-        }
-    })
+pub(super) fn class_at(world: &crate::World, unit_type: i32) -> Option<ClassView<'_>> {
+    world.unit_classes().at(usize::try_from(unit_type).ok()?).map(ClassView::from_class)
+}
+
+/// Resolve the data ID first, before the caller checks the active class table.
+pub(super) fn class_key(session: &super::Session, name: &[u8]) -> i64 {
+    lookup(session, 0, |table| table.key_of(name))
 }
 
 /// `EECPNextTechByName`: the tech of a data id, -1 for none.
 pub fn tech_by_name(session: &super::Session, name: &[u8]) -> i64 {
     lookup(session, 1, |table| table.key_of(name))
-}
-
-/// Copy a class (op 0) or technology name into the order log's bounded buffer.
-pub fn name_copy(session: &super::Session, op: u8, key: i64, buf: &mut [u8]) -> usize {
-    let name = if op != 0 { tech_name(session, key) } else { class_name(session, key) };
-    let n = name.len().min(buf.len());
-    buf[..n].copy_from_slice(&name[..n]);
-    n
 }
 
 #[cfg(test)]
@@ -94,10 +80,21 @@ mod tests {
         a.clear();
         assert_eq!(class_name(&a.ai_session, 1), b"worker");
         assert_eq!(class_name(&b.ai_session, 1), b"dbobjects_1");
-        let mut out = [0; 3];
-        assert_eq!(name_copy(&a.ai_session, 0, 1, &mut out), out.len());
-        assert_eq!(&out, b"wor");
-        assert_eq!(a.ai_session.names.0.read().unwrap()[0].key_of(b"worker"), 1);
-        assert_eq!(b.ai_session.names.0.read().unwrap()[0].key_of(b"worker"), -1);
+        assert_eq!(tech_name(&a.ai_session, 1), b"dbtechtree_1");
+        assert_eq!(class_key(&a.ai_session, b"worker"), 1);
+        assert_eq!(class_key(&b.ai_session, b"worker"), -1);
+    }
+
+    #[test]
+    fn reads_only_filled_slots_in_the_requested_world() {
+        let mut w = crate::World::new();
+        let mut class = crate::world::unit_class::UnitClass::new();
+        class.fields.mTechnology = -3;
+        w.unit_classes_mut().insert(crate::ids::ClassId::new(2), class);
+        assert_eq!(class_at(&w, 2).unwrap().technology(), -3);
+        for i in [-1, 1, 3] {
+            assert!(class_at(&w, i).is_none());
+        }
+        assert!(class_at(&crate::World::new(), 2).is_none());
     }
 }

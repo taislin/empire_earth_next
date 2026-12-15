@@ -54,12 +54,8 @@ pub fn adopt_drop_site<H: PlaceHost + ?Sized>(h: &mut H, c: u64, unit: u64) -> b
     if main_unit(h, c) != 0 || i.player != h.player_handle() || i.drop_site == 0 || i.unit_type == CP_TYPE_GRANARY {
         return false;
     }
-    for u in units(h, c) {
-        if h.distance_to_unit(unit, u) < area as f32 {
-            return true;
-        }
-    }
-    false
+    let ids = h.center_units(c);
+    h.within_drop_distance(unit, &ids, area as f32)
 }
 
 /// `GetMinEffectRadius`: the smallest area effect template radius of the class's upgrade (0: none).
@@ -155,20 +151,7 @@ pub fn find_resource_unit<H: PlaceHost + ?Sized>(h: &mut H, c: u64, resource: u3
 /// `IsInAreaEffect`: a tile under the class's footprint at (x, y) has an area effect of the kind for the player.
 pub fn is_in_area_effect<H: PlaceHost + ?Sized>(h: &mut H, t: Tile, class: i32, kind: i32) -> bool {
     let player = h.player_id();
-    let mut result = false;
-    if kind != 0 && h.class_exists(class) {
-        let size = h.class_tile_size(class);
-        let mut x = t[0];
-        while x < t[0] + size && !result {
-            let mut y = t[1];
-            while y < t[1] + size && !result {
-                result = h.has_area_effect(kind, x, y, player);
-                y += 1;
-            }
-            x += 1;
-        }
-    }
-    result
+    kind != 0 && h.has_area_effect(kind, super::place_host::AreaSite::Footprint(class, t), player)
 }
 
 /// `IsWithinRadius`: the unit's tile lies within the drop-off distance of the centre.
@@ -430,8 +413,7 @@ fn find_effect_site<H: PlaceHost + ?Sized>(h: &mut H, c: u64, class: i32, size: 
     let mut keyed: Vec<(u32, i64)> = Vec::with_capacity(ids.len());
     for &id in &ids {
         let u = h.resolve(id);
-        let t = h.unit(u).tile;
-        keyed.push((id, i64::from(h.has_area_effect(kind, t[0], t[1], player))));
+        keyed.push((id, i64::from(h.has_area_effect(kind, super::place_host::AreaSite::Unit(u), player))));
     }
     sort_by_key(h, &mut keyed, |e| e.1);
     let sorted: Vec<u32> = keyed.iter().map(|e| e.0).collect();

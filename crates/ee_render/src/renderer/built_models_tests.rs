@@ -193,3 +193,30 @@ fn an_id_kept_as_an_integer_decodes_checked() {
     assert_ne!(stale, second);
     assert!(!b.contains(stale) && b.contains(second));
 }
+
+#[test]
+fn farm_collision_tracks_crop_motion_replacement_and_release() {
+    let store = CollisionStore::new();
+    let mut b = BuiltModels::default();
+    let root = b.create(counts(1, 3, 1), "ground", false);
+    let child = b.create_sub(1, 3, root).unwrap();
+    for id in [root, child] {
+        b.store_mesh(id, &[point(-1., -1., 0.), point(1., -1., 0.), point(0., 1., 0.)], &[triangle(0, 1, 2)]);
+        b.material_ranges(id, 1, 3);
+        b.compute_bounds(id);
+    }
+    let ground = b.farm_volumes(root, &store).unwrap().collision_model;
+    let crop = store.with_model(ground, |m| m.sub_models[0]).unwrap();
+    assert_eq!(store.len(), 2);
+    let tip = Ge3DPoint::new(0.2, 1., 0.5);
+    b.set_vertex_point(child, 2, &tip);
+    b.compute_bounds(child);
+    assert_eq!(b.farm_volumes(root, &store).unwrap().collision_model, ground);
+    assert_eq!(store.with_model(crop, |m| m.vertex_arrays[0][2]), Some(tip));
+    b.create_sub(1, 3, root).unwrap();
+    assert!(!store.contains(crop));
+    b.farm_volumes(root, &store).unwrap();
+    assert_eq!(store.len(), 2);
+    b.dereference(root);
+    assert!(store.is_empty());
+}

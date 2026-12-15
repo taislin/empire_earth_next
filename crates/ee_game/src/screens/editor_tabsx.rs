@@ -722,8 +722,8 @@ pub fn seelx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
 pub fn sex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
     match op {
         EE_SCREENS_SEX_DEBUG_IDS | EE_SCREENS_SEX_SET_DEBUG_IDS => {
-            use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
-            let Some(mid) = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0)) else {
+            use crate::screens::editor_world::current_manager;
+            let Some(mid) = current_manager() else {
                 return 0;
             };
             ee_sim::scenario::store::with_manager_mut(mid, |mgr| {

@@ -85,6 +85,9 @@ struct Replay {
 }
 
 impl ViewHost for Replay {
+    fn free_camera(&mut self) -> bool {
+        self.view(EE_SCREENS_VIEW_SETTINGS, 0).free_camera
+    }
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView {
         *self.views.get(&(group, arg)).unwrap_or_else(|| panic!("no record of group {group} arg {arg}"))
     }

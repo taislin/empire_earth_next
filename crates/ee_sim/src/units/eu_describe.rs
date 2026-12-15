@@ -60,37 +60,27 @@ pub fn describe_long_text(f: &DescribeFields) -> String {
     s
 }
 
-#[cfg(not(test))]
-pub mod game {
-    use super::*;
-    use ee_base::ustring::EeUWideStringObj;
-
-    /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
-    pub fn ee_units_eu_describe(unit: crate::ids::UnitId, text: &mut EeUWideStringObj, long: bool) {
-        let Some(f) = crate::world::game_hooks::with_world(|w| {
-            let unit = w.units().get(unit)?;
-            let class = unit.unit.mUnitClass.and_then(|id| w.class(id));
-            let complex = unit.unit.mComplexUnit.is_some();
-            Some(DescribeFields {
-                id: unit.rts.mUnitID,
-                tile: (unit.rts.mTileX, unit.rts.mTileY),
-                resource_type: unit.unit.mResourceType,
-                resource_amount: unit.unit.mResourceAmount,
-                hit_points: unit.unit.mHitPoints,
-                complex,
-                unit_type: class.map_or(0, |c| c.fields.mUnitType),
-                max_hit_points: unit
-                    .unit
-                    .mStats
-                    .and_then(|id| w.upgrade(id.raw_u64()))
-                    .map_or(0, |s| s.fields.mMaxHitPoints),
-                has_resource: unit.unit.mResourceType != 0,
-                class_name: class.filter(|_| long && !complex).map(|c| c.name_str().to_owned()).unwrap_or_default(),
-            })
-        }) else {
-            return;
-        };
-        text.append_str(&if long { describe_long_text(&f) } else { describe_text(&f) });
+impl DescribeFields {
+    /// Read the base-unit text fields alongside any derived unit diagnostics.
+    pub fn read(w: &crate::World, unit: &crate::world::Unit, long: bool) -> Self {
+        let class = unit.unit.mUnitClass.and_then(|id| w.class(id));
+        let complex = unit.unit.mComplexUnit.is_some();
+        Self {
+            id: unit.rts.mUnitID,
+            tile: (unit.rts.mTileX, unit.rts.mTileY),
+            resource_type: unit.unit.mResourceType,
+            resource_amount: unit.unit.mResourceAmount,
+            hit_points: unit.unit.mHitPoints,
+            complex,
+            unit_type: class.map_or(0, |c| c.fields.mUnitType),
+            max_hit_points: unit
+                .unit
+                .mStats
+                .and_then(|id| w.upgrade(id.raw_u64()))
+                .map_or(0, |s| s.fields.mMaxHitPoints),
+            has_resource: unit.unit.mResourceType != 0,
+            class_name: class.filter(|_| long && !complex).map(|c| c.name_str().to_owned()).unwrap_or_default(),
+        }
     }
 }
 

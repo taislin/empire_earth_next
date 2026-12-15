@@ -32,8 +32,9 @@ use k::*;
 
 /// The world the levelling asks (the game's: cls_level_host.rs). Tiles are `EEMapTile*` (0: off the map).
 pub trait LevelHost {
-    /// `gWorld.GetMap()` (0: none); its `GetTile(x, y)`; a tile's `mHeight` and its store
-    fn map(&mut self) -> u64;
+    type Camera;
+    /// Return an origin only on a published map, paired with its camera owner.
+    fn origin(&mut self, x: i64, y: i64) -> Option<(u64, Self::Camera)>;
     fn map_tile(&mut self, x: i64, y: i64) -> u64;
     fn tile_height(&mut self, tile: u64) -> f32;
     fn set_tile_height(&mut self, tile: u64, height: f32);
@@ -48,14 +49,14 @@ pub trait LevelHost {
     fn class_of_type(&mut self, unit_type: u64) -> u64;
     /// a unit's tile, facing, class and player id
     fn unit_tile(&mut self, unit: u64) -> [i64; 2];
-    fn unit_facing(&mut self, unit: u64) -> u64;
+    fn unit_facing(&mut self, unit: u64) -> (u64, Self::Camera);
     fn unit_class(&mut self, unit: u64) -> u64;
     /// `class->CreateUnit(x, y, player, foundation, creator)->mComplexUnit`
     fn create_unit(&mut self, class: u64, x: i64, y: i64, player: i64, foundation: bool, creator: u64) -> u64;
     /// `unit->LinkPart(other)`, `unit->SetFacing(facing)`, `gCameraFollowing = false`
     fn link_part(&mut self, unit: u64, other: u64);
     fn set_facing(&mut self, unit: u64, facing: u64);
-    fn camera_following_off(&mut self);
+    fn camera_following_off(&mut self, camera: Self::Camera);
 }
 
 fn class<H: LevelHost + ?Sized>(h: &mut H, class: u64) -> EeUnitsUnitClassFields {
@@ -67,10 +68,7 @@ fn class<H: LevelHost + ?Sized>(h: &mut H, class: u64) -> EeUnitsUnitClassFields
 /// average); the space turret and the orbital station sit higher.
 pub fn level_ground<H: LevelHost + ?Sized>(h: &mut H, cls: u64, mesh: u64, x0: u64, y0: u64, z: &mut f32) {
     let c = class(h, cls);
-    let map = h.map();
-    if map == 0 || h.map_tile(x0 as i64, y0 as i64) == 0 {
-        return;
-    }
+    let Some((_, camera)) = h.origin(x0 as i64, y0 as i64) else { return };
     let unit_type = c.mUnitType as u64;
     let size = c.mTileSize as i64 as u64;
     let (xe, ye) = (x0.wrapping_add(size), y0.wrapping_add(size));
@@ -113,7 +111,7 @@ pub fn level_ground<H: LevelHost + ?Sized>(h: &mut H, cls: u64, mesh: u64, x0: u
             }
         }
         *z = BUILDING_Z_OFFSET + minimum;
-        h.camera_following_off();
+        h.camera_following_off(camera);
     } else if h.land_building(cls)
         && c.mTileSize as i64 == 1
         && unit_type != T_FARM
@@ -133,13 +131,7 @@ pub fn level_ground<H: LevelHost + ?Sized>(h: &mut H, cls: u64, mesh: u64, x0: u
 /// height.
 fn level<H: LevelHost + ?Sized>(h: &mut H, unit: u64, xs: (i64, i64), ys: (i64, i64)) {
     let at = h.unit_tile(unit);
-    if h.map() == 0 {
-        return;
-    }
-    let tile = h.map_tile(at[0], at[1]);
-    if tile == 0 {
-        return;
-    }
+    let Some((tile, _)) = h.origin(at[0], at[1]) else { return };
     let height = h.tile_height(tile);
     let mesh = h.map_mesh();
     for y in ys.0..=ys.1 {
@@ -171,7 +163,7 @@ pub fn level_runway<H: LevelHost + ?Sized>(h: &mut H, unit: u64, facing: u64) {
 /// `EEUnitClass::CreateRunways(airport, player, foundation)`: the three runway pieces in the airport's facing
 /// direction on levelled ground, each linked to the one before and facing as the airport.
 pub fn create_runways<H: LevelHost + ?Sized>(h: &mut H, cls: u64, unit: u64, player: i64, foundation: bool) {
-    let heading = h.unit_facing(unit);
+    let (heading, camera) = h.unit_facing(unit);
     let [mut x, mut y] = h.unit_tile(unit);
     let size = class(h, cls).mTileSize as i64;
     let runway = h.class_of_type(T_AIRPORT_RUNWAY);
@@ -195,7 +187,7 @@ pub fn create_runways<H: LevelHost + ?Sized>(h: &mut H, cls: u64, unit: u64, pla
     h.set_facing(first, heading);
     h.set_facing(second, heading);
     h.set_facing(third, heading);
-    h.camera_following_off();
+    h.camera_following_off(camera);
 }
 
 #[cfg(test)]
@@ -214,8 +206,10 @@ mod tests {
     }
 
     impl LevelHost for Mock {
-        fn map(&mut self) -> u64 {
-            1
+        type Camera = u64;
+        fn origin(&mut self, x: i64, y: i64) -> Option<(u64, u64)> {
+            let tile = self.map_tile(x, y);
+            (tile != 0).then_some((tile, 0))
         }
         fn map_tile(&mut self, x: i64, y: i64) -> u64 {
             if self.tiles.contains_key(&(x, y)) {
@@ -256,8 +250,8 @@ mod tests {
         fn unit_tile(&mut self, _unit: u64) -> [i64; 2] {
             [5, 5]
         }
-        fn unit_facing(&mut self, _unit: u64) -> u64 {
-            1
+        fn unit_facing(&mut self, unit: u64) -> (u64, u64) {
+            (1, unit)
         }
         fn unit_class(&mut self, _unit: u64) -> u64 {
             0
@@ -273,7 +267,8 @@ mod tests {
         fn set_facing(&mut self, unit: u64, facing: u64) {
             self.log.push(format!("facing {unit} {facing}"));
         }
-        fn camera_following_off(&mut self) {
+        fn camera_following_off(&mut self, camera: u64) {
+            assert_eq!(camera, if self.created == 0 { 0 } else { 50 });
             self.log.push("camera".into());
         }
     }

@@ -84,24 +84,33 @@ pub fn build_chunks() -> Vec<P> {
     let checksum = super::persistent::new_checksum(false);
     super::utilities::world_checksum(super::persistent::checksum_object(checksum));
     list.push(checksum);
-    list.push(super::persistent::new_seed(super::records::user_interface().seed()));
-    let map = super::persistent::new_object_chunk(PS_TAG_MAP, super::map::world_map());
-    super::persistent::chunk_unown(map);
-    list.push(map);
-    list.push(super::persistent::new_camera(super::camera_io::location()));
+    let ui = super::records::user_interface();
+    list.push(super::persistent::new_seed(ui.seed()));
+    list.push(super::persistent::borrowed_map(super::map::world_map(), ui.owner));
+    list.push(super::persistent::new_camera(
+        super::camera_io::CameraIoHost::new(ui.owner, &ui.session.camera).location(),
+    ));
     let scenario =
         super::persistent::new_object_chunk(PS_TAG_SCENARIO, super::records::g_fields().mScenarioManager as P);
     super::persistent::chunk_unown(scenario);
     list.push(scenario);
-    let effects = super::persistent::new_object_chunk(PS_TAG_EFFECTS, super::records::g_fields().mEffectManager as P);
+    let manager = super::records::g_fields().mEffectManager as P;
+    let effects = super::persistent::new_object_chunk(PS_TAG_EFFECTS, manager);
     super::persistent::chunk_unown(effects);
     list.push(effects);
     let environment =
         super::persistent::new_object_chunk(PS_TAG_ENVIRONMENT, super::records::g_fields().mEnvironmentManager as P);
     super::persistent::chunk_unown(environment);
     list.push(environment);
-    list.push(super::persist_parts::new_players(true));
-    list.push(super::persistent::new_world(true));
+    list.push(super::persist_parts::new_players(Some(ui.owner)));
+    let areas = (manager != 0)
+        .then(|| {
+            let effects =
+                *super::records::at_head_mut::<*mut ee_render::gfx::ffi_manager::EeGfxEffectManager>(manager, 0);
+            (!effects.is_null()).then(|| super::records::ref_of(effects).areas())
+        })
+        .flatten();
+    list.push(super::persistent::new_world(Some((ui.owner, &ui.session.camera)), areas));
     list.push(super::persistent::new_multiplayer());
     list.push(super::persist_parts::new_calamities());
     list
@@ -154,12 +163,6 @@ fn fill_header(name: &[u8], header: P, list: &[P]) {
 /// `&gGameState`.
 fn game_state() -> P {
     super::global_objects::gGameState.as_mut_ptr() as P
-}
-
-/// `GetIsLoadingScenario()`: set while Load reads a scenario file (was EESaveLoad.cpp's byte 0x531a40; the scenario
-/// manager's loader asks).
-pub fn ee_gamecpp_loading_scenario() -> bool {
-    ee_sim::scenario::store::with(ee_sim::scenario::store::ScenarioStore::loading_scenario)
 }
 
 /// `TrimAutoSaves("AutoSave*" + gSavedGameExtension, "data\\Saved Games\\", gAutoSaveCount)`: the autosaves past
@@ -238,20 +241,26 @@ fn delete_persistent(item: P) {
     super::persistent::delete_handle(item)
 }
 
-/// WriteSaveGameChunks: each listed chunk written to a file; on success the chunks deleted and the list emptied; the
-/// first error.
-fn write_chunks(list: &mut Vec<P>, file: P) -> i64 {
+/// The writer owns the chunk wrappers from before the header write until
+/// the last payload or the first error. Individual wrappers retain their
+/// existing ownership rules for game objects.
+struct SaveChunks(Vec<P>);
+
+impl Drop for SaveChunks {
+    fn drop(&mut self) {
+        for item in self.0.drain(..) {
+            delete_persistent(item);
+        }
+    }
+}
+
+fn write_chunks(list: &[P], file: P) -> i64 {
     let mut chunks: Vec<Chunk> = list.iter().map(|_| Chunk::new()).collect();
     let mut r = PF_OK;
     for (chunk, &item) in chunks.iter_mut().zip(list.iter()) {
         r = chunk.write_persistent(item, file);
         if r != PF_OK {
             break;
-        }
-    }
-    if r == PF_OK {
-        for item in list.drain(..) {
-            delete_persistent(item);
         }
     }
     drop(chunks);
@@ -267,12 +276,12 @@ fn hdr_versions(header: P) -> (u32, u32) {
 /// WriteSaveGame: a whole saved game (the header, then every chunk); the first error.
 fn write_save(name: &[u8], time: u32, file: P, other: P) -> i64 {
     let header = super::persist_parts::Header::new();
-    let mut list = build_chunks();
-    fill_header(name, header.0, &list);
+    let list = SaveChunks(build_chunks());
+    fill_header(name, header.0, &list.0);
     super::persist_parts::hdr_mut(header.0).mChecksum = time;
     let mut r = super::persist_parts::ee_gamecpp_hdr_save(header.0 as *mut c_void, file as *mut c_void) as i64;
     if r == PF_OK {
-        r = write_chunks(&mut list, other);
+        r = write_chunks(&list.0, other);
     }
     r
 }
@@ -284,7 +293,7 @@ pub fn ee_gamecpp_ps_load_saved_game_file(file: *mut c_void, reload: bool, quiet
     let r = if mute(true, quiet) == 0 && ee_gamecpp_ps_validate(file as *mut c_void, error_message() as *mut c_void) {
         let r = load_into_game(file, reload, game_state());
         if r == 0 {
-            unmute(true, quiet)
+            unmute(None, true, quiet)
         } else {
             r
         }
@@ -316,7 +325,7 @@ pub fn ee_gamecpp_ps_load_from_directory(
     {
         r = load_into_game(core::ptr::from_mut(&mut file.0) as P, reload, game_state());
         if r == PF_OK {
-            r = unmute(true, quiet);
+            r = unmute(None, true, quiet);
         }
     } else {
         r = PF_FAILED;
@@ -328,7 +337,13 @@ pub fn ee_gamecpp_ps_load_from_directory(
 }
 
 /// `SaveGame`: the game saved to a file in a directory with the sound muted; the first error.
-pub fn ee_gamecpp_ps_save_game(name: &[u8], time: u32, quiet: bool, directory: &[u8]) -> i32 {
+pub fn ee_gamecpp_ps_save_game(
+    owner: &crate::sim_world::WorldCell,
+    name: &[u8],
+    time: u32,
+    quiet: bool,
+    directory: &[u8],
+) -> i32 {
     let mut file = new_spec();
     // the original reads the physics CT count into a local it never uses (0x14d080)
     let mut r = open_save_file(&mut file.0, false, name, directory);
@@ -337,7 +352,7 @@ pub fn ee_gamecpp_ps_save_game(name: &[u8], time: u32, quiet: bool, directory: &
     }
     mute(false, quiet);
     r = save_to_file(&mut file.0, time);
-    unmute(false, quiet);
+    unmute(Some(owner), false, quiet);
     r as i32
 }
 
@@ -437,14 +452,15 @@ fn mute(loading: bool, quiet: bool) -> i64 {
 
 /// UnmuteAfterSaveLoad: the volumes restored after a save or a load; after a save the selection areas shown again,
 /// after a host's non-quiet load the main game form opened and the next render waited for.
-fn unmute(loading: bool, quiet: bool) -> i64 {
+fn unmute(owner: Option<&crate::sim_world::WorldCell>, loading: bool, quiet: bool) -> i64 {
     if !loading {
-        super::message::group_do(
-            crate::gamecpp::pobj(crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize)
-                .mActiveGroup
-                .raw(),
-            7,
-            0,
+        ee_sim::units::group_obj::show_selection_areas(
+            &mut ee_sim::units::group_host::GameGroups::for_owner(owner.expect("live save world owner")),
+            super::message::group(
+                crate::gamecpp::pobj(crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize)
+                    .mActiveGroup
+                    .raw(),
+            ),
         );
     }
     set_volume(false, f32::from_bits(MASTER_VOLUME.load(Ordering::Relaxed)));
@@ -496,7 +512,7 @@ fn save_to_file(spec: &mut ee_base::fs::spec::EeFsSpec, time: u32) -> i64 {
 
 /// LoadGameState: a saved game file loaded into a game state; 9 when it failed.
 fn load_game_state(state: P, file: P) -> i64 {
-    if loader_load(state, file) {
+    if loader_load(state, file).is_some() {
         PF_OK
     } else {
         PS_NOT_LOADED
@@ -507,22 +523,24 @@ fn load_game_state(state: P, file: P) -> i64 {
 /// it (the scenario editor and the multiplayer reload).
 fn reload_saved_game(file: P) -> i64 {
     let st = game_state();
-    super::state::ee_gamecpp_state_clear(st as *mut c_void);
-    let r = load_game_state(st, file);
-    if tail(st).mIsLoadedGame && r == PF_OK {
+    let owner = crate::sim_world::cell();
+    super::state::ee_gamecpp_state_clear(owner, st as *mut c_void);
+    let Some(owner) = loader_load(st, file) else { return PS_NOT_LOADED };
+    if tail(st).mIsLoadedGame {
         if !crate::screens::ui_objects::editor_form().is_null() {
             super::ui_editor_clear_selection();
         }
         crate::preload::ee_preload_wait_for_queue(super::globals::get!(gDataPreLoading));
-        super::world::clear_g_world();
+        super::world::clear_g_world(owner);
         super::world::ee_gamecpp_world_start_game(
+            owner,
             crate::gamecpp::gameops_direct::world_addr(0, &[], &[]) as usize as *mut c_void,
             st as *mut c_void,
             true,
         );
         super::state::ee_gamecpp_state_reset(st as *mut c_void);
     }
-    r
+    PF_OK
 }
 
 /// The problems the lobby's last saved-game check found (the screens' `kScratchLLMissing`, a C++
@@ -720,13 +738,13 @@ pub fn ee_gamecpp_ps_write_save(name: &[u8], time: u32, file: *mut c_void, other
 // ---------------------------------------------------------------------------------------------- the loader
 
 /// `EEGameStateLoader::Load`: a saved game or scenario file loaded into memory and the game state restored from it.
-fn loader_load(state: P, file: P) -> bool {
+fn loader_load(state: P, file: P) -> Option<&'static crate::sim_world::WorldCell> {
     let mut memory = super::persistent::MemFile::new(1000, 1);
     let source = ee_base::fs::CppFile(file as *mut c_void);
     let scenario = super::persist_text::is_scenario_file(source.file_name_bytes());
     ee_sim::scenario::store::during_load(scenario, || {
         if !(Pf(file).is_open() || Pf(file).open(PS_READ) == PF_OK) || memory.load(file) != PF_OK {
-            return false;
+            return None;
         }
         Pf(file).close();
         let result = load_game(state, memory.0, memory.0);
@@ -737,12 +755,15 @@ fn loader_load(state: P, file: P) -> bool {
 
 /// `EEGameStateLoader::Load`'s C++ entry.
 pub fn ee_gamecpp_loader_load(state: *mut c_void, file: *mut c_void) -> bool {
-    loader_load(state as P, file as P)
+    loader_load(state as P, file as P).is_some()
 }
 
-fn load_game(st: P, header_file: P, file: P) -> bool {
+fn load_game(st: P, header_file: P, file: P) -> Option<&'static crate::sim_world::WorldCell> {
     let header = super::persist_parts::Header::new();
-    let mut result = false;
+    // The destination owns every restored chunk and, on a reload,
+    // the subsequent teardown and installation of the new game.
+    let owner = crate::sim_world::cell();
+    let mut result = None;
     super::ts_lock(tail(st).mLock as P).write_lock(&ee_base::ts::PlatHost);
     super::state::ee_gamecpp_state_init(st as *mut c_void);
     if crate::screens::ui_objects::in_scenario_editor() {
@@ -760,44 +781,54 @@ fn load_game(st: P, header_file: P, file: P) -> bool {
         let tags = header_tags(header.0);
         // port (decision D6): the chunks of a save older than 0.255 hold Windows-1252 text, converted as it loads
         ee_base::ustring::ee_ustring_set_legacy_text_load(!ee_sim::save_versions::EESaveTextIsUtf8(hmaj, hmin));
-        if restore_persistents(st, &tags, file) == PF_OK {
-            result = true;
+        if restore_persistents(owner, st, &tags, file) == PF_OK {
+            result = Some(owner);
         }
         // (EEGameState::FinishLoad(hmaj, hmin): empty)
         ee_base::ustring::ee_ustring_set_legacy_text_load(false);
     }
-    if !result {
+    if result.is_none() {
         super::utilities::ee_gamecpp_report_load_failure(c"Load game file is corrupt.", false, std::ptr::null_mut());
-        super::state::ee_gamecpp_state_clear(st as *mut c_void);
+        super::state::ee_gamecpp_state_clear(owner, st as *mut c_void);
         // port: the failed load's teardown done (EE-SIM ends its wait for the game with it: a clean failure)
         ee_base::error::debug_out(b"EE load failure: Load game file is corrupt.\n");
     }
-    tail(st).mIsLoadedGame = result;
+    tail(st).mIsLoadedGame = result.is_some();
     super::ts_lock(tail(st).mLock as P).write_unlock(&ee_base::ts::PlatHost);
     result
 }
 
 /// ReadPersistent: the next chunk of a saved game and its persistent object made; the read error.
-fn read_persistent(file: P, out: &mut P) -> i64 {
+fn read_persistent(file: P, out: &mut P, destination: super::persistent::LoadDestination<'_>) -> i64 {
     let mut chunk = Chunk::new();
     *out = 0;
     let mut r = chunk.load_from_file(file);
     if r == PF_OK {
-        r = i64::from(super::persistent::load_chunk(&mut chunk.0, out));
+        r = i64::from(super::persistent::load_chunk(&mut chunk.0, out, destination));
     }
     r
 }
 
 /// `EEGameStateLoader::RestorePersistents`: every saved chunk in tag order into the game state while the load
 /// progress bar advances; 3 for an unknown tag or a chunk of the wrong type.
-fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
+fn restore_persistents(owner: &'static crate::sim_world::WorldCell, st: P, tags: &[i32], file: P) -> i64 {
+    use ee_sim::world::restore::Restorable;
+    // Keep the destination queue stable while each chunk loads and posts UI progress.
+    #[cfg(not(test))]
+    let session = owner.shared.clone();
+    #[cfg(test)]
+    let session = {
+        let _ = owner;
+        ee_sim::world::game_hooks::test_shared()
+    };
+    let destination = super::persistent::LoadDestination { owner, session: &session };
     let mut r = PF_OK;
     let n = tags.len();
     let mut i = 0;
     while i < n && r == PF_OK {
         crate::screens::ui_objects::ui_set_load_progress(i as f32 / n as f32 * 0.4 + 0.1);
         let mut item: P = 0;
-        r = read_persistent(file, &mut item);
+        r = read_persistent(file, &mut item, destination);
         if r != PF_OK {
             i += 1;
             continue;
@@ -820,9 +851,13 @@ fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
             PS_TAG_SEED => tail(st).mRandomSeed = super::persistent::seed_value(c) as i32,
             PS_TAG_EFFECTS => {
                 let manager = super::persistent::chunk_object(c);
-                super::app_direct_ops::st_delete_effects(tail(st).mEffectManager as P);
+                let old = tail(st).mEffectManager as P;
+                if old != 0 {
+                    session.restorables.unregister(Restorable::Effects(old));
+                    super::app_direct_ops::st_delete_effects(old);
+                }
                 tail(st).mEffectManager = manager as *mut _;
-                super::state::restorable_push_effects(manager);
+                session.restorables.push(Restorable::Effects(manager));
                 super::persistent::chunk_unown(c);
             }
             PS_TAG_CAMERA => {
@@ -833,7 +868,7 @@ fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
                 }
             }
             PS_TAG_MAP => {
-                super::app_direct_ops::st_delete_map(tail(st).mMap as P);
+                super::app_direct_ops::st_delete_map(owner, tail(st).mMap as P);
                 tail(st).mMap = super::persistent::chunk_object(c) as *mut _;
                 super::persistent::chunk_unown(c);
             }
@@ -846,14 +881,22 @@ fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
                 super::persistent::chunk_unown(c);
             }
             PS_TAG_CALAMITIES => {
+                let old = tail(st).mCalamityHelper as P;
+                if old != 0 {
+                    session.restorables.unregister(Restorable::Calamities(old));
+                }
                 super::state::ee_gamecpp_state_set_calamity_helper(st as *mut c_void, c as *mut c_void);
-                super::state::restorable_push_calamities(c);
+                session.restorables.push(Restorable::Calamities(c));
                 item = 0;
             }
             PS_TAG_ENVIRONMENT => {
                 let manager = super::persistent::chunk_object(c);
+                let old = tail(st).mEnvironmentManager as P;
+                if old != 0 {
+                    session.restorables.unregister(Restorable::Environment(old));
+                }
                 super::state::ee_gamecpp_state_set_environment(st as *mut c_void, manager as *mut c_void);
-                super::state::restorable_push_environment(manager);
+                session.restorables.push(Restorable::Environment(manager));
                 super::persistent::chunk_unown(c);
             }
             PS_TAG_MULTIPLAYER => {}
@@ -906,12 +949,10 @@ fn restore_players(st: P, helper: P) -> i64 {
                     super::state::loaded_push(pl);
                     for j in 0..super::state::players_len() {
                         // SAFETY: two live players (EEPlayer::RemoveAlly)
-                        ee_sim::units::player_rest::game::ee_units_player_rest(
-                            super::state::player(j) as *mut c_void,
-                            ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_REMOVE_ALLY,
+                        ee_sim::units::player_rest::remove_ally(
+                            &mut ee_sim::units::player_rest::game::Game,
+                            super::state::player(j) as u64,
                             pl as u64,
-                            0,
-                            0,
                         );
                     }
                     let options = crate::gamecpp::records::state_options_ptr(st);
@@ -1026,6 +1067,29 @@ fn delete_text_twin(s: &ee_base::fs::spec::EeFsSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_write_releases_only_owned_objects_including_unwritten_chunks() {
+        use super::super::{persistent, weather};
+        use std::sync::Arc;
+
+        let session = ee_sim::World::new().shared.clone();
+        let env = &session.environment;
+        let live = weather::new_manager(env.clone());
+        let before = Arc::strong_count(env);
+        let borrowed = persistent::new_object_chunk(PS_TAG_ENVIRONMENT, live);
+        persistent::chunk_unown(borrowed);
+        let owned = persistent::new_object_chunk(PS_TAG_ENVIRONMENT, weather::new_manager(env.clone()));
+        {
+            let chunks = SaveChunks(vec![persistent::new_seed(1), borrowed, owned]);
+            let file = persistent::MemFile::new(32, 1);
+            assert_eq!(Pf(file.0).f().delete(), 0);
+            assert_ne!(write_chunks(&chunks.0, file.0), PF_OK);
+        }
+        assert_eq!(Arc::strong_count(env), before);
+        assert!(Arc::ptr_eq(&weather::owner(live).unwrap(), env));
+        weather::delete_manager(live);
+    }
 
     #[test]
     fn the_text_twin_is_the_save_with_a_txt_extension() {

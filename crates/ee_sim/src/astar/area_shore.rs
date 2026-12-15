@@ -18,8 +18,11 @@ fn record() -> &'static EeAStarCmRecord {
     crate::astar::world_view::cm().expect("the continent manager")
 }
 
-fn shore(h: u64) -> Vec<EeHullPoint> {
-    objects::with_continent(h, |c| c.lists().map_or(Vec::new(), |l| l.shore().to_vec())).unwrap_or_default()
+fn shore(world: &crate::World, h: u64) -> Vec<EeHullPoint> {
+    let Some(objects::AreaPayload::Continent(c)) = world.areas().payload(h) else {
+        return Vec::new();
+    };
+    c.rec.lists().map_or(Vec::new(), |l| l.shore().to_vec())
 }
 
 /// The manager's queries the walk asks (the C++'s `EeShoreCallbacks` over `gContinentManager`).
@@ -46,7 +49,8 @@ impl ShoreHost for Manager {
 /// `GetShoreNextTo(id, out)`: the shore tiles (from the last) next to area `id` (every one for 0).
 pub fn ee_astar_continent_shore_next_to(h: u64, id: u16) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
-    for t in shore(h).iter().rev() {
+    let own = super::world_view::read_world(|w| shore(w, h));
+    for t in own.iter().rev() {
         if id == 0 || cm_queries::is_next_to_area(record(), t.x, t.y, id) {
             out.push((t.x, t.y));
         }
@@ -56,10 +60,10 @@ pub fn ee_astar_continent_shore_next_to(h: u64, id: u16) -> Vec<(i32, i32)> {
 
 /// `GetShoreInRegions(ids, out, kind)`: each shore tile found.
 pub fn ee_astar_continent_shore_in_regions(h: u64, ids: &[u16], kind: i32) -> Vec<(i32, i32)> {
-    let own = shore(h);
+    let (own, recording) = super::world_view::read_world(|w| (shore(w, h), w.shared.recording.clone()));
     let mut tiles = Vec::new();
     area_geom::shore_in_regions(&own, ids, kind == PATH_SPACE_REGION, &mut Manager, &mut tiles);
-    if let Some(mut record) = GeometryCapture::TopLevel.begin(Geometry::ShoreInRegions) {
+    if let Some(mut record) = GeometryCapture::TopLevel.begin(&recording, Geometry::ShoreInRegions) {
         points(&mut record, &own, false);
         record.i32(ids.len() as i32);
         for &i in ids {

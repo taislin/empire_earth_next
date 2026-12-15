@@ -320,21 +320,27 @@ struct Game<'t> {
     group: Option<GroupView<'t>>,
 }
 
-fn name(player: PlayerView<'_>, tech: u8, key: i64) -> String {
-    let mut b = [0u8; 256];
-    let n = crate::ai::names_db::name_copy(player.player().ai_session(), tech, key, &mut b);
-    String::from_utf8_lossy(&b[..n]).into_owned()
+/// The legacy order log kept the first 256 bytes, even for multibyte names.
+fn log_name(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).into_owned()
+}
+
+#[test]
+fn log_names_observe_the_original_byte_limit() {
+    assert_eq!(log_name(b"worker"), "worker");
+    let long = format!("{}é", "x".repeat(255));
+    assert_eq!(log_name(long.as_bytes()), format!("{}�", "x".repeat(255)));
 }
 
 impl OrderWorld for Game<'_> {
     fn class_name(&mut self, t: i64) -> String {
-        name(self.player, 0, t)
+        log_name(&crate::ai::names_db::class_name(self.player.player().ai_session(), t))
     }
     fn tech_name(&mut self, tech: i64) -> String {
-        name(self.player, 1, tech)
+        log_name(&crate::ai::names_db::tech_name(self.player.player().ai_session(), tech))
     }
     fn target(&mut self, id: i64) -> Option<(i64, u64, i64, i64)> {
-        let u = UnitView::by_id(self.t, id as u32)?;
+        let u = UnitView::of(self.t, crate::ids::SavedUnitId::new(id as u32))?;
         let c = u.class()?;
         let (x, y) = u.tile_xy();
         Some((c.unit_type() as i64, u.player().map_or(0, |p| u64::from(p.id())), x, y))
@@ -359,29 +365,28 @@ impl OrderWorld for Game<'_> {
 /// `EEPhysicsLogOrder` (`select` 0) and `EEPhysicsLogSelection` (1), while a game log is open (the C++ asks): the line
 /// for a human `player`'s message of type
 /// `ty` (its `EEMRecord::mRecord` bytes, or empty for a message that is not a record) at game time `time`;
-/// `group` is the player's `mActiveGroup`.
-pub fn ee_units_order_log(player: u64, group: u64, ty: u8, bytes: &[u8], time: u32, select: u8) {
-    if player == 0 {
-        return;
+/// The physics frame supplies the player selected by the message's originating
+/// slot. Resolve its group at the point of logging (after a selection executes).
+pub fn ee_units_order_log(
+    log: &crate::world::game_log::GameLog,
+    t: &WorldRead,
+    player: PlayerView<'_>,
+    ty: u8,
+    bytes: &[u8],
+    time: u32,
+    select: u8,
+) -> Option<String> {
+    if !player.player().is_human() {
+        return None;
     }
-    let line = crate::units::rec::with_read(|t| {
-        let w = crate::world::WorldView::global(t)?;
-        let p = (0..w.num_players() as usize).find_map(|i| w.player(i).filter(|p| p.handle() == player))?;
-        if !crate::units::uu_direct::with_game(|g| g.is_human(player)) {
-            return None;
-        }
-        let group = crate::units::rec::group_view(t, group);
-        let mut w = Game { t, player: p, group };
-        let id = u64::from(p.id());
-        if select != 0 {
-            let selected = units(&mut w);
-            super::notes::with(|d| select_line(&mut d.last_selection, id, &selected, u64::from(time)))
-        } else {
-            order_line(ty, &Wire { ty, record: bytes }, &mut w, u64::from(time), id)
-        }
-    });
-    if let Some(line) = line {
-        (crate::host::game().ee_game_log_line)(line.split('\0').next().unwrap_or_default().as_bytes());
+    let group = crate::units::rec::group_view(t, player.active_group_handle());
+    let mut w = Game { t, player, group };
+    let id = u64::from(player.id());
+    if select != 0 {
+        let selected = units(&mut w);
+        select_line(&mut log.last_selection.lock().unwrap_or_else(|e| e.into_inner()), id, &selected, u64::from(time))
+    } else {
+        order_line(ty, &Wire { ty, record: bytes }, &mut w, u64::from(time), id)
     }
 }
 

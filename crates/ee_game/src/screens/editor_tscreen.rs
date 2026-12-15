@@ -14,10 +14,6 @@ pub const EE_SCREENS_SETS_OP_SCREEN: u32 = 404;
 pub const EE_SCREENS_SETS_OP_SELECTION: u32 = 405;
 /// The current sub-screen i0's selection set to i1 (unless negative), whether it has one to i2 (unless negative).
 pub const EE_SCREENS_SETS_OP_SET_SELECTION: u32 = 406;
-/// Leaving (i0 = 0) or entering (1) the tab: the hide-UI box, the game view, the camera flags, the mini map's view,
-/// the manager redrawn and the current form's controls dirty (entering: the hide-UI event's views set, the box
-/// checked, the tab's group 14 enabled by id).
-pub const EE_SCREENS_SETS_OP_VIEW: u32 = 408;
 /// The shell p0's panel background drawn where it overlaps the rectangle p1, unless the editor's UI is hidden.
 /// -> the scenario's show debug ids flag.
 pub const EE_SCREENS_SETS_OP_DEBUG_IDS: u32 = 410;
@@ -508,6 +504,7 @@ impl TriggerEntries {
 }
 
 pub trait TriggerHost {
+    fn set_view(&mut self, editor: usize, enter: bool);
     fn op(&mut self, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32;
     fn entry_names(&mut self, page: i32) -> Vec<String>;
 }
@@ -616,7 +613,7 @@ impl TriggerTab {
     /// `Leave`: the hide-UI box hidden, the full game view, the sub-screens' groups disabled, the open entry stored,
     /// the sub-screen deactivated.
     pub fn leave<H: TriggerHost + ?Sized>(&self, h: &mut H) {
-        op(h, EE_SCREENS_SETS_OP_VIEW, [self.form, 0, 0], [0; 4], [0.0; 4]);
+        h.set_view(self.form, false);
         self.model.lock().trigger_screen_enabled = false;
         self.store_entry(h);
         self.screen_call(h, EE_SCREENS_SETS_SCREEN_DEACTIVATE);
@@ -764,7 +761,7 @@ impl TriggerTab {
     /// `Enter`: the game view above the panel, the hide-UI box shown and checked, the list refilled, the
     /// sub-screen's entry selected again when still valid, the sub-screen activated.
     pub fn enter<H: TriggerHost + ?Sized>(&self, h: &mut H) {
-        op(h, EE_SCREENS_SETS_OP_VIEW, [self.form, 0, 0], [1, 0, 0, 0], [0.0; 4]);
+        h.set_view(self.form, true);
         self.model.lock().trigger_screen_enabled = true;
         self.fill_list(h);
         let (s, has) = self.selection_of(h);
@@ -829,6 +826,9 @@ mod tests {
     }
 
     impl TriggerHost for Rec {
+        fn set_view(&mut self, _editor: usize, enter: bool) {
+            self.log.push((408, [i32::from(enter), 0, 0, 0]));
+        }
         fn entry_names(&mut self, page: i32) -> Vec<String> {
             (0..self.names[page as usize]).map(|row| format!("{page}-{row}")).collect()
         }

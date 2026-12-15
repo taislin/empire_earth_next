@@ -4,7 +4,7 @@ use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::EeGfxEffectRecord;
-use crate::gfx::raster::{EeGfxTexture, LogRaster, ModelVolumes};
+use crate::gfx::raster::{EeGfxTexture, LogRaster};
 
 struct Host {
     calls: Vec<String>,
@@ -97,7 +97,8 @@ impl Effect3DHost for Host {
     fn farm_opacity(&mut self, opacity: f32) -> f32 {
         opacity * 0.5
     }
-    fn set_scaled_volumes(&mut self, volumes: Option<ModelVolumes>) {
+    fn set_farm_model(&mut self, ground: EeGfxModel) {
+        let volumes = crate::gfx::raster_direct::bounding_volumes(ground);
         self.calls.push(format!("scaled {:?}", volumes.map(|v| v.radius)));
     }
 }

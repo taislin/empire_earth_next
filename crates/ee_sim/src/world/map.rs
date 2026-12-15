@@ -274,6 +274,9 @@ impl std::fmt::Debug for MapRenderSlot {
 /// Owned game map (`EEMap` + `RTSMap`) stored inside [`World`](crate::world::World).
 #[derive(Debug)]
 pub struct Map {
+    /// Sight notifications for this map go to its owning session, even
+    /// while another map is being staged.
+    pub(crate) sight_display: Option<crate::app::minimap::SightDisplay>,
     /// Engine map scalars (dimensions, tile size, `mSize`, player count, tiles-created flag).
     pub rts: EeUnitsRtsMapFields,
     /// Game map scalars (characteristics, base/cliff terrain, checksum cursor, tile counters).
@@ -308,10 +311,16 @@ impl Default for Map {
 }
 
 impl Map {
+    /// The installing session records terrain edits even on a staged map.
+    pub fn recording(&self) -> Option<&crate::app::capture::Recording> {
+        self.sight_display.as_ref().map(|display| display.recording.as_ref())
+    }
+
     /// Creates an empty map with the given tile scale (`mF1955F4`).
     pub fn new(scale: f32) -> Self {
         let rts = EeUnitsRtsMapFields { mF1955F4: scale, ..Default::default() };
         Self {
+            sight_display: None,
             rts,
             fields: EeUnitsMapFields::default(),
             tiles: Vec::new(),

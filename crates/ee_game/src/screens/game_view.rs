@@ -1,7 +1,7 @@
 //! The screens' read view of the game (round 4 of game screens B): the values and texts the screens read from the
 //! game settings, the session, the world, the players and the campaign and intro managers, a group at a time.
 //!
-//! `EEScreens.cpp`'s host had one C++ `case` per read (`return gFreeCamera;`, `theText = gPlayerName;`). A read is
+//! The camera reads its live session flag directly. A grouped read is
 //! now answered here: the op names its group ([`group_of`]), one C++ fill (`ee_screenscpp_game_view`, or
 //! `ee_screenscpp_game_texts` for the texts) copies that group's values into a record ([`EeScreensGameView`]) or a
 //! 0-joined text block at the moment of the read, and [`value`] picks the op's answer from it. A group holds only
@@ -135,6 +135,7 @@ pub struct EeScreensGameView {
     /// `gCameraMaxZoom`, `gHiddenUnitsMode`.
     pub zoom_enabled: bool,
     pub difficulty: i32,
+    #[cfg(test)]
     pub free_camera: bool,
     pub screen_active: bool,
     pub saved_main_form: bool,
@@ -189,6 +190,8 @@ pub struct EeScreensGameView {
 
 /// What the view's ops reach outside the crate.
 pub(crate) trait ViewHost {
+    /// Camera state belongs to the active manager, independent of display settings.
+    fn free_camera(&mut self) -> bool;
     /// A group's values (`ee_screenscpp_game_view`).
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView;
     /// A text group's texts, each ended by a 0 byte (`ee_screenscpp_game_texts`).
@@ -237,8 +240,6 @@ pub(crate) fn group_of(op: u32) -> Option<(u32, u32)> {
         | EE_SCREENS_GAME_CAM_GRAB_SPEED
         | EE_SCREENS_GAME_CAM_ZOOM_ENABLED
         | EE_SCREENS_GAME_DIFFICULTY
-        | EE_SCREENS_GAME_FREE_CAMERA
-        | EE_SCREENS_GAME_CAM_FREE
         | EE_SCREENS_GAME_SCREEN_ACTIVE
         | EE_SCREENS_GAME_SAVED_MAIN_FORM
         | EE_SCREENS_GAME_CAM_MAX_ZOOM
@@ -289,7 +290,6 @@ pub(crate) fn value(op: u32, a: u32, v: &EeScreensGameView) -> u32 {
         // (a: the wheel's gZoomEnabled, else the settings')
         EE_SCREENS_GAME_CAM_ZOOM_ENABLED => b(if a != 0 { v.zoom_enabled } else { v.settings_zoom_enabled }),
         EE_SCREENS_GAME_DIFFICULTY => v.difficulty as u32,
-        EE_SCREENS_GAME_FREE_CAMERA | EE_SCREENS_GAME_CAM_FREE => b(v.free_camera),
         EE_SCREENS_GAME_SCREEN_ACTIVE => b(v.screen_active),
         EE_SCREENS_GAME_SAVED_MAIN_FORM => b(v.saved_main_form),
         EE_SCREENS_GAME_CAM_MAX_ZOOM => v.max_zoom.to_bits(),
@@ -333,6 +333,9 @@ pub(crate) fn value(op: u32, a: u32, v: &EeScreensGameView) -> u32 {
 /// The ops the view answers: the reads, the sound objects', the chat log's count, the form question, the loading
 /// screen's slot and the two colour ops. `None` for the others (the C++ host's).
 pub(crate) fn op<H: ViewHost + ?Sized>(h: &mut H, op: u32, a: u32, b: u32) -> Option<u32> {
+    if matches!(op, EE_SCREENS_GAME_FREE_CAMERA | EE_SCREENS_GAME_CAM_FREE) {
+        return Some(u32::from(h.free_camera()));
+    }
     if let Some((group, arg)) = group_of(op) {
         return Some(value(op, a, &h.view(group, arg)));
     }

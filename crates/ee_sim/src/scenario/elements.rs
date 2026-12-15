@@ -12,10 +12,8 @@ use crate::scenario::fields::{
     condition_defaults, effect_defaults, object_defaults, EeScenarioConditionFields, EeScenarioEffectFields,
     EeScenarioMessageFields, EeScenarioObjectFields, EeScenarioTriggerFields,
 };
-use crate::scenario::lists::{
-    EE_SCENARIO_LIST_AREAS, EE_SCENARIO_LIST_CONDITIONS, EE_SCENARIO_LIST_EFFECTS, EE_SCENARIO_LIST_OBJECTS,
-    EE_SCENARIO_LIST_PENDING, EE_SCENARIO_LIST_TRIGGERS,
-};
+#[cfg(test)]
+use crate::scenario::lists::ScenarioElementKind;
 use crate::scenario::manager::EeScenarioUnitClassMedia;
 use crate::wide_text::WideText;
 use crate::world::unit_arrays::VecMember;
@@ -539,27 +537,14 @@ impl Default for EESMMediaStrings {
     }
 }
 
-/// Whether `kind` names a list of elements (`EE_SCENARIO_LIST_*`: every element is a Rust record).
-pub fn is_record(kind: u32) -> bool {
-    matches!(
-        kind,
-        EE_SCENARIO_LIST_TRIGGERS
-            | EE_SCENARIO_LIST_CONDITIONS
-            | EE_SCENARIO_LIST_AREAS
-            | EE_SCENARIO_LIST_OBJECTS
-            | EE_SCENARIO_LIST_EFFECTS
-            | EE_SCENARIO_LIST_PENDING
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scenario::fields::{EeScenarioTConditionWrapper, EeScenarioTEffectWrapper};
     use crate::scenario::store::{self, ScenarioElement};
 
-    fn with_new(list: u32, set_id: Option<u32>, f: impl FnOnce(&mut ScenarioElement)) {
-        let id = store::new_element(list).expect("valid element kind");
+    fn with_new(list: ScenarioElementKind, set_id: Option<u32>, f: impl FnOnce(&mut ScenarioElement)) {
+        let id = store::new_element(list);
         if let Some(v) = set_id {
             store::set_element_id(id, v);
         }
@@ -569,7 +554,7 @@ mod tests {
 
     #[test]
     fn a_condition_starts_with_the_defaults_and_empty_strings() {
-        with_new(EE_SCENARIO_LIST_CONDITIONS, Some(7), |e| {
+        with_new(ScenarioElementKind::Conditions, Some(7), |e| {
             let c = e.as_condition_mut().unwrap();
             assert_eq!(c.mFields.mID, 7);
             c.mFields.mID = 0;
@@ -580,7 +565,7 @@ mod tests {
 
     #[test]
     fn an_area_starts_unset_and_frees_its_tiles() {
-        with_new(EE_SCENARIO_LIST_AREAS, None, |e| {
+        with_new(ScenarioElementKind::Areas, None, |e| {
             let a = e.as_area_mut().unwrap();
             assert_eq!(a.mFields, EeScenarioAreaFields::defaults());
             a.mTiles.push(EeScenarioAreaPoint { mX: 3, mY: 4 });
@@ -590,7 +575,7 @@ mod tests {
 
     #[test]
     fn an_object_is_named_none_and_frees_its_units() {
-        with_new(EE_SCENARIO_LIST_OBJECTS, Some(9), |e| {
+        with_new(ScenarioElementKind::Objects, Some(9), |e| {
             let o = e.as_object_mut().unwrap();
             assert_eq!(o.mFields.mL64, 9);
             o.mFields.mL64 = 0;
@@ -603,7 +588,7 @@ mod tests {
 
     #[test]
     fn an_effect_resets_copies_and_frees() {
-        let e_id = store::new_element(EE_SCENARIO_LIST_EFFECTS).unwrap();
+        let e_id = store::new_element(ScenarioElementKind::Effects);
         store::with_effect_mut(e_id, |e| {
             assert_eq!(e.mFields, effect_defaults());
             assert!(e.mName.bytes_vec().is_empty() && e.mObjects.is_empty());
@@ -614,7 +599,7 @@ mod tests {
             e.mObjects.push(4);
         })
         .unwrap();
-        let c_id = store::new_element(EE_SCENARIO_LIST_PENDING).unwrap();
+        let c_id = store::new_element(ScenarioElementKind::Pending);
         store::set_element_id(c_id, 6);
         store::with_two_elements(c_id, e_id, |dst, src| {
             dst.as_effect_mut().unwrap().copy_from(src.as_effect().unwrap());
@@ -632,37 +617,40 @@ mod tests {
 
     #[test]
     fn a_trigger_starts_with_one_entry_of_each_and_copies() {
-        use crate::scenario::trigger_members::{member, EE_SCENARIO_TRM_COPY, EE_SCENARIO_TRM_SET_OPERATOR};
-        let p = store::new_element(EE_SCENARIO_LIST_TRIGGERS).unwrap();
-        let q = store::new_element(EE_SCENARIO_LIST_TRIGGERS).unwrap();
-        store::with_trigger(p, |t| {
+        use crate::scenario::trigger_members::TriggerList;
+        let mut world = crate::World::new();
+        let p = world.scenario_mut().new_element(ScenarioElementKind::Triggers);
+        let q = world.scenario_mut().new_element(ScenarioElementKind::Triggers);
+        {
+            let t = world.scenario().element(p).unwrap().as_trigger().unwrap();
             assert!(t.mFields.mIsOn && !t.mFields.mIsLooping && t.mFields.mID == 0);
             assert_eq!((t.mConditions.len(), t.mEffects.len()), (1, 1));
-        })
-        .unwrap();
+        }
         // an operator on the last effect entry appends one
-        let g = &mut crate::scenario::trigger_members::GameTrHost;
-        member(g, p.to_raw() as i64, EE_SCENARIO_TRM_SET_OPERATOR, 1, 0, 1, 0);
-        store::with_trigger_mut(p, |t| {
+        world.scenario_mut().trigger_entries(p).set_operator(TriggerList::Effects, 0, 1);
+        {
+            let t = world.scenario_mut().element_mut(p).unwrap().as_trigger_mut().unwrap();
             assert_eq!(t.mEffects.len(), 2);
             let mut start = WideText::from_bytes(b"Start");
             assign_wide(&mut t.mName, &start);
             free_wide(&mut start);
-        })
-        .unwrap();
-        store::set_element_id(p, 5);
-        member(g, q.to_raw() as i64, EE_SCENARIO_TRM_COPY, 0, p.to_raw() as i64, 0, 0);
-        let first_effect = store::with_trigger(q, |c| {
+        }
+        *world.scenario_mut().element_mut(p).unwrap().id_mut() = 5;
+        world.scenario_mut().copy_trigger(q, p);
+        {
+            let store = world.scenario();
+            let c = store.element(q).unwrap().as_trigger().unwrap();
             assert_eq!((c.mName.bytes_vec().as_slice(), c.mFields.mID, c.mEffects.len()), (&b"Start"[..], 5, 2));
-            c.mEffects.as_slice()[0]
-        })
-        .unwrap();
-        assert_eq!(store::eff_entry(first_effect).unwrap().mOperator, 1);
-        let first_condition = store::with_trigger(p, |t| t.mConditions.as_slice()[0]).unwrap();
-        assert_eq!(store::cond_entry(first_condition).unwrap(), EeScenarioTConditionWrapper::default());
+            assert_eq!(store.eff_entry(c.mEffects.as_slice()[0]).unwrap().mOperator, 1);
+            let source = store.element(p).unwrap().as_trigger().unwrap();
+            assert_eq!(
+                store.cond_entry(source.mConditions.as_slice()[0]).copied().unwrap(),
+                EeScenarioTConditionWrapper::default()
+            );
+        }
         let _ = EeScenarioTEffectWrapper::default();
-        store::remove_element(p);
-        store::remove_element(q);
+        world.scenario_mut().remove_element(p);
+        world.scenario_mut().remove_element(q);
     }
 
     #[test]

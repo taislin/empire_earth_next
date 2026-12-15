@@ -2,7 +2,8 @@
 use crate::screens::portrait::{self, PortraitHost};
 
 #[derive(Default)]
-struct HudPortrait {
+struct HudPortrait<'a> {
+    owner: Option<&'a crate::sim_world::WorldCell>,
     unit: usize,
     state: i64,
     top: bool,
@@ -10,7 +11,7 @@ struct HudPortrait {
     help: String,
 }
 
-impl PortraitHost for HudPortrait {
+impl PortraitHost for HudPortrait<'_> {
     fn op(&mut self, op: u32, a: i64, b: i64, f: &mut [f32]) -> i64 {
         use crate::screens::{
             hud_sends, hud_views, portrait::*, str_direct, tech_direct, ui14a_direct, ui15a_direct, uit_direct,
@@ -36,16 +37,10 @@ impl PortraitHost for HudPortrait {
             }
             EE_SCREENS_PT_OP_CONTAINS => return self.top as i64,
             EE_SCREENS_PT_OP_BUILDING => return ui15a_direct::portrait_unit_building(self.unit) as i64,
-            EE_SCREENS_PT_OP_ALIVE => {
-                return (uit_direct::portrait_unit_alive(self.unit) && uit_direct::mg_unit_complex(self.unit) != 0)
-                    as i64
-            }
+            EE_SCREENS_PT_OP_ALIVE => return uit_direct::portrait_unit_alive(self.unit) as i64,
             EE_SCREENS_PT_OP_SCALE => {
-                if !uit_direct::pt_node_makes_unit(a as usize) {
-                    return -1;
-                }
-                let upgrade = ui14a_direct::portrait_upgrade(self.unit, a as usize);
-                return if upgrade == 0 { -1 } else { uit_direct::pt_upgrade_build_scale(upgrade).to_bits() as i64 };
+                return uit_direct::portrait_build_scale(self.unit, a as usize)
+                    .map_or(-1, |scale| scale.to_bits() as i64);
             }
             EE_SCREENS_PT_OP_HELP_RESEARCH | EE_SCREENS_PT_OP_HELP_IMPROVEMENT => {
                 str_direct::pt_strings_clear();
@@ -65,7 +60,7 @@ impl PortraitHost for HudPortrait {
             }
             EE_SCREENS_PT_OP_NODE => return tech_direct::pt_node(a) as i64,
             EE_SCREENS_PT_OP_RESEARCHED => return ui14a_direct::pt_researched(a as usize),
-            EE_SCREENS_PT_OP_BUILD_TIME => return uit_globals::pt_node_build_time(a as usize),
+            EE_SCREENS_PT_OP_BUILD_TIME => return uit_globals::pt_node_build_time(self.owner, a as usize),
             EE_SCREENS_PT_OP_IMPROVEMENT_LEVEL => return ui15a_direct::pt_improvement_level(a as usize, b),
             EE_SCREENS_PT_OP_IMPROVEMENT_TIME => {
                 return if a == 1 {
@@ -113,12 +108,13 @@ pub(crate) fn hud_portrait(unit: usize) -> crate::iced_ui::hud_model::SelectedPo
     }
 }
 
-pub(crate) fn cancel_hud(id: u32, top: bool) {
-    let unit = crate::rts::units::ee_rts_unit_resolve(id) as usize;
+pub(crate) fn cancel_hud(owner: &crate::sim_world::WorldCell, id: u32, top: bool) {
+    let unit =
+        owner.inspect(std::panic::Location::caller(), |w| ee_sim::units::ffi::UnitLookup::Live.resolve_in(w, id));
     if unit == 0 {
         return;
     }
-    let mut host = HudPortrait { unit, top, ..Default::default() };
+    let mut host = HudPortrait { owner: Some(owner), unit, top, ..Default::default() };
     portrait::update(&mut host);
     portrait::mouse_down(&mut host);
 }

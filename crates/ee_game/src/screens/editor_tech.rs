@@ -4,16 +4,14 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
 use crate::screens::editor_players::EE_SCREENS_SEPL_OP_EPOCH_RANGE;
-use crate::screens::editor_seax::{
-    EE_SCREENS_SEAX_PLAYER_OBSERVER, EE_SCREENS_SEAX_PLAYER_START_EPOCH, EE_SCREENS_SEAX_RTS_UNIT_PLAYER_ID,
-};
+use crate::screens::editor_seax::{EE_SCREENS_SEAX_PLAYER_OBSERVER, EE_SCREENS_SEAX_PLAYER_START_EPOCH};
 use crate::screens::editor_sepl::{
     EE_SCREENS_SEPX_AI_GET, EE_SCREENS_SEPX_AI_SET, EE_SCREENS_SEPX_CITIZENS, EE_SCREENS_SEPX_CURRENT_EPOCH,
     EE_SCREENS_SEPX_END_EPOCH, EE_SCREENS_SEPX_LOS, EE_SCREENS_SEPX_START_EPOCH,
 };
 use crate::tech_tree::objects as to;
 use ee_sim::cp::fields::EeCpFields;
-use ee_sim::tech::nodes::{EeTechTreeFields, EeTechTreeOp};
+use ee_sim::tech::nodes::EeTechTreeFields;
 use ee_sim::world::player_fields::{with_computer_fields_mut, with_player_fields};
 
 /// Runs `f` on `player->GetTechTree()`'s record.
@@ -69,9 +67,16 @@ pub(crate) fn sepx(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
 pub(crate) fn sepl(op: u32, i: &[i32; 4]) -> Option<i32> {
     (op == EE_SCREENS_SEPL_OP_EPOCH_RANGE).then(|| {
         let player = to::world_player(i64::from(i[0]));
-        to::tree_walk(to::player_tree(player), EeTechTreeOp::ResetEpochRange, i[1], i[2]);
+        crate::tech_tree::host::Game.tree(to::player_tree(player)).reset_epoch_range(i[1], i[2]);
         0
     })
+}
+
+pub(crate) fn owner_id(handle: usize) -> i32 {
+    super::hud_views::unit_owner(crate::gamecpp::records::UnitKey::Handle(handle), |_, _, player| {
+        Some(player.id() as i32)
+    })
+    .unwrap_or(0)
 }
 
 /// The actions' statement `op` of `ee_screenscpp_seax` (`p` the player).
@@ -79,13 +84,6 @@ pub(crate) fn seax(op: u32, p: usize) -> Option<isize> {
     Some(match op {
         EE_SCREENS_SEAX_PLAYER_START_EPOCH => with_player_tree(p, |t| t.mStartEpoch as i32 as isize),
         EE_SCREENS_SEAX_PLAYER_OBSERVER => with_player_fields(p as u64, |rts, _| isize::from(rts.mObserverMode))?,
-        // unit p's player's id
-        EE_SCREENS_SEAX_RTS_UNIT_PLAYER_ID => {
-            // SAFETY: the editor holds the world; p the live unit
-            let t = crate::gamecpp::records::world_read();
-            let player = crate::gamecpp::records::arena_unit_view(&t, p as u64).and_then(|u| u.player())?;
-            player.id() as i32 as isize
-        }
         _ => return None,
     })
 }

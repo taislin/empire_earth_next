@@ -4,7 +4,7 @@
 //! crops) the queue refreshes and the draw renders at the farm unit's opacity. The models are made, filled and placed
 //! through a draw list (`create_model`, `create_sub_model`, `store_mesh`, `material_ranges`, `copy_vertices`),
 //! all built in Rust; the record keeps their handles (`farm`), released with the effect. The unit's physical model
-//! takes the ground's bounding volumes (`set_scaled_volumes`), not the model. The C++ keeps `IsTileVisible` (the
+//! takes the ground's bounds and combat collision handle (`set_farm_model`). The C++ keeps `IsTileVisible` (the
 //! farm's tiles or a doppelganger) and `ElevationChanged`'s rectangle test (then `Rebuild`).
 //!
 //! Step, Load, Save and the builds are simulation-side (`Step` builds the crops, sways them and hands the ground model
@@ -546,8 +546,7 @@ pub fn farm_effect<H: Effect3DHost>(
                     }
                 }
             }
-            let volumes = x.bounding_volumes(f(r).ground);
-            h.set_scaled_volumes(volumes);
+            h.set_farm_model(f(r).ground);
             OK
         }
         _ => 0,

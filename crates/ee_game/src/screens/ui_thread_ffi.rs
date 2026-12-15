@@ -1,7 +1,6 @@
-//! `extern "C"` for the UI thread's message switch and the game window's events (`ui_thread.rs`). The message host
-//! is Rust's (`ui_message_calls.rs` last); the events' is `ee_screenscpp_ui_event` (`User Interface Thread/EEUserInterface.cpp`).
+//! Dispatch thread messages on their receiving UI and handle window events.
 
-use core::ffi::c_void;
+use super::ui_objects::EeScreensUserInterfaceFields;
 
 use crate::screens::ui_thread::{handle_event, handle_message, EventState, UiHost};
 
@@ -10,11 +9,23 @@ mod sys {
     extern "C" {}
 }
 
-struct MessageHost(*mut c_void);
+struct MessageHost<'a>(&'a EeScreensUserInterfaceFields);
 
-impl UiHost for MessageHost {
-    fn discard_chat(&mut self, entry: usize) {
-        super::chat_log_ffi::ee_screens_chat_entry_free(entry);
+impl UiHost for MessageHost<'_> {
+    fn take_chat(&mut self, entry: usize) -> Option<super::chat_log::ChatLogEntry> {
+        self.0.session.ui.take_chat(entry)
+    }
+
+    fn show_chat(&mut self, line: &super::chat_log::ChatLogEntry) {
+        if super::ui_message_calls::main_form(&mut super::game_cpp::Ffi) != 0 {
+            let name = String::from_utf8_lossy(&line.name).into_owned();
+            let text = String::from_utf8_lossy(&line.text).into_owned();
+            crate::iced_ui::hud_model::chat::post(name, text, line.colour, line.time);
+        }
+    }
+
+    fn log_chat(&mut self, line: super::chat_log::ChatLogEntry) {
+        super::chat_log_ffi::add(line);
     }
 
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
@@ -33,7 +44,14 @@ impl UiHost for MessageHost {
         if let Some(r) = crate::screens::ui_calls::ui_message(&mut crate::screens::game_cpp::Ffi, op, a) {
             return r;
         }
-        crate::screens::ui_message_calls::ui_message(&mut crate::screens::game_cpp::Ffi, self.0 as usize, op, a, b, c)
+        crate::screens::ui_message_calls::ui_message(
+            &mut crate::screens::game_cpp::Ffi,
+            core::ptr::from_ref(self.0) as usize,
+            op,
+            a,
+            b,
+            c,
+        )
     }
 }
 
@@ -48,9 +66,9 @@ impl UiHost for EventHost {
     }
 }
 
-/// `EEUserInterface::HandleMessage`: the thread message `message` with its two parameters, on the UI object `ui`.
-pub fn ee_screens_ui_message(ui: *mut c_void, message: u32, p1: i64, p2: i64) {
-    handle_message(&mut MessageHost(ui), message, p1, p2);
+/// `EEUserInterface::HandleMessage`: the thread message `posted` with its two parameters, on the UI object `ui`.
+pub(super) fn ee_screens_ui_message(ui: &EeScreensUserInterfaceFields, posted: ee_base::ts::EeTsPosted) {
+    handle_message(&mut MessageHost(ui), posted.message, posted.parameter1 as i64, posted.parameter2 as i64);
 }
 
 static SCREENS_UI_EVENT_STATE: EventState = EventState::new();

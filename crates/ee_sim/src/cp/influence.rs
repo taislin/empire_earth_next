@@ -184,29 +184,67 @@ pub fn enemy_indices(
 }
 
 /// [`enemy_indices`] over the world's views: `player`'s slot of `world`.
-pub fn world_enemies(world: u64, player: u32, players: u32, with_first: bool) -> Option<Vec<usize>> {
-    if world == 0 {
-        return None;
-    }
-    crate::cp::cp_world_read(|t| {
-        let w = WorldView::global(t)?;
-        let me: Option<PlayerView<'_>> = w.player(player as usize);
-        enemy_indices(
-            players,
-            with_first,
-            me.as_ref().map(|p| p.handle()),
-            |i| w.player(i).map(|p| (p.handle(), p.id())),
-            |id| me.as_ref().is_some_and(|p| p.enemy(id as usize) != 0),
-        )
-    })
+pub fn world_enemies(world: &WorldView<'_>, player: u32, players: u32, with_first: bool) -> Option<Vec<usize>> {
+    let me: Option<PlayerView<'_>> = world.player(player as usize);
+    enemy_indices(
+        players,
+        with_first,
+        me.as_ref().map(|p| p.handle()),
+        |i| world.player(i).map(|p| (p.handle(), p.id())),
+        |id| me.as_ref().is_some_and(|p| p.enemy(id as usize) != 0),
+    )
 }
 
-/// A unit's owner id and class influence (`mPlayer->mPlayerID`, `mUnitClass->mInfluence`) through the views.
-pub fn unit_influence(unit: u64) -> Option<(u32, i32)> {
-    crate::cp::read_unit(unit, |w, u| {
-        let influence = u.class_in(w)?.unit_class().fields.mInfluence;
-        Some((u.player_in(w)?.id(), influence))
-    })?
+/// Placement and region changes skip zero-influence classes. Final removal
+/// still clamps both values at zero even when the class contributes nothing.
+#[derive(Clone, Copy)]
+pub(crate) enum InfluenceChange {
+    Place,
+    Enter(i32, i32),
+    Leave,
+    Remove,
+}
+
+pub(crate) struct UnitInfluence {
+    player: u32,
+    value: i32,
+    tile: (i32, i32),
+    add: bool,
+}
+
+impl InfluenceChange {
+    fn read(self, world: &crate::World, unit: crate::world::UnitView<'_>) -> Option<UnitInfluence> {
+        let value = unit.class_in(world)?.unit_class().fields.mInfluence;
+        if value == 0 && !matches!(self, Self::Remove) {
+            return None;
+        }
+        let player = unit.player_in(world)?.id();
+        let tile = match self {
+            Self::Enter(x, y) => (x, y),
+            _ => (unit.rts_fields().mTileX, unit.rts_fields().mTileY),
+        };
+        Some(UnitInfluence { player, value, tile, add: matches!(self, Self::Place | Self::Enter(..)) })
+    }
+
+    /// Resolve the table, owner, class and position in the same generation.
+    pub(crate) fn prepare(self, handle: u64) -> Option<(usize, UnitInfluence)> {
+        crate::cp::read_unit(handle, |world, unit| {
+            let movement = self.read(world, unit)?;
+            let (table, _) = crate::world::WorldView::from_world(world)?.influence_table()?;
+            Some((std::ptr::from_ref(table) as usize, movement))
+        })?
+    }
+}
+
+impl UnitInfluence {
+    pub(crate) fn apply(self, table: &mut EeCpInfluence) {
+        let (x, y) = self.tile;
+        if self.add {
+            table.add(self.player, self.value, x, y);
+        } else {
+            table.remove(self.player, self.value, x, y);
+        }
+    }
 }
 
 #[cfg(test)]

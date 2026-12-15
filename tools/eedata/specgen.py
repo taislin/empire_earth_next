@@ -176,7 +176,9 @@ def static_assert_size(name):
     if name in overlay.RUST_STRUCTS:
         m = re.search(r'assert!\(\s*(?:core|std)::mem::size_of::<' + overlay.RUST_STRUCTS[name] +
                       r'>\(\)\s*==\s*(0x[0-9a-fA-F]+|\d+)\s*\)', text)
-        return (int(m.group(1), 0), 'static_assert') if m else (None, None)
+        if not m:
+            raise SystemExit(f'{name}: no size assertion for {overlay.RUST_STRUCTS[name]} in {overlay.STRUCT_SOURCES[name]}')
+        return int(m.group(1), 0), 'static_assert'
     m = re.search(r'static_assert\s*\(\s*sizeof\s*\(\s*' + name + r'\s*\)\s*==\s*(0x[0-9a-fA-F]+|\d+)', text)
     if m:
         return int(m.group(1), 0), 'static_assert'

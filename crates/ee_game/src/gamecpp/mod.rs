@@ -32,6 +32,7 @@ pub mod game_actions_cpp_host;
 pub(crate) mod gameops_direct;
 mod gfxops_direct;
 pub(crate) use gfxops_direct::window_size as game_window_size;
+pub(crate) mod ghost_preview;
 pub mod graphics;
 pub mod message;
 pub mod startup;
@@ -53,7 +54,6 @@ pub mod calamity_hosts;
 pub mod effect_host;
 pub mod map;
 pub mod minimap;
-pub mod pm_host;
 pub mod tile;
 //
 //
@@ -107,6 +107,7 @@ pub(crate) mod rmap_host;
 /// cbindgen:ignore
 #[cfg(not(test))]
 pub(crate) mod scenario_host;
+pub(crate) mod scenario_text;
 #[cfg(not(test))]
 pub(crate) mod scenario_world;
 pub mod utilities;
@@ -132,8 +133,6 @@ pub mod ro_misc;
 pub mod ro_models;
 pub mod ro_raster;
 pub mod unit_gfx;
-pub mod unit_map;
-pub mod unit_media;
 //
 //
 
@@ -142,6 +141,7 @@ pub mod ambient_io;
 pub(crate) mod app_direct;
 pub(crate) mod app_direct_ops;
 pub mod camera_io;
+pub(crate) mod game_over;
 pub mod music_io;
 pub mod options;
 pub mod preferences;
@@ -230,11 +230,7 @@ pub enum EeGameCpp {
     FileSpecNew,
     FileSpecSetStartupData,
     FileSpecSetVolumeStartup,
-    FwGeffDeref,
-    FwGeffLoad,
-    FwGeffRef,
-    FwGeffUnload,
-    FxFileSpecDelete,
+    FxFileSpecDelete = Self::FileSpecSetVolumeStartup as u32 + 5,
     MemFileDelete = Self::FxFileSpecDelete as u32 + 2,
     MemFileNew,
     OptPlayer,
@@ -274,8 +270,7 @@ pub fn cpo<'a>(cp: P) -> &'a mut ee_sim::cp::objects::EeCpObjects {
 
 /// `EEUnit::Reference()` on a unit (its head's counter; were EEContagionManager.cpp's `CgUnitReference`).
 pub(crate) fn unit_reference(u: P) {
-    // SAFETY: the callers hand live units
-    ee_sim::units::cu_fwd_view::unit_reference(u as u64)
+    ee_sim::units::cu_fwd_view::unit_reference(u as u64);
 }
 
 /// `EEUnit::Dereference()` on a unit (the count down, or its `LastDereference`; were `CgUnitDereference`).
@@ -289,7 +284,6 @@ enum HostCmd<'a> {
     ReferenceCounted(P),
     FwriteBytes(P, &'a [u8]),
     Fflush(P),
-    UckDispatch(usize, P, u64, i64, i64, *mut f32),
     #[cfg(not(test))]
     RastClear(usize, ee_base::math::types::GeRectangle),
     EffectQueuesDraw(u32),
@@ -322,17 +316,6 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
                 0
             }
             HostCmd::Fflush(file) => libc::fflush(core::ptr::with_exposed_provenance_mut(file)) as isize,
-            HostCmd::UckDispatch(op, class, u, i0, i1, out) => {
-                ee_sim::units::uck_dispatch::game::ee_units_uck_dispatch(
-                    op,
-                    core::ptr::with_exposed_provenance_mut(class),
-                    core::ptr::null_mut(),
-                    u,
-                    i0,
-                    i1,
-                    out,
-                ) as isize
-            }
             #[cfg(not(test))]
             HostCmd::RastClear(surf, rect) => {
                 use ee_render::dx7::gx::{RawGx, RawHost};
@@ -490,22 +473,6 @@ pub(crate) fn set_player_color(pl: P, color_index: usize) {
     ee_sim::units::player_rest::set_player_color(&mut po.mColor, &mut po.mShadeColor, c);
 }
 
-/// Loads graphic effect table entry `index` (`EEGraphicEffect::Load`).
-pub(crate) fn gfx_effect_load(index: u32, on_demand: bool) {
-    let eff = ee_render::gfx::geffect_table::ee_gfx_geffect_get(index) as usize;
-    if eff != 0 {
-        crate::preload_media::effect_load(eff, on_demand);
-    }
-}
-
-/// Unloads graphic effect table entry `index` (`EEGraphicEffect::Unload`).
-pub(crate) fn gfx_effect_unload(index: u32) {
-    let eff = ee_render::gfx::geffect_table::ee_gfx_geffect_get(index) as usize;
-    if eff != 0 {
-        crate::preload_media::effect_unload(eff);
-    }
-}
-
 /// Writes `bytes` to a C `FILE*` stream (`fwrite`).
 pub(crate) fn fwrite_bytes(file: P, bytes: &[u8]) {
     if file != 0 && !bytes.is_empty() {
@@ -525,24 +492,20 @@ pub(crate) fn urandom_generate(rng: &mut ee_base::random::EeURandom) -> f32 {
     rng.generate()
 }
 
-/// `gPhysics->mRandom.Generate()`.
-pub(crate) fn physics_random() -> f32 {
-    crate::rts::physics::random(globals::get!(gPhysics) as usize)
-}
-
 /// Current local time of day.
 pub(crate) fn time_of_day() -> ee_base::time::EeTimeOfDay {
     ee_base::time::time_of_day()
 }
 
-/// Dispatches a unit-class body call (`ee_units_uck_dispatch`).
-pub(crate) fn uck_dispatch(op: usize, class: P, u: u64, i0: i64, i1: i64, out: *mut f32) -> i64 {
-    exec_host(HostCmd::UckDispatch(op, class, u, i0, i1, out)) as i64
-}
-
 /// Saves or loads a calamity (`ee_gamecpp_calamity_io`).
-pub(crate) fn calamity_io_call(calamity: P, file: P, loading: bool) -> i32 {
+pub(crate) fn calamity_io_call(
+    db: &ee_sim::tech::calamity_record::Calamities,
+    calamity: P,
+    file: P,
+    loading: bool,
+) -> i32 {
     calamity_io::ee_gamecpp_calamity_io(
+        db,
         core::ptr::with_exposed_provenance_mut(calamity),
         core::ptr::with_exposed_provenance_mut(file),
         loading,
@@ -571,7 +534,7 @@ pub fn hf(op: O, p: P, a: &[i64], _f: &[f32]) -> i64 {
             entry_client_start_threads();
             0
         }
-        O::EntryDereferenceEvent | O::FwGeffDeref => {
+        O::EntryDereferenceEvent => {
             release_counted(p);
             0
         }
@@ -599,18 +562,6 @@ pub fn hf(op: O, p: P, a: &[i64], _f: &[f32]) -> i64 {
         }
         O::FileSpecSetVolumeStartup => {
             set_volume_startup(p);
-            0
-        }
-        O::FwGeffLoad => {
-            crate::preload_media::effect_load(p, a0 != 0);
-            0
-        }
-        O::FwGeffRef => {
-            reference_counted(p);
-            0
-        }
-        O::FwGeffUnload => {
-            crate::preload_media::effect_unload(p);
             0
         }
         O::FxFileSpecDelete => {
@@ -758,8 +709,8 @@ pub(crate) fn str_free(p: P) {
 }
 
 /// Loads or unloads a player's class media/buttons.
-pub(crate) fn player_class_media(pl: P, class_id: i32, op: i32) {
-    ee_sim::units::host_fwd::player_class_media(pl as u64, class_id, op);
+pub(crate) fn player_class_media(pl: P, class_id: i32, op: ee_sim::units::upgrade_media::Request) {
+    ee_sim::units::upgrade_media::game::player_slot(pl as u64, class_id as u32 as usize, op);
 }
 
 /// Sets `gMouse`'s position and clamps to its bounds.
@@ -768,8 +719,8 @@ pub(crate) fn mouse_set_position_xy(x: f32, y: f32) {
 }
 
 /// Quits the data preloading thread.
-pub(crate) fn preload_shutdown() {
-    crate::preload::shutdown();
+pub(crate) fn preload_shutdown(preload: &ee_sim::world::preload::PreloadQueue) {
+    crate::preload::shutdown(preload);
 }
 
 /// Write the same prefix as fputs, bounded by the borrowed string.
@@ -824,22 +775,16 @@ pub(crate) fn entry_client_start_threads() {
 }
 
 /// Replaces `world.mMap`, deleting any previous map.
-pub(crate) fn world_set_map(w: P, map: P) {
+pub(crate) fn world_set_map(owner: &crate::sim_world::WorldCell, w: P, map: P) {
     let rts = records::world_rts(w);
     let old = rts.mMap as P;
     if old != 0 {
-        app_direct_ops::st_delete_map(old);
+        app_direct_ops::st_delete_map(owner, old);
     }
     rts.mMap = core::ptr::with_exposed_provenance_mut(map);
 }
 
-/// Deletes an `EEEnvironmentManager` handle.
-pub(crate) fn delete_environment(p: P) {
-    if p != 0 {
-        weather::ee_gamecpp_env_delete_storms(core::ptr::with_exposed_provenance_mut(p));
-        drop(take_boxed::<ee_sim::records::EeEnvironmentFields>(p));
-    }
-}
+pub(crate) use weather::delete_manager as delete_environment;
 
 /// Allocates a new `EEScenarioManager` handle.
 pub(crate) fn new_scenario_manager() -> P {
@@ -853,13 +798,13 @@ pub(crate) fn new_scenario_manager() -> P {
 
 /// Creates a new client communications object in `gCommunications`.
 pub(crate) fn entry_new_client() {
-    globals::set!(gCommunications, session_objs::client_new());
+    session_objs::client_new();
 }
 
 /// Creates a new server communications object in `gCommunications`.
 pub(crate) fn entry_new_server() {
     let adapter = global_objects::with_pref(|p| p.mNetworkAdapter as u32);
-    globals::set!(gCommunications, session_objs::server_new(b"EEName", adapter, 0, 0, true, true));
+    session_objs::server_new(b"EEName", adapter, 0, 0, true, true);
 }
 
 /// Deletes `gCommunications` (clearing the global when `detach` is true).
@@ -889,10 +834,14 @@ pub(crate) fn compute_sound(volume: f32, at: [f32; 3]) -> [f32; 3] {
 }
 
 /// Sets `gViewport`'s view rectangle.
-pub(crate) fn viewport_set_view_rect(rect: &ee_base::math::types::GeRectangle) {
+pub(crate) fn viewport_set_view_rect(
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+    rect: &ee_base::math::types::GeRectangle,
+) {
     let vp =
         records::at_head_mut::<ee_render::geval::viewport::GeViewport>(global_objects::gViewport.as_mut_ptr() as P, 0);
     ee_render::geval::viewport_ffi::ee_ge_viewport_set_view_rectangle(vp, rect);
+    rast::publish_projection(camera, vp);
 }
 
 pub(crate) enum ColorTarget {
@@ -932,21 +881,9 @@ pub(crate) fn rast_clear(secondary: bool, screen: u32, rect: &ee_base::math::typ
 
 /// Loads or unloads a player's unit-class upgrade media.
 pub(crate) fn pl_upgrade_media(pl: P, idx: usize, load: bool, on_demand: i32) {
-    let upg = ee_sim::units::player_upgrades::at(pl as u64, idx);
-    if upg != 0 {
-        let op = if load {
-            ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_LOAD
-        } else {
-            ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_UNLOAD
-        };
-        ee_sim::units::upgrade_media::game::ee_units_upgrade_media(
-            upg,
-            op,
-            if load { on_demand } else { 0 },
-            pl as u64,
-            0,
-        );
-    }
+    use ee_sim::units::upgrade_media::Request;
+    let request = if load { Request::Load(on_demand) } else { Request::Unload };
+    ee_sim::units::upgrade_media::game::player_slot(pl as u64, idx, request);
 }
 
 /// OS window actions on `gGameWindow`: 0=hide, 1=raise, 2=set_fixed_size, 3=text_input_start.
@@ -973,11 +910,6 @@ pub(crate) fn window_os_op(op: u8) {
 /// Returns a shared reference to a live `EeTsLock` handle.
 pub(crate) fn ts_lock<'a>(lock: P) -> &'a ee_base::ts::EeTsLock {
     records::at_head_mut::<ee_base::ts::EeTsLock>(lock, 0)
-}
-
-/// Returns a shared reference to a live `EeTsSection` handle.
-pub(crate) fn ts_section<'a>(sec: P) -> &'a ee_base::ts::EeTsSection {
-    records::at_head_mut::<ee_base::ts::EeTsSection>(sec, 0)
 }
 
 /// Reclaims a `Box<T>` previously leaked with `Box::into_raw`.
@@ -1064,16 +996,6 @@ pub(crate) fn with_world_read_lock<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Enters or leaves `gWorld.mGhostUnitsLock`.
-pub(crate) fn ghost_lock(enter: bool) {
-    let s = ts_section(records::g_fields().mGhostUnitsLock as P);
-    if enter {
-        s.enter(&ee_base::ts::PlatHost);
-    } else {
-        s.leave(&ee_base::ts::PlatHost);
-    }
-}
-
 /// `gOrthographicView`.
 pub(crate) fn orthographic() -> bool {
     global_objects::with_pref(|p| p.mB5D6)
@@ -1111,16 +1033,6 @@ pub(crate) fn unit_class_of<'a>(unit: P) -> &'a ee_sim::world::unit_class_fields
     records::uc(records::unit_class(unit))
 }
 
-/// `cx->mPhysicalModel.frame`.
-pub(crate) fn physical_frame(cx: P) -> u32 {
-    records::with_unit(cx, |u| u.physical_model.frame)
-}
-
-/// `cx->mPhysicalModel.scale`.
-pub(crate) fn physical_scale(cx: P) -> f32 {
-    records::with_unit(cx, |u| u.physical_model.scale)
-}
-
 /// `group->GetUnit(i)`.
 pub(crate) fn group_unit(g: P, i: i32) -> P {
     ee_sim::units::group_host::ee_units_group_unit(g as *mut ee_sim::units::group_obj::EeUnitsGroup, i) as P
@@ -1140,11 +1052,11 @@ pub(crate) fn goal_cast(goal: P, kind: u8) -> P {
     }
 }
 
-/// Reads a location goal's 3D point (`EE_UNITS_GOAL_LOCATION`).
+/// Reads a location goal's 3D point (`ee_sim::units::rust_goal::GoalAction::Location`).
 pub(crate) fn goal_location(goal: P) -> ee_base::records::Ge3DPoint {
     let mut pt = [0.0f32; 3];
     ee_sim::units::goal_calls::ee_units_goal_point(
-        ee_sim::units::rust_goal::EE_UNITS_GOAL_LOCATION,
+        ee_sim::units::rust_goal::GoalAction::Location,
         goal as u64,
         0,
         &mut pt,
@@ -1252,10 +1164,15 @@ pub(crate) fn mouse_delete() {
 }
 
 /// Creates `gUIManager`.
-pub(crate) fn new_ui_manager() {
+pub(crate) fn new_ui_manager(
+    owner: &'static crate::sim_world::WorldCell,
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) {
+    #[cfg(test)]
+    let _ = (owner, session);
     #[cfg(not(test))]
     {
-        let mgr = crate::screens::ui_make::ui_manager_new();
+        let mgr = crate::screens::ui_make::ui_manager_new(owner, session);
         globals::set!(gUIManager, mgr);
     }
 }

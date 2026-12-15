@@ -175,16 +175,16 @@ pub(crate) fn manager_relayout_all() {
 }
 
 pub(crate) fn world_write_lock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_WRITE_LOCK)
+    crate::gamecpp::world_write_lock(true)
 }
 pub(crate) fn world_write_unlock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_WRITE_UNLOCK)
+    crate::gamecpp::world_write_lock(false)
 }
 pub(crate) fn world_read_lock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_READ_LOCK)
+    crate::gamecpp::world_read_lock(true)
 }
 pub(crate) fn world_read_unlock() {
-    crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_READ_UNLOCK)
+    crate::gamecpp::world_read_lock(false)
 }
 pub(crate) fn rasterizer_screen_count() -> u32 {
     crate::gamecpp::rast::rast().screen_count() as u32

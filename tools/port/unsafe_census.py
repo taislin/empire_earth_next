@@ -6,6 +6,7 @@ measure, not an audit).
     python -I tools/port/unsafe_census.py --ratchet BASE  # fail if any crate's count of any form went up vs BASE
                                                           # (a JSON from --json, or a git revision)
     python -I tools/port/unsafe_census.py --world-sites [CRATE]   # list the global World access sites
+    python -I tools/port/unsafe_census.py --shared-sites [CRATE]  # list direct session-owner lookups separately
     python -I tools/port/unsafe_census.py --selftest      # the tool's own checks (no repository read)
 
 Forms: `unsafe {` blocks, `unsafe fn`, `unsafe impl`, `extern "C" fn` definitions, `#[no_mangle]`, `extern "C" {`
@@ -20,15 +21,19 @@ casts to raw pointers, and C types (`c_void`, `c_long`, ...). The ratchet covers
 `&World` / `&mut World`), counted outside test files and outside `#[cfg(test)]` items:
 - `world_hook`: direct calls of the global World hooks: `with_world(`, `try_with_world(`, `with_world_mut(`, `with_world_at(`,
   `with_world_mut_at(` (ee_sim world/game_hooks.rs, ee_game sim_world.rs), `ai_world(`, `ai_world_mut(` (ee_sim
-  ai/mod.rs);
-- `world_token`: unscoped global reads that bypass the hooks: `WorldRead::begin(`, ee_sim's `read_token()` and
+  ai/mod.rs), and the global game owner calls `cell().inspect(` and `cell().update(`.
+- `world_token`: unscoped global reads including the game owner’s `cell().publication()`, `WorldRead::begin(`, ee_sim's `read_token()` and
   `WorldView::global(` (the legacy `gWorld` record);
 - `world_wrapped`: call sites of the crate's thin wrappers over those (a free fn of at most 6 body lines, no
   `self`, that makes a hook or token call, and whose name no other fn of the crate defines), e.g. `with_unit_mut`,
   `with_units`, `cp_world`, ee_game's `records::world_read`. Method calls (`.name(`) are not counted. A wrapper's
   own hook call is a `world_hook` site; its callers are `world_wrapped` sites. A fn that wraps a wrapper is not
   followed (one level).
-The three are separate ratchet keys; `world_total` is their sum. A ratchet base JSON written before these keys
+Shared session access is tracked separately as shared_direct and shared_wrapped.
+Both are ratcheted per crate. Like World wrappers, the latter counts callers of
+unambiguous thin free functions. This source scan cannot resolve reexports,
+macro expansions or arbitrary chains of calls.
+The three World counts are separate ratchet keys; `world_total` is their sum. A ratchet base JSON written before these keys
 existed has no baseline for them and they are not compared.
 """
 import argparse
@@ -85,9 +90,11 @@ CRUST = {
 # Global World access (see the module doc).
 HOOK_NAMES = ("with_world", "try_with_world", "with_world_mut", "with_world_at", "with_world_mut_at",
               "ai_world", "ai_world_mut")
-WORLD_HOOK = re.compile(r"(?<![.\w])(?<!fn )(?:" + "|".join(HOOK_NAMES) + r")\s*(?:::<[^>()]*>)?\(")
+WORLD_HOOK = re.compile(
+    r"\bcell\s*\(\s*\)\s*\.\s*(?:inspect|update)\s*\(|"
+    r"(?<![.\w])(?<!fn )(?:" + "|".join(HOOK_NAMES) + r")\s*(?:::<[^>()]*>)?\(")
 WORLD_TOKEN = re.compile(
-    r"\bWorldRead::begin\s*\(|(?<![.\w])(?<!fn )read_token\s*\(\s*\)|\bWorldView::global\s*\(")
+    r"\bcell\s*\(\s*\)\s*\.\s*publication\s*\(|\bWorldRead::begin\s*\(|(?<![.\w])(?<!fn )read_token\s*\(\s*\)|\bWorldView::global\s*\(")
 WORLD = ("world_hook", "world_token", "world_wrapped", "world_total")
 FN_DEF = re.compile(r"\bfn\s+(\w+)\s*(?:<[^{;]*?>)?\s*\(([^{;]*?)\{", re.S)
 CFG_TEST_ITEM = re.compile(
@@ -147,12 +154,12 @@ def strip_cfg_test(t: str) -> str:
     return "".join(out)
 
 
-def world_wrappers(texts) -> set:
+def world_wrappers(texts, *, shared=False) -> set:
     """The crate's thin wrapper names over the global World (see the module doc). texts: the crate's non-test
     texts, already without `#[cfg(test)]` items."""
     defs = collections.defaultdict(list)
     for t in texts:
-        hinted = has_hook(t) or has_token(t)
+        hinted = SHARED_MARKER in t if shared else has_hook(t) or has_token(t)
         for m in FN_DEF.finditer(t):
             thin = False
             if not hinted:
@@ -166,9 +173,9 @@ def world_wrappers(texts) -> set:
                     end = len(t)
                     break
             window = t[m.end():end]
-            if not re.search(r"\bself\b", m.group(2)) and (WORLD_HOOK.search(window) or WORLD_TOKEN.search(window)):
+            if not re.search(r"\bself\b", m.group(2)) and (SHARED_MARKER in window if shared else WORLD_HOOK.search(window) or WORLD_TOKEN.search(window)):
                 body = t[m.end():block_end(t, m.end() - 1)]
-                thin = body.count("\n") <= WRAPPER_MAX_LINES and bool(WORLD_HOOK.search(body) or WORLD_TOKEN.search(body))
+                thin = body.count("\n") <= WRAPPER_MAX_LINES and (SHARED_MARKER in body if shared else bool(WORLD_HOOK.search(body) or WORLD_TOKEN.search(body)))
             defs[m.group(1)].append(thin)
     return {k for k, v in defs.items() if all(v) and k not in HOOK_NAMES and k != "read_token"}
 
@@ -181,12 +188,12 @@ def wrapper_rx(names):
 
 def has_hook(t: str) -> bool:
     """A cheap prefilter for WORLD_HOOK (the regex is slow over the whole tree)."""
-    return "with_world" in t or "ai_world" in t
+    return "with_world" in t or "ai_world" in t or "cell" in t
 
 
 def has_token(t: str) -> bool:
     """A cheap prefilter for WORLD_TOKEN."""
-    return "WorldRead::begin" in t or "read_token" in t or "WorldView::global" in t or "world_read" in t
+    return "publication" in t or "WorldRead::begin" in t or "read_token" in t or "WorldView::global" in t or "world_read" in t
 
 
 def world_counts(texts) -> dict:
@@ -202,6 +209,7 @@ def census_of(files) -> dict:
     """files: iterable of (crate, path_str, text)."""
     out = {}
     world_texts = collections.defaultdict(list)
+    session_texts = collections.defaultdict(list)
     for crate, path, text in files:
         c = out.setdefault(crate, {k: 0 for k in FORMS} | {k: 0 for k in CRUST} | {"test_unsafe": 0})
         if is_test(pathlib.PurePath(path)):
@@ -212,9 +220,15 @@ def census_of(files) -> dict:
                 c[k] += len(rx.findall(text))
         for k, f in CRUST.items():
             c[k] += f(text)
-        world_texts[crate].append(strip_cfg_test(text))
+        production = strip_cfg_test(text)
+        world_texts[crate].append(production)
+        session_texts[crate].append(mark_shared(path, production))
     for crate, c in out.items():
         c.update(world_counts(world_texts.get(crate, [])))
+        texts = session_texts[crate]
+        c['shared_direct'] = sum(t.count(SHARED_MARKER) for t in texts)
+        rx = wrapper_rx(world_wrappers(texts, shared=True))
+        c['shared_wrapped'] = sum(len(rx.findall(t)) for t in texts) if rx else 0
     return out
 
 
@@ -246,6 +260,44 @@ def revision_files(rev: str):
         yield parts[1], "/".join(parts[1:]), text.decode("utf-8", errors="replace")
 
 
+SHARED_MARKER = "__session_lookup__("
+
+
+def mark_shared(path, text):
+    """Normalize direct session lookups while preserving line numbers for listings."""
+    if "shared" not in text and "game_hooks" not in text and "sim_world" not in text:
+        return text
+    code = re.sub(r"//[^\n]*", "", text)
+    modules = {"game_hooks", "sim_world"}
+    names = {"shared"} if pathlib.PurePath(path).name in ("game_hooks.rs", "sim_world.rs") else set()
+    for imports in re.findall(r"\buse\s+([^;]+);", code):
+        for module, alias in re.findall(r"\b(game_hooks|sim_world)\s+as\s+(\w+)", imports):
+            modules.add(alias)
+        for match in re.finditer(r"\b(?:game_hooks|sim_world)::(?:\{([^{}]*)\}|(shared\b(?:\s+as\s+\w+)?))", imports):
+            for item in (match[1] or match[2]).split(","):
+                entry = re.fullmatch(r"\s*shared(?:\s+as\s+(\w+))?\s*", item)
+                if entry:
+                    names.add(entry[1] or "shared")
+    calls = [r"\b(?:" + "|".join(sorted(modules)) + r")::shared"]
+    if names:
+        calls.append(r"(?<![.\w:])(?<!fn )(?:" + "|".join(sorted(names)) + ")")
+    return re.sub("(?:" + "|".join(calls) + r")[ \t]*\(", SHARED_MARKER, code)
+
+
+def shared_sites(files, only=None):
+    """List direct global access to the session owner, bypassing the arena lock."""
+    for crate, path, text in files:
+        if (only and crate != only) or is_test(pathlib.PurePath(path)):
+            continue
+        source = strip_cfg_test(text)
+        marked = mark_shared(path, source)
+        if SHARED_MARKER not in marked:
+            continue
+        for number, (original, line) in enumerate(zip(source.splitlines(), marked.splitlines()), 1):
+            for _ in range(line.count(SHARED_MARKER)):
+                yield crate, path, number, "shared", original.strip()
+
+
 def world_sites(files, only=None):
     """(crate, path, line, kind, text) of every global World access site."""
     by_crate = collections.defaultdict(list)
@@ -266,14 +318,15 @@ def world_sites(files, only=None):
 
 def table(c: dict) -> str:
     out = []
-    for title, cols in (("unsafe", list(FORMS) + ["test_unsafe"]), ("crust", list(CRUST)), ("world", list(WORLD))):
+    for title, cols in (("unsafe", list(FORMS) + ["test_unsafe"]), ("crust", list(CRUST)), ("world", list(WORLD)),
+                        ("shared", ["shared_direct", "shared_wrapped"])):
         w = max(len(k) for k in c) if c else 5
         short = [k.removeprefix("crust_") for k in cols]
         lines = [f"[{title}]", f"{'crate':<{w}} " + " ".join(f"{k:>15}" for k in short)]
         tot = {k: 0 for k in cols}
-        key = "world_total" if title == "world" else "unsafe_total"
+        key = {"world": "world_total", "shared": "shared_direct"}.get(title, "unsafe_total")
         for crate in sorted(c, key=lambda k: -c[k].get(key, 0)):
-            if title == "world" and not c[crate].get("world_total"):
+            if title in ("world", "shared") and not any(c[crate].get(k) for k in cols):
                 continue
             lines.append(f"{crate:<{w}} " + " ".join(f"{c[crate].get(k, 0):>15}" for k in cols))
             for k in cols:
@@ -300,6 +353,8 @@ def selftest() -> int:
     )
     stripped = strip_cfg_test(hooks)
     checks = [
+        (world_counts(["cell().inspect(c, f); cell().update(c, f); owner.inspect(c, f)"])["world_hook"] == 2,
+         "count global cell calls but exclude explicitly supplied owners"),
         (world_counts(["try_with_world(|w| w.x())"])["world_hook"] == 1, "optional probes count as hooks"),
         (stripped.count("\n") == hooks.count("\n"), "strip keeps the line count"),
         ("fn g()" not in stripped and "fn h()" in stripped, "strip removes only the cfg(test) module"),
@@ -307,10 +362,30 @@ def selftest() -> int:
         (world_wrappers([stripped]) == {"a", "b", "d", "h", "with_units"}, f"wrappers {world_wrappers([stripped])}"),
     ]
     got = world_counts([stripped])
+    checks.append((world_counts(["cell().publication(); owner.publication()"])["world_token"] == 1,
+                   "count implicit game publication only"))
     want = {"world_hook": 6, "world_token": 2, "world_wrapped": 2, "world_total": 10}
     checks.append((got == want, f"counts {got} != {want}"))
     sites = list(world_sites([("ee_x", "src/a.rs", hooks)]))
     checks.append((len(sites) == 10 and sites[0][2] == 1, f"sites {sites}"))
+    shared = (
+        "use crate::world::game_hooks::shared;\n"
+        "fn read() { shared(); access.shared(); sim_world::shared(); } // shared()\n"
+        "#[cfg(test)]\nfn probe() { shared(); }\n"
+    )
+    seen = list(shared_sites([("ee_sim", "src/a.rs", shared),
+                              ("ee_game", "src/sim_world.rs", "fn shared() {}\nfn f() { shared(); }"),
+                              ("ee_game", "src/tests.rs", shared),
+                              ("ee_game", "src/other.rs", "fn f() { shared(); }")]))
+    checks.append(([(r[0], r[2]) for r in seen] == [("ee_sim", 2), ("ee_sim", 2), ("ee_game", 2)],
+                   f"session lookups {seen}"))
+    grouped = ("use crate::world::{game_hooks::shared, other};\n"
+               "use crate::sim_world::{self, shared as session};\n"
+               "use crate::world::game_hooks as hooks;\n"
+               "fn assets() { shared() }\nfn read() { assets(); session(); hooks::shared(); owner.shared(); }")
+    counts = census_of([("ee_sim", "src/a.rs", grouped)])["ee_sim"]
+    checks.append((counts["shared_direct"] == 3 and counts["shared_wrapped"] == 1,
+                   f"grouped imports and aliases {counts}"))
     bad = [msg for ok, msg in checks if not ok]
     for msg in bad:
         print("SELFTEST FAIL:", msg)
@@ -322,14 +397,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", help="write the counts here")
     ap.add_argument("--ratchet", help="a JSON from --json or a git revision: fail if any count went up")
-    ap.add_argument("--world-sites", nargs="?", const="", metavar="CRATE",
+    listing = ap.add_mutually_exclusive_group()
+    listing.add_argument("--shared-sites", nargs="?", const="", metavar="CRATE",
+                         help="list direct session owner lookups separately from arena and token sites")
+    listing.add_argument("--world-sites", nargs="?", const="", metavar="CRATE",
                     help="list the global World access sites (of one crate, or all) and exit")
     ap.add_argument("--selftest", action="store_true", help="run the tool's own checks and exit")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
-    if a.world_sites is not None:
-        for crate, path, line, kind, text in world_sites(worktree_files(), a.world_sites or None):
+    if a.world_sites is not None or a.shared_sites is not None:
+        sites = shared_sites if a.shared_sites is not None else world_sites
+        for crate, path, line, kind, text in sites(worktree_files(), a.shared_sites or a.world_sites or None):
             print(f"crates/{pathlib.PurePath(path).as_posix()}:{line}: {kind} {text}")
         return 0
     now = census_of(worktree_files())
@@ -339,6 +418,9 @@ def main():
     if a.ratchet:
         p = pathlib.Path(a.ratchet)
         base = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else census_of(revision_files(a.ratchet))
+        # Keep the simulation resource lookup at zero even when checking
+        # against a pre-migration branch or a snapshot without shared counts.
+        base.setdefault("ee_sim", {}).update(shared_direct=0, shared_wrapped=0)
         # a base without a key (written before the key existed) has no baseline for it
         worse = [(cr, k, base.get(cr, {}).get(k, 0), v) for cr, cs in now.items() for k, v in cs.items()
                  if k != "test_unsafe" and (cr not in base or k in base[cr]) and v > base.get(cr, {}).get(k, 0)]

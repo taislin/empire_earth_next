@@ -235,7 +235,8 @@ pub const EE_SCREENS_GA_OP_MESSAGE_RELEASE: u32 = 3;
 /// 0x4f add, 0x50 add and remove), i1 the unit type; answers the message.
 #[cfg(test)]
 pub const EE_SCREENS_GA_OP_SELECT_UNITS: u32 = 4;
-/// `EEUnitClassCount()`.
+/// The historical lasso trace records the class count before selecting.
+#[cfg(test)]
 pub const EE_SCREENS_GA_OP_CLASS_COUNT: u32 = 5;
 /// The current player's saved group 0x15 reset (`mSavedGroups.Reset(0x15, 1)`).
 pub const EE_SCREENS_GA_OP_SAVED_GROUP_RESET: u32 = 6;
@@ -674,6 +675,11 @@ pub enum GaEditorCall {
 /// The editor's click kinds.
 fn is_editor_click(kind: u32) -> bool {
     kind == EE_SCREENS_GA_EDITOR_CLICK || kind == EE_SCREENS_GA_TRIGGER_CLICK
+}
+
+/// A missing slot below the database limit is still a known lasso type.
+pub fn lasso_type(unit_type: u32, class_count: usize) -> Option<u32> {
+    ((unit_type as usize) < class_count).then_some(unit_type)
 }
 
 /// The editor's lasso kinds.
@@ -1460,14 +1466,13 @@ impl<'a, H: GaHost> Ga<'a, H> {
         &mut self,
         rect: ee_base::math::types::GeRectangle,
         flags: i32,
-        unit_type: u32,
+        unit_type: Option<u32>,
         patrol_group: i32,
     ) {
-        let known = (unit_type as i64) < self.op(EE_SCREENS_GA_OP_CLASS_COUNT, 0, &[]);
-        let message = if known && unit_type as i64 == EE_SCREENS_GA_TYPE_PATH_POINT {
+        let message = if unit_type == Some(EE_SCREENS_GA_TYPE_PATH_POINT as u32) {
             self.record(EE_SCREENS_GA_MSG_PATROL_GROUP, &[vi(patrol_group as i64)])
         } else {
-            let ty = if known { unit_type as i64 } else { 0 };
+            let ty = unit_type.unwrap_or_default();
             let kind = if flags == 0 {
                 EE_SCREENS_GA_MSG_SELECT_UNITS
             } else if flags as u32 & CONTROL != 0 {

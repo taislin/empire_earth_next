@@ -308,7 +308,7 @@ pub fn load<H: PlaceHost + ?Sized>(h: &mut H, major: u32, minor: u32, f: &mut Sa
     word(h, &s, i64::from(minor));
     let r = rc::load_into(f, minor, &mut c);
     word(h, &s, i64::from(r));
-    state(h, &s, center_addr(&c));
+    state_ref(h, &s, &c);
     word(h, &s, if minor >= rc::CP_ACTIVE_FLAG_VERSION && r == OK { i64::from(c.active) } else { 2 });
     close(h, s);
     (r, c)

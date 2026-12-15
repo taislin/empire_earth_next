@@ -1,11 +1,10 @@
-//! Trigger editor operations over the shared form, scenario name lists and world.
+//! Trigger editor operations over the shared form and world.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use core::cell::RefCell;
 use core::ffi::c_void;
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint};
-use ee_sim::scenario::entry::{ee_scenario_en_list_names, EeScenarioNames};
 
 use crate::screens::editor_area::*;
 use crate::screens::editor_calls as calls;
@@ -18,11 +17,6 @@ use crate::screens::game_cpp::{Cpp as _, Ffi};
 
 /// cbindgen:ignore
 mod sys {}
-
-thread_local! {
-    /// Names read by the active effect selector.
-    static NAMES: RefCell<EeScenarioNames> = const { RefCell::new(Vec::new()) };
-}
 
 /// The area screen's kept point, its tile's coordinates, the screen line and its ground location (were the C++'s
 /// `sSearPoint`, `sSearX`, `sSearY`, `sSearLine`, `sSearLocation`).
@@ -37,16 +31,6 @@ struct Sear {
 
 thread_local! {
     static SEAR: RefCell<Sear> = RefCell::new(Sear::default());
-}
-
-/// Keep the selected type's names for the following text reads.
-fn names_get(which: u32) -> i32 {
-    let mut names = Vec::new();
-    let m = crate::screens::editor_trigx_ffi::scenario_manager();
-    ee_scenario_en_list_names(m, which, &mut names);
-    let count = names.len() as i32;
-    NAMES.set(names);
-    count
 }
 
 /// The editor's tab group `group`'s tab (`GetTab`).
@@ -195,7 +179,6 @@ pub(crate) fn setsx(op: u32, f: &[f32; 4]) -> i32 {
         }
         EE_SCREENS_SETSX_GAME_VIEW_RECT => Ffi.set_game_view(f[0], f[1], f[2], f[3]),
         EE_SCREENS_SETSX_CLEAR_529066 => crate::gamecpp::globals::set!(gB529066, false),
-        EE_SCREENS_SETSX_CLEAR_FOLLOWING => crate::gamecpp::globals::set!(gCameraFollowing, false),
         EE_SCREENS_SETSX_CLEAR_529068 => crate::gamecpp::globals::set!(gB529068, false),
         EE_SCREENS_SETSX_MINIMAP => return crate::rts::minimap::installed() as i32,
         EE_SCREENS_SETSX_MINIMAP_REFRESH => crate::gamecpp::minimap::refresh_view(),
@@ -210,32 +193,25 @@ pub(crate) fn setsx(op: u32, f: &[f32; 4]) -> i32 {
 /// The trigger tab family's statements (`EE_SCREENS_SEETX_*`, 0..199).
 pub(crate) fn seetx(op: u32, call: &mut super::editor_trigx::Statement<'_>, i: &mut [i32; 4]) -> i32 {
     match op {
-        EE_SCREENS_SEETX_NAMES_GET => return names_get(i[0] as u32),
         EE_SCREENS_SEETX_TRIGGER_CALL => {
             calls::sets_call(trigger_tab(), i[0] as u32, 0);
         }
         EE_SCREENS_SEETX_CALAMITY => {
-            let mgr = crate::gamecpp::calamity_objects::calamity_manager() as *mut c_void;
-            call.found(crate::gamecpp::calamity_objects::ee_gamecpp_calamity_class_of(mgr, i[0] as u32) as usize);
-        }
-        EE_SCREENS_SEETX_GRAPHIC => {
-            call.found(ee_render::gfx::geffect_table::ee_gfx_geffect_get(i[0] as u32) as usize);
-        }
-        EE_SCREENS_SEETX_UNIT_TYPE_CLASS => {
-            let id = ee_sim::units::uc_rest::ee_units_unit_type_at(i[0] as u32);
-            call.found(crate::gamecpp::records::uc_at(id as usize) as usize);
+            let class = super::ui_objects::ui().map_or(0, |ui| {
+                crate::gamecpp::calamity_objects::ee_gamecpp_calamity_class_of(
+                    &ui.session.environment.calamities,
+                    i[0] as u32,
+                ) as usize
+            });
+            call.found(class);
         }
         _ => return seetx_set(op, i).unwrap_or(0),
     }
     0
 }
 
-/// Object type counts and shared effect resources.
+/// Shared effect resources.
 fn seetx_set(op: u32, i: &[i32; 4]) -> Option<i32> {
-    if op == EE_SCREENS_SEETX_CLASS_COUNT {
-        let t = ee_sim::world::view::WorldRead::begin();
-        return Some(ee_sim::world::view::ClassView::count(&t) as u32 as i32);
-    }
     if (EE_SCREENS_SEETX_BEHAVIOR..=EE_SCREENS_SEETX_BEHAVIOR + EE_SCREENS_SEET_B_FLOAT_SCALE as u32).contains(&op) {
         let b = ee_data::tables::cp_behavior(i[0] as usize);
         return Some(match (op - EE_SCREENS_SEETX_BEHAVIOR) as i32 {
@@ -250,16 +226,12 @@ fn seetx_set(op: u32, i: &[i32; 4]) -> Option<i32> {
             _ => return None,
         });
     }
-    crate::screens::editor_sorted::seetx(op, i)
+    None
 }
 
 /// Remaining shared effect and condition operations.
-pub(crate) fn seet(op: u32, call: &mut super::editor_trigx::Statement<'_>, i: &mut [i32; 4]) -> i32 {
+pub(crate) fn seet(op: u32, call: &mut super::editor_trigx::Statement<'_>) -> i32 {
     match op {
-        EE_SCREENS_SEET_OP_NAME => {
-            let t = NAMES.with_borrow(|n| n[i[2] as usize].clone());
-            call.write(&t)
-        }
         EE_SCREENS_SEET_OP_SET_NAME_BOX | EE_SCREENS_SEET_OP_SET_TEXT_BOX => {
             crate::screens::editor_form_ffi::set_trigger_text(
                 op == EE_SCREENS_SEET_OP_SET_TEXT_BOX,
@@ -275,10 +247,9 @@ pub(crate) fn seet(op: u32, call: &mut super::editor_trigx::Statement<'_>, i: &m
             calls::with_players(players, |tab, _| tab.player_count()) as i32
         }
         EE_SCREENS_SEET_OP_CALAMITY_COUNT => {
-            crate::gamecpp::calamity_objects::mgr(crate::gamecpp::calamity_objects::calamity_manager())
-                .mCalamityClasses
-                .len() as i32
+            super::ui_objects::ui().map_or(0, |ui| ui.session.environment.calamities.class_count() as i32)
         }
-        _ => crate::screens::editor_more_direct::seet(op, i).unwrap_or(0),
+        EE_SCREENS_SEET_OP_BEHAVIOR_COUNT => 129,
+        _ => 0,
     }
 }

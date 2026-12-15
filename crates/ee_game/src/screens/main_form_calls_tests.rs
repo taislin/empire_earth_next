@@ -5,13 +5,28 @@ use crate::screens::game_cpp::Fake;
 
 fn run(f: &mut Fake, op: u32, a: i64, b: i64) -> (Option<i64>, EeScreensMainFormIo) {
     let mut io = EeScreensMainFormIo { f: [1.0, 2.0, 3.0, 4.0], n: [7, 8] };
-    let r = call(f, &mut FormCallHead::default(), op, a, b, &mut io);
+    let scope = crate::sim_world::WorldScope::read();
+    let mut live = FormCallHead::new(&scope);
+    live.session = Some(Default::default());
+    let r = call(f, &mut live, op, a, b, &mut io);
     (r, io)
 }
 
 #[test]
 fn not_here() {
     assert_eq!(run(&mut Fake::default(), 0xffff_fff0, 0, 0).0, None);
+}
+
+#[test]
+fn stale_mouse_modes_cannot_release_another_forms_targets() {
+    let scope = crate::sim_world::WorldScope::read();
+    let mut stale = FormCallHead::new(&scope);
+    let mut fake = Fake::default();
+    let mut io = EeScreensMainFormIo::default();
+    for mode in [0, 1] {
+        assert_eq!(call(&mut fake, &mut stale, EE_SCREENS_MF_OP_MD_CAMERA, mode, 0, &mut io), Some(0));
+    }
+    assert!(fake.log.is_empty());
 }
 
 #[test]
@@ -56,7 +71,7 @@ fn the_mouse_modes() {
         f.out("gate_preview", 3);
         run(&mut f, EE_SCREENS_MF_OP_MD_GATE_PREVIEW, 0, 0)
     };
-    assert_eq!(f.calls(), "mf_gate_create_ghost(form)\ngate_preview(1.0, 2.0, out)");
+    assert_eq!(f.calls(), "mf_gate_create_ghost(form)\ngate_preview(form, 1.0, 2.0, out)");
     assert_eq!(io.n[0], 3);
     let mut f = Fake::default();
     f.answer("mf_mouse_x", &[5]).answer("mf_mouse_mode", &[4]);
@@ -86,13 +101,10 @@ fn the_form() {
         "mf_current_group(form)\nmf_current_group(form)\nmf_current_group(form)\npanel_group(form, 1, 1)\nmf_current_group(form)\npanel_group(form, 1, 2)"
     );
     let mut f = Fake::default();
-    f.answer("unit_class_count", &[10]).answer("unit_class_exists", &[1]);
-    f.answer("mf_info_unit_type", &[4]);
+    f.answer("mf_info_has_button", &[0, 1]);
     assert_eq!(run(&mut f, EE_SCREENS_MF_OP_INFO_HAS_BUTTON, 0, 0).0, Some(0));
-    assert_eq!(
-        f.calls(),
-        "mf_info_unit_type(form)\nunit_class_count()\nunit_class_exists(4)\nplayer_class_has_button(4)"
-    );
+    assert_eq!(run(&mut f, EE_SCREENS_MF_OP_INFO_HAS_BUTTON, 0, 0).0, Some(1));
+    assert_eq!(f.calls(), "mf_info_has_button(form)\nmf_info_has_button(form)");
     let mut f = Fake::default();
     f.answer("mf_info_portrait_id", &[31]);
     run(&mut f, EE_SCREENS_MF_OP_INFO_PORTRAIT, 0, 0);
@@ -102,7 +114,7 @@ fn the_form() {
     let mut io = EeScreensMainFormIo { n: [(EE_SCREENS_MF_NO_EVENT as i64) | (3 << 32), 4], ..Default::default() };
     call(
         &mut f,
-        &mut FormCallHead::default(),
+        &mut FormCallHead::new(&crate::sim_world::WorldScope::read()),
         EE_SCREENS_MF_OP_ADD_HOT_KEY,
         0x0004_0003_0002_0001,
         (1 << 32) | 9,
@@ -127,12 +139,6 @@ fn the_form() {
     assert_eq!(run(&mut f, EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH, 215, 0).0, Some(1));
     assert_eq!(f.calls(), "current_player()\nplayer_group(3)");
     let mut f = Fake::default();
-    let (_, io) = {
-        f.out("team_wonder_countdown", 99).answer("team_wonder_countdown", &[77]);
-        run(&mut f, EE_SCREENS_MF_OP_COUNTDOWN, 1, 0)
-    };
-    assert_eq!(io.n[0], 99);
-    let mut f = Fake::default();
     run(&mut f, EE_SCREENS_MF_OP_MOUSE_RESET, 0, 0);
     assert_eq!(f.calls(), "mouse_shift_off()\nmouse_set_pointer(0)\nmouse_set_bounds(1.0, 2.0, 3.0, 4.0)");
     let mut f = Fake::default();
@@ -156,7 +162,7 @@ fn the_rest_of_the_host_round_9() {
     // the wall's preview: each tile, then the running placement's wall or the form's
     let tiles: [[i32; 2]; 2] = [[1, 2], [3, 4]];
     let mut f = Fake::default();
-    preview_wall(&mut f, &FormCallHead::default(), &tiles);
+    preview_wall(&mut f, &FormCallHead::new(&crate::sim_world::WorldScope::read()), &tiles);
     assert_eq!(
         f.calls(),
         "mf_tiles_clear()\nmf_tile_x(1)\nmf_tile_y(2)\nmf_tiles_add()\nmf_tile_x(3)\nmf_tile_y(4)\nmf_tiles_add()\n\
@@ -164,7 +170,7 @@ fn the_rest_of_the_host_round_9() {
     );
     let mut f = Fake::default();
     f.answer("mf_has_wall", &[1]);
-    preview_wall(&mut f, &FormCallHead::default(), &[]);
+    preview_wall(&mut f, &FormCallHead::new(&crate::sim_world::WorldScope::read()), &[]);
     assert_eq!(f.calls(), "mf_tiles_clear()\nmf_has_wall(form)\nmf_preview_wall_call(form)");
     // a node, the produce check, the media
     let mut f = Fake::default();

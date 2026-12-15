@@ -65,7 +65,7 @@ fn unit() -> EeGfxRenderUnit<'static> {
 }
 
 struct Frame<'a> {
-    vp: GeViewport,
+    vp: ee_sim::world::camera_targets::FrameViewport,
     units: Vec<EeGfxRenderUnit<'a>>,
     units0: Vec<u32>,
     selected: Vec<u32>,
@@ -75,7 +75,7 @@ struct Frame<'a> {
 impl<'a> Frame<'a> {
     fn new(units: Vec<EeGfxRenderUnit<'a>>) -> Frame<'a> {
         let all = (0..units.len() as u32).collect::<Vec<_>>();
-        Frame { vp: GeViewport::default(), units, units0: all.clone(), selected: all, log: Vec::new() }
+        Frame { vp: Default::default(), units, units0: all.clone(), selected: all, log: Vec::new() }
     }
     fn scene(&mut self) -> EeGfxUnitsScene<'_> {
         EeGfxUnitsScene {

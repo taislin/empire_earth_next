@@ -172,23 +172,19 @@ fn ortho_rectangle() -> GeRectangle {
     super::rast::game_viewport_ref().orthographic_rectangle
 }
 
-fn zoom() -> f32 {
-    super::camera_io::zoom()
-}
-
-fn set_zoom(z: f32) {
-    super::camera_io::set_zoom(z);
-}
-
-fn camera_changed() {
-    super::camera_io::set_changed();
-    super::camera_io::update(0.0);
+fn camera_changed(owner: &crate::sim_world::WorldCell, session: &ee_sim::world::game_hooks::SharedWorld) {
+    super::camera_io::CameraIoHost::new(owner, &session.camera).set_changed();
+    super::camera_host::update(owner, session, 0.);
 }
 
 /// SetLocation(location, false, true), SetChanged, Update(0).
-fn camera_to(location: &Ge3DPoint) {
-    super::camera_io::set_location(location, false, true);
-    camera_changed();
+fn camera_to(
+    owner: &crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+    location: Ge3DPoint,
+) {
+    super::camera_io::CameraIoHost::new(owner, &session.camera).set_location(location, false, true);
+    camera_changed(owner, session);
 }
 
 fn width_of(r: &GeRectangle) -> f32 {
@@ -237,8 +233,15 @@ fn render_frame(g: P) {
 
 /// EEGraphics::RenderTo (its member forwards here).
 #[cfg_attr(test, allow(unused_assignments))]
-pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
-    let the_zoom = zoom();
+pub(crate) fn ee_gamecpp_gfx_render_to(
+    owner: &crate::sim_world::WorldCell,
+    g: P,
+    capture: &mut ScreenCapture,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+) {
+    let targets = &session.camera;
+    let mut camera = super::camera_io::CameraIoHost::new(owner, targets);
+    let the_zoom = targets.zoom();
     let screen = super::global_objects::with_pref(|p| p.mScreenID) as i64;
     let saved_orthographic_view = super::orthographic();
     let mut row: i32 = 0;
@@ -251,12 +254,12 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
         render_frame(g);
         capture.surface = CaptureSurface::Viewport(super::rast::rast_on(screen as u32).render_target() as usize);
     } else {
-        let saved_location = super::camera_io::location();
+        let saved_location = camera.location();
         let saved_view = super::rast::game_viewport_ref().view_rectangle;
         let saved_orthographic = ortho_rectangle();
         let mut source = GeRectangle::default();
         let (window_width, window_height): (u32, u32);
-        if !crate::gamecpp::globals::get!(gFreeCamera) {
+        if !targets.free() {
             window_width = (super::records::settings().mGameWindowWidth as i64) as u32;
             window_height = (super::records::settings().mGameWindowHeight as i64) as u32;
         } else {
@@ -266,12 +269,13 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
             source.right = RT_CAPTURE_SCALE * RT_CAPTURE_RIGHT;
             source.top = RT_CAPTURE_SCALE * RT_CAPTURE_TOP;
             source.bottom = RT_CAPTURE_SCALE * RT_CAPTURE_BOTTOM;
-            super::viewport_set_view_rect(&source);
+            super::viewport_set_view_rect(targets, &source);
         }
         super::global_objects::with_pref(|p| p.mB5D6 = true);
+        super::rast::publish_projection(targets, super::rast::game_viewport_ref());
         rast().set_projection_mode(0);
-        set_zoom(1.0);
-        camera_changed();
+        camera.set_zoom(1.0);
+        camera_changed(owner, session);
         let mut transformation = world_transformation();
         let orientation = transformation.orientation();
         let cos = um_cos(1.570_796_4_f32 - orientation.pitch * -1.0f32) as f64;
@@ -288,14 +292,14 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
         let mut tile_width = ratio * view_width * RT_TILE_FACTOR;
         let mut tile_height = tile_width * cos;
         while tile_width > window_width as f64 || (window_height as f64) < tile_height {
-            if zoom() <= 0.0 {
+            if targets.zoom() <= 0.0 {
                 capture.width /= 2;
                 ratio = capture.width as f64 / the_map_height;
-                set_zoom(1.0);
+                camera.set_zoom(1.0);
             } else {
-                set_zoom(zoom() - 0.1f32);
+                camera.set_zoom(targets.zoom() - 0.1f32);
             }
-            camera_changed();
+            camera_changed(owner, session);
             let view = ortho_rectangle();
             view_width = width_of(&view) as f64;
             view_height = height_of(&view) as f64;
@@ -332,7 +336,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
         let tile_width_f = tile_width as f32;
         source.right = tile_width_f;
         source.left = 0.0;
-        super::viewport_set_view_rect(&source);
+        super::viewport_set_view_rect(targets, &source);
         let mut destination = GeRectangle { bottom: tile_height_f, left: 0.0, right: tile_width_f, top: 0.0 };
 
         let front = super::rast::world_terrain().planes()[0];
@@ -343,7 +347,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
             direction: ee_base::math::types::GeVector { x: 1.0, y: 0.0, z: 0.0 },
         });
         let mut location = Ge3DPoint { x: corner.start.x, y: corner.start.y, z: 0.0 };
-        camera_to(&location);
+        camera_to(owner, session, location);
 
         transformation = world_transformation();
         let mut row_step = Ge3DPoint {
@@ -355,7 +359,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
         let mut line = world_line();
         line.start = location;
         solve_for_z(&line, 0.0, &mut location);
-        camera_to(&location);
+        camera_to(owner, session, location);
 
         let columns = um_ceil(description.mWidth as f32 / tile_width_f) as f32 as i32;
         let rows = um_ceil(description.mHeight as f32 / tile_height_f) as f32 as i32;
@@ -363,7 +367,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
         loop {
             loop {
                 super::globals::set!(gB529066, false);
-                super::globals::set!(gCameraFollowing, false);
+                targets.set_following(false);
                 super::globals::set!(gB529068, false);
                 render_frame(g);
                 if destination.bottom > description.mHeight as f32 {
@@ -387,7 +391,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
                 line = world_line();
                 line.start = location;
                 solve_for_z(&line, 0.0, &mut location);
-                camera_to(&location);
+                camera_to(owner, session, location);
                 if column + 1 == columns && fraction_x > RT_EPSILON {
                     source.right = (fraction_x * tile_width) as f32;
                 }
@@ -409,7 +413,7 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
             line = world_line();
             line.start = corner.start;
             solve_for_z(&line, 0.0, &mut location);
-            camera_to(&location);
+            camera_to(owner, session, location);
             row_step.z = (super::rast::game_viewport_ref().y_clipping_plane as f64
                 * (row as f64 + RT_HALF)
                 * view_height
@@ -419,22 +423,23 @@ pub(crate) fn ee_gamecpp_gfx_render_to(g: P, capture: &mut ScreenCapture) {
             line = world_line();
             line.start = location;
             solve_for_z(&line, 0.0, &mut location);
-            camera_to(&location);
+            camera_to(owner, session, location);
             if row >= rows {
                 break;
             }
         }
 
-        super::viewport_set_view_rect(&saved_view);
-        super::gfxops_direct::set_viewport_ortho_rect(&saved_orthographic);
+        super::viewport_set_view_rect(targets, &saved_view);
+        super::gfxops_direct::set_viewport_ortho_rect(targets, &saved_orthographic);
         super::global_objects::with_pref(|p| p.mB5D6 = saved_orthographic_view);
+        super::rast::publish_projection(targets, super::rast::game_viewport_ref());
         rast().set_projection_mode(1);
-        set_zoom(the_zoom);
-        super::camera_io::set_location(&saved_location, false, true);
-        camera_changed();
+        camera.set_zoom(the_zoom);
+        camera.set_location(saved_location, false, true);
+        camera_changed(owner, session);
     }
     super::globals::set!(gB529066, false);
-    super::globals::set!(gCameraFollowing, false);
+    targets.set_following(false);
     super::globals::set!(gB529068, false);
     super::globals::set!(gB529065, saved_b529065);
     super::world_read_lock(false);

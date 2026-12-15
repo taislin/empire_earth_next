@@ -9,7 +9,48 @@
 
 use crate::units::load::um_floor;
 use crate::units::physics::lrintf;
-use std::sync::OnceLock;
+
+/// Tile visibility is tested against the published player, which can still
+/// be staged during setup. A missing tile never counts, even with sees-all.
+#[derive(Clone, Copy)]
+pub(crate) struct VisibleTile(pub u64);
+
+fn above(tile: &crate::world::map::Tile, player: &crate::world::Player, threshold: u32) -> bool {
+    tile.visibility(player.raw_id() as usize) > threshold || player.rts.mSeesAll
+}
+
+impl crate::units::player::PlayerQuery for VisibleTile {
+    type Output = bool;
+    fn read(self, world: &crate::World, player: u64) -> bool {
+        let Some(player) = world.player_by_handle(player) else {
+            return false;
+        };
+        crate::world::view::TileView::from_world_handle(world, self.0)
+            .is_some_and(|tile| above(tile.as_tile(), player, 0))
+    }
+}
+
+impl VisibleTile {
+    pub(super) fn for_owner(self, world: &crate::World, unit: u64) -> bool {
+        use crate::units::{player::PlayerQuery, rec};
+        let owner = rec::unit_in(world, unit).and_then(|u| u.rts.mPlayer);
+        self.read(world, rec::player_handle_in(world, owner))
+    }
+}
+
+/// The explored test permits sees-all, whereas the raw count test always
+/// examines the tile words and defaults to slot zero for an absent player.
+pub(crate) fn sees_tile_in(world: &crate::World, player: u64, [x, y]: [i32; 2], explored: bool) -> bool {
+    let Some(tile) = world.map().and_then(|map| map.tile(i64::from(x as u32), i64::from(y as u32))) else {
+        return false;
+    };
+    let player = world.player_by_handle(player);
+    if explored {
+        player.is_some_and(|p| above(tile, p, 1))
+    } else {
+        tile.visibility(player.map_or(0, |p| p.rts.mPlayerID as usize)) > 1
+    }
+}
 
 /// What the tile sight reads and calls (players and tiles are their addresses, 0 none).
 pub trait SightWorld {
@@ -42,26 +83,69 @@ pub trait SightWorld {
 /// The largest radius the rings cover (`kMaxSightRadius`)
 const MAX_SIGHT_RADIUS: f32 = 32.0;
 
-/// `gSightRings[r]`: the tile offsets at a ceiling distance of r (0..=32) from a centre, built as
-/// `EEBuildSightRings` built them (x outer, y inner, -32..=32; the distance through a double `sqrt`).
-pub fn sight_rings() -> &'static [Vec<(f32, f32)>; 33] {
-    static RINGS: OnceLock<[Vec<(f32, f32)>; 33]> = OnceLock::new();
-    RINGS.get_or_init(|| {
-        let mut rings: [Vec<(f32, f32)>; 33] = std::array::from_fn(|_| Vec::new());
-        for x in -32i32..=32 {
-            for y in -32i32..=32 {
-                let distance = f64::from(x * x + y * y).sqrt() as f32;
-                let mut ring = um_floor(distance);
-                if distance != ring as f32 {
-                    ring += 1;
-                }
-                if ring <= 32 {
-                    rings[ring as usize].push((x as f32, y as f32));
-                }
+/// The original scan visits x first and y second. For integer offsets the
+/// ceiling of the distance is the first radius whose square covers the tile.
+type Ring = &'static [(f32, f32)];
+
+const fn ring<const R: i32, const N: usize>() -> [(f32, f32); N] {
+    let mut points = [(0., 0.); N];
+    let mut used = 0;
+    let mut x = -R;
+    while x <= R {
+        let mut y = -R;
+        while y <= R {
+            let square = x * x + y * y;
+            if square <= R * R && (R == 0 || square > (R - 1) * (R - 1)) {
+                points[used] = (x as f32, y as f32);
+                used += 1;
             }
+            y += 1;
         }
-        rings
-    })
+        x += 1;
+    }
+    assert!(used == N);
+    points
+}
+
+/// Immutable sight offsets for every supported radius. Array lengths are
+/// checked during compilation, with no runtime initialization or allocation.
+pub fn sight_rings() -> &'static [Ring; 33] {
+    static RINGS: [Ring; 33] = [
+        &ring::<0, 1>(),
+        &ring::<1, 4>(),
+        &ring::<2, 8>(),
+        &ring::<3, 16>(),
+        &ring::<4, 20>(),
+        &ring::<5, 32>(),
+        &ring::<6, 32>(),
+        &ring::<7, 36>(),
+        &ring::<8, 48>(),
+        &ring::<9, 56>(),
+        &ring::<10, 64>(),
+        &ring::<11, 60>(),
+        &ring::<12, 64>(),
+        &ring::<13, 88>(),
+        &ring::<14, 84>(),
+        &ring::<15, 96>(),
+        &ring::<16, 88>(),
+        &ring::<17, 104>(),
+        &ring::<18, 108>(),
+        &ring::<19, 120>(),
+        &ring::<20, 128>(),
+        &ring::<21, 116>(),
+        &ring::<22, 144>(),
+        &ring::<23, 136>(),
+        &ring::<24, 140>(),
+        &ring::<25, 168>(),
+        &ring::<26, 160>(),
+        &ring::<27, 168>(),
+        &ring::<28, 164>(),
+        &ring::<29, 176>(),
+        &ring::<30, 192>(),
+        &ring::<31, 180>(),
+        &ring::<32, 208>(),
+    ];
+    &RINGS
 }
 
 /// `GetVisibility(id)`
@@ -167,7 +251,7 @@ pub fn circle<W: SightWorld + ?Sized>(w: &mut W, on: bool, x: f32, y: f32, radiu
     }
     let rings = sight_rings();
     for ring in 0..=r {
-        for &offset in &rings[ring as usize] {
+        for &offset in rings[ring as usize] {
             let (_, _, tx, ty, tile) = ring_tile(w, offset, x, y);
             if tile != 0 {
                 player_sight(w, on, true, player, tile, tx, ty);
@@ -202,7 +286,7 @@ pub fn ring_step<W: SightWorld + ?Sized>(
         if ring < 0 {
             continue;
         }
-        for &offset in &rings[ring as usize] {
+        for &offset in rings[ring as usize] {
             let (x, y, tx, ty, tile) = ring_tile(w, offset, cx, cy);
             if tile != 0 {
                 let dx = x - ox;

@@ -49,7 +49,9 @@ pub(crate) fn ui_close_form() {
 
 /// `gUserInterface->UpdateJITManufacturing()` (0x416).
 pub(crate) fn ui_update_jit() {
-    post(0x416, 0, 0);
+    if let Some(ui) = crate::screens::ui_objects::ui() {
+        ui.posts.refresh_group();
+    }
 }
 
 /// `gUIManager->DisplayMessage(gLoadSaveErrorMessage, 1, NULL, NULL, true)` (EEUserInterface.cpp's shim).
@@ -92,16 +94,13 @@ pub(crate) fn main_form_set_ui_state(state: i64) {
 
 /// Reset the panel only if the command group is still current.
 pub(crate) fn main_group_reset(group: P) {
-    crate::screens::main_form_fields::with_group(group, |g| g.fields.mReset = true);
+    crate::screens::main_form_fields::with_group(group, |g| g.fields.mReset.set(true));
 }
 
-/// `gEEGameUI.mShowCommands(group, the group's shown unit)` (now direct to Rust `ee_screens_mg_show_commands`).
+/// Show commands for the group's currently selected unit.
 pub(crate) fn game_ui_show_commands(group: P) {
     #[cfg(not(test))]
-    {
-        let unit = crate::screens::main_group_ffi::selected_unit(group);
-        crate::screens::main_group_calls::ffi::ee_screens_mg_show_commands(group, unit);
-    }
+    crate::screens::main_group_ffi::show_selected_commands(group);
     #[cfg(test)]
     let _ = group;
 }
@@ -193,12 +192,6 @@ pub(crate) fn graphics_post_flag_5b(flag: bool) {
     crate::rts::graphics::post_direct(get!(gGraphics) as usize, 0x40a, (flag as usize, 0));
 }
 
-/// `gDataPreLoading->Post*(player, value)`: 0x404 `PostLoadUnitClass`, 0x409 `PostUnloadUnitClass`, 0x40a
-/// `PostLoadTechnology`, 0x40b `PostUnloadTechnology`.
-pub(crate) fn preload_post(post: ee_sim::host::PreloadPost) {
-    crate::preload::post(post.message, post.player as isize as usize, post.value as isize as usize);
-}
-
 /// `gWorld.mVoting.Propose(edict, 15)` (ee_sim app voting.rs).
 pub(crate) fn voting_propose(edict: u16) {
     let voting = records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mVoting);
@@ -229,10 +222,12 @@ pub(crate) fn saved_group(pl: P, i: i64) -> P {
     super::pobj(pl).mGroups[i as usize].raw()
 }
 
-/// `pl->mSavedGroups.Record(op, series, value)` (EEPlayerStatistics::Record, EEPlayer.cpp: op 0 Set, 1 raised, 2
-/// lowered; nothing while shutting down, loading a saved game, or in the scenario editor outside the game screen;
-/// at the physics' game time).
-pub(crate) fn statistics_record(pl: P, op: u32, series: i32, value: i32) {
+/// The game samples its own clock and editor state for message and end-game writes.
+/// The player can still be staged, so use the statistics record it owns.
+pub(crate) fn with_statistics(
+    pl: P,
+    write: impl FnOnce(&mut ee_sim::units::player_stats::EeUnitsPlayerStats, u32, u32),
+) {
     use ee_sim::units::player_stats::{EE_UNITS_STATS_EDITOR, EE_UNITS_STATS_LOADING, EE_UNITS_STATS_SHUTDOWN};
     let time = if get!(gPhysics).is_null() { 0 } else { records::g_physics_saved().mGameTime as u32 };
     let w = records::g_fields();
@@ -245,67 +240,34 @@ pub(crate) fn statistics_record(pl: P, op: u32, series: i32, value: i32) {
     } else {
         0
     };
-    let st = super::records::ref_of(ee_sim::units::player_objects::statistics_of(pl as u64));
-    let stats = super::records::ref_mut(st.mStats.as_ptr());
-    ee_sim::units::player_stats::ee_units_stats_set(stats, op, series, value, time, flags)
+    ee_sim::units::player::with_player_mut(pl as u64, |player| {
+        write(&mut player.stats_store, time, flags);
+    });
 }
 
-/// `pl->AddTribute(direction, resource, amount)`: the tribute statistics (direction 0 paid, 1 received).
-pub(crate) fn add_tribute(pl: P, direction: i32, resource: i32, amount: i32) {
-    // SAFETY: the live player's saved record
-    let saved = records::saved(pl);
-    let at = (direction * 5 + resource - 2) as usize;
-    saved.mTributes[at] = saved.mTributes[at].wrapping_add(amount as u32);
-    statistics_record(pl, 1, (direction != 0) as i32 + 0x11, amount);
-}
-
-/// `ee_units_player_econ(EEPlayerRefs(pl), kind, object, a, b, c, d, e, f, text)` (EEPlayer.cpp's forwarders).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn player_econ(pl: P, kind: u32, object: P, a: i64, b: i64, c: i64, f: f32, text: P) -> i64 {
+/// Message replay tests run without a live simulation player.
+pub(crate) fn player_refs(player: P) -> Option<ee_sim::units::player::EeUnitsPlayerRefs> {
     #[cfg(not(test))]
     {
-        let Some(refs) = ee_sim::units::player::refs_of(pl as u64) else { return 0 };
-        ee_sim::units::player_econ::game::ee_units_player_econ(
-            &refs,
-            kind,
-            object as *mut c_void,
-            a,
-            b,
-            c,
-            0,
-            0,
-            f,
-            text as *mut c_void,
-        )
+        ee_sim::units::player::refs_of(player as u64)
     }
     #[cfg(test)]
     {
-        let _ = (pl, kind, object, a, b, c, f, text);
-        0
+        let _ = player;
+        None
     }
 }
-
 /// `pl->RefundTechnology(technology, unit type, fraction)` (EEPlayer's; no player class overrides it).
 pub(crate) fn refund_technology(pl: P, technology: P, unit_type: i32, fraction: f32) {
-    use ee_sim::units::player_econ::EE_UNITS_ECON_REFUND_TECHNOLOGY;
-    player_econ(pl, EE_UNITS_ECON_REFUND_TECHNOLOGY, technology, unit_type as i64, 0, 0, fraction, 0);
+    if let Some(refs) = player_refs(pl) {
+        refs.economy(|e| e.refund(technology as u64, unit_type, fraction));
+    }
 }
 
 /// `gWorld.mGameOptions` allows buying civilizations.
 pub(crate) fn can_buy_civilization() -> bool {
     let options = records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mGameOptions);
     super::options::ee_gamecpp_options_can_buy_civilization(options as *mut c_void)
-}
-
-/// `group->GetFormation()->mType` (the group's formation: its record EeFormationFields).
-pub(crate) fn group_formation_type(group: P) -> i32 {
-    let formation = ee_sim::units::group_obj::formation_of(group as u64);
-    ee_sim::formations::units::with_formation_fields(formation, |f| f.mType)
-}
-
-/// `formation->mB5C = flag`.
-pub(crate) fn formation_set_b5c(formation: P, flag: bool) {
-    ee_sim::formations::units::with_formation_fields(formation as u64, |f| f.mB5C = flag);
 }
 
 // ---- the goals (stored in ee_sim::world::goal::Goals)

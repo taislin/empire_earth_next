@@ -586,13 +586,13 @@ mod live {
     use crate::iced_ui::hud_model;
     use crate::screens::{main_form_ffi, tk_direct, ui14a_direct as game, ui15a_direct, uit_direct, uit_globals};
 
-    struct LiveHost<'a> {
-        call: &'a mut crate::screens::hud_direct::FormCallHead,
+    struct LiveHost<'a, 'scope> {
+        call: &'a mut crate::screens::hud_direct::FormCallHead<'scope>,
         target: CommandTarget,
         last_error: &'a mut u32,
         face: CommandFace,
     }
-    impl HelpHost for LiveHost<'_> {
+    impl HelpHost for LiveHost<'_, '_> {
         fn read_help_text(&mut self, len: usize) -> Vec<u8> {
             let bytes = self.call.text.bytes();
             debug_assert_eq!(bytes.len(), len);
@@ -600,7 +600,7 @@ mod live {
         }
     }
 
-    impl ButtonHost for LiveHost<'_> {
+    impl ButtonHost for LiveHost<'_, '_> {
         fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
             use CommandTarget::{Button, Research};
             match (op, self.target) {

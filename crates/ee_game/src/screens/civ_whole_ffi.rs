@@ -1,12 +1,12 @@
 //! Entry points for the civilization builder, file application, and area effects.
 
 use core::ffi::c_void;
+use ee_sim::world::game_hooks::{LoadPhase, LoadQueue};
 
 use crate::screens::civ_builder_model::{form_op, FormOp};
 use crate::screens::civ_whole::{self, CbHost, EeScreensCbOut};
 
-/// The host: its ops in Rust (`civ_host.rs`) over the one-statement C++ shims.
-pub(crate) struct Host;
+pub(crate) use crate::screens::civ_host::Host;
 
 impl CbHost for Host {
     fn op(&mut self, op: u32, p: usize, a: i64, b: i64, c: i64, text: &[u8], out: &mut EeScreensCbOut) -> i64 {
@@ -28,7 +28,7 @@ impl CbHost for Host {
                 0
             }
             Some(FormOp::Delete(form)) => delete_selected_file(form),
-            None => crate::screens::civ_host::op(&mut crate::screens::game_cpp::Ffi, op, p, a, b, c, text, out),
+            None => crate::screens::civ_host::op(&mut crate::screens::game_cpp::Ffi, self, op, p, a, b, c, text, out),
         }
     }
 }
@@ -76,27 +76,21 @@ fn delete_selected_file(form: i64) -> i64 {
     0
 }
 
-/// The civilization file host of one application (`civ_file_calls.rs` on its context).
-struct CivFileHost(crate::screens::civ_file_calls::CivFileContext);
-
-impl ee_sim::tech::civ_file::CivFileHost for CivFileHost {
-    fn call(&mut self, op: u32, a: i64) -> ee_sim::tech::civ_file::EeTechCivFileReply {
-        let mut reply = ee_sim::tech::civ_file::EeTechCivFileReply::default();
-        let call = ee_sim::tech::civ_file::EeTechCivFileCall { op, a };
-        crate::screens::civ_file_calls::host(&mut crate::screens::game_cpp::Ffi, &mut self.0, &call, &mut reply);
-        reply
-    }
-}
-
 /// `EEApplyCivilizationFile(name, player)`: gives a player (the `EEPlayer*`) the civilization of a file (the
 /// game's, else the user's), buying its upgrades at no cost; a game file's premade civilization keeps its localized
 /// name (ee_sim tech civ_file.rs `apply_file`); then the capture's CVAF record (TEST ONLY). The load's result.
 pub(crate) fn apply_civilization_file(name: &[u8], player: usize) -> i32 {
-    let mut host = CivFileHost(crate::screens::civ_file_calls::CivFileContext::new(player, name));
-    let result = ee_sim::tech::civ_file::apply_file(&mut host, name) as i32;
-    drop(host);
-    let ffi = &mut crate::screens::game_cpp::Ffi;
-    crate::screens::civ_capture::apply_file(ffi, name, player, result, &mut ee_sim::app::capture::commit);
+    use crate::screens::civ_file_calls::{Application, CivFileContext};
+    let host = Host::default();
+    let files = host.files();
+    let result = {
+        let mut ctx = CivFileContext::new(player, name, files.clone());
+        let mut app = Application { c: &mut crate::screens::game_cpp::Ffi, ctx: &mut ctx };
+        ee_sim::tech::civ_file::apply_file(&mut app, name, files.tables())
+    };
+    if files.recording().active() {
+        files.commit(b"CVAF", &super::civ_capture::apply_file(name, player, result));
+    }
     result
 }
 
@@ -111,50 +105,9 @@ pub(crate) fn apply_player_civilization(player: usize) {
 }
 
 use super::area_effect_lists::EffectList;
-use ee_sim::ids::{AreaEffectHandle, AreaOwnerHandle};
+use crate::screens::game_cpp::AreaFfi;
 use ee_sim::tech::area_effect::UnitEffectList;
-
-/// Resolve the generated list on each access so callbacks may move units.
-pub fn ee_screens_aem_collect(radius: f32, x: f32, y: f32, player: u32, unit: usize) {
-    crate::screens::area_effect_manager::collect_effects(
-        &mut crate::screens::game_cpp::Ffi,
-        radius,
-        x,
-        y,
-        player as u64,
-        unit,
-    )
-}
-
-pub fn ee_screens_aem_has_area_effect(kind: i32, x: i32, y: i32, player: i32) -> bool {
-    ee_screens_aem_find(kind, x as f32, y as f32, player as u32, false, None).is_some()
-}
-
-pub fn ee_screens_aem_template_radius(index: u32) -> f32 {
-    crate::screens::civ_direct::aem_template_radius(index as usize)
-}
-
-/// Skip the excluded unit's generated effects, when supplied.
-pub fn ee_screens_aem_find(
-    kind: i32,
-    x: f32,
-    y: f32,
-    player: u32,
-    mode: bool,
-    exclude: Option<AreaOwnerHandle>,
-) -> Option<AreaEffectHandle> {
-    let ffi = &mut crate::screens::game_cpp::Ffi;
-    AreaEffectHandle::from_raw(crate::screens::area_effect_manager::find_effect(
-        ffi,
-        crate::screens::ae_direct::aem_manager(),
-        kind as i64,
-        x,
-        y,
-        player as u64,
-        mode,
-        exclude,
-    ))
-}
+use ee_sim::tech::area_records::AreaRecords;
 
 /// The area effects' running state's I/O over an `FSFile` (was EEAEManager.cpp's `EEAEIoCall`).
 struct AesFileIo(crate::gamecpp::persistent::Pf);
@@ -187,88 +140,81 @@ impl ee_sim::tech::calamity_record::CalamityIo for AesFileIo {
 }
 
 /// `EEAEManager::Load(file)` on the manager -> its result (`area_effect_running.rs`).
-pub fn ee_screens_aes_load_templates(manager: *mut c_void, file: *mut c_void) -> i32 {
-    let ffi = &mut crate::screens::game_cpp::Ffi;
-    crate::screens::area_effect_running::load_templates(ffi, manager as usize, file as usize)
-}
-
-/// `EEAESaveRunningState`: written to the `FSFile` `file`.
-pub fn ee_screens_aes_save(file: *mut c_void) {
-    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
-    crate::screens::area_effect_running::save(&mut crate::screens::game_cpp::Ffi, &mut io)
-}
-
-/// `EEAELoadRunningState`: read from the `FSFile` `file` -> the read's result.
-pub fn ee_screens_aes_load(file: *mut c_void) -> i32 {
-    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
-    crate::screens::area_effect_running::load(&mut io, |state| {
-        crate::physics::after_load_rust(Box::new(move || {
-            crate::screens::area_effect_running::restore(&mut crate::screens::game_cpp::Ffi, &state);
-        }));
-    })
-}
-
-/// Apply each matching effect to the supplied value and return the last result.
-pub fn ee_screens_ael_apply_modifiers(unit: usize, kind: i32, value: i32) -> i32 {
-    crate::screens::area_effect_lists::apply_modifiers(
-        &mut crate::screens::game_cpp::Ffi,
-        EffectList(unit, UnitEffectList::Affecting),
-        kind,
-        value,
-        unit,
+pub fn ee_screens_aes_load_templates(records: &AreaRecords, file: *mut c_void) -> i32 {
+    let ffi = &mut AreaFfi { owner: None, records };
+    crate::screens::area_effect_running::load_templates(
+        ffi,
+        crate::screens::ae_direct::aem_manager(records),
+        file as usize,
     )
 }
 
-pub fn ee_screens_ael_remove(unit: usize, kind: i32) -> bool {
+/// `EEAESaveRunningState`: written to the `FSFile` `file`.
+pub(crate) fn ee_screens_aes_save(owner: &crate::sim_world::WorldCell, records: &AreaRecords, file: *mut c_void) {
+    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
+    crate::screens::area_effect_running::save(&mut AreaFfi { owner: Some(owner), records }, &mut io)
+}
+
+/// `EEAELoadRunningState`: read from the `FSFile` `file` -> the read's result.
+pub(crate) fn ee_screens_aes_load(
+    owner: &'static crate::sim_world::WorldCell,
+    records: std::sync::Arc<AreaRecords>,
+    file: *mut c_void,
+    fixups: &LoadQueue,
+) -> i32 {
+    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
+    crate::screens::area_effect_running::load(&mut io, |state| {
+        fixups.after_load(
+            LoadPhase::Restore,
+            Box::new(move || {
+                crate::screens::area_effect_running::restore(
+                    &mut AreaFfi { owner: Some(owner), records: &records },
+                    &state,
+                );
+            }),
+        );
+    })
+}
+
+pub(crate) fn ee_screens_ael_remove(
+    owner: &crate::sim_world::WorldCell,
+    records: &AreaRecords,
+    unit: usize,
+    kind: i32,
+) -> bool {
     crate::screens::area_effect_lists::remove(
-        &mut crate::screens::game_cpp::Ffi,
+        &mut AreaFfi { owner: Some(owner), records },
         EffectList(unit, UnitEffectList::Generated),
         kind as i64,
     )
 }
 
-pub fn ee_screens_ael_mark_dirty(unit: usize) {
-    crate::screens::area_effect_lists::mark_dirty(
-        &mut crate::screens::game_cpp::Ffi,
-        EffectList(unit, UnitEffectList::Generated),
-    )
-}
-
 // ---- the builder's entry points
-
-/// `CivBuilderEditCivilization`.
-pub fn ee_screens_cb_edit_civilization() -> i32 {
-    civ_whole::edit_civilization(&mut Host)
-}
-
-/// `CivBuilderCreateCivilization(civ, reload)` (`civ` an `EECivilization*`).
-pub fn ee_screens_cb_create_civilization(civ: usize, reload: bool) -> i32 {
-    civ_whole::create_civilization(&mut Host, civ, reload)
-}
 
 /// `EEProcessTimerExpired`.
 pub fn ee_screens_cb_timer_expired() -> i32 {
-    civ_whole::process_timer_expired(&mut Host)
+    let Some(manager) = super::ui_objects::manager() else { return 0 };
+    civ_whole::process_timer_expired(&mut Host::default(), &manager.session.camera)
 }
 
 /// `EESetCivBuilderButtonBlinking`.
 pub fn ee_screens_cb_set_blinking(blinking: bool) -> i32 {
-    civ_whole::set_blinking(&mut Host, blinking)
+    civ_whole::set_blinking(&mut Host::default(), blinking)
 }
 
 /// `CivBuilderSaveCivilization(name, overwrite)` (UTF-8 bytes).
 pub fn ee_screens_cb_save_civilization(name: &[u8], overwrite: bool) -> i32 {
-    civ_whole::save_civilization(&mut Host, name, overwrite)
+    civ_whole::save_civilization(&mut Host::default(), name, overwrite)
 }
 
 /// `CivBuilderEditCurrentCivilization`: the current player's civilization edited.
 pub fn ee_screens_cb_edit_current() {
-    civ_whole::edit_current_civilization(&mut Host)
+    civ_whole::edit_current_civilization(&mut Host::default())
 }
 
 /// A question's Yes (`EE_SCREENS_CBW_ANSWER_*`) with its form.
 pub fn ee_screens_cb_answer(which: i64, form: usize) {
-    civ_whole::answer(&mut Host, which, form)
+    civ_whole::answer(&mut Host::default(), which, form)
 }
 
 /// TEST ONLY (the builder's gate, `EESimCivBuilder.cpp`): the edited civilization: 0 its kind (0 none, 1 an edit,
@@ -277,7 +223,7 @@ pub fn ee_screens_cb_answer(which: i64, form: usize) {
 /// count, 10 id `index`.
 pub fn ee_screens_cb_civilization_query(what: u32, index: u32) -> i64 {
     let Some(e) = civ_whole::editable() else { return 0 };
-    let h = &mut Host;
+    let h = &mut Host::default();
     match what {
         0 => match e.creator {
             None => 1,

@@ -120,6 +120,9 @@ pub(crate) fn create(tab: u32, form: *mut c_void, parts: *mut c_void, index: &mu
     });
     // Dropping the previous group's trigger pages can call back into the registry.
     let previous = GROUPS.lock().unwrap_or_else(|e| e.into_inner())[idx].replace(group.clone());
+    if let Some(TabObj::Units(t)) = previous.as_ref().and_then(|old| old.obj.get()) {
+        t.session.editor.hover.unregister(&t.under_mouse);
+    }
     drop(previous);
 
     let obj = match tab {
@@ -134,6 +137,14 @@ pub(crate) fn create(tab: u32, form: *mut c_void, parts: *mut c_void, index: &mu
     };
     // Only this constructor can initialize this particular group.
     let _ = group.obj.set(obj);
+    if let Some(TabObj::Units(t)) = group.obj.get() {
+        // The constructor can reenter and replace or remove this group.
+        let shared = &t.session;
+        let groups = GROUPS.lock().unwrap_or_else(|e| e.into_inner());
+        if groups[idx].as_ref().is_some_and(|current| Arc::ptr_eq(current, &group)) {
+            shared.editor.hover.register(&t.under_mouse);
+        }
+    }
     id
 }
 
@@ -145,7 +156,10 @@ pub(crate) fn remove(g: usize) {
     match group.obj.get() {
         Some(TabObj::Elevation(t)) => t.canvas.cancel(),
         Some(TabObj::Terrain(t)) => t.canvas.cancel(),
-        Some(TabObj::Units(t)) => ee_screens_seun_free(t),
+        Some(TabObj::Units(t)) => {
+            t.session.editor.hover.unregister(&t.under_mouse);
+            ee_screens_seun_free(t)
+        }
         _ => {}
     }
 }

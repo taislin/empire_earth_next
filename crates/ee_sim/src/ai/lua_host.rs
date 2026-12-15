@@ -92,6 +92,9 @@ pub struct Config {
     pub read: Option<ReadFn>,
     pub write: Option<WriteFn>,
     pub check_memory: bool,
+    /// Only gameplay scripts install world bindings. Save checks and
+    /// standalone replay interpreters never inherit another state's world.
+    pub(crate) world: Option<(crate::world::view::WorldPublication, &'static dyn crate::world::game_hooks::GameWorld)>,
     pub(crate) open: Option<OpenFn>,
     pub open_context: *mut c_void,
 }
@@ -99,6 +102,9 @@ pub struct Config {
 /// Stable userdata held by LuaHost from before lua_newstate until lua_close returns.
 /// Allocation can occur while the host is borrowed. Its counters are disjoint from that borrow.
 struct AllocState {
+    // Keep the read outside the mutable host. A binding may call back into
+    // the host or raise via longjmp, so its stack cannot own this token.
+    world: Option<(crate::world::WorldRead, &'static dyn crate::world::game_hooks::GameWorld)>,
     host: RefCell<Host>,
     bytes: AtomicUsize,
     peak: AtomicUsize,
@@ -201,8 +207,24 @@ pub(crate) fn session(l: LuaCtx<'_>) -> std::sync::Arc<crate::ai::Session> {
     with_host(l, |h| h.config.session.clone())
 }
 
+/// The token is immutable and does not hold a lock. Restrict the reference to
+/// this callback, even if the binding invokes another callback on the same host.
+pub(super) fn with_binding_read<R>(l: LuaCtx<'_>, f: impl FnOnce(Option<&crate::world::WorldRead>) -> R) -> R {
+    with_alloc(l, |alloc| f(alloc.world.as_ref().map(|(token, _)| token)))
+}
+
+/// The cell belongs to the VM's original game. It outlives the VM and the
+/// copy held by a binding carries no lease or guard across Lua errors.
+pub(super) fn binding_owner(l: LuaCtx<'_>) -> &'static dyn crate::world::game_hooks::GameWorld {
+    with_alloc(l, |alloc| alloc.world.as_ref().expect("unit binding requires gameplay").1)
+}
+
 /// Borrow only for the duration of a callback operation. Never carry the guard across a raise.
 fn with_host<R>(l: LuaCtx<'_>, f: impl FnOnce(&mut Host) -> R) -> R {
+    with_alloc(l, |alloc| f(&mut alloc.host.borrow_mut()))
+}
+
+fn with_alloc<R>(l: LuaCtx<'_>, f: impl FnOnce(&AllocState) -> R) -> R {
     let state = NonNull::new(l.raw()).expect("live Lua state");
     let mut data = ptr::null_mut();
     // SAFETY: the callback receives a live state. lua_getallocf only reads the allocator
@@ -214,7 +236,7 @@ fn with_host<R>(l: LuaCtx<'_>, f: impl FnOnce(&mut Host) -> R) -> R {
         assert!(ptr::fn_addr_eq(allocator, lua_allocate as lua_Alloc) && !data.is_null(), "foreign Lua state");
         &*data.cast::<AllocState>()
     };
-    f(&mut alloc.host.borrow_mut())
+    f(alloc)
 }
 
 // ---- the tree -> Lua (inside a protected call: may raise a memory error)
@@ -1130,7 +1152,8 @@ impl LuaHost {
 
     /// Create a state before installing any libraries. The unit bindings'
     /// golden driver installs a smaller set and measures every allocation.
-    fn allocate(config: Config) -> LuaHost {
+    fn allocate(mut config: Config) -> LuaHost {
+        let world = config.world.take().map(|(publication, owner)| (publication.read(), owner));
         let rng = config.seed;
         let limit = config.memory_limit;
         let host = RefCell::new(Host {
@@ -1151,6 +1174,7 @@ impl LuaHost {
             sort_scratch: Vec::new(),
         });
         let alloc = Rc::new(AllocState {
+            world,
             host,
             bytes: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
@@ -1472,6 +1496,7 @@ impl LuaHost {
 pub(super) fn replay(run: impl FnOnce(LuaCtx<'_>, &LuaHost)) -> String {
     let mut host = LuaHost::allocate(Config {
         session: Default::default(),
+        world: None,
         seed: 0,
         memory_limit: usize::MAX,
         budget: 0,
@@ -1538,6 +1563,7 @@ mod tests {
     fn config(seed: u64) -> Config {
         Config {
             session: Default::default(),
+            world: None,
             seed,
             budget: 100_000,
             memory_limit: 2_000_000,
@@ -1547,6 +1573,35 @@ mod tests {
             open: Some(open_test),
             open_context: ptr::null_mut(),
         }
+    }
+
+    #[test]
+    fn world_binding_is_local_to_its_interpreter_and_releases_the_config_borrow() {
+        struct TestOwner;
+        impl crate::world::game_hooks::GameWorld for TestOwner {
+            fn read(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&crate::World)) {
+                f(&crate::World::new());
+            }
+            fn write(&self, _: &'static std::panic::Location<'static>, _: &mut dyn FnMut(&mut crate::World)) {
+                unreachable!()
+            }
+        }
+        let mut gameplay = config(10);
+        gameplay.world = Some((crate::world::WorldRead::unpublished().publication(), &TestOwner));
+        let script = LuaHost::new(gameplay);
+        let replay = LuaHost::new(config(11));
+        with_binding_read(script.ctx(), |world| {
+            let token = world.expect("configured world");
+            with_binding_read(replay.ctx(), |other| assert!(other.is_none()));
+            with_binding_read(script.ctx(), |nested| assert!(std::ptr::eq(token, nested.unwrap())));
+            let mut visited = false;
+            with_host(script.ctx(), |host| {
+                assert_eq!(host.config.seed, 10);
+                binding_owner(script.ctx()).read(std::panic::Location::caller(), &mut |_| visited = true);
+            });
+            assert!(visited);
+            assert!(token.view().is_none());
+        });
     }
 
     #[test]
@@ -1734,6 +1789,7 @@ mod tests {
                     let flags = num(5);
                     let config = Config {
                         session: Default::default(),
+                        world: None,
                         seed: num(1) as u64,
                         budget: num(2),
                         memory_limit: num(3) as usize,

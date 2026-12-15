@@ -5,6 +5,15 @@ use crate::screens::game_cpp::Fake;
 
 const GROUP: usize = 0x80;
 
+#[derive(Default)]
+struct Panel(Vec<(u32, i64, i64, i64)>);
+impl GroupHost for Panel {
+    fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+        self.0.push((op, a, b, c));
+        0
+    }
+}
+
 #[test]
 fn the_host_cases() {
     let mut f = Fake::default();
@@ -43,13 +52,13 @@ fn the_hot_keys() {
 #[test]
 fn show_commands_hides_everything_without_a_unit() {
     let mut f = Fake::default();
-    let mut members = Vec::new();
-    show_commands(&mut f, GROUP, 0, |w, u, b| members.push((w, u, b)));
+    let mut members = Panel::default();
+    show_commands(&mut f, GROUP, 0, &mut members);
     // 96 + 9 command bindings hidden, the three rallies hidden, then the gate fails
     assert_eq!(f.log.iter().filter(|l| l.starts_with("mg_hide(")).count(), 96 + 9 + 3);
     assert!(!f.log.iter().any(|l| l.starts_with("mg_button(")));
     assert!(f.calls().ends_with("mg_current_player()\nmg_player_observer(0)\nmg_cancel_hidden(128)"));
-    assert!(members.is_empty());
+    assert!(members.0.is_empty());
 }
 
 #[test]
@@ -59,8 +68,8 @@ fn show_commands_lays_out_a_unit() {
     f.answer("mg_complex_built", &[1]).answer("mg_unit_alive", &[1]).answer("mg_complex_commandable", &[1]);
     f.answer("mg_cancel_hidden", &[1]).answer("mg_player_human", &[1]).answer("mg_mode", &[0]);
     f.answer("mg_complex_airport", &[1]);
-    let mut members = Vec::new();
-    show_commands(&mut f, GROUP, 9, |w, u, b| members.push((w, u, b)));
+    let mut members = Panel::default();
+    show_commands(&mut f, GROUP, 9, &mut members);
     assert!(f.log.contains(&"mg_class_command(9, 8)".to_string()));
-    assert_eq!(members.last(), Some(&(EE_SCREENS_MGR_DO_SPECIAL_BUTTONS, 9, 0)));
+    assert_eq!(members.0.last(), Some(&(EE_SCREENS_MGR_OP_AIRPORT, 9, 0, 0)));
 }

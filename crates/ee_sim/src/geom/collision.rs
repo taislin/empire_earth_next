@@ -9,11 +9,9 @@
 //! - **Decoded models only:** `CollisionStore` is populated exclusively from decoded `.cem`/glTF
 //!   models in the model cache's store (ee_render `model_cache.rs`) and freed individually when its node goes. Persistent
 //!   models outlive a single game, so `World::clear` does not clear `CollisionStore`.
-//! - **Procedural models:** Models built in Rust (ee_render `built_models.rs`)
-//!   (volcano, farm ground/stalks, earthquake, weather rain/snow, sky/cloud/star layers, selection and
-//!   area-effect rings, static shadow quad, horizontal effect plane, editor `"Unit Direction Model"`)
-//!   are visual-only renderer meshes and are never attached to a unit's `UnitPhysicalModel` or to an
-//!   `EEUnitPicker` entry (enforced via `debug_assert!` in `units_scaled_walk` and `pick_walk`).
+//! - **Procedural models:** The farm attaches its ground with a crop sub-model for shot
+//!   intersections. The renderer refreshes these entries when the geometry changes and
+//!   removes them when it releases the generated models. Other generated meshes are visual only.
 //! - **No runtime mutation propagation:** Runtime mutations to a renderer `GEModel` (such as
 //!   `set_transform(Internal)` or direct vertex writes) do **not** propagate to `CollisionStore`.
 
@@ -102,6 +100,19 @@ pub struct CollisionStore {
     inner: std::sync::Arc<std::sync::RwLock<CollisionInner>>,
 }
 
+/// A frame can refer to the registry that issued its model IDs without keeping
+/// the geometry alive after the world and model cache have released it.
+#[derive(Default)]
+pub struct WeakCollisionStore {
+    inner: std::sync::Weak<std::sync::RwLock<CollisionInner>>,
+}
+
+impl WeakCollisionStore {
+    pub fn upgrade(&self) -> Option<CollisionStore> {
+        self.inner.upgrade().map(|inner| CollisionStore { inner })
+    }
+}
+
 impl Clone for CollisionStore {
     fn clone(&self) -> Self {
         let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
@@ -112,6 +123,15 @@ impl Clone for CollisionStore {
 impl CollisionStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn downgrade(&self) -> WeakCollisionStore {
+        WeakCollisionStore { inner: std::sync::Arc::downgrade(&self.inner) }
+    }
+
+    /// Collision IDs are local to a registry, even when their index and generation match.
+    pub fn shares_storage(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Returns an `O(1)` shared handle to this store so callers (such as unit picking) can release
@@ -355,8 +375,8 @@ pub fn units_scaled_walk(
         store,
         &this,
         &b.location,
-        b.collision_model,
-        b.frame,
+        b.built_volumes.map_or(b.collision_model, |v| v.collision_model),
+        if b.built_volumes.is_some() { 0 } else { b.frame },
         &l,
         line.is_some(),
         lod,
@@ -408,6 +428,29 @@ mod tests {
             ],
             sub_models,
         }
+    }
+
+    #[test]
+    fn projectile_tests_the_generated_farm_mesh_at_its_tile_scale() {
+        let store = CollisionStore::new();
+        let mut projectile = Unit::new(true);
+        projectile.physical_model.collision_model = store.insert(unit_cube_model(false, vec![]));
+        projectile.physical_model.location.m[2][3] = 4.0;
+        let mut farm = Unit::new(true);
+        farm.physical_model.scale = 2.0;
+        // Start outside the scaled sphere and cross the triangle plane.
+        let shot = [0.0, 0.0, 4.0, 0.0, 0.0, -8.0];
+        assert!(!units_scaled_walk(&store, &projectile, &farm, Some(&shot), 2, 1.0));
+        let mesh = unit_cube_model(false, vec![]);
+        farm.physical_model.built_volumes = Some(crate::world::unit::ModelVolumes {
+            center: mesh.center,
+            radius: mesh.frames[0].radius,
+            bbox: mesh.frames[0].bbox,
+            collision_model: store.insert(mesh),
+        });
+        assert!(units_scaled_walk(&store, &projectile, &farm, Some(&shot), 2, 1.0));
+        farm.physical_model.location.m[0][3] = 10.0;
+        assert!(!units_scaled_walk(&store, &projectile, &farm, Some(&shot), 2, 1.0));
     }
 
     #[test]
@@ -533,10 +576,24 @@ mod tests {
     }
 
     #[test]
+    fn frame_observes_live_collision_updates_without_retaining_the_registry() {
+        let store = CollisionStore::new();
+        let frame = store.downgrade();
+        let id = store.insert(unit_cube_model(false, vec![]));
+        assert!(frame.upgrade().unwrap().contains(id));
+        store.remove(id).unwrap();
+        assert!(!frame.upgrade().unwrap().contains(id));
+        let replacement = CollisionStore::new();
+        assert_eq!(replacement.insert(unit_cube_model(false, vec![])), id);
+        drop(store);
+        assert!(frame.upgrade().is_none());
+    }
+
+    #[test]
     fn insert_or_replace_preserves_live_id_and_world_clear_retains_entries() {
         let mut world = crate::World::new();
         let m1 = unit_cube_model(false, vec![]);
-        let id = world.collision_mut().insert_or_replace(CollisionModelId::NULL, m1);
+        let id = world.collision().insert_or_replace(CollisionModelId::NULL, m1);
         assert!(world.collision().contains(id));
 
         // Re-running store_loaded updates the live slot in place so existing unit handles stay valid.
@@ -553,8 +610,8 @@ mod tests {
         assert_eq!(world.collision().len(), 1);
 
         // Removing frees the entry; a subsequent insert_or_replace with the stale id allocates a fresh generation.
-        assert!(world.collision_mut().remove(id).is_some());
-        let id_fresh = world.collision_mut().insert_or_replace(id, unit_cube_model(false, vec![]));
+        assert!(world.collision().remove(id).is_some());
+        let id_fresh = world.collision().insert_or_replace(id, unit_cube_model(false, vec![]));
         assert_ne!(id_fresh, id);
         assert!(world.collision().contains(id_fresh));
     }

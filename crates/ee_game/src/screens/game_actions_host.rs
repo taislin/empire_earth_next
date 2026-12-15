@@ -8,6 +8,26 @@
 
 use crate::screens::game_actions::*;
 
+/// The four outputs of one migration-player read. Empty handles compare equal.
+pub(super) fn migration_fields(player: Option<ee_sim::world::PlayerView<'_>>, current: Option<u64>) -> [i64; 4] {
+    let local = i64::from(player.map(|p| p.handle()) == current);
+    let Some(player) = player else { return [0, 0, 0, local] };
+    let p = player.player();
+    [i64::from(p.rts.mSlot), i64::from(p.fields.mBehindFirewall), i64::from(!p.objects.mHumanPlayer.is_null()), local]
+}
+
+#[test]
+fn migration_keeps_slot_flags_and_compares_handles_even_for_an_empty_slot() {
+    use ee_sim::world::{player::Player, PlayerView};
+    assert_eq!(migration_fields(None, None), [0, 0, 0, 1]);
+    assert_eq!(migration_fields(None, Some(4)), [0, 0, 0, 0]);
+    let mut p = Player::default();
+    p.rts.mSlot = 0xfe;
+    p.fields.mBehindFirewall = true;
+    let view = PlayerView::from_player(&p);
+    assert_eq!(migration_fields(Some(view), Some(view.handle())), [0xfe, 1, 0, 1]);
+}
+
 /// The ops whose field (i0) picks a case: their C++ key is `op << 8 | field`.
 const FIELD_OPS: [u32; 13] = [
     EE_SCREENS_GA_OP_UNIT,
@@ -26,9 +46,6 @@ const FIELD_OPS: [u32; 13] = [
 ];
 
 // ---- the cases the compound ones became (`op << 8 | 100..`) ----
-// the units': the physical model's location x and y into f0
-pub const EE_SCREENS_GAH_U_LOC_X: u32 = EE_SCREENS_GA_OP_UNIT << 8 | 100;
-pub const EE_SCREENS_GAH_U_LOC_Y: u32 = EE_SCREENS_GA_OP_UNIT << 8 | 101;
 // the selected group's bounds into f0..f3 (the record's order: bottom, left, right, top)
 pub const EE_SCREENS_GAH_G_BOUNDS: u32 = EE_SCREENS_GA_OP_GROUP << 8 | 100;
 // the current player's next event source (whether there is one): its two longs into the slots from i1
@@ -42,10 +59,8 @@ pub const EE_SCREENS_GAH_FD_CLEAR: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 |
 pub const EE_SCREENS_GAH_FD_FILL: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 101;
 pub const EE_SCREENS_GAH_FD_SIZE: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 102;
 pub const EE_SCREENS_GAH_FD_FIRST_ID: u32 = EE_SCREENS_GA_OP_FARM_DROP_SITES << 8 | 103;
-// the map: tile (i1, i2) (0 off the map), a tile's height; the closest tile to (f0, f1, f2) into the kept x and y;
+// the map: the closest tile to (f0, f1, f2) into the kept x and y;
 // the terrain mesh's left, right, front and back planes into f0..f5 (point, normal)
-pub const EE_SCREENS_GAH_M_TILE_PTR: u32 = EE_SCREENS_GA_OP_MAP << 8 | 100;
-pub const EE_SCREENS_GAH_M_TILE_HEIGHT: u32 = EE_SCREENS_GA_OP_MAP << 8 | 101;
 pub const EE_SCREENS_GAH_M_CLOSEST: u32 = EE_SCREENS_GA_OP_MAP << 8 | 102;
 pub const EE_SCREENS_GAH_M_PLANE: u32 = EE_SCREENS_GA_OP_MAP << 8 | 103;
 // the effect created at (f0, f1, f2) on `p` (i0 the graphic effect) into the kept handle; the kept effect's owner i1
@@ -119,11 +134,6 @@ pub const EE_SCREENS_GAH_N_CLEAR_GAME_NAME: u32 = EE_SCREENS_GA_OP_NET << 8 | 14
 pub const EE_SCREENS_GAH_N_CLEAR_NAME: u32 = EE_SCREENS_GA_OP_NET << 8 | 146;
 pub const EE_SCREENS_GAH_N_RUN_OWED: u32 = EE_SCREENS_GA_OP_NET << 8 | 147;
 pub const EE_SCREENS_GAH_N_CLIENT_MIGRATING: u32 = EE_SCREENS_GA_OP_NET << 8 | 148;
-/// Player i1's slot, firewall flag, human flag, is the current player.
-pub const EE_SCREENS_GAH_N_PLAYER_SLOT: u32 = EE_SCREENS_GA_OP_NET << 8 | 149;
-pub const EE_SCREENS_GAH_N_PLAYER_FIREWALL: u32 = EE_SCREENS_GA_OP_NET << 8 | 150;
-pub const EE_SCREENS_GAH_N_PLAYER_HUMAN: u32 = EE_SCREENS_GA_OP_NET << 8 | 151;
-pub const EE_SCREENS_GAH_N_PLAYER_CURRENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 152;
 /// Player i1's active group cleared; the current player's selection copied into its active group; the client's fast
 /// selection reset.
 pub const EE_SCREENS_GAH_N_ACTIVE_CLEAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 153;
@@ -227,10 +237,6 @@ impl<C: GaCpp> Run<'_, C> {
     fn net(&mut self, key: u32) -> i64 {
         self.k(key, 0, 0)
     }
-    /// A case on `p` over the caller's i (copied): its f0.
-    fn f0(&mut self, key: u32, p: usize, i: &[i64; 8]) -> f32 {
-        self.call(key, p, &i[..], &[]).2[0]
-    }
     /// A case with f0 = `x`.
     fn set_f(&mut self, key: u32, x: f32) {
         self.call(key, 0, &[], &[x]);
@@ -270,11 +276,6 @@ pub fn ee_screens_gah_run<C: GaCpp>(
     let field = i[0];
     let key = if FIELD_OPS.contains(&op) { op << 8 | field as u32 } else { op };
     match (op, field) {
-        (EE_SCREENS_GA_OP_UNIT, EE_SCREENS_GA_U_LOCATION) => {
-            f[0] = h.f0(EE_SCREENS_GAH_U_LOC_X, p, i);
-            f[1] = h.f0(EE_SCREENS_GAH_U_LOC_Y, p, i);
-            0
-        }
         (EE_SCREENS_GA_OP_GROUP, EE_SCREENS_GA_G_CENTER) => {
             // GERectangle::GetCenter over the bounds (the record's order: bottom, left, right, top)
             let b = h.call(EE_SCREENS_GAH_G_BOUNDS, p, &[], &[]).2;
@@ -314,14 +315,6 @@ pub fn ee_screens_gah_run<C: GaCpp>(
                 i[0] = h.net(EE_SCREENS_GAH_FD_FIRST_ID);
             }
             n
-        }
-        (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_TILE) => {
-            let tile = h.k2(EE_SCREENS_GAH_M_TILE_PTR, 0, i[1], i[2]);
-            if tile == 0 {
-                return 0;
-            }
-            f[0] = h.call(EE_SCREENS_GAH_M_TILE_HEIGHT, tile as usize, &[], &[]).2[0];
-            1
         }
         (EE_SCREENS_GA_OP_MAP, EE_SCREENS_GA_M_CLOSEST) => {
             // the closest tile's x and y start at 0 (they are in and out: longs in the slots i1 and i2)
@@ -472,14 +465,6 @@ fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: 
             ] {
                 h.net(k);
             }
-            0
-        }
-        EE_SCREENS_GA_N_PLAYER => {
-            let k = i[1];
-            i[0] = h.k(EE_SCREENS_GAH_N_PLAYER_SLOT, 0, k);
-            i[1] = h.k(EE_SCREENS_GAH_N_PLAYER_FIREWALL, 0, k);
-            i[2] = h.k(EE_SCREENS_GAH_N_PLAYER_HUMAN, 0, k);
-            i[3] = h.k(EE_SCREENS_GAH_N_PLAYER_CURRENT, 0, k);
             0
         }
         EE_SCREENS_GA_N_CLEAR_SELECTIONS => {
@@ -668,7 +653,6 @@ mod tests {
 
     #[test]
     fn keys_are_op_and_field() {
-        assert_eq!(EE_SCREENS_GAH_U_LOC_X, 12 * 256 + 100);
         assert_eq!(EE_SCREENS_GAH_N_WON, 30 * 256 + 106);
         assert_eq!(EE_SCREENS_GAH_E_CLOSE, 31 * 256 + 125);
         let mut fake = Fake {
@@ -711,10 +695,21 @@ mod tests {
     }
 
     #[test]
+    fn location_and_migration_snapshot_use_one_call_each() {
+        let location = EE_SCREENS_GA_OP_UNIT << 8 | EE_SCREENS_GA_U_LOCATION as u32;
+        let player = EE_SCREENS_GA_OP_NET << 8 | EE_SCREENS_GA_N_PLAYER as u32;
+        let mut fake = Fake { floats: vec![(location, [-1.25, 4.5, 0., 0., 0., 0., 0., 0.])], ..Fake::default() };
+        let (_, _, point) = run(&mut fake, EE_SCREENS_GA_OP_UNIT, 21, &[EE_SCREENS_GA_U_LOCATION, 0], &[]);
+        assert_eq!(point[..2], [-1.25, 4.5]);
+        run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_PLAYER, 7], &[]);
+        assert_eq!(fake.log, [(location, 21, 0, 0), (player, 0, 7, 0)]);
+    }
+
+    #[test]
     fn map_tile_and_tech_tile_size_off_the_table() {
         let mut fake = Fake::default();
         assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_MAP, 0, &[EE_SCREENS_GA_M_TILE, 3, 4], &[]).0, 0);
-        assert_eq!(fake.log, [(EE_SCREENS_GAH_M_TILE_PTR, 0, 3, 4)]);
+        assert_eq!(fake.log, [(EE_SCREENS_GA_OP_MAP << 8 | EE_SCREENS_GA_M_TILE as u32, 0, 3, 4)]);
         let mut fake = Fake::default();
         assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_TECH, 0, &[EE_SCREENS_GA_K_TILE_SIZE, 5], &[]).0, -1);
         let mut fake = Fake {

@@ -35,6 +35,9 @@ pub struct Player {
     /// Shared with the owning world on registration. Player callbacks may
     /// already hold a world borrow when they write a decision trace.
     pub(super) ai_session: Option<std::sync::Arc<crate::ai::Session>>,
+    /// The same installation binds the game's records. AI reactions can
+    /// run before a script opens or while the arena is already borrowed.
+    pub(super) published_rts: Option<super::view::PublishedWorld>,
     pub kind: EeUnitsPlayerKind,
     pub rts: EeUnitsRtsPlayerFields,
     pub saved: EeUnitsPlayerSaved,
@@ -44,26 +47,22 @@ pub struct Player {
     pub buckets: EePlayerUnitBuckets,
     pub civilization: EeGameCivFields,
     pub statistics: EeUnitsPlayerStatistics,
-    /// Owned player statistics series (pointed to by `statistics.mStats` for transitional FFI readers).
+    /// Owned player statistics series.
     pub stats_store: Box<crate::units::player_stats::EeUnitsPlayerStats>,
     pub events: EeUnitsPlayerEventList,
-    /// Owned player lists (`objects.mLists` points to the heap `Box` for transitional FFI readers).
+    /// Player-owned lists, including off-map units.
     pub lists: Option<Box<crate::units::player_lists::EeUnitsPlayerLists>>,
-    /// Owned player group-lists (`objects.mGroupLists` points to the heap `Box` for transitional FFI readers).
-    pub group_lists: Option<Box<crate::units::group_obj::EeUnitsPlayerGroups>>,
+    /// Running, pending and finished groups in command order.
+    pub group_lists: Option<crate::units::group_obj::EeUnitsPlayerGroups>,
     /// Present for computer players (`kind.mKind == EeUnitsPlayerKindTag::Computer`).
     pub computer: Option<Box<ComputerPlayer>>,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        let mut stats_store = Box::new(crate::units::player_stats::EeUnitsPlayerStats::default());
-        let statistics = EeUnitsPlayerStatistics {
-            mStats: crate::units::player_stats::PlayerStatsHandle::from_ptr(&mut *stats_store),
-            ..EeUnitsPlayerStatistics::default()
-        };
         Self {
             ai_session: None,
+            published_rts: None,
             kind: EeUnitsPlayerKind::default(),
             rts: EeUnitsRtsPlayerFields::default(),
             saved: EeUnitsPlayerSaved::default(),
@@ -72,8 +71,8 @@ impl Default for Player {
             names: EeUnitsPlayerNames::default(),
             buckets: [Default::default(); EE_UNITS_PLAYER_UNIT_BUCKETS],
             civilization: EeGameCivFields::default(),
-            statistics,
-            stats_store,
+            statistics: EeUnitsPlayerStatistics::default(),
+            stats_store: Box::default(),
             events: EeUnitsPlayerEventList::default(),
             lists: None,
             group_lists: None,
@@ -83,8 +82,19 @@ impl Default for Player {
 }
 
 impl Player {
+    /// The configured AI switches used by this registered player's decisions and game log.
+    pub fn ai_switches(&self) -> &crate::ai::switches::Switches {
+        self.ai_session().switches()
+    }
+
     pub(crate) fn ai_session(&self) -> &std::sync::Arc<crate::ai::Session> {
         self.ai_session.as_ref().expect("AI callback on unregistered player")
+    }
+
+    /// Staged and installed players share the recording of their owner.
+    /// Detached construction records do not yet participate in a capture.
+    pub(crate) fn recording(&self) -> Option<&std::sync::Arc<crate::app::capture::Recording>> {
+        self.ai_session.as_ref().map(|session| &session.shared.recording)
     }
 
     /// Creates a fresh default player (plain kind, no computer-player state).

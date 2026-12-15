@@ -67,18 +67,23 @@ pub(crate) fn drop_form(form: *mut c_void) {
     }
 }
 
-pub(crate) fn new_hud(data: FormSpec) -> usize {
-    let form = world_form::register_hud(data);
+pub(crate) fn new_hud(
+    data: FormSpec,
+    owner: &'static crate::sim_world::WorldCell,
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> usize {
+    let form = world_form::register_hud(data, owner, session);
     super::main_form_ffi::construct(form);
     form as usize
 }
 
 /// Allocates an `EEUIFScenarioEditor` and stores it in `manager->mScenarioEditorForm`.
 pub(crate) fn um_new_editor(manager: usize) {
+    let Some(owner) = super::ui_objects::manager_for(manager) else { return };
     let mut editor = crate::civilization::EeGameCivFields::default();
     crate::civilization::ee_gamecpp_civ_init(&mut editor);
     let form = world_form::register_editor(editor);
-    super::editor_form_ffi::construct_editor(form);
+    super::editor_form_ffi::construct_editor(form, owner.owner, owner.session.clone());
     if let Some(fields) = super::ui_objects::manager_for(manager) {
         fields.set_editor_form(form);
     } else {
@@ -93,9 +98,12 @@ pub(crate) fn um_delete_editor(manager: usize) {
 }
 
 /// Allocate the UI manager and register it before the first form opens.
-pub(crate) fn ui_manager_new() -> *mut c_void {
+pub(crate) fn ui_manager_new(
+    owner: &'static crate::sim_world::WorldCell,
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> *mut c_void {
     super::world_stack::reset();
-    super::ui_manager_ffi::new_manager().cast()
+    super::ui_manager_ffi::new_manager(owner, session).cast()
 }
 
 /// Retain the manager across editor and HUD teardown. The global was already taken.

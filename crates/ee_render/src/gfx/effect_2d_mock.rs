@@ -94,11 +94,8 @@ impl Effect2DHost for Host {
     fn icons_selected(&mut self) -> bool {
         self.selected
     }
-    fn icons_owner(&mut self) -> bool {
-        self.owner
-    }
-    fn ghost_units(&mut self) -> u32 {
-        self.ghosts
+    fn icons_visible(&mut self, selected: bool) -> bool {
+        self.owner && (selected || self.ghosts > 0)
     }
     fn ground_point(&mut self, at: Ge3DPoint) -> EeGfx2DPoint {
         EeGfx2DPoint { has: at.x >= 0.0, point: Ge3DPoint { z: at.z - 1.0, ..at } }

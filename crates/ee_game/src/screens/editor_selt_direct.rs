@@ -14,14 +14,17 @@ impl Drop for Worker {
 
 /// Publish the scheduler handle to the worker only after the creator has
 /// configured it. The rendezvous also confirms the worker has started.
-pub(crate) fn new() -> usize {
+pub(crate) fn new(
+    owner: &'static crate::sim_world::WorldCell,
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> usize {
     let inbox = Inbox::new();
     let id = inbox.id();
     let (start, ready) = std::sync::mpsc::sync_channel::<Worker>(0);
     let run = move || {
         let Ok(worker) = ready.recv() else { return };
         safe::thread_set_priority(worker.0, ee_base::plat_sys::constants::PLAT_PRIORITY_ABOVE_NORMAL);
-        super::editor_selt_ffi::run_worker(inbox);
+        super::editor_selt_ffi::run_worker(inbox, owner, &session);
     };
     let thread = safe::thread_spawn(Box::new(run), 0, false);
     const SOURCE: &[u8] = br"C:\EEX\Empire Earth\Scenario Editor\EEUIFScenarioEditor.cpp";

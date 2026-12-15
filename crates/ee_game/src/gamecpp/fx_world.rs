@@ -10,6 +10,10 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
+#[cfg(not(test))]
+use ee_render::gfx::sim_effects::RenderEffects;
+#[cfg(not(test))]
+use ee_sim::world::effects::{EffectCreated, EffectHandle, EffectRequest};
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
@@ -27,18 +31,17 @@ use ee_render::gfx::ffi_manager::{
     EeGfxEffectManager, EeGfxManagerWorld,
 };
 use ee_render::gfx::goal_markers::EeGfxGoalHost;
-use ee_render::gfx::raster::ModelVolumes;
+use ee_render::gfx::raster::EeGfxModel;
 
 use super::effect_host::{
-    ee_gamecpp_fx_animation_sound, ee_gamecpp_fx_capture, ee_gamecpp_fx_confirm_goal, ee_gamecpp_fx_damaged_tick,
-    ee_gamecpp_fx_doppelganger, ee_gamecpp_fx_effect_detail, ee_gamecpp_fx_emitter_sound,
-    ee_gamecpp_fx_farm_doppelganger, ee_gamecpp_fx_farm_drop_site, ee_gamecpp_fx_farm_opacity,
-    ee_gamecpp_fx_farm_terrain, ee_gamecpp_fx_glow_area, ee_gamecpp_fx_goal_count, ee_gamecpp_fx_goal_facts,
-    ee_gamecpp_fx_goal_ground, ee_gamecpp_fx_goal_location, ee_gamecpp_fx_goal_player, ee_gamecpp_fx_goal_step,
-    ee_gamecpp_fx_goal_target, ee_gamecpp_fx_goal_unit_location, ee_gamecpp_fx_ground_at, ee_gamecpp_fx_ground_point,
-    ee_gamecpp_fx_icons_selected, ee_gamecpp_fx_memory_file_data, ee_gamecpp_fx_part_sound, ee_gamecpp_fx_rain_sounds,
-    ee_gamecpp_fx_set_area_effects, ee_gamecpp_fx_sound_object_load, ee_gamecpp_fx_sound_object_unload,
-    ee_gamecpp_fx_sound_release, ee_gamecpp_fx_storm_is_water, ee_gamecpp_fx_storm_ripple,
+    ee_gamecpp_fx_animation_sound, ee_gamecpp_fx_confirm_goal, ee_gamecpp_fx_damaged_tick, ee_gamecpp_fx_doppelganger,
+    ee_gamecpp_fx_emitter_sound, ee_gamecpp_fx_farm_doppelganger, ee_gamecpp_fx_farm_drop_site,
+    ee_gamecpp_fx_farm_opacity, ee_gamecpp_fx_farm_terrain, ee_gamecpp_fx_glow_area, ee_gamecpp_fx_goal_count,
+    ee_gamecpp_fx_goal_facts, ee_gamecpp_fx_goal_ground, ee_gamecpp_fx_goal_location, ee_gamecpp_fx_goal_player,
+    ee_gamecpp_fx_goal_step, ee_gamecpp_fx_goal_target, ee_gamecpp_fx_goal_unit_location, ee_gamecpp_fx_ground_at,
+    ee_gamecpp_fx_ground_point, ee_gamecpp_fx_icons_selected, ee_gamecpp_fx_memory_file_data, ee_gamecpp_fx_part_sound,
+    ee_gamecpp_fx_rain_sounds, ee_gamecpp_fx_set_area_effects, ee_gamecpp_fx_sound_object_load,
+    ee_gamecpp_fx_sound_object_unload, ee_gamecpp_fx_sound_release, ee_gamecpp_fx_storm_is_water,
     ee_gamecpp_fx_storm_step_toward, ee_gamecpp_fx_tile_seen, ee_gamecpp_fx_volcano_build,
     ee_gamecpp_fx_wall_gate_posts, ee_gamecpp_fx_wall_piece, ee_gamecpp_fx_weapon_point,
 };
@@ -50,35 +53,50 @@ use super::P;
 
 // ---- the effects' world (ee_gfx effect_obj.rs EeGfxEffectWorld)
 
-fn unit_reference(u: u64) {
-    super::unit_reference(u as P);
+static EFFECT_OWNER: std::sync::OnceLock<&'static crate::sim_world::WorldCell> = std::sync::OnceLock::new();
+
+pub(super) fn effect_owner() -> &'static crate::sim_world::WorldCell {
+    EFFECT_OWNER.get().copied().expect("effect world registered with world owner")
+}
+
+/// The simulation asks for effects synchronously on the current game
+/// thread. Creation may call back into the simulation between unit reads.
+#[cfg(not(test))]
+pub(crate) struct GameEffects;
+
+#[cfg(not(test))]
+impl ee_sim::world::effects::Effects for GameEffects {
+    fn create(&self, request: &EffectRequest) -> EffectCreated {
+        crate::sim_world::WorldScope::with_current(|scope| {
+            let session = scope.owner.expect("installed game world").shared();
+            RenderEffects::create(
+                ee_render::gfx::effect_reads::EffectScope { world: scope.token(), session: &session },
+                request,
+            )
+        })
+    }
+    fn destroy(&self, handle: EffectHandle) {
+        RenderEffects::destroy(handle)
+    }
+    fn kind(&self, handle: EffectHandle) -> Option<i32> {
+        RenderEffects::kind(handle)
+    }
+    fn set_local_to(&self, handle: EffectHandle, player: i32) -> bool {
+        RenderEffects::set_local_to(handle, player)
+    }
+    fn finish_damaged(&self, handle: EffectHandle) -> bool {
+        RenderEffects::finish_damaged(handle)
+    }
+}
+
+fn unit_reference(u: u64) -> Option<ee_sim::ids::UnitId> {
+    ee_sim::units::cu_fwd_view::unit_reference(u)
 }
 fn unit_release(u: u64) {
     super::unit_dereference(u as P);
 }
 fn unit_by_id(id: u32) -> u64 {
     crate::gamecpp::gameops_direct::world_unit(0, &[id as i64], &[]) as u64
-}
-fn graphic_effect_reference(e: u64) {
-    super::reference_counted(e as P);
-}
-fn graphic_effect_release(e: u64) {
-    super::release_counted(e as P);
-}
-fn graphic_effect_load(e: u64, on_demand: bool) {
-    crate::preload_media::effect_load(e as P, on_demand);
-}
-fn graphic_effect_unload(e: u64) {
-    crate::preload_media::effect_unload(e as P);
-}
-fn graphic_effect_media(e: u64) -> u64 {
-    crate::preload_media::effect_media_of(e as P) as u64
-}
-fn graphic_effect_by_id(id: u32) -> u64 {
-    ee_render::gfx::geffect_table::ee_gfx_geffect_get(id) as u64
-}
-fn graphic_effect_count() -> u32 {
-    ee_render::gfx::geffect_table::ee_gfx_geffect_count()
 }
 enum FwCmd<'a> {
     Init(&'a EeGfxObjectLayout),
@@ -98,12 +116,19 @@ fn exec_fw(cmd: FwCmd<'_>) -> i32 {
             }
             FwCmd::ManagerIo(m, f, major, minor, save) => {
                 if save {
-                    ee_gfx_manager_save(m, f, major, minor) as i32
+                    crate::sim_world::WorldScope::with_current(|scope| {
+                        ee_gfx_manager_save(scope.token(), m, f, major, minor)
+                    }) as i32
                 } else {
-                    ee_gfx_manager_load(m, f, major, minor) as i32
+                    crate::sim_world::WorldScope::with_current(|scope| {
+                        ee_gfx_manager_load(scope.token(), m, f, major, minor)
+                    }) as i32
                 }
             }
-            FwCmd::ManagerCreate(m, a, handle) => ee_gfx_manager_create(m, a, handle) as i32,
+            FwCmd::ManagerCreate(m, a, handle) => {
+                crate::sim_world::WorldScope::with_current(|scope| ee_gfx_manager_create(scope.token(), m, a, handle))
+                    as i32
+            }
         }
     }
 }
@@ -115,12 +140,13 @@ fn media_unload(o: u64) {
     super::media_load(o as P, false);
 }
 fn unit_damaged(u: u64) {
-    let (cls, cx) = super::records::read_unit(super::records::UnitKey::Handle(u as P), |world, unit| {
-        let cls = unit.unit.mUnitClass.and_then(|id| world.class(id)).map_or(0, |class| class.as_handle());
-        Some((cls, world.units().handle_of_opt(unit.unit.mComplexUnit)))
+    let roll = super::records::read_unit_in(effect_owner(), super::records::UnitKey::Handle(u as P), |world, unit| {
+        Some(ee_sim::units::cls_status::DamageRoll::prepare(world, unit))
     })
     .expect("live effect unit");
-    ee_sim::units::cls_status_host::ee_units_st_unit_damaged(cls, cx);
+    if let Some(roll) = roll {
+        roll.apply();
+    }
 }
 fn loading_saved_game() -> bool {
     super::records::g_fields().mLoadingSavedGame
@@ -146,13 +172,16 @@ fn game_time_bits(game_time: i64) -> u32 {
 
 fn tick() -> EeGfxEffectTick {
     let game_time = crate::gamecpp::records::g_physics_saved().mGameTime as i64;
-    let w = crate::gamecpp::records::g_fields().mWindDirection;
+    let (w, viewer) = {
+        let fields = crate::gamecpp::records::g_fields();
+        (fields.mWindDirection, fields.mCurrentPlayer)
+    };
     let wind = Ge3DPoint { x: w.x, y: w.y, z: w.z };
     EeGfxEffectTick {
         tick_seconds: super::records::g_physics_saved().mTickSeconds,
         tick_time: super::records::g_physics_saved().mTickTime,
         game_time_bits: game_time_bits(game_time),
-        free_camera: super::globals::get!(gFreeCamera),
+        viewer,
         speed: crate::gamecpp::records::g_physics_rts().mSpeed,
         world_speed: super::records::g_rts().mGameSpeed,
         game_time,
@@ -186,56 +215,59 @@ fn storm_ground_z(_: *mut c_void, x: i32, y: i32) -> f32 {
 }
 
 /// The unit handle of an answer's effect.
-fn ask_effect_unit(ask: P) -> u64 {
-    // SAFETY: the context of every answer is the live ask of the effect's call, its effect live
-    let effect = super::records::at_head_mut::<EeGfxEffectAsk>(ask as P, 0).effect;
-    super::records::ref_of(effect).unit
+fn ask_effect_unit(ask: &EeGfxEffectAsk) -> u64 {
+    super::records::ref_of(ask.effect).unit
 }
 
-/// The complex unit of an answer's effect's unit.
-fn ask_complex(ask: *mut c_void) -> P {
-    super::records::complex_of(ask_effect_unit(ask as P) as P)
+fn farm_set_variant(ask: &EeGfxEffectAsk, variant: i32) {
+    let unit = ask_effect_unit(ask);
+    super::records::edit_unit_in(
+        effect_owner(),
+        unit as P,
+        |world, id| Some((world.units().get(id)?.unit.mComplexUnit?, variant as u32)),
+        |target, value| target.complex.mCloaked = value,
+    )
+    .expect("live complex unit");
 }
-
-fn farm_set_variant(ask: *mut c_void, variant: i32) {
-    let unit = ask_effect_unit(ask as P);
-    super::records::with_units_mut(|units| {
-        let cx_id = units.get_by_handle(unit).and_then(|u| u.unit.mComplexUnit).expect("live complex unit");
-        units.get_mut(cx_id).expect("live complex unit").complex.mCloaked = variant as u32;
-    });
+fn farm_doppelganger_any(ask: &EeGfxEffectAsk) -> bool {
+    use super::records::{read_unit_in, UnitKey};
+    let handle = ask_effect_unit(ask);
+    read_unit_in(effect_owner(), UnitKey::Handle(handle as P), |world, unit| {
+        let tile = world.map()?.tile_at_pos(unit.rts.mTile?)?;
+        Some(ee_sim::units::dm_body::has_doppelganger(world, tile.as_handle(), handle))
+    })
+    .unwrap_or(false)
 }
-fn farm_doppelganger_any(ask: *mut c_void) -> bool {
-    let unit = ask_effect_unit(ask as P);
-    ee_sim::units::dm_body::game::ee_units_dm_body(
-        4,
-        core::ptr::with_exposed_provenance_mut(super::records::unit_tile(unit as P)),
-        unit as i64,
-        0,
-        0,
-    ) != 0
-}
-/// The farm's ground as its unit's physical model (`SetScaledModel`): the ground is built in Rust, so the unit keeps
-/// its bounding volumes (the GE model it held released, the tile scale set), or no model.
-fn set_scaled_volumes(ask: *mut c_void, volumes: Option<ModelVolumes>) {
-    let complex = ask_complex(ask);
+/// Fetch the collision registry alongside the farm's complex unit. Both the
+/// renderer lookup and SetScaledModel run after releasing the World borrow.
+fn set_farm_model(ask: &EeGfxEffectAsk, ground: EeGfxModel) {
+    use super::records::{read_unit_in, UnitKey};
+    let owner = effect_owner();
+    let unit = ask_effect_unit(ask);
+    let Some((complex, store)) = read_unit_in(owner, UnitKey::Handle(unit as P), |w, u| {
+        Some((w.units().handle_of(u.unit.mComplexUnit?)? as P, w.collision().shared()))
+    }) else {
+        return;
+    };
+    let volumes = ee_render::gfx::raster_direct::farm_volumes(ground, &store);
     crate::gamecpp::sim_calls::cu_set_scaled_model(complex, 0);
     if volumes.is_some() {
-        super::records::with_unit_mut(complex, |u| u.physical_model.built_volumes = volumes);
+        super::records::with_unit_mut_in(owner, complex, |u| u.physical_model.built_volumes = volumes);
     }
 }
-fn draw_blood(_: *mut c_void) -> bool {
-    super::global_objects::with_pref(|p| p.mShowBlood)
+fn effect_visibility() -> ee_render::gfx::effect_obj::EffectVisibility {
+    super::global_objects::with_pref(|p| ee_render::gfx::effect_obj::EffectVisibility {
+        blood: p.mShowBlood,
+        battlefield: p.mDisplayBattlefieldAmbients,
+    })
 }
 fn tile_blocked(_: *mut c_void, x: i32, y: i32) -> bool {
     let tile = super::map::map_tile(super::map::world_map(), x as i64, y as i64);
     super::map::tile_height(tile) < 0.0
 }
-fn area_effect(ask: *mut c_void, kind: i32, x: f32, y: f32, player: u32) -> bool {
-    super::gfxops_direct::area_effect(ask_complex(ask), kind, player, x, y)
-}
-fn area_effects(ask: *mut c_void) -> i32 {
-    let unit = ask_effect_unit(ask as P);
-    super::records::read_unit(super::records::UnitKey::Handle(unit as P), |world, u| {
+fn area_effects(ask: &EeGfxEffectAsk) -> i32 {
+    let unit = ask_effect_unit(ask);
+    super::records::read_unit_in(effect_owner(), super::records::UnitKey::Handle(unit as P), |world, u| {
         Some(world.units().get(u.unit.mComplexUnit?)?.complex.mNumAreaEffects as i32)
     })
     .expect("live complex unit")
@@ -249,13 +281,6 @@ fn world() -> EeGfxEffectWorld {
         unit_reference,
         unit_release,
         unit_by_id,
-        graphic_effect_reference,
-        graphic_effect_release,
-        graphic_effect_load,
-        graphic_effect_unload,
-        graphic_effect_media,
-        graphic_effect_by_id,
-        graphic_effect_count,
         media_load,
         media_unload,
         sound_release: ee_gamecpp_fx_sound_release,
@@ -280,7 +305,6 @@ fn world() -> EeGfxEffectWorld {
             is_water: ee_gamecpp_fx_storm_is_water,
             ground_z: storm_ground_z,
             step_toward: ee_gamecpp_fx_storm_step_toward,
-            ripple: ee_gamecpp_fx_storm_ripple,
         },
         answers3d: EeGfxEffectAnswers3D {
             animation_sound: ee_gamecpp_fx_animation_sound,
@@ -293,7 +317,7 @@ fn world() -> EeGfxEffectWorld {
             farm_doppelganger_any,
             farm_doppelganger: ee_gamecpp_fx_farm_doppelganger,
             farm_opacity: ee_gamecpp_fx_farm_opacity,
-            set_scaled_volumes,
+            set_farm_model,
             ground_point: ee_gamecpp_fx_ground_point,
             rain_sounds: ee_gamecpp_fx_rain_sounds,
             emitter_sound: ee_gamecpp_fx_emitter_sound,
@@ -301,9 +325,8 @@ fn world() -> EeGfxEffectWorld {
         answers2d: EeGfxEffectAnswers2D {
             confirm_goal: ee_gamecpp_fx_confirm_goal,
             animation_sound: ee_gamecpp_fx_part_sound,
-            draw_blood,
+            effect_visibility,
             tile_blocked,
-            area_effect,
             area_effects,
             set_area_effects: ee_gamecpp_fx_set_area_effects,
             icons_selected: ee_gamecpp_fx_icons_selected,
@@ -340,18 +363,9 @@ fn memory_file_free(context: *mut c_void) {
     super::file_spec_delete(context as P);
 }
 
-// the markers' effect calls: the manager answers them itself (ffi_manager.rs replaces these; the C++ passed NULL)
-fn goal_create(_: *mut c_void, _: u32, _: u32) -> u32 {
-    0
-}
-fn goal_destroy(_: *mut c_void, _: u32) {}
-fn goal_move_line(_: *mut c_void, _: u32, _: *const Ge3DPoint, _: *const Ge3DPoint) {}
-fn goal_move_icon(_: *mut c_void, _: u32, _: *const Ge3DPoint) {}
-
 fn manager_world() -> EeGfxManagerWorld {
     EeGfxManagerWorld {
         damaged_tick: ee_gamecpp_fx_damaged_tick,
-        effect_detail: ee_gamecpp_fx_effect_detail,
         current,
         goals: EeGfxGoalHost {
             context: std::ptr::null_mut(),
@@ -365,12 +379,7 @@ fn manager_world() -> EeGfxManagerWorld {
             unit_location: ee_gamecpp_fx_goal_unit_location,
             target: ee_gamecpp_fx_goal_target,
             ground: ee_gamecpp_fx_goal_ground,
-            create: goal_create,
-            destroy: goal_destroy,
-            move_line: goal_move_line,
-            move_icon: goal_move_icon,
         },
-        capture: ee_gamecpp_fx_capture,
         memory_file,
         memory_file_data: ee_gamecpp_fx_memory_file_data,
         memory_file_rewind,
@@ -382,8 +391,9 @@ fn manager_world() -> EeGfxManagerWorld {
 
 /// Registers the effects' layout, world and manager world (was EEGraphics.cpp's `EEGfxObjectLayoutRegister`).
 /// Called once from `ee_gamecpp_world_init` right after `EEWorldLayoutRegister`.
-pub(crate) fn register_gfx_layout() {
-    use crate::preload_media::{EeGameGraphicObject as Go, EeOrbital as Or, EeTurretPart as Tp};
+pub(crate) fn register_gfx_layout(owner: &'static crate::sim_world::WorldCell) {
+    let _ = EFFECT_OWNER.set(owner);
+    use crate::preload_media::EeGameGraphicObject as Go;
     use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeLinks as UpLinks;
     use ee_sim::world::unit::Unit;
     use ee_sim::world::unit_fields::EeUnitsComplexUnitFields as CuF;
@@ -399,12 +409,6 @@ pub(crate) fn register_gfx_layout() {
         gobj_model: offset_of!(Go, mModel) as u64,
         gobj_default_point: offset_of!(Go, mDefaultPoint) as u64,
         gobj_top_point: offset_of!(Go, mTopPoint) as u64,
-        gobj_turret_parts: offset_of!(Go, mTurretParts) as u64,
-        gobj_orbitals: offset_of!(Go, mOrbitals) as u64,
-        turret_part_model: offset_of!(Tp, mModel) as u64,
-        orbital_model: offset_of!(Or, mModel) as u64,
-        orbital_speed: offset_of!(Or, mSpeed) as u64,
-        orbital_angle: offset_of!(Or, mAngle) as u64,
         complex_turret_angles: (offset_of!(Unit, complex) + offset_of!(CuF, mTurretAngles)) as u64,
         stats_model: (offset_of!(Up, links) + offset_of!(UpLinks, mModel)) as u64,
         gobj_file_name_hash: offset_of!(Go, file_name_hash) as u64,

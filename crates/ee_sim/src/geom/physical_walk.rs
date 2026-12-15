@@ -247,6 +247,10 @@ pub fn scaled_walk<A: Models>(
 /// then down while it has fewer than 50 polygons.
 fn reduced_lod<A: Models>(a: &A, m: A::M) -> u32 {
     let count = a.lod_count(m);
+    // A stale handle has no LODs. Avoid walking down from u32::MAX.
+    if count == 0 {
+        return 0;
+    }
     let mut lod = lrintf((1.0f32 - LOD_FRACTION) * count as f32) as u32;
     if lod == count {
         lod = count.wrapping_sub(1);
@@ -392,6 +396,12 @@ mod tests {
         assert!(!nonzero(-0.0001));
         assert!(nonzero(0.00011));
         assert!(nonzero(-0.5));
+    }
+
+    #[test]
+    fn a_missing_model_has_no_lower_detail_levels_to_search() {
+        use crate::geom::collision::{CollisionModelId, CollisionStore};
+        assert_eq!(reduced_lod(&CollisionStore::new(), CollisionModelId::NULL), 0);
     }
 
     #[test]

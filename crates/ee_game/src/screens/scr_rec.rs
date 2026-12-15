@@ -15,7 +15,7 @@
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use crate::gamecpp::{global_objects, records};
 use crate::screens::form_managers::with_sci_fields;
-use crate::screens::uit_direct::{sbt_game_resources, with_unit};
+use crate::screens::uit_direct::sbt_game_resources;
 
 // ---- the game options (`GOPT(o)`: the lobby's or the game's; `gWorld.mLobbyOptions`; gGameState's)
 
@@ -226,44 +226,23 @@ pub(crate) fn sc_cam_freeze(frozen: bool) {
 pub(crate) fn sc_mg_set_camera_mode(mode: u32) {
     crate::gamecpp::camera_io::set_mode(mode as i32)
 }
-pub(crate) fn sc_cam_revolve(x: f32, y: f32) {
-    crate::gamecpp::camera_io::revolve(x, y)
-}
-pub(crate) fn sc_cam_rotate(x: f32, y: f32) {
-    crate::gamecpp::camera_io::rotate(x, y)
-}
-pub(crate) fn sc_cam_scroll(x: f32, y: f32) {
-    crate::gamecpp::camera_io::scroll(x, y)
-}
-/// `ResetZoom`: `SetZoom(1.0f)`.
-pub(crate) fn sc_cam_reset_zoom() {
-    crate::gamecpp::camera_io::set_zoom(1.0)
-}
-pub(crate) fn sc_cam_changed() {
-    crate::gamecpp::camera_io::set_changed()
-}
-pub(crate) fn sc_cam_set_zoom(zoom: f32) {
-    crate::gamecpp::camera_io::set_zoom(zoom)
-}
-pub(crate) fn gv_zoom() -> f32 {
-    crate::gamecpp::camera_io::zoom()
-}
-
 // ---- the units
 
 pub(crate) fn unit_has_class(unit: usize) -> bool {
-    with_unit(unit, false, |u| u.class().is_some())
+    records::try_with_unit_class(unit, |_| ()).is_some()
 }
 /// `(uint32_t)mUnitClass->mCommands[index]` (0 past the nine).
 pub(crate) fn unit_class_command(unit: usize, index: u32) -> u32 {
     crate::screens::uit_direct::mg_class_command(unit, index) as u32
 }
 pub(crate) fn sc_complex_can_be_hidden(complex: usize) -> bool {
-    with_unit(complex, false, |c| c.complex_fields().mCanBeHidden)
+    records::try_with_unit(complex, |c| c.complex.mCanBeHidden).unwrap_or(false)
 }
 /// `hidden_flags |= kHiddenFlagMoved` (the complex unit's see-through flag).
 pub(crate) fn sc_complex_mark_moved(complex: usize) {
-    with_unit(complex, (), |c| c.or_hidden_flags(ee_sim::units::hidden::EE_UNITS_HIDDEN_MOVED))
+    records::try_with_unit(complex, |c| {
+        c.hidden_flags.fetch_or(ee_sim::units::hidden::EE_UNITS_HIDDEN_MOVED, std::sync::atomic::Ordering::Relaxed)
+    });
 }
 
 // ---- the scenario intro manager's flags (`SCI(m)`), the main game form's

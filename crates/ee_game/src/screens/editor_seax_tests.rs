@@ -10,6 +10,10 @@ type Answer = Box<dyn FnMut(u32, &mut SeaxArgs) -> isize>;
 /// Records every statement (op, p, q, the first integers) and answers it from the closure.
 struct Rec {
     units: Vec<u64>,
+    pending: Vec<usize>,
+    pending_reads: Vec<usize>,
+    queued: Vec<usize>,
+    camera: Option<(usize, usize, GeTransformation)>,
     tool: ElevationTool,
     calls: Vec<(u32, usize, usize, [i32; 5])>,
     answer: Answer,
@@ -21,6 +25,10 @@ impl Rec {
     fn new(answer: impl FnMut(u32, &mut SeaxArgs) -> isize + 'static) -> Self {
         Rec {
             units: Vec::new(),
+            pending: Vec::new(),
+            pending_reads: Vec::new(),
+            queued: Vec::new(),
+            camera: None,
             tool: ElevationTool::Hills,
             calls: Vec::new(),
             answer: Box::new(answer),
@@ -34,6 +42,23 @@ impl Rec {
 }
 
 impl SeaxHost for Rec {
+    fn pending_unit(&mut self, player: usize, index: usize) -> Option<usize> {
+        assert_eq!(player, 10);
+        self.pending_reads.push(index);
+        self.pending.get(index).copied()
+    }
+    fn queue_pending(&mut self, player: usize, index: usize) {
+        assert_eq!(player, 10);
+        let last = self.calls.last().unwrap();
+        assert_eq!((last.0, last.1), (EE_SCREENS_SEAX_UNIT_LOAD_MEDIA, self.pending[index]));
+        self.queued.push(index);
+        if index == 0 {
+            self.pending.push(21);
+        }
+    }
+    fn place_camera(&mut self, unit: usize, t: &GeTransformation) {
+        assert!(self.camera.replace((self.calls.len(), unit, *t)).is_none());
+    }
     fn snapshot_units(&mut self, x: i32, y: i32) -> Vec<u64> {
         assert_eq!((x, y), (3, 4));
         self.units.clone()
@@ -66,7 +91,24 @@ fn identity() -> GeTransformation {
 }
 
 #[test]
-fn sea_follow_point_terrain_and_plant() {
+fn painting_stops_only_its_camera_between_the_follow_flags() {
+    let camera = std::sync::Arc::new(ee_sim::world::camera_targets::CameraTargets::default());
+    let other = ee_sim::world::camera_targets::CameraTargets::default();
+    camera.set_following(true);
+    other.set_following(true);
+    let observed = camera.clone();
+    let mut h = Rec::new(move |op, _| {
+        assert_eq!(observed.following(), op == EE_SCREENS_SEAX_FOLLOW_529066);
+        0
+    });
+    stop_following(&mut h, &camera);
+    assert_eq!(h.ops(), [EE_SCREENS_SEAX_FOLLOW_529066, EE_SCREENS_SEAX_FOLLOW_529068]);
+    assert!(!camera.following());
+    assert!(other.following());
+}
+
+#[test]
+fn sea_point_terrain_and_plant() {
     let mut h = Rec::new(|op, a| match op {
         EE_SCREENS_SEAX_MESH_VALID_POINT => isize::from(a.i[0] == 1),
         EE_SCREENS_SEAX_MESH_Z => {
@@ -80,12 +122,6 @@ fn sea_follow_point_terrain_and_plant() {
         _ => 0,
     });
     let (mut i, mut f) = ([0i32; 6], [0f32; 5]);
-    assert_eq!(sea(&mut h, EE_SCREENS_SEA_STOP_FOLLOW, &mut i, &mut f), Some(0));
-    assert_eq!(
-        h.ops(),
-        [EE_SCREENS_SEAX_FOLLOW_529066, EE_SCREENS_SEAX_CAMERA_FOLLOWING, EE_SCREENS_SEAX_FOLLOW_529068]
-    );
-    h.calls.clear();
     // an invalid point reads no height
     i[0] = 0;
     assert_eq!(sea(&mut h, EE_SCREENS_SEA_POINT, &mut i, &mut f), Some(0));
@@ -241,7 +277,7 @@ fn sew_paint_quick_save_tech_fill_and_dimensions() {
 
 #[test]
 fn sew_players_pending_units_and_ghosts() {
-    // player 0 is missing; player 1 (handle 10) has two pending units 20, 21, the second a built building
+    // Queuing unit 20 appends unit 21, a built building, to player 1 (handle 10).
     let mut h = Rec::new(|op, a| match op {
         EE_SCREENS_SEAX_PLAYER => {
             if a.i[0] == 1 {
@@ -250,8 +286,6 @@ fn sew_players_pending_units_and_ghosts() {
                 0
             }
         }
-        EE_SCREENS_SEAX_PLAYER_PENDING_COUNT => 2,
-        EE_SCREENS_SEAX_PENDING => 20 + a.i[0] as isize,
         EE_SCREENS_SEAX_UNIT_BUILT_LAND_BUILDING => isize::from(a.p == 21),
         EE_SCREENS_SEAX_PLAYER_HUMAN => 1,
         EE_SCREENS_SEAX_PLAYER_START_EPOCH => 3,
@@ -266,14 +300,12 @@ fn sew_players_pending_units_and_ghosts() {
     assert_eq!(sew(&mut h, EE_SCREENS_SEW_OP_PLAYER, 0, &mut i, &mut f), Some(1));
     assert_eq!(&i[..4], &[1, 0, 1, 3]);
     h.calls.clear();
+    h.pending.push(20);
     sew(&mut h, EE_SCREENS_SEW_OP_ADD_PENDING, 0, &mut i, &mut f);
     let buttons: Vec<_> = h.calls.iter().filter(|c| c.0 == EE_SCREENS_SEAX_PLAYER_LOAD_BUTTONS).collect();
     assert_eq!(buttons, [&(EE_SCREENS_SEAX_PLAYER_LOAD_BUTTONS, 10, 21, [0; 5])]);
-    assert_eq!(h.calls.iter().filter(|c| c.0 == EE_SCREENS_SEAX_PLAYER_PENDING_COUNT).count(), 3);
-    assert_eq!(
-        h.calls.iter().filter(|c| c.0 == EE_SCREENS_SEAX_ADD_UNIT_ENTRY).map(|c| c.3[0]).collect::<Vec<_>>(),
-        [0, 1]
-    );
+    assert_eq!(h.pending_reads, [0, 1, 2]);
+    assert_eq!(h.queued, [0, 1]);
     // the second ghost cannot be placed
     assert_eq!(sew(&mut h, EE_SCREENS_SEW_OP_GHOSTS_PLACEABLE, 0, &mut i, &mut f), Some(0));
 }
@@ -465,16 +497,13 @@ fn sep_create_into_a_transport_and_a_camera_object() {
     let ops = h.ops();
     assert!(!ops.contains(&EE_SCREENS_SEAX_SEP_COMPLEX));
     let at = ops.iter().position(|&o| o == EE_SCREENS_SEAX_CREATE_AT_WORLD).unwrap();
+    assert_eq!(h.camera, Some((at + 3, 4, identity())));
     assert_eq!(
         &ops[at..],
         &[
             EE_SCREENS_SEAX_CREATE_AT_WORLD,
             EE_SCREENS_SEAX_UNIT_CLOAKABLE,
             EE_SCREENS_SEAX_UNIT_CLOAKED,
-            EE_SCREENS_SEAX_CLOSEST_TILE,
-            EE_SCREENS_SEAX_UNIT_SET_TILE_X,
-            EE_SCREENS_SEAX_UNIT_SET_TILE_Y,
-            EE_SCREENS_SEAX_UNIT_UPDATE_TILE,
             EE_SCREENS_SEAX_PLAYER_UNLOAD_MEDIA,
             EE_SCREENS_SEAX_UNIT_ON_TILE,
             EE_SCREENS_SEAX_CLASS_LAND_BUILDING,
@@ -666,10 +695,7 @@ fn record_statements_read_and_store_the_objects_records() {
     assert_eq!(class_member(EE_SCREENS_SEAX_GHOST_CLASS_TILE_SIZE, &class), Some(3));
     assert_eq!(class_member(EE_SCREENS_SEAX_CLASS_PITCHES, &class), Some(1));
     assert_eq!(unit_member(EE_SCREENS_SEAX_UNIT_ID, &unit), Some(-2));
-    set_unit_member(EE_SCREENS_SEAX_SET_FACING, &mut unit, 5);
-    set_unit_member(EE_SCREENS_SEAX_UNIT_SET_TILE_X, &mut unit, -3);
-    set_unit_member(EE_SCREENS_SEAX_UNIT_SET_TILE_Y, &mut unit, 8);
-    assert_eq!((unit.rts.mTileX, unit.rts.mTileY), (-3, 8));
+    set_facing(&mut unit, 5);
     assert_eq!(unit_member(EE_SCREENS_SEAX_FACING, &unit), Some(5));
     assert_eq!(unit_member(EE_SCREENS_SEAX_POST_ACTION, &unit), None);
 }

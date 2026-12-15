@@ -12,7 +12,7 @@ use crate::units::stats::{stats_from_fields, EeUnitStatsRecord};
 use crate::wide_text::WideText;
 use crate::world::heads::UnitClassUpgradeHead;
 use crate::world::stats_fields::{EeUnitsUnitClassUpgradeFields, EeUnitsUnitClassUpgradeLinks};
-use crate::world::unit_class::UnitClass;
+use crate::world::unit_class::{UnitClass, UnitClassTable};
 
 /// Per-player upgraded stats for a unit class (`EEUnitClassUpgrade`).
 ///
@@ -82,9 +82,12 @@ impl UnitClassUpgrade {
         self.links.mUnitClass
     }
 
-    /// Handle of the owning `UnitClass` (`mUnitClass`).
-    pub fn class_handle(&self) -> u64 {
-        crate::world::unit_class::class_id_to_handle(self.links.mUnitClass)
+    /// Resolve related classes from the table that owns this upgrade's ids.
+    /// A stand-in from an older save may have no base class.
+    pub fn linked_classes<'w>(&self, classes: &'w UnitClassTable) -> (Option<&'w UnitClass>, Option<&'w UnitClass>) {
+        let base = self.class_id().and_then(|id| classes.get(id));
+        let projectile = base.and_then(|class| class.links.mProjectileClass).and_then(|id| classes.get(id));
+        (base, projectile)
     }
 
     /// Handle of `mButton` (`EEButtonObject*`, 0: none).
@@ -112,85 +115,6 @@ impl UnitClassUpgrade {
     }
 }
 
-/// Registers an owned [`UnitClassUpgrade`] in [`World`](crate::world::World) and returns its stable handle address.
-pub fn register_upgrade(obj: Box<UnitClassUpgrade>) -> u64 {
-    crate::world::game_hooks::with_world_mut(|w| w.register_upgrade(obj))
-}
-
-/// Allocates a fresh Rust-owned [`UnitClassUpgrade`] for `unit_class` in [`World`](crate::world::World) and returns
-/// its stable handle address.
-pub fn new_upgrade(unit_class: Option<ClassId>) -> u64 {
-    register_upgrade(UnitClassUpgrade::new(unit_class))
-}
-
-/// Returns `true` if `handle` names a live [`UnitClassUpgrade`] owned by [`World`](crate::world::World).
-pub fn is_live_upgrade(handle: u64) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    crate::world::game_hooks::with_world(|w| w.is_live_upgrade(handle))
-}
-
-/// Shared checked access to a live [`UnitClassUpgrade`] by handle.
-pub fn with_upgrade<R>(handle: u64, f: impl FnOnce(&UnitClassUpgrade) -> R) -> Option<R> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| w.upgrade(handle).map(f))
-}
-
-/// Read an upgrade and the class registered for it under the same world borrow.
-/// A missing class is distinct from a stale upgrade handle.
-pub fn with_upgrade_class<R>(
-    handle: u64,
-    visit: impl FnOnce(&UnitClassUpgrade, Option<&crate::world::UnitClass>) -> R,
-) -> Option<R> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world(|w| {
-        let upgrade = w.upgrade(handle)?;
-        let class = upgrade.class_id().and_then(|id| w.class(id));
-        Some(visit(upgrade, class))
-    })
-}
-
-/// Resolves the owning [`UnitClass`](crate::world::UnitClass) handle of a live [`UnitClassUpgrade`] in one lock.
-pub fn upgrade_class_handle(handle: u64) -> Option<u64> {
-    with_upgrade_class(handle, |_, class| class.map_or(0, crate::world::UnitClass::as_handle))
-}
-
-/// Mutable checked access to a live [`UnitClassUpgrade`] by handle.
-pub fn with_upgrade_mut<R>(handle: u64, f: impl FnOnce(&mut UnitClassUpgrade) -> R) -> Option<R> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world_mut(|w| w.upgrade_mut(handle).map(f))
-}
-
-/// Read the base and projectile classes under the same world borrow as the mutable
-/// upgrade. A dummy upgrade used when loading an old save may have no base class.
-pub fn with_upgrade_and_classes_mut<R>(
-    handle: u64,
-    f: impl FnOnce(&mut UnitClassUpgrade, (Option<&UnitClass>, Option<&UnitClass>)) -> R,
-) -> Option<R> {
-    crate::world::game_hooks::with_world_mut(|w| {
-        let (upgrade, classes) = w.upgrade_and_class_table_mut(handle)?;
-        let class = upgrade.class_id().and_then(|id| classes.get(id));
-        let projectile = class.and_then(|c| c.links.mProjectileClass).and_then(|id| classes.get(id));
-        Some(f(upgrade, (class, projectile)))
-    })
-}
-
-/// Removes a live [`UnitClassUpgrade`] from [`World`](crate::world::World) and returns ownership to the caller for
-/// dropping outside the world borrow.
-pub fn remove_upgrade(handle: u64) -> Option<Box<UnitClassUpgrade>> {
-    if handle == 0 {
-        return None;
-    }
-    crate::world::game_hooks::with_world_mut(|w| w.remove_upgrade(handle))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +131,27 @@ mod tests {
         let rec = upg.stats_record();
         assert_eq!(rec.max_hit_points, 250);
         assert_eq!(rec.can_fire_over_walls, 1);
+    }
+
+    #[test]
+    fn linked_classes_follow_the_owners_live_projectile_slot() {
+        let mut w = World::new();
+        let id = ClassId::new(3);
+        let projectile = ClassId::new(8);
+        let mut class = UnitClass::new();
+        class.links.mProjectileClass = Some(projectile);
+        w.unit_classes_mut().insert(id, class);
+        let h = w.register_upgrade(UnitClassUpgrade::new(Some(id)));
+        let acceleration = |w: &World| w.upgrade(h)?.linked_classes(w.unit_classes()).1.map(|p| p.fields.mAcceleration);
+        assert_eq!(acceleration(&w), None);
+        for expected in [3.25, -1.125] {
+            let mut current = UnitClass::new();
+            current.fields.mAcceleration = expected;
+            w.unit_classes_mut().insert(projectile, current);
+            assert_eq!(acceleration(&w), Some(expected));
+        }
+        drop(w.remove_upgrade(h));
+        assert_eq!(acceleration(&w), None);
     }
 
     #[test]

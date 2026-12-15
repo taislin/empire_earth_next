@@ -98,36 +98,44 @@ pub fn update_units(
 }
 
 /// Start the tick and capture the count used for collision scheduling before player updates.
-pub fn begin_unit_tick(world: &mut World) -> u32 {
+pub(super) fn begin_unit_tick(world: &mut World, detection_unit: u32) {
     world.note_tick();
-    world.update_order.len() as u32
+    world.collision_period = collision_period(world.update_order.len() as u32, detection_unit);
 }
 
 /// Resolve one slot and its current registration together. Callbacks can replace the
 /// registration of a later unit, so only the current step may use this address.
 fn step_target(world: &World, index: usize) -> (u32, usize) {
     let id = world.update_order.ids().get(index).copied().unwrap_or(u32::MAX);
-    let address = if id == u32::MAX { 0 } else { world.unit_ids.resolve(id, false) };
+    let address = world.unit_ids.resolve(id, crate::units::ffi::UnitLookup::Live);
     (id, address)
 }
 
 /// Run the player and unit callbacks without retaining a borrow across either.
-pub fn run_ordered_units(
-    count: u32,
-    set_period: &mut dyn FnMut(u32),
-    update_player: &mut dyn FnMut(u32),
+pub(super) fn run_ordered_units<T>(
+    owner: &dyn crate::world::game_hooks::GameWorld,
+    players: impl IntoIterator<Item = T>,
+    mut update_player: impl FnMut(T),
     step: &mut dyn FnMut(u32, usize),
-    num_players: u32,
-    detection_unit: u32,
 ) {
-    set_period(collision_period(count, detection_unit));
-    for i in 0..num_players {
-        update_player(i);
+    for player in players {
+        update_player(player);
     }
-    let n = crate::units::order::with_order(|o| o.len());
-    for j in (0..n).rev() {
-        let (id, address) = crate::world::game_hooks::with_world(|world| step_target(world, j));
+    // Freeze the count with the first target after the player callbacks.
+    // Later steps re-resolve the current contents of each original slot.
+    let mut remaining = None;
+    loop {
+        let mut target = None;
+        owner.read(std::panic::Location::caller(), &mut |world| {
+            let count = remaining.unwrap_or_else(|| world.update_order.len());
+            target = count.checked_sub(1).map(|index| (index, step_target(world, index)));
+        });
+        let Some((index, (id, address))) = target else { break };
         step(id, address);
+        if index == 0 {
+            break;
+        }
+        remaining = Some(index);
     }
 }
 
@@ -137,36 +145,50 @@ mod tests {
 
     #[test]
     fn scheduled_units_resolve_after_player_updates_and_each_step() {
-        use crate::units::ffi::{ee_units_register, ee_units_unregister, order_reset};
-        use crate::world::game_hooks::with_world_mut;
-        let mut objects = [0u8; 3];
-        let [a, b, replacement] = objects.each_mut().map(|p| std::ptr::from_mut(p).cast());
+        struct Owner(std::sync::Mutex<World>);
+        impl crate::world::game_hooks::GameWorld for Owner {
+            fn read(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&World)) {
+                f(&self.0.try_lock().unwrap());
+            }
+            fn write(&self, _: &'static std::panic::Location<'static>, f: &mut dyn FnMut(&mut World)) {
+                f(&mut self.0.try_lock().unwrap());
+            }
+        }
+        let owner = Owner(std::sync::Mutex::new(World::new()));
+        let (a, b, replacement) = (1usize, 2usize, 3usize);
         let first = 0xf1000001;
         let second = 0xf1000002;
-        ee_units_register(first, a);
-        ee_units_register(second, b);
-        order_reset(&[first]);
-        let count = with_world_mut(begin_unit_tick);
+        {
+            let mut world = owner.0.lock().unwrap();
+            world.unit_ids.register(first, a);
+            world.unit_ids.register(second, b);
+            world.update_order.reset(&[first]);
+            begin_unit_tick(&mut world, 1);
+        }
         let mut seen = Vec::new();
+        let next_player = std::cell::Cell::new(10);
+        let mut players_seen = Vec::new();
         run_ordered_units(
-            count,
-            &mut |period| assert_eq!(period, 1),
-            &mut |_| order_reset(&[first, second]),
+            &owner,
+            (0..2).map(|_| next_player.get()),
+            |player| {
+                players_seen.push(player);
+                next_player.set(11);
+                owner.0.try_lock().unwrap().update_order.reset(&[first, second]);
+            },
             &mut |id, address| {
                 seen.push((id, address));
                 if id == second {
-                    ee_units_register(first, replacement);
+                    owner.0.try_lock().unwrap().unit_ids.register(first, replacement);
                 }
             },
-            1,
-            1,
         );
-        assert_eq!(seen, [(second, b as usize), (first, replacement as usize)]);
-        order_reset(&[]);
-        for (id, address) in [(first, a), (first, replacement), (second, b)] {
-            ee_units_unregister(id, address);
-            ee_units_unregister(id, address);
-        }
+        let mut world = owner.0.into_inner().unwrap();
+        assert_eq!(world.collision_period, 1);
+        begin_unit_tick(&mut world, 1);
+        assert_eq!(world.collision_period, 2);
+        assert_eq!(players_seen, [10, 11]);
+        assert_eq!(seen, [(second, b), (first, replacement)]);
     }
 
     #[derive(Default)]

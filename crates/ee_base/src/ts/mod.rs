@@ -174,6 +174,7 @@ fn native(host: &impl Host) -> i32 {
 // ------------------------------------------------------------------------------------------- TSCriticalSection
 
 /// `TSCriticalSection`: a recursive platform mutex with its owner and recursion count (written under the lock).
+#[derive(Debug)]
 pub struct EeTsSection {
     mutex: AtomicPtr<c_void>,
     owner: AtomicU32,
@@ -711,7 +712,8 @@ impl Scheduler {
         thread.start(host, stack)
     }
 
-    fn create_closure_thread(
+    /// Starts a registered closure and unregisters it immediately if startup fails.
+    pub fn create_closure_thread(
         &self,
         host: &impl Host,
         f: Box<dyn FnOnce() + Send + 'static>,
@@ -911,6 +913,7 @@ pub mod safe {
     use super::*;
 
     /// A recursive platform section whose last owner releases the native mutex.
+    #[derive(Debug)]
     pub struct OwnedSection(Option<EeTsSection>);
 
     impl Default for OwnedSection {

@@ -17,5 +17,5 @@
 pub mod io;
 pub mod values;
 pub mod vertarr;
-pub mod viewport;
+pub use ee_sim::geom::viewport;
 pub mod viewport_ffi;

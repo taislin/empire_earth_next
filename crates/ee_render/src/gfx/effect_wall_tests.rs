@@ -178,6 +178,7 @@ fn the_wall_queues_its_alpha_colour_and_frame() {
     assert_eq!((r.wall.alpha, r.wall.gate_alpha, r.wall.offset_u), (0.0, 0.0, 5.0 * 0.14));
     // a free camera: the segments again and a random frame
     h.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     run(EeGfxEffect3DOp::Queue, &mut r, &EeGfxGraphicFacts { free_camera: true, ..facts() }, &mut h);
     assert!(h.calls.iter().any(|c| c.starts_with("piece")));

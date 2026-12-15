@@ -170,12 +170,7 @@ impl ConditionTypes {
             }
             EE_SCREENS_SEET_SHOW => {
                 // listed on the first Show of this object (made with every scenario editor)
-                if self.techs.is_empty() {
-                    let techs = c.techs_of(true);
-                    self.techs.replace(techs);
-                }
-                let techs = self.techs.snapshot();
-                let choice = ConditionChoice::new(techs.into_iter().map(|t| c.tech_name(t)), [163, 676, 413, 694]);
+                let choice = ConditionChoice::new(c.technology_lines(&self.techs), [163, 676, 413, 694]);
                 self.model.lock().trigger_draft.choices[0] = choice;
             }
             _ => {}
@@ -364,7 +359,7 @@ fn trigger_attribute<H: SeplHost + ?Sized>(c: &mut Cx<H>, model: &SharedEditorMo
             model.lock().trigger_draft.condition_checks[..2].copy_from_slice(&[e.mIsTriggerOn, e.mHasTriggerFired]);
         }
         EE_SCREENS_SEET_SHOW => {
-            let names = c.names(NAMES_TRIGGERS);
+            let names = c.names(NameList::Triggers);
             model.lock().trigger_draft.condition_trigger =
                 crate::screens::editor_tscreen::ConditionTrigger { names: names.into(), selected: None };
         }
@@ -380,10 +375,17 @@ mod tests {
     #[derive(Default)]
     struct Rec {
         ops: Vec<(u32, [i32; 4])>,
+        tech_requests: Vec<Vec<i32>>,
         texts: Vec<Vec<u8>>,
     }
 
     impl SeplHost for Rec {
+        fn technologies(&mut self, kept: &[i32]) -> Vec<(i32, Vec<u8>)> {
+            self.tech_requests.push(kept.to_vec());
+            let ids = if kept.is_empty() { &[100, 101, 102][..] } else { kept };
+            ids.iter().map(|&id| (id, format!("s{id}").into_bytes())).collect()
+        }
+
         fn op(&mut self, op: u32, args: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
             self.trigger(op, &mut crate::screens::editor_trigx::Statement { args, ..Default::default() }, i, f)
         }
@@ -397,9 +399,7 @@ mod tests {
         ) -> i32 {
             self.ops.push((op, *i));
             match op {
-                EE_SCREENS_SEET_OP_TECHS => 3,
-                EE_SCREENS_SEET_OP_TECH => 100 + i[2],
-                EE_SCREENS_SEET_OP_STRING | EE_SCREENS_SEET_OP_TECH_NAME | EE_SCREENS_SEET_OP_EFFECT_TEXT => {
+                EE_SCREENS_SEET_OP_STRING | EE_SCREENS_SEET_OP_EFFECT_TEXT => {
                     let s = if op == EE_SCREENS_SEET_OP_EFFECT_TEXT {
                         assert_eq!(i[2], EE_SCREENS_SEET_S_CHAT);
                         b"caf\xe9".to_vec()
@@ -522,10 +522,10 @@ mod tests {
         let mut f = EeScenarioConditionFields::default();
         let h = run(PLAYER_TECHNOLOGY, EE_SCREENS_SEET_SHOW, &mut f, &types);
         assert_eq!(types.techs.snapshot(), vec![100, 101, 102]);
-        assert!(h.ops.iter().any(|(op, i)| *op == EE_SCREENS_SEET_OP_TECHS && i[2] == 1));
+        assert_eq!(h.tech_requests, [Vec::<i32>::new()]);
         assert_eq!(&*types.model.lock().trigger_draft.choices[0].lines, &["s100", "s101", "s102"]);
         let h = run(PLAYER_TECHNOLOGY, EE_SCREENS_SEET_SHOW, &mut f, &types);
-        assert!(!h.ops.iter().any(|(op, _)| *op == EE_SCREENS_SEET_OP_TECHS));
+        assert_eq!(h.tech_requests, [vec![100, 101, 102]]);
         types.model.lock().trigger_draft.choices[0].select(2);
         types.model.lock().trigger_draft.condition_players.count = Some(2);
         types.model.lock().trigger_draft.condition_players.set_player(0, 3);

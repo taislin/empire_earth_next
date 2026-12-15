@@ -24,9 +24,14 @@ const PM_MAXIMUM_TILT: f32 = 0.349_065_87;
 const ACTION_FACE_ENEMY_UNIT: u32 = 2012;
 
 /// The modes (`SpeedMode`, `PitchMode`, `YawMode`): hold, accelerate, brake.
-pub const EE_UNITS_MODE_HOLD: i32 = 2;
-pub const EE_UNITS_MODE_ACCELERATE: i32 = 3;
-pub const EE_UNITS_MODE_BRAKE: i32 = 4;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MotionMode {
+    // These values are also written to physics capture records.
+    Hold = 2,
+    Accelerate = 3,
+    Brake = 4,
+}
 
 /// `lrintf` as the x86-64 build computes it (round half to even; the "indefinite" value out of range).
 pub(crate) fn lrintf(value: f32) -> i32 {
@@ -100,13 +105,13 @@ fn wrap_high_first(a: f32) -> f32 {
 }
 
 /// `YawMode`: 4 brake (turning away, or too close to stop), 2 hold (on target and still), else 3 accelerate.
-pub fn yaw_mode(i: &EeUnitsTurnIn, rate: f32, angle: f32) -> i32 {
+pub fn yaw_mode(i: &EeUnitsTurnIn, rate: f32, angle: f32) -> MotionMode {
     if (!(rate >= 0.0) && !(angle <= 0.0)) || (!(rate <= 0.0) && !(angle >= 0.0)) {
-        return EE_UNITS_MODE_BRAKE;
+        return MotionMode::Brake;
     }
     if angle == 0.0 {
         if rate == 0.0 {
-            return EE_UNITS_MODE_HOLD;
+            return MotionMode::Hold;
         }
     } else {
         let mut angle = angle;
@@ -126,11 +131,11 @@ pub fn yaw_mode(i: &EeUnitsTurnIn, rate: f32, angle: f32) -> i32 {
             let pairs = count.wrapping_mul(count.wrapping_sub(1)) / 2 + 1;
             let lhs = count.wrapping_sub(1) as f32 * step * speed - step * step * i.accel * pairs as f32;
             if lhs < angle {
-                return EE_UNITS_MODE_ACCELERATE;
+                return MotionMode::Accelerate;
             }
         }
     }
-    EE_UNITS_MODE_BRAKE
+    MotionMode::Brake
 }
 
 /// `TurnTowardAngle`: the yaw rate accelerated or braked toward the target heading, the move not past it.
@@ -152,8 +157,8 @@ pub fn turn_toward_angle(i: &EeUnitsTurnIn) -> EeUnitsTurn {
         delta
     };
     let new = match yaw_mode(i, rate, delta) {
-        EE_UNITS_MODE_HOLD => rate,
-        EE_UNITS_MODE_ACCELERATE => {
+        MotionMode::Hold => rate,
+        MotionMode::Accelerate => {
             let mut new = accel * step;
             if delta < 0.0 {
                 new = rate - new;
@@ -168,7 +173,7 @@ pub fn turn_toward_angle(i: &EeUnitsTurnIn) -> EeUnitsTurn {
             }
             new
         }
-        _ => {
+        MotionMode::Brake => {
             let change = accel * step;
             if rate < 0.0 {
                 let mut new = change + rate;
@@ -279,7 +284,7 @@ pub struct EeUnitsSpeedIn {
 
 /// `SpeedMode` (`helicopter`: `EEPMHelicopter::SpeedMode`): 3 accelerate, 2 hold, 4 brake (a sharp turn, within
 /// braking distance of the path's end, or faster than the slope allows).
-pub fn speed_mode(i: &EeUnitsSpeedIn, distance: f32, turn: f32, helicopter: bool) -> i32 {
+pub fn speed_mode(i: &EeUnitsSpeedIn, distance: f32, turn: f32, helicopter: bool) -> MotionMode {
     let step = i.tick_seconds;
     let brake = i.accel;
     let speed = i.speed;
@@ -302,17 +307,17 @@ pub fn speed_mode(i: &EeUnitsSpeedIn, distance: f32, turn: f32, helicopter: bool
         (stop, limit * 0.5 * i.yaw_rate * step)
     };
     let slide = if slide < 0.0 { -slide } else { slide };
-    let mut result = EE_UNITS_MODE_ACCELERATE;
+    let mut result = MotionMode::Accelerate;
     if turn < -0.785_398_2 || turn > 0.785_398_2 {
         if slide <= speed * step {
-            result = EE_UNITS_MODE_BRAKE;
+            result = MotionMode::Brake;
         } else if slide <= (brake * step + speed) * step {
-            result = EE_UNITS_MODE_HOLD;
+            result = MotionMode::Hold;
         }
     }
     let remaining = if i.waypoints >= 2 { i.path_length } else { distance };
     if remaining <= stop {
-        result = EE_UNITS_MODE_BRAKE;
+        result = MotionMode::Brake;
     }
     if helicopter || !(i.slope_penalty < 1.0) {
         return result;
@@ -324,18 +329,18 @@ pub fn speed_mode(i: &EeUnitsSpeedIn, distance: f32, turn: f32, helicopter: bool
         slope = 1.0;
     }
     if (1.0 - slope * i.slope_penalty) * i.max_speed < i.speed {
-        result = EE_UNITS_MODE_BRAKE;
+        result = MotionMode::Brake;
     }
     result
 }
 
 /// `Accelerate` with its mode: the new speed (accelerated, not past the top speed nor the last waypoint; held; or
 /// braked to a stop).
-pub fn accelerate(i: &EeUnitsSpeedIn, distance: f32, mode: i32) -> f32 {
+pub fn accelerate(i: &EeUnitsSpeedIn, distance: f32, mode: MotionMode) -> f32 {
     let step = i.tick_seconds;
     match mode {
-        EE_UNITS_MODE_HOLD => i.speed,
-        EE_UNITS_MODE_ACCELERATE => {
+        MotionMode::Hold => i.speed,
+        MotionMode::Accelerate => {
             let mut r = step * i.accel + i.speed;
             if r > i.max_speed {
                 r = i.max_speed;
@@ -344,14 +349,13 @@ pub fn accelerate(i: &EeUnitsSpeedIn, distance: f32, mode: i32) -> f32 {
             }
             r
         }
-        EE_UNITS_MODE_BRAKE => {
+        MotionMode::Brake => {
             let mut r = i.speed - PM_RATE_SCALE * step * i.accel;
             if r < 0.005 {
                 r = 0.0;
             }
             r
         }
-        _ => 0.0,
     }
 }
 
@@ -373,7 +377,7 @@ pub struct EeUnitsPitchIn {
 
 /// `PitchMode` (the base model's or, with `naval`, `EEPMNaval`'s): 4 brake when stopping needs the whole angle left,
 /// else 3.
-pub fn pitch_mode(i: &EeUnitsPitchIn, rate: f32, angle: f32) -> i32 {
+pub fn pitch_mode(i: &EeUnitsPitchIn, rate: f32, angle: f32) -> MotionMode {
     let angle = if angle < 0.0 { -angle } else { angle };
     let rate = if rate < 0.0 { -rate } else { rate };
     if i.naval != 0 {
@@ -381,28 +385,28 @@ pub fn pitch_mode(i: &EeUnitsPitchIn, rate: f32, angle: f32) -> i32 {
         let step = i.tick_seconds;
         let mut stop = (ticks + 1.0) * ticks * 0.5;
         stop = stop * (step * step) * i.accel;
-        return if angle <= stop { EE_UNITS_MODE_BRAKE } else { EE_UNITS_MODE_ACCELERATE };
+        return if angle <= stop { MotionMode::Brake } else { MotionMode::Accelerate };
     }
     let mut ticks = i.inverse_accel;
     ticks *= i.ticks_per_second * rate;
     let turn = i.tick_seconds;
     if (ticks + 1.0) * ticks * 0.5 * (turn * i.tick_seconds * i.accel) >= angle {
-        EE_UNITS_MODE_BRAKE
+        MotionMode::Brake
     } else {
-        EE_UNITS_MODE_ACCELERATE
+        MotionMode::Accelerate
     }
 }
 
 /// `ApproachPitch` with its mode (the model's `PitchMode` of the rate and the angle left): the pitch rate accelerated
 /// or braked toward the target, the new pitch. The naval model's brake gives 0 for a NaN rate where the base keeps it.
-pub fn approach_pitch(i: &EeUnitsPitchIn, current: f32, target: f32, mode: i32) -> EeUnitsTurn {
+pub fn approach_pitch(i: &EeUnitsPitchIn, current: f32, target: f32, mode: MotionMode) -> EeUnitsTurn {
     let step = i.tick_seconds;
     let delta = target - current;
     let (accel, max) = (i.accel, i.max);
     let mut rate = i.rate;
     match mode {
-        EE_UNITS_MODE_HOLD => {}
-        EE_UNITS_MODE_ACCELERATE => {
+        MotionMode::Hold => {}
+        MotionMode::Accelerate => {
             if delta < 0.0 {
                 rate -= accel * step;
                 if rate < -max {
@@ -415,7 +419,7 @@ pub fn approach_pitch(i: &EeUnitsPitchIn, current: f32, target: f32, mode: i32) 
                 }
             }
         }
-        EE_UNITS_MODE_BRAKE => {
+        MotionMode::Brake => {
             if delta < 0.0 {
                 rate = PM_RATE_SCALE * accel * step + rate;
                 let keep = if i.naval != 0 { rate <= 0.0 } else { !(rate > 0.0) };
@@ -430,7 +434,6 @@ pub fn approach_pitch(i: &EeUnitsPitchIn, current: f32, target: f32, mode: i32) 
                 }
             }
         }
-        _ => rate = 0.0,
     }
     EeUnitsTurn { delta, rate, heading: rate * step + current }
 }
@@ -457,15 +460,15 @@ mod tests {
     fn the_yaw_mode_brakes_holds_and_accelerates() {
         let i = turn_in(0.0, 0.0, 0.0);
         // turning away from the angle left
-        assert_eq!(yaw_mode(&i, 0.5, -0.2), EE_UNITS_MODE_BRAKE);
-        assert_eq!(yaw_mode(&i, -0.5, 0.2), EE_UNITS_MODE_BRAKE);
+        assert_eq!(yaw_mode(&i, 0.5, -0.2), MotionMode::Brake);
+        assert_eq!(yaw_mode(&i, -0.5, 0.2), MotionMode::Brake);
         // on target and still
-        assert_eq!(yaw_mode(&i, 0.0, 0.0), EE_UNITS_MODE_HOLD);
+        assert_eq!(yaw_mode(&i, 0.0, 0.0), MotionMode::Hold);
         // on target but turning: brake
-        assert_eq!(yaw_mode(&i, 0.3, 0.0), EE_UNITS_MODE_BRAKE);
+        assert_eq!(yaw_mode(&i, 0.3, 0.0), MotionMode::Brake);
         // far: accelerate; less than one tick's turn left: brake
-        assert_eq!(yaw_mode(&i, 0.0, 2.0), EE_UNITS_MODE_ACCELERATE);
-        assert_eq!(yaw_mode(&i, 0.0, 0.01), EE_UNITS_MODE_BRAKE);
+        assert_eq!(yaw_mode(&i, 0.0, 2.0), MotionMode::Accelerate);
+        assert_eq!(yaw_mode(&i, 0.0, 0.01), MotionMode::Brake);
         // the C++ statements for a middle case
         let speed = 2.0f32 * 0.125 + 0.5;
         let left = 1.0f32 - 0.125 * speed;
@@ -475,7 +478,7 @@ mod tests {
             count += 1;
         }
         let lhs = (count - 1) as f32 * 0.125 * speed - 0.125 * 0.125 * 2.0 * ((count * (count - 1)) / 2 + 1) as f32;
-        let want = if lhs < left { EE_UNITS_MODE_ACCELERATE } else { EE_UNITS_MODE_BRAKE };
+        let want = if lhs < left { MotionMode::Accelerate } else { MotionMode::Brake };
         assert_eq!(yaw_mode(&i, 0.5, 1.0), want);
     }
 
@@ -549,27 +552,27 @@ mod tests {
     fn the_speed_mode_and_the_speed() {
         let i = speed_in();
         // far from the end: accelerate; within the stop distance: brake
-        assert_eq!(speed_mode(&i, 10.0, 0.0, false), EE_UNITS_MODE_ACCELERATE);
+        assert_eq!(speed_mode(&i, 10.0, 0.0, false), MotionMode::Accelerate);
         let ticks = 1.0f32 * 8.0 * 1.0;
         let stop = 0.125f32 * 0.125 * (ticks + 1.0) * ticks * 0.5 * 1.0;
-        assert_eq!(speed_mode(&i, stop, 0.0, false), EE_UNITS_MODE_BRAKE);
+        assert_eq!(speed_mode(&i, stop, 0.0, false), MotionMode::Brake);
         // two waypoints or more: the path's length decides
         let far = EeUnitsSpeedIn { waypoints: 3, path_length: 10.0, ..i };
-        assert_eq!(speed_mode(&far, stop, 0.0, false), EE_UNITS_MODE_ACCELERATE);
+        assert_eq!(speed_mode(&far, stop, 0.0, false), MotionMode::Accelerate);
         // a sharp turn with no yaw rate: the slide 0 is within a tick's move: brake
-        assert_eq!(speed_mode(&i, 10.0, 1.0, false), EE_UNITS_MODE_BRAKE);
+        assert_eq!(speed_mode(&i, 10.0, 1.0, false), MotionMode::Brake);
         // a slope it cannot climb at this speed; the helicopter has no slope
         let steep = EeUnitsSpeedIn { slope_penalty: 0.5, terrain_pitch: 1.0, speed: 1.5, ..i };
-        assert_eq!(speed_mode(&steep, 10.0, 0.0, false), EE_UNITS_MODE_BRAKE);
-        assert_eq!(speed_mode(&steep, 10.0, 0.0, true), EE_UNITS_MODE_ACCELERATE);
+        assert_eq!(speed_mode(&steep, 10.0, 0.0, false), MotionMode::Brake);
+        assert_eq!(speed_mode(&steep, 10.0, 0.0, true), MotionMode::Accelerate);
         // the speed after the mode
-        assert_eq!(accelerate(&i, 10.0, EE_UNITS_MODE_ACCELERATE), 0.125 * 1.0 + 1.0);
-        assert_eq!(accelerate(&i, 1.05, EE_UNITS_MODE_ACCELERATE), 1.05);
-        assert_eq!(accelerate(&EeUnitsSpeedIn { speed: 1.95, ..i }, 10.0, EE_UNITS_MODE_ACCELERATE), 2.0);
-        assert_eq!(accelerate(&i, 10.0, EE_UNITS_MODE_HOLD), 1.0);
-        assert_eq!(accelerate(&i, 10.0, EE_UNITS_MODE_BRAKE), 1.0 - 0.125);
-        assert_eq!(accelerate(&EeUnitsSpeedIn { speed: 0.12, ..i }, 10.0, EE_UNITS_MODE_BRAKE), 0.0);
-        assert_eq!(accelerate(&i, 10.0, 7), 0.0);
+        assert_eq!(accelerate(&i, 10.0, MotionMode::Accelerate), 0.125 * 1.0 + 1.0);
+        assert_eq!(accelerate(&i, 1.05, MotionMode::Accelerate), 1.05);
+        assert_eq!(accelerate(&EeUnitsSpeedIn { speed: 1.95, ..i }, 10.0, MotionMode::Accelerate), 2.0);
+        assert_eq!(accelerate(&i, 10.0, MotionMode::Hold), 1.0);
+        assert_eq!(accelerate(&i, 10.0, MotionMode::Brake), 1.0 - 0.125);
+        assert_eq!(accelerate(&EeUnitsSpeedIn { speed: 0.12, ..i }, 10.0, MotionMode::Brake), 0.0);
+        assert_eq!([MotionMode::Hold, MotionMode::Accelerate, MotionMode::Brake].map(|m| m as u32), [2, 3, 4]);
     }
 
     #[test]
@@ -583,24 +586,24 @@ mod tests {
             rate: 0.0,
             naval: 0,
         };
-        assert_eq!(pitch_mode(&base, 0.0, 1.0), EE_UNITS_MODE_ACCELERATE);
-        assert_eq!(pitch_mode(&base, 0.0, 0.0), EE_UNITS_MODE_BRAKE);
+        assert_eq!(pitch_mode(&base, 0.0, 1.0), MotionMode::Accelerate);
+        assert_eq!(pitch_mode(&base, 0.0, 0.0), MotionMode::Brake);
         let naval = EeUnitsPitchIn { naval: 1, ..base };
         let ticks = 8.0f32 * 1.0 / 2.0;
         let stop = (ticks + 1.0) * ticks * 0.5 * (0.125 * 0.125) * 2.0;
-        assert_eq!(pitch_mode(&naval, -1.0, stop), EE_UNITS_MODE_BRAKE);
-        assert_eq!(pitch_mode(&naval, -1.0, stop * 1.01), EE_UNITS_MODE_ACCELERATE);
-        let p = approach_pitch(&base, 0.0, 1.0, EE_UNITS_MODE_ACCELERATE);
+        assert_eq!(pitch_mode(&naval, -1.0, stop), MotionMode::Brake);
+        assert_eq!(pitch_mode(&naval, -1.0, stop * 1.01), MotionMode::Accelerate);
+        let p = approach_pitch(&base, 0.0, 1.0, MotionMode::Accelerate);
         assert_eq!((p.rate, p.heading), (0.25, 0.25 * 0.125));
-        let p = approach_pitch(&EeUnitsPitchIn { rate: 0.2, ..base }, 0.0, 1.0, EE_UNITS_MODE_BRAKE);
+        let p = approach_pitch(&EeUnitsPitchIn { rate: 0.2, ..base }, 0.0, 1.0, MotionMode::Brake);
         assert_eq!(p.rate, 0.0);
-        let p = approach_pitch(&EeUnitsPitchIn { rate: 0.9, ..base }, 0.0, -1.0, EE_UNITS_MODE_ACCELERATE);
+        let p = approach_pitch(&EeUnitsPitchIn { rate: 0.9, ..base }, 0.0, -1.0, MotionMode::Accelerate);
         assert_eq!(p.rate, 0.9 - 0.25);
         // a NaN rate braking: the base keeps it, the naval model zeroes it
-        let p = approach_pitch(&EeUnitsPitchIn { rate: f32::NAN, ..base }, 0.0, -1.0, EE_UNITS_MODE_BRAKE);
+        let p = approach_pitch(&EeUnitsPitchIn { rate: f32::NAN, ..base }, 0.0, -1.0, MotionMode::Brake);
         assert!(p.rate.is_nan());
-        let p = approach_pitch(&EeUnitsPitchIn { rate: f32::NAN, ..naval }, 0.0, -1.0, EE_UNITS_MODE_BRAKE);
+        let p = approach_pitch(&EeUnitsPitchIn { rate: f32::NAN, ..naval }, 0.0, -1.0, MotionMode::Brake);
         assert_eq!(p.rate, 0.0);
-        assert_eq!(approach_pitch(&base, 0.5, 1.0, EE_UNITS_MODE_HOLD).heading, 0.5);
+        assert_eq!(approach_pitch(&base, 0.5, 1.0, MotionMode::Hold).heading, 0.5);
     }
 }

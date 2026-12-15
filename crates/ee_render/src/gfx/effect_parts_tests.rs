@@ -160,6 +160,7 @@ fn explosion_animates_its_parts_until_all_are_done() {
 
 #[test]
 fn fire_burns_more_parts_the_more_damaged() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(5);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_FIRE);
     let mut h = Host {
@@ -187,6 +188,7 @@ fn fire_burns_more_parts_the_more_damaged() {
 
 #[test]
 fn exhaust_trail_spins_and_grows() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(2);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_EXHAUST_TRAIL);
     let mut h = Host { frames: EeGfxFrames { start: 1, time: 100, count: 4, last: 4 }, ..Default::default() };
@@ -209,6 +211,7 @@ fn exhaust_trail_spins_and_grows() {
 
 #[test]
 fn muzzle_blast_trails_its_puffs() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(3);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_SMOKE_MUZZLE_BLAST);
     r.sprite.start = Ge3DPoint { x: 1.0, y: 1.0, z: 1.0 };

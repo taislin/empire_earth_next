@@ -331,7 +331,7 @@ pub struct AnimatedTexture {
     stage: TextureStage,
 }
 
-pub type AnimatedTextureId = Id<AnimatedTexture>;
+pub use ee_base::render_ids::AnimatedTextureId;
 
 /// What a material samples: an animated texture at one of its frames, or (`frame` None) at the frame the texture
 /// shows when the material is drawn.
@@ -354,7 +354,7 @@ impl MaterialTexture {
 /// name's first load decides its files for every later load of it, until its last user releases it.
 #[derive(Default)]
 pub struct AnimatedTextures {
-    table: Table<AnimatedTexture>,
+    table: ee_base::render_ids::TaggedTable<AnimatedTexture, ee_base::render_ids::AnimatedTextureKey>,
     /// The loaded textures in use by cache name: the texture and its uses (the loads not released since).
     loaded: HashMap<String, (AnimatedTextureId, u32)>,
     /// Every loaded texture's cache name and first frame's load (kept for the session, as the textures are).

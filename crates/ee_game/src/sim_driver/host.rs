@@ -34,30 +34,10 @@ pub struct EeSimDriverSwitches {
     pub scenario_dialogs: bool,
 }
 
-/// The sweeps and capture hooks of the game (`kind`, ee/EESimCapture.h and the sweeps EESim.cpp calls).
-pub const EE_SIM_DRIVER_SWEEP_FIVE_MINUTES: i32 = 1;
-pub const EE_SIM_DRIVER_SWEEP_MESSAGES: i32 = 2;
-pub const EE_SIM_DRIVER_SWEEP_CALAMITIES: i32 = 3;
-pub const EE_SIM_DRIVER_SWEEP_MINUTE: i32 = 5;
-pub const EE_SIM_DRIVER_SWEEP_CHEATS: i32 = 6;
-pub const EE_SIM_DRIVER_SWEEP_STORMS: i32 = 7;
-/// the end of a game: `arg` 0 only the flush; else 1 + the flags (2 effect, 4 group, 8 app, 16 missile sweep)
-pub const EE_SIM_DRIVER_SWEEP_END: i32 = 8;
-/// `EESimCaptureRecord::Hold(arg != 0)`
-pub const EE_SIM_DRIVER_SWEEP_HOLD: i32 = 9;
-/// --scenario: a shown dialog message ends now
-pub const EE_SIM_DRIVER_SWEEP_DIALOG: i32 = 10;
-
 /// The lists a load or scenario screen shows (`which`).
 pub const EE_SIM_DRIVER_LIST_LOAD: i32 = 0;
 pub const EE_SIM_DRIVER_LIST_SCENARIO: i32 = 1;
 pub const EE_SIM_DRIVER_LIST_CAMPAIGN: i32 = 2;
-
-/// The world lock (`op`).
-pub const EE_SIM_DRIVER_WRITE_LOCK: i32 = 0;
-pub const EE_SIM_DRIVER_WRITE_UNLOCK: i32 = 1;
-pub const EE_SIM_DRIVER_READ_LOCK: i32 = 2;
-pub const EE_SIM_DRIVER_READ_UNLOCK: i32 = 3;
 
 /// The game as the driver sees it.
 pub trait Game: Send + Sync {
@@ -71,9 +51,8 @@ pub trait Game: Send + Sync {
     fn control_with_event(&self, form: u32, code: u32) -> i32;
     fn physics(&self) -> EeSimDriverPhysics;
     fn editor_up(&self) -> bool;
-    fn lock(&self, op: i32);
     fn prepare_human(&self, human_out: bool);
-    fn dump_after_load(&self, path: &str);
+    fn loaded_physics(&self) -> (EeSimDriverPhysics, Option<std::sync::Arc<ee_sim::world::game_hooks::LoadQueue>>);
     fn checksum_fields(&self) -> String;
     /// --assert-finite (G3): the first non-finite float of the sim state, named; None when all are finite
     fn first_non_finite(&self) -> Option<String> {
@@ -83,7 +62,6 @@ pub trait Game: Send + Sync {
     fn request_save(&self, name: &str);
     fn extension(&self, which: i32) -> String;
     fn set_run(&self, run: bool);
-    fn set_after_tick(&self, on: bool);
     fn set_switches(&self, s: &EeSimDriverSwitches);
     fn no_human_defeat_hits(&self, op: i32) -> i32;
     fn cancel_game(&self);
@@ -91,9 +69,35 @@ pub trait Game: Send + Sync {
     fn flare(&self, player: u32) -> EeSimDriverSpot;
     fn volcano(&self, player: u32) -> EeSimDriverSpot;
     fn volcano_boulders(&self) -> Vec<u32>;
-    fn capture_active(&self) -> bool;
-    fn sweep(&self, kind: i32, arg: i32);
-    fn unit_sweep(&self, sweep: &mut ee_sim::units::unit_sweep::UnitSweep);
+    fn capture_five_minutes(
+        &self,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        token: &ee_sim::world::WorldRead,
+        shared: &ee_sim::world::game_hooks::SharedWorld,
+    );
+    fn capture_messages(&self, recording: &ee_sim::app::capture::Recording);
+    fn cast_calamities(&self, world: Option<ee_sim::world::WorldView<'_>>, n: i32);
+    fn capture_minute(&self, token: &ee_sim::world::WorldRead, shared: &ee_sim::world::game_hooks::SharedWorld);
+    fn capture_storms(
+        &self,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        recording: &ee_sim::app::capture::Recording,
+    );
+    fn capture_cheats(&self, world: Option<ee_sim::world::WorldView<'_>>, recording: &ee_sim::app::capture::Recording);
+    fn end_sweep(
+        &self,
+        arena: &dyn ee_sim::world::game_hooks::GameWorld,
+        arg: i32,
+        token: &ee_sim::world::WorldRead,
+        shared: &ee_sim::world::game_hooks::SharedWorld,
+    );
+    fn close_scenario_dialog(&self);
+    fn unit_sweep(
+        &self,
+        sweep: &mut ee_sim::units::unit_sweep::UnitSweep,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        world: Option<ee_sim::world::WorldView<'_>>,
+    );
     fn rules_add(&self, text: &str) -> Result<(), String>;
     fn rules_problems(&self) -> Vec<String>;
     fn engine_choice(&self, name: &str) -> i32;
@@ -101,7 +105,6 @@ pub trait Game: Send + Sync {
     fn set_env(&self, name: &str, value: &str);
     fn dup_stderr(&self) -> Option<super::stdio::SavedStderr>;
     fn write(&self, stream: i32, bytes: &[u8], flush: bool);
-    fn rng_trace(&self, ms: i32, path: &str);
     fn tick_hook(&self);
     fn quit(&self, code: i32) -> !;
     fn wonders(&self, player: u64) -> i32;
@@ -142,17 +145,14 @@ impl Game for CppGame {
     fn editor_up(&self) -> bool {
         super::sim_host::editor_up()
     }
-    fn lock(&self, op: i32) {
-        super::sim_host::world_lock(op)
-    }
     fn prepare_human(&self, human_out: bool) {
         super::sim_host::prepare_human(human_out)
     }
-    fn dump_after_load(&self, path: &str) {
-        super::sim_host::dump_after_load(path)
+    fn loaded_physics(&self) -> (EeSimDriverPhysics, Option<std::sync::Arc<ee_sim::world::game_hooks::LoadQueue>>) {
+        super::sim_host::loaded_physics()
     }
     fn checksum_fields(&self) -> String {
-        super::dump::checksum_text()
+        super::dump::checksum().map(|c| c.text).unwrap_or_default()
     }
     fn first_non_finite(&self) -> Option<String> {
         super::finite::first_non_finite()
@@ -171,17 +171,6 @@ impl Game for CppGame {
         ee_base::plat_core::sim::gPlatSimRun.set(i32::from(run));
         #[cfg(test)]
         let _ = run;
-    }
-    fn set_after_tick(&self, on: bool) {
-        // the driver's after-tick on the communications ticks, or none
-        #[cfg(not(test))]
-        ee_base::plat_core::sim::gPlatSimAfterTick.set(if on {
-            Some(super::ffi::ee_sim_driver_after_tick)
-        } else {
-            None
-        });
-        #[cfg(test)]
-        let _ = on;
     }
     fn set_switches(&self, s: &EeSimDriverSwitches) {
         super::sim_host::set_switches(s)
@@ -204,14 +193,64 @@ impl Game for CppGame {
     fn volcano_boulders(&self) -> Vec<u32> {
         super::sim_host::volcano_boulders()
     }
-    fn capture_active(&self) -> bool {
-        ee_sim::app::capture::ee_app_capture_active()
+    fn unit_sweep(
+        &self,
+        sweep: &mut ee_sim::units::unit_sweep::UnitSweep,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        world: Option<ee_sim::world::WorldView<'_>>,
+    ) {
+        sweep.run(owner, world, |unit| {
+            ee_sim::units::cu_body::game::set_built_with_input(
+                unit,
+                true,
+                false,
+                true,
+                crate::gamecpp::unit_ai_host::replant,
+            );
+        });
     }
-    fn unit_sweep(&self, sweep: &mut ee_sim::units::unit_sweep::UnitSweep) {
-        sweep.run();
+    fn capture_five_minutes(
+        &self,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        token: &ee_sim::world::WorldRead,
+        shared: &ee_sim::world::game_hooks::SharedWorld,
+    ) {
+        super::sim_host::capture_five_minutes(owner, token, shared)
     }
-    fn sweep(&self, kind: i32, arg: i32) {
-        super::sim_host::sweep(kind, arg)
+    fn capture_messages(&self, recording: &ee_sim::app::capture::Recording) {
+        crate::gamecpp::msg_capture::ee_gamecpp_msgcap_sweep(recording)
+    }
+    fn cast_calamities(&self, world: Option<ee_sim::world::WorldView<'_>>, n: i32) {
+        if let Some(env) =
+            world.and_then(|w| crate::gamecpp::persist_parts::calamity_owner(w.fields().get().mCalamityHelper as usize))
+        {
+            crate::gamecpp::calamity_capture::ee_gamecpp_capture_cast_calamities(&env, n);
+        }
+    }
+    fn capture_minute(&self, token: &ee_sim::world::WorldRead, shared: &ee_sim::world::game_hooks::SharedWorld) {
+        super::sim_host::capture_minute(token, shared)
+    }
+    fn capture_cheats(&self, world: Option<ee_sim::world::WorldView<'_>>, recording: &ee_sim::app::capture::Recording) {
+        crate::gamecpp::cheats::ee_gamecpp_capture_cheat_sweep(world, recording)
+    }
+    fn capture_storms(
+        &self,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        recording: &ee_sim::app::capture::Recording,
+    ) {
+        crate::gamecpp::weather::ee_gamecpp_capture_storm_sweep(owner, recording)
+    }
+    fn end_sweep(
+        &self,
+        arena: &dyn ee_sim::world::game_hooks::GameWorld,
+        arg: i32,
+        token: &ee_sim::world::WorldRead,
+        shared: &ee_sim::world::game_hooks::SharedWorld,
+    ) {
+        super::sim_host::end_sweep(arena, arg, token, shared)
+    }
+    fn close_scenario_dialog(&self) {
+        super::sim_host::close_scenario_dialog()
     }
     fn rules_add(&self, text: &str) -> Result<(), String> {
         super::sim_host::rules_add(text)
@@ -240,9 +279,6 @@ impl Game for CppGame {
     }
     fn write(&self, stream: i32, bytes: &[u8], flush: bool) {
         super::stdio::write(stream, bytes, flush)
-    }
-    fn rng_trace(&self, ms: i32, path: &str) {
-        super::stdio::rng_trace(ms, path)
     }
     fn tick_hook(&self) {
         #[cfg(not(test))]

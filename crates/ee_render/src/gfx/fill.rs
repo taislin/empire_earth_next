@@ -694,16 +694,10 @@ pub fn unit_drawn_facts(
 /// `GetUnitOpacity`'s calls that are not views.
 pub struct EeGfxOpacityHost {
     pub context: *mut c_void,
-    /// `Fn23CEE2(complex, translucent, opacity)`: the complex unit's own translucency (`opacity` in and out)
-    pub own: fn(*mut c_void, u64, bool, &mut f32) -> bool,
-    /// the class's `IsLandBuilding()`
-    pub land_building: fn(*mut c_void, u64) -> bool,
     /// the unit's `GetModel()->mModels[index]`: its centre point and its bounding radius at `frame`
     pub model_center: fn(*mut c_void, u64, u32) -> ee_base::math::types::Ge3DPoint,
     pub model_radius: fn(*mut c_void, u64, u32, u32) -> f32,
-    /// the complex unit's `mPhysicalModel.GetScale()`, `GetFrame()`; the mesh's height
-    pub physical_scale: fn(*mut c_void, u64) -> f32,
-    pub physical_frame: fn(*mut c_void, u64) -> u32,
+    /// The mesh's height.
     pub mesh_z: fn(*mut c_void, f32, f32) -> f32,
 }
 
@@ -727,32 +721,38 @@ const EE_GFX_FILL_SEE_THROUGH: f32 = 0.35;
 /// host callbacks run.
 pub struct EeGfxUnitOpacityFacts {
     unit_handle: u64,
-    class_handle: u64,
-    obstacle: bool,
-    hidden_see_through: bool,
-    complex: Option<(u64, u32, [[f32; 4]; 4])>,
+    land_building: bool,
+    translucent: bool,
+    complex: Option<(ee_sim::units::uu_cloak::Appearance, u32, super::effect_reads::Physical)>,
     tile_xy: (i64, i64),
     stats_scale: f32,
 }
 
 impl EeGfxUnitOpacityFacts {
-    pub fn of(world: &World, unit: UnitView<'_>, show_hidden: i32) -> Self {
-        let complex = unit.complex_unit_in(world);
-        let class = unit.class_in(world).expect("a unit's class");
-        let obstacle = class.unit_class().fields.mIsObstacle;
-        let hidden_flags = unit.hidden_flags();
-        let unit_handle = unit.handle();
-        let hidden_see_through = show_hidden == 1
-            && (obstacle || hidden_flags & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
-            && ee_sim::units::hidden::update_hidden_in(world, unit_handle);
+    pub fn of(world: &World, unit: &ee_sim::world::Unit, show_hidden: i32, stats_scale: f32) -> Self {
+        let class = unit.unit.mUnitClass.and_then(|id| world.class(id)).expect("a unit's class");
+        let obstacle = class.fields.mIsObstacle;
+        let unit_handle = unit.as_handle();
+        let translucent = match show_hidden {
+            1 => {
+                let flags = unit.hidden_flags.load(std::sync::atomic::Ordering::Relaxed);
+                (obstacle || flags & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
+                    && ee_sim::units::hidden::update_hidden_in(world, unit_handle)
+            }
+            2 => obstacle,
+            _ => false,
+        };
+        let complex = unit.unit.mComplexUnit.and_then(|id| UnitView::from_world_id(world, id)).map(|cx| {
+            let appearance = ee_sim::units::uu_cloak::Appearance::read(world, cx, translucent);
+            (appearance, cx.complex_fields().mAnimation, super::effect_reads::physical(&cx))
+        });
         Self {
             unit_handle,
-            class_handle: class.handle(),
-            obstacle,
-            hidden_see_through,
-            complex: complex.map(|c| (c.handle(), c.complex_fields().mAnimation, c.transform_in(world))),
-            tile_xy: unit.tile_xy(),
-            stats_scale: if complex.is_none() { unit.stats().expect("a unit's stats").scale() } else { 0.0 },
+            land_building: ee_sim::units::cls_dispatch::is_land_building(class.fields.mCategory as usize),
+            translucent,
+            complex,
+            tile_xy: (i64::from(unit.rts.mTileX), i64::from(unit.rts.mTileY)),
+            stats_scale,
         }
     }
 }
@@ -762,7 +762,7 @@ impl EeGfxUnitOpacityFacts {
 #[allow(clippy::too_many_arguments)]
 pub fn unit_opacity_from_facts(
     facts: &EeGfxUnitOpacityFacts,
-    show_hidden: i32,
+    free_camera: impl FnOnce() -> bool,
     in_cinematic: bool,
     orthographic: bool,
     viewport: &crate::ge::viewport::GeViewport,
@@ -770,27 +770,18 @@ pub fn unit_opacity_from_facts(
     opacity: &mut f32,
 ) -> bool {
     let ctx = host.context;
-    let mut result = false;
-    *opacity = 1.0;
-    if show_hidden == 1 {
-        if facts.hidden_see_through {
-            result = true;
-            *opacity = EE_GFX_FILL_SEE_THROUGH;
-        }
-    } else if show_hidden == 2 && facts.obstacle {
-        result = true;
-        *opacity = EE_GFX_FILL_SEE_THROUGH;
+    let mut result = facts.translucent;
+    *opacity = if result { EE_GFX_FILL_SEE_THROUGH } else { 1.0 };
+    if let Some((appearance, _, _)) = facts.complex {
+        result = appearance.apply(result, opacity, free_camera);
     }
-    if let Some((c_handle, _, _)) = facts.complex {
-        result = (host.own)(ctx, c_handle, result, opacity);
-    }
-    if (host.land_building)(ctx, facts.class_handle) && !in_cinematic && !orthographic {
+    if facts.land_building && !in_cinematic && !orthographic {
         let (center, scale, frame, index);
-        if let Some((c_handle, anim, transform)) = facts.complex {
+        if let Some((_, anim, physical)) = facts.complex {
             index = anim;
-            scale = (host.physical_scale)(ctx, c_handle);
-            frame = (host.physical_frame)(ctx, c_handle);
-            center = apply_point(&transform, point3((host.model_center)(ctx, facts.unit_handle, index)));
+            scale = physical.scale;
+            frame = physical.frame;
+            center = apply_point(&physical.location.m, point3((host.model_center)(ctx, facts.unit_handle, index)));
         } else {
             let (x, y) = facts.tile_xy;
             let mut m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];

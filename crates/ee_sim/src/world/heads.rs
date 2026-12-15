@@ -111,7 +111,7 @@ ee_base::record_head! {
 
 ee_base::record_head! {
     /// `EEAreaEffect : EeAreaEffectCount, EeAreaEffectFields` (player/tech round 8: a Rust-owned object, no vtable;
-    /// ee_game area_effect_store.rs makes and frees it as this head).
+    /// the world's area records own it as this head).
     pub struct AreaEffectHead for "EEAreaEffect" {
         records { count: EeAreaEffectCount, fields: EeAreaEffectFields }
     }

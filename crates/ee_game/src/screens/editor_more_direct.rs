@@ -11,29 +11,6 @@ use crate::screens::mouse_modes::{
     EeScreensBuildGateFields, EeScreensBuildWallFields, EeScreensSeUnitParts, Placement,
 };
 
-/// cbindgen:ignore
-mod sys {
-
-    pub(crate) use ee_sim::units::ghost_make::game::ee_units_ghost_create;
-}
-
-#[inline]
-fn ptr<T>(h: usize) -> *mut T {
-    core::ptr::with_exposed_provenance_mut(h)
-}
-
-/// Resource counts and sorted technology IDs shared by condition and effect screens.
-pub(crate) fn seet(op: u32, i: &[i32; 4]) -> Option<i32> {
-    use crate::screens::editor_effects::*;
-    Some(match op {
-        EE_SCREENS_SEET_OP_GRAPHIC_COUNT => ee_render::gfx::geffect_table::ee_gfx_geffect_count() as i32,
-        EE_SCREENS_SEET_OP_BEHAVIOR_COUNT => 129,
-        EE_SCREENS_SEET_OP_UNIT_TYPE_COUNT => ee_sim::units::uc_rest::ee_units_unit_type_count() as i32,
-        EE_SCREENS_SEET_OP_TECH => crate::screens::editor_sorted::tech_at(i[2]),
-        _ => return None,
-    })
-}
-
 /// `EESEOut`: stores a handle in `i[0]` (low 32 bits) and `i[1]` (high 32 bits).
 fn out_i(i: &mut [i32; 4], v: usize) -> i32 {
     let v = v as u64;
@@ -100,12 +77,14 @@ pub(crate) fn sepx(op: u32, i: &[i32; 4]) -> Option<i32> {
             crate::screens::editor_selt_direct::post_editor(0x403, i[0] as isize as usize, (i[1] != 0) as usize)
         }
         EE_SCREENS_SEPX_TT_LAND_BUILDING => {
-            return Some(
-                crate::gamecpp::records::with_class_at(i[0] as usize, |class| {
-                    i32::from(super::editor_selt::is_land_building(class.category() as u32))
-                })
-                .unwrap_or(0),
-            )
+            let check = |class: ee_sim::world::view::ClassView<'_>| {
+                i32::from(super::editor_selt::is_land_building(class.category() as u32))
+            };
+            let res = match super::editor_form_ffi::editor_owner(0) {
+                Some(owner) => crate::gamecpp::records::with_class_at_in(owner, i[0] as usize, check),
+                None => crate::gamecpp::records::with_class_at(i[0] as usize, check),
+            };
+            return Some(res.unwrap_or(0));
         }
         _ => return None,
     }
@@ -138,7 +117,7 @@ pub(crate) fn new_editor_quick_load() -> usize {
 /// The form's statements (were `ee_screenscpp_sefmx` cases: p0 the statement's object); None for the C++ host's.
 pub(crate) fn sefmx(op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &[f32; 4]) -> Option<i32> {
     use crate::screens::editor_sefmx::*;
-    use crate::screens::editor_selt_direct::{new, post};
+    use crate::screens::editor_selt_direct::post;
     use crate::screens::editor_tabsx::EE_SCREENS_SEX_ASK_EXIT;
     match op {
         EE_SCREENS_SEFMX_NEW_QUICK_ACTION => return Some(out_i(i, editor_quick_action(false))),
@@ -174,10 +153,6 @@ pub(crate) fn sefmx(op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &[f32; 4]) -> 
         EE_SCREENS_SEFMX_OPEN_CIV_BUILDER => {
             return Some(crate::screens::ui_objects_ffi::post_editor_civ_builder(p[1]));
         }
-        EE_SCREENS_SEFMX_NEW_LOAD_THREAD => {
-            // `Start the editor load worker`: the handle into i0 (low 32 bits) and i1 (high)
-            return Some(out_i(i, new()));
-        }
         // `Post401()` (leave the editor and quit), `Post404()`, `Post405()` (start the scenario test)
         EE_SCREENS_SEFMX_POST_401 => post(p[0], 0x401, 0, 0),
         EE_SCREENS_SEFMX_POST_404 => post(p[0], 0x404, 0, 0),
@@ -212,20 +187,6 @@ pub(crate) fn seltx(
         EE_SCREENS_SELTX_SET_CLASS_MEDIA => {
             let _world = crate::screens::editor_selt_ffi::WorldWriteIfUnlocked::acquire();
             crate::preload::set_unit_class_media(p[1], a[0]);
-            0
-        }
-        EE_SCREENS_SELTX_GHOST => {
-            let _world = crate::screens::editor_selt_ffi::WorldWriteIfUnlocked::acquire();
-            let rot = if a[1] != 0 {
-                let group = super::editor_form_ffi::active_handle(
-                    crate::screens::editor_form::EE_SCREENS_SEFM_GROUP
-                        + crate::screens::editor_ids::EE_SCREENS_SE_EDITOR_TAB_UNITS as u32,
-                );
-                crate::screens::editor_unit_ffi::ee_screens_seun_angle(group)
-            } else {
-                0.0
-            };
-            sys::ee_units_ghost_create(a[0], ptr::<c_void>(p[1] as usize), rot, 0);
             0
         }
         EE_SCREENS_SELTX_FGETS => {
@@ -265,7 +226,13 @@ pub(crate) fn seltx(
 }
 
 /// The unit tab's statements answered in Rust (were `ee_screenscpp_seunx` cases).
-pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
+pub(crate) fn seunx(
+    owner: &crate::sim_world::WorldCell,
+    op: u32,
+    p: [usize; 3],
+    i: &mut [i32; 4],
+    f: &mut [f32; 4],
+) -> Option<i32> {
     use crate::screens::editor_seunx::*;
     match op {
         EE_SCREENS_SEUNX_POST_402 => {
@@ -284,10 +251,11 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
             *f = [point.x, point.y, point.z, 0.0];
         }
         EE_SCREENS_SEUNX_GATE_WALL_OF_UNIT => {
-            let Some(tech) = crate::gamecpp::records::try_with_unit_class(p[2], |c| c.fields.mTechnology) else {
+            let Some(tech) = crate::gamecpp::records::try_with_unit_class_in(owner, p[2], |c| c.fields.mTechnology)
+            else {
                 return Some(0);
             };
-            let pl = crate::gamecpp::records::unit_player(p[2]);
+            let pl = crate::gamecpp::records::unit_player_in(owner, p[2]);
             if pl == 0 {
                 return Some(0);
             }
@@ -296,15 +264,15 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
             unit_gate(p[1]).set(|g| g.wall_type = wt as i32);
         }
         EE_SCREENS_SEUNX_GATE_UPDATE | EE_SCREENS_SEUNX_WALL_UPDATE => {
-            let mut call = crate::screens::hud_direct::FormCallHead::default();
-            call.o.mForm = super::ui_objects::main_game_form();
-            if op == EE_SCREENS_SEUNX_GATE_UPDATE {
-                call.o.mGate = Some(unit_gate(p[1]));
-                crate::screens::main_form_ffi::ee_screens_gate_update(&mut call, f[0], f[1]);
-            } else {
-                call.o.mWall = Some(unit_wall(p[1]));
-                crate::screens::main_form_ffi::ee_screens_wall_update(&mut call, f[0], f[1]);
-            }
+            super::ui14a_direct::with_form_call(super::ui_objects::main_game_form(), |call| {
+                if op == EE_SCREENS_SEUNX_GATE_UPDATE {
+                    call.o.mGate = Some(unit_gate(p[1]));
+                    crate::screens::main_form_ffi::ee_screens_gate_update(call, f[0], f[1]);
+                } else {
+                    call.o.mWall = Some(unit_wall(p[1]));
+                    crate::screens::main_form_ffi::ee_screens_wall_update(call, f[0], f[1]);
+                }
+            });
         }
         _ => return None,
     }

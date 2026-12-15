@@ -49,7 +49,7 @@ pub struct EeScenarioManagerFields {
     pub mIsEndingCinematic: bool,
 }
 
-/// The manager's element lists (once its six `std::vector`s of C++ objects): by `EE_SCENARIO_LIST_*`
+/// The manager's element lists (once its six `std::vector`s of C++ objects): by `ScenarioElementKind`
 /// (lists.rs), the elements' typed generational ids in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeScenarioLists {
@@ -57,12 +57,15 @@ pub struct EeScenarioLists {
 }
 
 impl EeScenarioLists {
-    /// List `list` (`EE_SCENARIO_LIST_*`; an unknown one is the pending effects', never reached).
-    pub fn list(&self, list: u32) -> &Vec<crate::ids::ScenarioElementId> {
-        &self.lists[(list as usize).min(5)]
+    /// List `list` (`ScenarioElementKind`).
+    pub fn list(&self, list: crate::scenario::lists::ScenarioElementKind) -> &Vec<crate::ids::ScenarioElementId> {
+        &self.lists[list as usize]
     }
-    pub fn list_mut(&mut self, list: u32) -> &mut Vec<crate::ids::ScenarioElementId> {
-        &mut self.lists[(list as usize).min(5)]
+    pub fn list_mut(
+        &mut self,
+        list: crate::scenario::lists::ScenarioElementKind,
+    ) -> &mut Vec<crate::ids::ScenarioElementId> {
+        &mut self.lists[list as usize]
     }
 }
 

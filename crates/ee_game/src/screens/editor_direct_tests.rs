@@ -11,6 +11,6 @@ fn the_texts_are_written_as_the_host_did() {
 }
 
 #[test]
-fn scenario_names_are_delegated_to_the_host() {
-    assert_eq!(seet(false, EE_SCREENS_SEET_OP_NAMES, &mut Statement::default(), &[0; 4]), None);
+fn name_box_is_delegated_to_the_host() {
+    assert_eq!(seet(false, EE_SCREENS_SEET_OP_NAME_BOX, &mut Statement::default(), &[0; 4]), None);
 }

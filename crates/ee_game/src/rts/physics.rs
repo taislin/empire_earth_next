@@ -7,7 +7,7 @@
 //! lock are Rust objects (ee_base ts, time) reached through their slots in the C++ object. What were the virtuals'
 //! overrides are EEPhysics' Rust bodies (ee_game physics.rs), called directly, as are the world's lock and the
 //! communications (gamecpp net.rs); the rest (the record's place in the class, the random generator,
-//! `EEPhysics::Tick`, the debug output) is a one-statement shim of `EEPhysics.cpp` ([`PhysicsCpp`]). The server
+//! the debug output) is a one-statement shim of `EEPhysics.cpp` ([`PhysicsCpp`]). The server
 //! messages' queue is Rust's ([`server_queue_push`]; was the C++ member `std::deque<NEMessage*> mServerMessages`).
 //!
 //! The UI can clear the pending ticks during a world update. Atomic counters keep
@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ee_base::shim::ShimOut;
 
 use crate::rts::{EeCxxRtsGraphics, EeCxxTimeTimer};
+use crate::sim_world::WorldScope;
 use ee_base::ts::safe::OwnedSection;
 use ee_base::ts::{EeTsEvent, EeTsThread};
 use std::sync::Arc;
@@ -92,15 +93,11 @@ ee_base::cpp_shims! {
     fn timer(physics: usize) -> *mut c_void = rust::timer;
     fn random_seed(physics: usize) -> u32 = rust::random_seed;
     fn set_random_seed(physics: usize, seed: u32) = rust::set_random_seed;
-    fn random(physics: usize) -> f32 = crate::rts::physics::random;
     fn messages_size(physics: usize) -> usize = rust::messages_size;
     fn messages_front(physics: usize) -> usize = rust::messages_front;
     fn messages_pop_front(physics: usize) = rust::messages_pop_front;
     fn message_dereference(message: usize) = rust::message_dereference;
     fn handle_message(physics: usize, message: u32, first: usize, second: usize) = rust::handle_message;
-    fn lock(physics: usize) = rust::lock;
-    fn unlock(physics: usize) = rust::unlock;
-    fn tick(physics: usize) = rust::tick;
     fn idle(physics: usize) = rust::idle;
     fn update_timing(physics: usize) = rust::update_timing;
     fn ee_physics(physics: usize) -> usize = rust::ee_physics;
@@ -121,7 +118,7 @@ ee_base::cpp_shims! {
 /// The calls [`PhysicsCpp`] answers in Rust: the record's pointer members (through the one C++ call, `fields`, that
 /// finds the record in the class), the graphics' render event in its record, the saved file through ee_base's
 /// `CppFile` (the `FSFile` overloads the C++ made), EEPhysics' bodies (were its virtuals' overrides; the class is
-/// the only physics, so `ee_physics` is the object itself), the world's write lock, the communications.
+/// the only physics, so `ee_physics` is the object itself), and the communications.
 #[cfg(not(test))]
 pub(crate) mod rust {
     use super::*;
@@ -136,15 +133,11 @@ pub(crate) mod rust {
     }
     /// `mRandom.GetSeed()`
     pub fn random_seed(physics: usize) -> u32 {
-        random_ref(physics).seed
+        crate::gamecpp::records::physics_obj(physics).shared.random.seed()
     }
     /// `mRandom.SetSeed(seed)`
     pub fn set_random_seed(physics: usize, seed: u32) {
-        random_ref(physics).seed = seed;
-    }
-    /// `EEPhysics::Tick()`
-    pub fn tick(physics: usize) {
-        crate::physics::ee_physics_tick(physics as *mut c_void)
+        crate::gamecpp::records::physics_obj(physics).shared.random.set_seed(seed);
     }
     pub fn messages_size(physics: usize) -> usize {
         super::server_queue_len(physics)
@@ -177,13 +170,6 @@ pub(crate) mod rust {
             first as *mut c_void,
             second as *mut c_void,
         )
-    }
-    /// `EEPhysics::Lock`, `Unlock`: the world's write lock
-    pub fn lock(_physics: usize) {
-        crate::gamecpp::world_write_lock(true);
-    }
-    pub fn unlock(_physics: usize) {
-        crate::gamecpp::world_write_lock(false);
     }
     pub fn idle(physics: usize) {
         crate::physics::ee_physics_idle(physics as *mut c_void)
@@ -274,7 +260,7 @@ pub trait PhysicsPlat {
     fn sleep(&mut self, milliseconds: u32);
     fn sim_mode(&mut self) -> bool;
     fn sim_run(&mut self) -> bool;
-    fn sim_after_tick(&mut self);
+    fn sim_after_tick(&mut self, physics: usize);
     fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]);
 }
 
@@ -303,18 +289,9 @@ fn with_queue<R>(physics: usize, f: impl FnOnce(&mut std::collections::VecDeque<
     r
 }
 
-/// The physics' `mRandom` (a `URandom`: ee_base's `EeURandom`).
-pub fn random_of(physics: usize) -> *mut ee_base::random::EeURandom {
-    (physics + core::mem::offset_of!(crate::physics::EePhysicsObject, random)) as *mut ee_base::random::EeURandom
-}
-
-fn random_ref<'a>(physics: usize) -> &'a mut ee_base::random::EeURandom {
-    &mut crate::gamecpp::records::physics_obj(physics).random
-}
-
 /// `mRandom.Generate()` (was EEPhysics.cpp's `ee_rtsphyscpp_random`).
 pub fn random(physics: usize) -> f32 {
-    random_ref(physics).generate()
+    crate::gamecpp::records::physics_obj(physics).shared.random.generate()
 }
 
 pub fn server_queue_push(physics: usize, message: usize) {
@@ -411,19 +388,6 @@ pub fn destruct<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: us
         c.message_dereference(m);
     }
     pf(c, physics).mServerMessageQueueLock = None;
-}
-
-/// `RTSPhysics::GetRandom(long, long)`: an integer from `min` to `max` inclusive from one draw (`UMFloatToLong`, a
-/// result past `max` clamped).
-pub fn random_range<C: PhysicsCpp>(c: &mut C, physics: usize, min: i32, max: i32) -> i32 {
-    let limit = max.wrapping_add(1);
-    let value = c.random(physics) * limit.wrapping_sub(min) as f32 + min as f32;
-    let result = ee_base::math::um::lrintf(value);
-    if result == limit {
-        max
-    } else {
-        result
-    }
 }
 
 /// `RTSPhysics::Load`: the seed, the counters and flags (the saved running flag read and dropped), then the timer
@@ -567,9 +531,22 @@ pub fn handle_message<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physi
     }
 }
 
+/// The loop owns the guard. A tick only borrows it and cannot release it
+/// before the simulation hook or the render notification.
+trait TickDriver: PhysicsCpp {
+    fn tick(&mut self, physics: usize, scope: &WorldScope);
+}
+
+#[cfg(not(test))]
+impl TickDriver for Ffi {
+    fn tick(&mut self, physics: usize, scope: &WorldScope) {
+        crate::physics::ee_physics_tick(physics, scope)
+    }
+}
+
 /// One step of the loop's tick: a tick run and counted (`Tick`, `mTicksRun++`).
-fn tick_once<C: PhysicsCpp>(c: &mut C, physics: usize) {
-    c.tick(physics);
+fn tick_once<C: TickDriver>(c: &mut C, physics: usize, scope: &WorldScope) {
+    c.tick(physics, scope);
     let f = pf(c, physics);
     f.mTicksRun = f.mTicksRun.wrapping_add(1);
 }
@@ -577,7 +554,7 @@ fn tick_once<C: PhysicsCpp>(c: &mut C, physics: usize) {
 /// `RTSPhysics::Main`: the simulation thread. Handles its messages and, while the timer runs, ticks the game (at
 /// most twice per timer tick, limited by the communication ticks) and wakes the renderer; idles otherwise. In the
 /// headless simulation (`gPlatSimMode`) it ticks as fast as the server's ticks allow, while `gPlatSimRun` is set.
-pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: usize) -> u32 {
+fn main_loop<C: TickDriver, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: usize) -> u32 {
     let mut last_time: u32 = 0;
     let (mut message, mut first, mut second) = (0u32, 0usize, 0usize);
     let stop = |c: &mut C| pf(c, physics).mStopThread.load(Ordering::Acquire);
@@ -602,16 +579,16 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
             }
             c.sim_communications_tick(server);
             loop {
-                c.lock(physics);
-                tick_once(c, physics);
+                let scope = WorldScope::write();
+                tick_once(c, physics, &scope);
                 if let Some(hook) = c.after_tick_hook() {
                     hook();
                 }
                 let more = c.ticks_to_process(ee) > 0 && running(c) && !stop(c);
                 if !more {
-                    p.sim_after_tick();
+                    p.sim_after_tick(ee);
                 }
-                c.unlock(physics);
+                drop(scope);
                 if !more {
                     break;
                 }
@@ -642,7 +619,7 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
                     break;
                 }
             }
-            c.lock(physics);
+            let scope = WorldScope::write();
             pf(c, physics).mTicksOwed.fetch_add(1, Ordering::Relaxed);
             let ee = c.ee_physics(physics);
             let behind = c.cts_processed().wrapping_add(1) < c.current_ct();
@@ -654,15 +631,15 @@ pub fn main_loop<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physics: u
                 pf(c, physics).mTicksOwed.fetch_min(to_proc.max(1), Ordering::Relaxed);
             }
             if owed(c) > 0 && running(c) && !test_halted() {
-                tick_once(c, physics);
+                tick_once(c, physics, &scope);
                 pf(c, physics).finish_tick();
                 if owed(c) > 0 && running(c) && !test_halted() {
-                    tick_once(c, physics);
+                    tick_once(c, physics, &scope);
                     pf(c, physics).finish_tick();
                 }
             }
             c.signal_render_now(physics);
-            c.unlock(physics);
+            drop(scope);
         } else {
             c.idle(physics);
             c.signal_render_now(physics);
@@ -788,9 +765,11 @@ impl PhysicsPlat for Plat {
     fn sim_run(&mut self) -> bool {
         ee_base::plat_core::sim::gPlatSimRun.get() != 0
     }
-    fn sim_after_tick(&mut self) {
-        if let Some(f) = ee_base::plat_core::sim::gPlatSimAfterTick.get() {
-            f();
+    fn sim_after_tick(&mut self, physics: usize) {
+        if let Some(driver) = crate::sim_driver::driver::driver().filter(|d| d.observes_ticks()) {
+            let physics = crate::gamecpp::records::physics_obj(physics);
+            let (owner, shared) = (physics.owner, physics.shared.clone());
+            crate::sim_driver::ffi::ee_sim_driver_after_tick(driver, owner, &shared);
         }
     }
     fn verify(&mut self, ok: bool, line: u32, expression: &'static [u8]) {
@@ -828,12 +807,6 @@ pub fn physics_destruct(physics: usize) {
 #[cfg(not(test))]
 pub fn ee_rts_physics_main(physics: *mut c_void) -> u32 {
     main_loop(&mut Ffi, &mut Plat, physics as usize)
-}
-
-/// `RTSPhysics::GetRandom(long, long)`.
-#[cfg(not(test))]
-pub fn physics_random_range(physics: usize, range: (i32, i32)) -> i32 {
-    random_range(&mut Ffi, physics, range.0, range.1)
 }
 
 /// `RTSPhysics::Load`.
@@ -956,7 +929,7 @@ mod tests {
         fn sim_run(&mut self) -> bool {
             true
         }
-        fn sim_after_tick(&mut self) {
+        fn sim_after_tick(&mut self, _: usize) {
             self.note("sim_after_tick".into());
         }
         fn verify(&mut self, ok: bool, line: u32, _e: &'static [u8]) {
@@ -1070,9 +1043,10 @@ mod tests {
 
     #[test]
     fn random_range_draws_once() {
-        let mut z = ShimFake::default();
-        assert_eq!(random_range(&mut z, 1, 3, 9), 3, "a draw of 0 is the minimum");
-        assert_eq!(z.calls(), "random(1)");
+        let stream = ee_base::random::RandomStream::default();
+        let mut expected = ee_base::random::EeURandom::default();
+        assert_eq!(stream.generate_int(3, 9), 3, "the initial draw rounds to the minimum");
+        assert_eq!(stream.seed(), expected.next_in_series());
     }
 
     #[test]
@@ -1104,19 +1078,26 @@ mod tests {
         let log = std::cell::RefCell::new(Vec::new());
         // no message; the time 35 after 0 at an interval of 10 is 3 ticks: 2 owed late
         let mut p = FakePlat { log: &log, waits: vec![0], receives: vec![(1, 0)], times: vec![35, 40], sim: false };
-        let mut pass = PassOnce { inner: c };
+        let mut pass = PassOnce { inner: c, ticks: 0 };
         let n = main_loop(&mut pass, &mut p, 1);
         assert_eq!(n, 0);
-        assert_eq!(pass.inner.count("tick"), 2, "two ticks at most per timer tick");
+        assert_eq!(pass.ticks, 2, "two ticks at most per timer tick");
         assert_eq!(f.mTicksRun, 2);
         // 2 owed late + 1, two run: 1 left
         assert_eq!(f.mTicksOwed.load(Ordering::Relaxed), 1);
         assert_eq!(pass.inner.count("signal_render_now"), 1);
     }
 
-    /// The fake, with `unlock` ending the loop (sets the stop flag) so that one pass runs.
+    /// Stop after the first pass signals the renderer.
     struct PassOnce {
         inner: ShimFake,
+        ticks: usize,
+    }
+
+    impl TickDriver for PassOnce {
+        fn tick(&mut self, _physics: usize, _scope: &WorldScope) {
+            self.ticks += 1;
+        }
     }
     macro_rules! forward {
         ($($name:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
@@ -1127,19 +1108,15 @@ mod tests {
         forward! {
             fields(physics: usize) -> *mut EeRtsPhysicsFields;
             set_graphics(physics: usize, graphics: usize);
-            signal_render_now(physics: usize);
             set_timer(physics: usize, timer: usize);
             timer(physics: usize) -> *mut c_void;
             random_seed(physics: usize) -> u32;
             set_random_seed(physics: usize, seed: u32);
-            random(physics: usize) -> f32;
             messages_size(physics: usize) -> usize;
             messages_front(physics: usize) -> usize;
             messages_pop_front(physics: usize);
             message_dereference(message: usize);
             handle_message(physics: usize, message: u32, first: usize, second: usize);
-            lock(physics: usize);
-            tick(physics: usize);
             idle(physics: usize);
             update_timing(physics: usize);
             ee_physics(physics: usize) -> usize;
@@ -1156,8 +1133,8 @@ mod tests {
             write_bool(file: usize, value: bool) -> i32;
             write_float(file: usize, value: f32) -> i32;
         }
-        fn unlock(&mut self, physics: usize) {
-            self.inner.unlock(physics);
+        fn signal_render_now(&mut self, physics: usize) {
+            self.inner.signal_render_now(physics);
             pf(&mut self.inner, physics).mStopThread.store(true, Ordering::Release);
         }
     }

@@ -17,7 +17,7 @@ pub struct EeContagionHelperFields {
 }
 
 /// `FSFile::Read(unsigned long&)` into `*value` (a `c_ulong`; the old value in, the read value out): the game's file
-/// op codes (`EE_CONTAGION_WORLD_FILE`).
+/// operation codes.
 pub const EE_CONTAGION_IO_READ_ULONG: u32 = 0;
 /// `FSFile::Read(long&)` into `*value` (a `c_long`).
 pub const EE_CONTAGION_IO_READ_LONG: u32 = 1;

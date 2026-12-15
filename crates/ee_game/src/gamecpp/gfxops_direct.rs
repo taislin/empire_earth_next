@@ -41,7 +41,7 @@ mod stubs {
     pub(crate) fn brush_rectangle() -> GeRectangle {
         GeRectangle { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     }
-    pub(crate) fn set_viewport_ortho_rect(_: &GeRectangle) {}
+    pub(crate) fn set_viewport_ortho_rect(_: &ee_sim::world::camera_targets::CameraTargets, _: &GeRectangle) {}
     pub(crate) fn create_surface(
         _: Option<u32>,
         _: &mut ee_render::dx7::api::SurfaceDescription,
@@ -51,12 +51,6 @@ mod stubs {
     }
     pub(crate) fn load_texture(_: P, _: &CStr) -> Result<i32, i32> {
         Ok(0)
-    }
-    pub(crate) fn area_effect(_: P, _: i32, _: u32, _: f32, _: f32) -> bool {
-        false
-    }
-    pub(crate) fn world_placed_effect(_: &Ge3DPoint, _: P) -> i32 {
-        0
     }
     pub(crate) fn gobj_frame_count(_: P, _: usize) -> u32 {
         0
@@ -195,9 +189,10 @@ mod imp {
         GeRectangle { left, top, right, bottom }
     }
 
-    pub(crate) fn set_viewport_ortho_rect(rect: &GeRectangle) {
+    pub(crate) fn set_viewport_ortho_rect(camera: &ee_sim::world::camera_targets::CameraTargets, rect: &GeRectangle) {
         let vp = rec::at_head_mut::<ee_render::ge::viewport::GeViewport>(rast::game_viewport() as P, 0);
         ee_ge_viewport_set_orthographic_rectangle(vp, rect);
+        rast::publish_projection(camera, vp);
     }
 
     pub(crate) fn create_surface(
@@ -212,28 +207,6 @@ mod imp {
     pub(crate) fn load_texture(surface: P, name: &CStr) -> Result<i32, i32> {
         let file = ge::find_in_manager(texture_manager(), name).0?;
         Ok(ge::surf_load_png(surface, &file))
-    }
-
-    pub(crate) fn area_effect(cx: P, kind: i32, player: u32, x: f32, y: f32) -> bool {
-        crate::screens::civ_whole_ffi::ee_screens_aem_find(
-            kind,
-            x,
-            y,
-            player,
-            false,
-            ee_sim::ids::AreaOwnerHandle::from_raw(cx),
-        )
-        .is_some()
-    }
-
-    pub(crate) fn world_placed_effect(point: &Ge3DPoint, effect: P) -> i32 {
-        let manager = *rec::at_head_mut::<*mut c_void>(rec::g_fields().mEffectManager as P, 0);
-        super::super::fx_world::ee_gamecpp_fw_placed(
-            manager.cast(),
-            point,
-            core::ptr::with_exposed_provenance_mut(effect),
-            std::ptr::null_mut(),
-        )
     }
 
     /// Unified GE/DX7 call bridge for the graphics thread's live render objects.
@@ -359,7 +332,10 @@ mod imp {
         point: Option<(ee_sim::geom::model_handle::ModelHandle, u32)>,
         has_list: bool,
     ) -> Ge3DPoint {
-        let loc = rec::with_unit(cx, |u| u.physical_model.location);
+        let (loc, owner) = rec::read_unit(rec::UnitKey::Handle(cx), |w, u| {
+            Some((u.physical_model.location, w.shared.recording.clone()))
+        })
+        .expect("live unit");
         let mut input = EeCombatWeaponIn { list_present: 1, scale: physical_scale(cx), ..Default::default() };
         for r in 0..4 {
             for c in 0..4 {
@@ -387,7 +363,7 @@ mod imp {
             input.chain = chain.len() as i32;
         }
         let mut start = [0.0f32; 3];
-        effect_weapon_point(site, &input, &chain, &mut start);
+        effect_weapon_point(&owner, site, &input, &chain, &mut start);
         Ge3DPoint { x: start[0], y: start[1], z: start[2] }
     }
 }

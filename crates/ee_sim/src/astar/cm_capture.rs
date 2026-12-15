@@ -6,8 +6,9 @@
 
 #![allow(clippy::unnecessary_cast)]
 
-use crate::astar::world_view::write_world;
+use crate::app::capture::Recording;
 use std::cell::RefCell;
+use std::sync::{atomic::Ordering, Arc};
 
 use crate::app::capture_record::Record;
 use crate::astar::cm::EeAStarCmRecord;
@@ -17,47 +18,58 @@ use crate::astar::cm_io;
 pub(crate) const CNTQ: u32 = 0x5154_4e43;
 pub(crate) const CNTN: u32 = 0x4e54_4e43;
 
-// the query kinds (the C++'s enum, in its order; 6 CanGetTo, 13 AreConnectedForUnit and 24 UpdateWallUnit are the
-// C++'s)
-pub(crate) const Q_CONNECTED_IDS: u32 = 1;
-pub(crate) const Q_ADJACENT_IDS: u32 = 2;
-pub(crate) const Q_HAS_SHORE_TILE: u32 = 3;
-pub(crate) const Q_IN_SAME_CONTINENT: u32 = 4;
-pub(crate) const Q_IN_SAME_AREA: u32 = 5;
-pub(crate) const Q_CHOKE_POINT_AT: u32 = 7;
-pub(crate) const Q_CHOKE_POINTS: u32 = 8;
-pub(crate) const Q_CONTINENT_CENTER: u32 = 9;
-pub(crate) const Q_CONTINENT_TILES: u32 = 10;
-pub(crate) const Q_FOREST_AT: u32 = 11;
-pub(crate) const Q_HILL_AT: u32 = 12;
-pub(crate) const Q_CONNECTED: u32 = 14;
-pub(crate) const Q_LARGEST_CONTINENT: u32 = 15;
-pub(crate) const Q_PATH_AREA_AT: u32 = 16;
-pub(crate) const Q_CONTINENT: u32 = 17;
-pub(crate) const Q_SUB_SECTOR_AT: u32 = 18;
-pub(crate) const Q_RANDOM_AREA: u32 = 19;
-pub(crate) const Q_RANDOM_CONTINENT: u32 = 20;
-pub(crate) const Q_NEXT_TO_AREA: u32 = 21;
-pub(crate) const Q_REPAIR_PATH_AREA: u32 = 22;
-pub(crate) const Q_REMOVE_FOREST_TILE: u32 = 23;
+/// Wire values written as the first word of each CNTQ record.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum Kind {
+    ConnectedIds = 1,
+    AdjacentIds = 2,
+    HasShoreTile = 3,
+    InSameContinent = 4,
+    InSameArea = 5,
+    CanGetTo = 6,
+    ChokePointAt = 7,
+    ChokePoints = 8,
+    ContinentCenter = 9,
+    ContinentTiles = 10,
+    ForestAt = 11,
+    HillAt = 12,
+    ConnectedForUnit = 13,
+    Connected = 14,
+    LargestContinent = 15,
+    PathAreaAt = 16,
+    Continent = 17,
+    SubSectorAt = 18,
+    RandomArea = 19,
+    RandomContinent = 20,
+    NextToArea = 21,
+    RepairPathArea = 22,
+    RemoveForestTile = 23,
+    UpdateWallUnit = 24,
+}
 
 /// The outermost active query owns the record through nested calls.
 pub struct Query {
-    record: Option<RefCell<Record>>,
+    record: Option<(Arc<Recording>, RefCell<Record>)>,
 }
 
 impl Query {
-    pub fn new(kind: u32) -> Query {
-        let Some(record) = Record::begin(CNTQ) else { return Query { record: None } };
-        Self::begin(kind, record)
+    pub(super) fn new(manager: &EeAStarCmRecord, kind: Kind) -> Query {
+        Self::begin(manager.tables().recording.as_ref(), kind)
     }
 
-    fn begin(kind: u32, mut r: Record) -> Query {
-        let nested = write_world(|world| std::mem::replace(&mut world.cm_capturing, true));
-        let record = (!nested).then(|| {
-            r.u32(kind);
-            RefCell::new(r)
-        });
+    pub(super) fn in_world(world: &crate::World, kind: Kind) -> Query {
+        Self::begin(Some(&world.shared.recording), kind)
+    }
+
+    fn begin(owner: Option<&Arc<Recording>>, kind: Kind) -> Query {
+        let record = owner
+            .filter(|stream| stream.active() && !stream.continent_query.swap(true, Ordering::Relaxed))
+            .map(|stream| {
+                let mut record = Record::for_recording(CNTQ, stream.clone());
+                record.u32(kind as u32);
+                (stream.clone(), RefCell::new(record))
+            });
         Query { record }
     }
     /// Whether it records (the outermost query, the capture on).
@@ -65,7 +77,7 @@ impl Query {
         self.record.is_some()
     }
     pub fn i(&self, v: i64) {
-        if let Some(record) = &self.record {
+        if let Some((_, record)) = &self.record {
             record.borrow_mut().i32(v as i32);
         }
     }
@@ -84,6 +96,18 @@ impl Query {
         } else if let Some((serial, area_type)) = crate::astar::objects::with_area(h, |a, _| (a.serial, a.area_type)) {
             self.i(serial as i64);
             self.i(area_type as i64);
+        }
+    }
+    pub(super) fn area_in(&self, world: &crate::World, h: u64) {
+        if !self.on() {
+            return;
+        }
+        if h == 0 {
+            self.i(-1);
+            self.i(-1);
+        } else if let Some(base) = crate::astar::objects::area_ref_in(world.areas(), world.towns(), h) {
+            self.i(i64::from(base.area.serial));
+            self.i(i64::from(base.area.area_type));
         }
     }
     pub fn shorts(&self, v: &[u16]) {
@@ -116,16 +140,17 @@ impl Query {
 
 impl Drop for Query {
     fn drop(&mut self) {
-        if let Some(record) = self.record.take() {
-            write_world(|world| world.cm_capturing = false);
+        if let Some((owner, record)) = self.record.take() {
+            owner.continent_query.store(false, Ordering::Relaxed);
             record.into_inner().commit();
         }
     }
 }
 
 /// CNTN: a `GetTilesNextTo` call's inputs and outputs.
-pub fn next_to(x: i32, y: i32, id: u16, result: bool, tiles: &[(i32, i32)]) {
-    let Some(mut r) = Record::begin(CNTN) else { return };
+pub fn next_to(manager: &EeAStarCmRecord, x: i32, y: i32, id: u16, result: bool, tiles: &[(i32, i32)]) {
+    let Some(owner) = manager.tables().recording.as_ref().filter(|owner| owner.active()) else { return };
+    let mut r = Record::for_recording(CNTN, owner.clone());
     r.i32(x as i32);
     r.i32(y as i32);
     r.u32(id as u32);
@@ -144,23 +169,45 @@ mod tests {
 
     #[test]
     fn only_the_outermost_query_owns_a_record() {
-        {
-            let q = Query::begin(Q_CONTINENT, Record::new(CNTQ));
-            q.tile(1, 2);
+        use crate::app::capture::{record_bytes, tests::recorded};
+        let bytes = recorded(|owner| {
+            let mut manager = EeAStarCmRecord::new();
+            manager.tables_mut().recording = Some(owner.clone());
             {
-                let inner = Query::begin(Q_PATH_AREA_AT, Record::new(CNTQ));
-                assert!(!inner.on());
-                inner.i(7);
+                let q = Query::new(&manager, Kind::Continent);
+                q.tile(1, 2);
+                {
+                    let inner = Query::new(&manager, Kind::PathAreaAt);
+                    assert!(!inner.on());
+                    inner.i(7);
+                }
+                assert!(!Query::new(&manager, Kind::PathAreaAt).on());
+                q.i(-1);
             }
-            assert!(!Query::begin(Q_PATH_AREA_AT, Record::new(CNTQ)).on());
-            q.i(-1);
-            let mut expected = Record::new(CNTQ);
-            expected.u32(Q_CONTINENT);
-            expected.i32(1);
-            expected.i32(2);
-            expected.i32(-1);
-            assert_eq!(q.record.as_ref().unwrap().borrow().data, expected.data);
-        }
-        assert!(!crate::astar::world_view::read_world(|world| world.cm_capturing));
+            assert!(!owner.continent_query.load(Ordering::Relaxed));
+        });
+        let payload: Vec<u8> = [17u32, 1, 2, u32::MAX].into_iter().flat_map(u32::to_le_bytes).collect();
+        assert_eq!(bytes, record_bytes(CNTQ, &payload));
+    }
+
+    #[test]
+    fn movement_and_wall_queries_keep_their_wire_numbers() {
+        use crate::app::capture::{record_bytes, tests::recorded};
+        let bytes = recorded(|owner| {
+            let mut manager = EeAStarCmRecord::new();
+            manager.tables_mut().recording = Some(owner.clone());
+            for kind in [Kind::CanGetTo, Kind::ConnectedForUnit, Kind::UpdateWallUnit] {
+                let query = Query::new(&manager, kind);
+                query.tile(-1, 7);
+            }
+        });
+        let expected: Vec<_> = [6_u32, 13, 24]
+            .into_iter()
+            .flat_map(|kind| {
+                let payload: Vec<_> = [kind, u32::MAX, 7].into_iter().flat_map(u32::to_le_bytes).collect();
+                record_bytes(CNTQ, &payload)
+            })
+            .collect();
+        assert_eq!(bytes, expected);
     }
 }

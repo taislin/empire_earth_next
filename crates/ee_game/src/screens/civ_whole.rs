@@ -153,7 +153,6 @@ pub const EE_SCREENS_CBW_PLAYER_ID: u32 = 105;
 pub const EE_SCREENS_CBW_PLAYER_FLAG: u32 = 106;
 /// (a 0 chosen, 1 locked, b value).
 pub const EE_SCREENS_CBW_SET_PLAYER_FLAG: u32 = 107;
-pub const EE_SCREENS_CBW_FREE_CAMERA: u32 = 108;
 /// -> `gWorld.mGameOptions.CanBuyCivilization()`.
 pub const EE_SCREENS_CBW_CAN_BUY: u32 = 109;
 /// -> `GetCampaignMapName` found, and the name.
@@ -585,14 +584,17 @@ pub fn move_upgrade<H: CbHost + ?Sized>(h: &mut H, form: i64, buy: bool, upgrade
 
 /// `EEProcessTimerExpired`: unless a builder form is on top, the predefined civilizations' choice once (the choice
 /// locked), or the builder when custom civilizations are allowed.
-pub fn process_timer_expired<H: CbHost + ?Sized>(h: &mut H) -> i32 {
+pub fn process_timer_expired<H: CbHost + ?Sized>(
+    h: &mut H,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+) -> i32 {
     if h.v(EE_SCREENS_CBW_CURRENT_IS, 0, FORM_BUILDER, 0, 0) != 0
         || h.v(EE_SCREENS_CBW_CURRENT_IS, 0, FORM_CHOICE, 0, 0) != 0
     {
         return 0;
     }
     if h.v(EE_SCREENS_CBW_CUSTOM_CIVS, 0, 0, 0, 0) != 0 {
-        return edit_civilization(h);
+        return edit_civilization(h, camera);
     }
     if h.v(EE_SCREENS_CBW_PLAYER_FLAG, 0, 0, 0, 0) == 0 {
         set_blinking(h, false);
@@ -851,13 +853,13 @@ pub fn edit_current_civilization<H: CbHost + ?Sized>(h: &mut H) {
 
 /// `CivBuilderOpenForm`: the builder for the current player (its buttons by the kind of game: the open event's
 /// flags), its lists, name and points shown, its sounds loaded.
-pub fn open_form<H: CbHost + ?Sized>(h: &mut H) -> i32 {
+pub fn open_form<H: CbHost + ?Sized>(h: &mut H, camera: &ee_sim::world::camera_targets::CameraTargets) -> i32 {
     let buttons = |accept: bool, exit: bool, load: bool, save: bool, hide: bool| {
         EVENT_BUTTONS
             + (accept as i64 | (exit as i64) << 1 | (load as i64) << 2 | (save as i64) << 3 | (hide as i64) << 4)
     };
     let event = if h.v(EE_SCREENS_CBW_PLAYER_CIV, 0, 0, 0, 0) != 0 {
-        if h.v(EE_SCREENS_CBW_FREE_CAMERA, 0, 0, 0, 0) != 0 {
+        if camera.free() {
             with_state(|s| {
                 s.locked = false;
                 s.premade_loaded = false;
@@ -923,7 +925,7 @@ pub fn show_load<H: CbHost + ?Sized>(h: &mut H) -> i32 {
 
 /// `CivBuilderEditCivilization`: the game paused, the builder opened on the current player's civilization, which
 /// is then chosen.
-pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> i32 {
+pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H, camera: &ee_sim::world::camera_targets::CameraTargets) -> i32 {
     let r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as i32;
     with_state(|s| s.paused = r == 0);
     if r != 9 && r != 2 && r != 0 {
@@ -931,7 +933,7 @@ pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> i32 {
     }
     edit_current_civilization(h);
     with_state(|s| s.reload_players = false);
-    let r = open_form(h);
+    let r = open_form(h, camera);
     if r == 0 {
         h.v(EE_SCREENS_CBW_SET_PLAYER_FLAG, 0, 0, 1, 0);
     }
@@ -940,14 +942,19 @@ pub fn edit_civilization<H: CbHost + ?Sized>(h: &mut H) -> i32 {
 
 /// `CivBuilderCreateCivilization`: the game paused, the builder opened on a new civilization made from `civ`
 /// (unlimited points with the free camera).
-pub fn create_civilization<H: CbHost + ?Sized>(h: &mut H, civ: usize, reload: bool) -> i32 {
+pub fn create_civilization<H: CbHost + ?Sized>(
+    h: &mut H,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+    civ: usize,
+    reload: bool,
+) -> i32 {
     let mut r = h.v(EE_SCREENS_CBW_PAUSE, 0, 0, 0, 0) as i32;
     with_state(|s| s.paused = r == 0);
     if r == 9 || r == 2 || r == 0 {
-        let unlimited = h.v(EE_SCREENS_CBW_FREE_CAMERA, 0, 0, 0, 0) != 0;
+        let unlimited = camera.free();
         set_editable(Editable::new(h, civ, 0, Some(unlimited)));
         with_state(|s| s.reload_players = reload);
-        r = open_form(h);
+        r = open_form(h, camera);
     }
     r
 }

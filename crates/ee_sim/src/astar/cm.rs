@@ -88,6 +88,10 @@ pub struct SectorTiles {
 /// The tables (opaque to C++).
 #[derive(Debug, Default)]
 pub struct EeAStarCmTables {
+    /// Bound at registration, outside the manager's fixed scalar layout.
+    pub(super) recording: Option<std::sync::Arc<crate::app::capture::Recording>>,
+    // Stored separately from the live influence table, without changing manager field offsets.
+    archive_region_size: Option<i32>,
     pub areas: Vec<EeAStarCmArea>,
     pub tables: [Vec<u64>; EE_ASTAR_CM_TABLES],
     pub sector_tiles: Vec<SectorTiles>,
@@ -211,6 +215,15 @@ impl EeAStarCmRecord {
     /// The record of a new manager: no grids, every id and counter 0.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Region size written to the save and used to prune pending waypoints.
+    pub fn archive_region_size(&self) -> i32 {
+        self.tables.archive_region_size.unwrap_or(5)
+    }
+
+    pub(crate) fn set_archive_region_size(&mut self, size: i32) {
+        self.tables.archive_region_size = Some(size);
     }
 
     /// The tables.
@@ -478,5 +491,17 @@ mod tests {
         assert_eq!(r.adjacent_ids(1, true), vec![2, 1]);
         assert_eq!(r.adjacent_ids(1, false), vec![2]);
         assert!(r.adjacent_ids(3, true).is_empty());
+    }
+}
+
+#[test]
+fn archive_region_size_belongs_to_the_manager() {
+    let mut first = EeAStarCmRecord::new();
+    let second = EeAStarCmRecord::new();
+    assert_eq!(first.archive_region_size(), 5);
+    for size in [1, 17, 257, 0, 5] {
+        first.set_archive_region_size(size);
+        assert_eq!(first.archive_region_size(), size);
+        assert_eq!(second.archive_region_size(), 5);
     }
 }

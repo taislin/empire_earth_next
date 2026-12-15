@@ -34,7 +34,7 @@ impl CivHost for Host {
 
 impl SeplHost for Host {
     fn civilizations(&mut self) -> crate::screens::editor_players::civs::Catalog {
-        crate::screens::editor_seplx::civ_catalog(self, ee_sim::tech::civ::ee_tech_civ_civilization)
+        crate::screens::editor_seplx::civ_catalog(self, &ee_sim::tech::civ::premade_civilizations())
     }
 
     fn civilization(&mut self, player: u32) -> Vec<u8> {

@@ -7,10 +7,10 @@ use core::ffi::c_void;
 use std::sync::Mutex;
 
 use crate::screens::{command_units_ops, game_cpp::Ffi, obj_direct};
-use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle, GeTransformation, GeVector};
-use ee_render::geval::viewport::GeViewport;
+use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeRectangle, GeTransformation};
 use ee_render::gfx::raster::EeGfxModel;
 use ee_render::renderer::textures::AnimatedTextureId;
+use ee_sim::world::camera_targets::{CameraTargets, FrameViewport};
 
 use crate::gamecpp::rast::{self, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
 
@@ -21,11 +21,6 @@ struct State {
     viewport: Option<(GeRectangle, (f32, f32))>,
     transform: GeTransformation,
     model_scale: f32,
-    near: Ge3DPoint,
-    far: Ge3DPoint,
-    near_world: Ge3DPoint,
-    far_world: Ge3DPoint,
-    line: Ge3DLine,
     target: Ge3DPoint,
     bounds: GeRectangle,
     center: Ge2DPoint,
@@ -38,11 +33,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     viewport: None,
     transform: GeTransformation::IDENTITY,
     model_scale: 1.0,
-    near: ZERO,
-    far: ZERO,
-    near_world: ZERO,
-    far_world: ZERO,
-    line: Ge3DLine { start: ZERO, direction: GeVector { x: 1.0, y: 0.0, z: 0.0 } },
     target: ZERO,
     bounds: GeRectangle { bottom: 0.0, left: 0.0, right: 0.0, top: 0.0 },
     center: Ge2DPoint { x: 0.0, y: 0.0 },
@@ -50,11 +40,6 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-/// The frame's viewport (`gU4E8F08`).
-fn view<'a>() -> &'a mut GeViewport {
-    rast::frame_viewport_mut()
 }
 
 // ---- the facing arrow's draw
@@ -81,13 +66,6 @@ pub(crate) fn cu_zbuffer(_screen: u32) -> u64 {
 }
 pub(crate) fn cu_zcompare(_screen: u32) -> u64 {
     rast::scene(|s| s.z_compare) as u64
-}
-pub(crate) fn cu_depth_range(near: f32, far: f32) {
-    // SAFETY: the frame's live viewport
-    ee_render::geval::viewport_ffi::ee_ge_viewport_set_depth_range(&mut *view(), near, far)
-}
-pub(crate) fn cu_set_viewport_view(_screen: u32) {
-    rast::scene_viewport(view())
 }
 pub(crate) fn cu_set_zbuffer_test_only(_screen: u32) {
     rast::scene(|s| s.z_buffer = Z_BUFFER_TEST_ONLY)
@@ -145,54 +123,9 @@ fn draw_model(m: EeGfxModel, tex: ee_render::gfx::raster::EeGfxTexture) {
 
 // ---- the ground point under the mouse
 
-pub(crate) fn cu_half_width() -> f32 {
-    view().half_width
-}
-pub(crate) fn cu_x_center() -> f32 {
-    view().x_center
-}
-pub(crate) fn cu_y_center() -> f32 {
-    view().y_center
-}
 /// `gOrthographicView`.
-pub(crate) fn cu_ortho() -> bool {
+fn cu_ortho() -> bool {
     crate::gamecpp::records::settings().mB5D6
-}
-pub(crate) fn cu_near(x: f32, y: f32, z: f32) {
-    state(|s| s.near = Ge3DPoint { x, y, z })
-}
-pub(crate) fn cu_far(x: f32, y: f32, z: f32) {
-    state(|s| s.far = Ge3DPoint { x, y, z })
-}
-pub(crate) fn cu_denorm_persp_near() {
-    let v = view();
-    state(|s| s.near_world = v.denormalize_perspective_point(s.near, v.front_clipping_distance))
-}
-pub(crate) fn cu_denorm_persp_far() {
-    let v = view();
-    state(|s| s.far_world = v.denormalize_perspective_point(s.far, v.rear_clipping_distance))
-}
-pub(crate) fn cu_denorm_ortho_near() {
-    let v = view();
-    state(|s| s.near_world = v.denormalize_orthographic_point(s.near))
-}
-pub(crate) fn cu_denorm_ortho_far() {
-    let v = view();
-    state(|s| s.far_world = v.denormalize_orthographic_point(s.far))
-}
-pub(crate) fn cu_line_define() {
-    state(|s| {
-        let (a, b) = (s.near_world, s.far_world);
-        s.line = Ge3DLine { start: a, direction: GeVector { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z } };
-    })
-}
-/// `SolveForZ(z, t, target)`: nothing written when the line runs parallel to the plane.
-pub(crate) fn cu_line_solve(z: f32) {
-    state(|s| {
-        if let Some((_, p)) = s.line.solve_for_z_point(z) {
-            s.target = p;
-        }
-    })
 }
 pub(crate) fn cu_target_x() -> f32 {
     state(|s| s.target.x)
@@ -266,25 +199,44 @@ pub(crate) fn execute_fields(
 
 /// The form owns one reference to the arrow resources. A render snapshot
 /// can finish drawing after the UI thread has closed the form.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Arrow {
+    camera: std::sync::Arc<CameraTargets>,
     model: EeGfxModel,
     texture: Option<AnimatedTextureId>,
 }
 
+impl PartialEq for Arrow {
+    fn eq(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.texture == other.texture
+            && std::sync::Arc::ptr_eq(&self.camera, &other.camera)
+    }
+}
+
 impl Arrow {
-    pub fn new() -> Self {
+    pub fn new(camera: std::sync::Arc<CameraTargets>) -> Self {
         let model = crate::screens::ui15a_direct::arrow_mesh_model();
         obj_direct::reference_arrow(model);
         let texture = AnimatedTextureId::from_raw(obj_direct::cu_load_texture());
-        Self { model, texture }
+        Self { camera, model, texture }
+    }
+
+    pub fn project(&self, at: Ge2DPoint, height: f32) -> Ge3DPoint {
+        ground(&self.camera.frame, at, height)
     }
 
     pub fn draw(&self, angle: f32, at: Ge3DPoint) {
-        command_units_ops::draw_arrow(&mut Ffi, &[angle, at.x, at.y, at.z], |_, _, scale| {
-            state(|s| s.model_scale = scale);
-            draw_model(self.model, ee_render::gfx::raster::EeGfxTexture::loaded(self.texture));
-        });
+        command_units_ops::draw_arrow(
+            &mut Ffi,
+            &self.camera,
+            rast::scene_viewport,
+            &[angle, at.x, at.y, at.z],
+            |_, _, scale| {
+                state(|s| s.model_scale = scale);
+                draw_model(self.model, ee_render::gfx::raster::EeGfxTexture::loaded(self.texture));
+            },
+        );
     }
 }
 
@@ -303,8 +255,13 @@ pub(crate) fn point_at(at: Ge2DPoint) -> Option<Ge3DPoint> {
     hit.then_some(Ge3DPoint { x: f[2], y: f[3], z: f[4] })
 }
 
-pub(crate) fn ground(at: Ge2DPoint, height: f32) -> Ge3DPoint {
-    let mut f = [at.x, at.y, height];
-    command_units_ops::ground(&mut Ffi, &mut f);
-    Ge3DPoint { x: f[0], y: f[1], z: f[2] }
+pub(crate) fn ground(frame: &FrameViewport, at: Ge2DPoint, height: f32) -> Ge3DPoint {
+    let point = command_units_ops::ground(&frame.snapshot(), at, height, cu_ortho());
+    // SolveForZ leaves the previous pick intact when the ray runs parallel to the plane.
+    state(|s| {
+        if let Some(p) = point {
+            s.target = p;
+        }
+        s.target
+    })
 }

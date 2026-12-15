@@ -162,20 +162,12 @@ impl PlayerTypes {
                 c.check(if add { 2 } else { 3 });
             }
             EE_SCREENS_SEET_SHOW => {
-                if self.technologies.is_empty() {
-                    let techs = c.techs();
-                    self.technologies.replace(techs);
-                }
+                let lines = c.technology_lines(&self.technologies);
                 radio(c, 2, IDS_TRIGGER_EDITOR_ADD, 405.0, 616.0);
                 let y = c.radio_edge(2, 3) + 1.0;
                 radio(c, 3, IDS_SE_REMOVE, 405.0, y);
                 label(c, 3, IDS_TECHNOLOGY, 405.0, 666.0, 254.0, 20.0);
                 let y = c.bottom(Caption, 3) + 3.0;
-                let mut lines = Vec::new();
-                for t in self.technologies.snapshot() {
-                    let line = c.tech_line(t);
-                    lines.push(line);
-                }
                 c.show_choice(5, [405.0, y], 254, lines);
                 c.player_flags(0, 0x98);
             }

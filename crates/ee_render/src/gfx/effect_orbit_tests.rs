@@ -132,6 +132,7 @@ fn projectile(h: &mut Host) -> EeGfxEffectRecord {
 #[test]
 fn the_projectile_flies_from_one_point_to_the_other() {
     let mut h = host();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     let mut r = projectile(&mut h);
     assert_ne!(seed, random_seed());
@@ -260,6 +261,7 @@ fn the_projectile_saves_and_loads_its_way_and_turns_new_orbitals() {
     assert_eq!(m.0.len(), 8);
     let mut back = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE);
     h.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     assert_eq!(effect3d_file(EeGfxEffect3DOp::Load, 5, &mut back, &mut Mem(m.0.clone(), 0), 0, 0, &mut h), 0);
     assert_ne!(seed, random_seed());

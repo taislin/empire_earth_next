@@ -59,7 +59,6 @@ pub const EE_SCREENS_GAME_HK_PLAYER_EVENT: u32 = 0x264; // PostAction(new EEAPla
 pub const EE_SCREENS_GAME_HK_SHIFT: u32 = 0x265; // -> the keyboard's Shift entity's value
 pub const EE_SCREENS_GAME_HK_SELECT_UNIT: u32 = 0x266; // (id) EEMSelectUnit
 pub const EE_SCREENS_GAME_HK_ADD_UNIT: u32 = 0x267; // (id) EEMAlwaysAddUnitToSelectedGroup
-pub const EE_SCREENS_GAME_HK_CENTER: u32 = 0x268; // (record) the camera on that record's complex unit, no following
 pub const EE_SCREENS_GAME_HK_ALARM: u32 = 0x269; // the hot key alarm sound, if loaded
 
 /// A unit of the current player's list as the hot keys see it. The unit's own fields (`unit_type`, `category`,
@@ -122,6 +121,8 @@ pub trait HotKeyHost {
     fn call(&mut self, op: u32, a: u32, b: u32, c: u32) -> u32;
     /// The current player's units (the aircraft's snapshot with the distances).
     fn units(&mut self, aircraft: bool) -> Vec<EeScreensHotKeyUnit>;
+    /// Centre on the selected record after issuing the local selection command.
+    fn center(&mut self, index: usize);
 }
 
 /// The unit selection's arguments of a code.
@@ -221,7 +222,7 @@ fn select_units<H: HotKeyHost + ?Sized>(h: &mut H, event: u32, shift: Option<boo
         if !add && count == 0 {
             h.call(EE_SCREENS_GAME_HK_SELECT_UNIT, uid, 0, 0);
             if !select_all {
-                h.call(EE_SCREENS_GAME_HK_CENTER, i as u32, 0, 0);
+                h.center(i);
             }
         } else {
             h.call(EE_SCREENS_GAME_HK_ADD_UNIT, uid, 0, 0);

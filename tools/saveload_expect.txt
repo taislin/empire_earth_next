@@ -48,7 +48,8 @@ calamity 2 1000 END
 calamity 2 1900 END
 calamity 3 1000 END
 calamity 3 1900 -
-next 2 1000 915
-next 2 1900 276
+# 2026-12-14: restoring the Lua AI before its first update and reapplying defence timing let both next seed 2 saves reach the end.
+next 2 1000 END
+next 2 1900 END
 next 3 1000 END
 next 3 1900 END

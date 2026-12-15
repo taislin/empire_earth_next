@@ -27,7 +27,7 @@ pub(crate) fn read_opened(screen: ScreenId) -> OpenedTexts {
         ScreenId::MainMenu => OpenedTexts::MainMenu(main_menu::Texts::read(&mut host)),
         ScreenId::SinglePlayer => OpenedTexts::SinglePlayer(single_player::Texts::read(&mut host)),
         ScreenId::Settings => OpenedTexts::Settings(Box::new(settings::Texts::read(
-            &mut host,
+            &mut crate::screens::settings_form_ffi::SettingsSession::new(),
             crate::screens::settings_form_ffi::is_in_game(),
         ))),
         ScreenId::RandomMap => OpenedTexts::RandomMap(Box::new(read_random_map_snapshot())),

@@ -8,9 +8,10 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::gamecpp::pobj;
-use std::ffi::{c_void, CString};
+use std::ffi::CString;
 
 use ee_base::math::types::Ge3DPoint;
+use ee_sim::app::capture::Recording;
 use ee_sim::app::cheats::{CheatAction, CheatHost, EeAppCheats};
 use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
@@ -19,7 +20,6 @@ use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsUnitFields};
 use crate::app::cheat_capture::{capture_cheat_sweep, CheatCall, CheatSweepHost};
 
 use super::P;
-use ee_sim::units::player_econ::{EE_UNITS_ECON_APPLY_IMPROVEMENT, EE_UNITS_ECON_CAN_IMPROVE};
 
 /// `kUnitCategoryResource`, `kTechEpochPrehistoric`.
 const CATEGORY_RESOURCE: u32 = 1;
@@ -56,24 +56,9 @@ fn each_unit(pl: P, mut body: impl FnMut(P)) {
 /// `RTSPlayer::KillUnit(unit, false)`.
 fn player_kill_unit(pl: P, u: P) {
     #[cfg(not(test))]
-    crate::rts::units::ffi::ee_rts_player_kill_unit(pl as *mut c_void, u as *mut c_void, false);
+    ee_sim::units::player_units::kill_unit(pl as u64, u as u64, false);
     #[cfg(test)]
     let _ = (pl, u);
-}
-
-/// `kSightExploreUnseen` (ee/EESightCapture.h).
-const SIGHT_EXPLORE_UNSEEN: u32 = 16;
-
-/// `gWorld.mMap->ExploreUnseen(pl)`: the map's unseen tiles explored (TSGT's whole-map scope around it).
-pub(crate) fn explore_unseen(pl: P) {
-    crate::sight_capture::ee_app_sight_open_whole(SIGHT_EXPLORE_UNSEEN, pl as *const c_void);
-    ee_sim::units::tile_sight_host::ee_units_tile_sight_map(
-        super::records::g_world() as u64,
-        super::map::world_map() as u64,
-        1,
-        pl as u64,
-    );
-    crate::sight_capture::ee_app_sight_close();
 }
 
 /// `gCommunications->GetIsMultiplayerSession()`.
@@ -121,29 +106,29 @@ fn kill(pl: P, all: bool) {
 
 /// `ResearchAll`: every improvement the player can still get, to the class's highest level; the queued ones dropped.
 fn research_all(pl: P) {
-    let classes = crate::tech_tree::objects::class_count() as i32;
-    for i in 0..classes {
-        let class = crate::tech_tree::objects::class_at(i as i64);
-        if class == 0 {
-            continue;
-        }
-        let upgrade = ee_sim::units::player_upgrades::at(pl as u64, i as usize) as P;
+    let mut next = 0;
+    while let Some(slot) = ee_sim::units::player_upgrades::next_research_class(pl as u64, next) {
+        next = slot.index + 1;
+        let i = slot.index as i32;
+        let class = slot.class as P;
+        let upgrade = slot.upgrade as P;
         if upgrade != 0 {
             for j in 0..0x10i64 {
-                if super::msg_direct::player_econ(pl, EE_UNITS_ECON_CAN_IMPROVE, 0, i as i64, j, 0, 0.0, 0) == 0 {
+                let Some(refs) = super::msg_direct::player_refs(pl) else { continue };
+                if !refs.economy(|e| e.can_improve(i as u32, j as i32, None)) {
                     continue;
                 }
                 let max = (crate::gamecpp::records::improvements(class).mMaxLevel as i64) as i32;
                 let mut n = max.wrapping_sub(upgrade_level(upgrade, j as usize) as i32).wrapping_add(1);
                 while n != 0 {
-                    super::msg_direct::player_econ(pl, EE_UNITS_ECON_APPLY_IMPROVEMENT, 0, i as i64, j, 0, 0.0, 0);
+                    refs.economy(|e| e.apply(i as i32, j as i32, false));
                     n = n.wrapping_sub(1);
                 }
             }
         }
         // SAFETY: the player's live queued improvements
         let queued = &mut super::records::pl_fields_mut(pl).mQueued;
-        ee_sim::units::player::ee_units_queued_op(queued, 0, i as u32, 0);
+        queued.erase(i as u32);
     }
 }
 
@@ -152,7 +137,7 @@ fn action(action: CheatAction, player: u32) {
     let pl = crate::gamecpp::records::g_player(player as usize);
     match action {
         CheatAction::Kill { all } => kill(pl, all),
-        CheatAction::Explore => explore_unseen(pl),
+        CheatAction::Explore => ee_sim::units::tile_sight_host::explore_unseen(pl as u64),
         CheatAction::MakeVisible => {
             // the message that makes the whole world visible, from the local player only
             if pl == crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize {
@@ -169,12 +154,7 @@ fn action(action: CheatAction, player: u32) {
                 && epoch > EPOCH_PREHISTORIC
                 && epoch > crate::tech_tree::objects::current_epoch(crate::tech_tree::objects::player_tree(pl)) as i32
             {
-                crate::tech_tree::objects::tree_walk(
-                    crate::tech_tree::objects::player_tree(pl),
-                    ee_sim::tech::nodes::EeTechTreeOp::SetEpoch,
-                    epoch as i32,
-                    0,
-                );
+                crate::tech_tree::host::Game.tree(crate::tech_tree::objects::player_tree(pl)).set_epoch(epoch as i32);
             }
         }
         CheatAction::RestorePower => each_unit(pl, |u| {
@@ -186,13 +166,7 @@ fn action(action: CheatAction, player: u32) {
         CheatAction::Heal => each_unit(pl, |u| {
             if uf(u).mHitPoints > 0 {
                 // SAFETY: a live unit
-                ee_sim::units::eu_body::game::ee_units_eu_body(
-                    ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
-                    u as *mut c_void,
-                    stats(u).mMaxHitPoints as i64,
-                    0,
-                    0,
-                );
+                ee_sim::units::eu_body::game::set_hit_points(u as u64, stats(u).mMaxHitPoints as i64);
             }
         }),
         CheatAction::Refuel => each_unit(pl, |u| {
@@ -245,9 +219,9 @@ fn camera_to(x: f32, y: f32) {
 }
 
 /// The host: each C++ fact one case.
-struct Host;
+struct Host<'a>(Option<&'a Recording>);
 
-impl CheatHost for Host {
+impl CheatHost for Host<'_> {
     fn string(&mut self, id: u32) -> Vec<u8> {
         let s = super::OwnedPtr::new(super::str_new(), super::str_free);
         super::wstr::resource(s.0, id as i32 as i64);
@@ -265,7 +239,9 @@ impl CheatHost for Host {
     fn chat(&mut self, line: &[u8]) {
         let line = c_line(line);
         super::wstr::add_chat_text(line.as_bytes());
-        crate::app::world_capture::ee_app_capture_cheat_list(&line);
+        if let Some(recording) = self.0 {
+            crate::app::world_capture::ee_app_capture_cheat_list(recording, &line);
+        }
     }
     fn goto(&mut self, x: f32, y: f32) {
         // the camera to the map's closest tile of the point
@@ -292,22 +268,22 @@ impl CheatHost for Host {
 
 /// `EECheatCodes()`: the table from the string resources.
 pub fn ee_gamecpp_cheats_new() -> *mut EeAppCheats {
-    Box::into_raw(Box::new(EeAppCheats::new(&mut Host)))
+    Box::into_raw(Box::new(EeAppCheats::new(&mut Host(None))))
 }
 
 /// `ApplyCheatCode(code, player, parameter)`.
 ///
 /// # Safety
 /// `cheats` came from [`ee_gamecpp_cheats_new`] and is live.
-pub fn ee_gamecpp_cheats_apply(cheats: &EeAppCheats, code: i32, player: i32, parameter: i32) {
-    cheats.apply(&mut Host, code, player, parameter);
+pub fn ee_gamecpp_cheats_apply(cheats: &EeAppCheats, code: i32, player: i32, parameter: i32, recording: &Recording) {
+    cheats.apply(&mut Host(Some(recording)), code, player, parameter);
 }
 
 /// Parse the screen text up to the first terminator, preserving the original
 /// parameter when the line does not provide a number.
 pub(crate) fn parse(text: &[u8], code: &mut i32, parameter: &mut i32) {
     let text = text.split(|&byte| byte == 0).next().unwrap_or_default();
-    super::records::ref_of(game_cheats()).parse(&mut Host, text, code, parameter);
+    super::records::ref_of(game_cheats()).parse(&mut Host(None), text, code, parameter);
 }
 
 // ---- the app profile's cheat sweep's C++ calls (TEST ONLY: ee_game app cheat_capture.rs)
@@ -318,9 +294,17 @@ pub(crate) fn game_cheats() -> *const EeAppCheats {
     *super::records::at_head_mut::<*const EeAppCheats>(super::globals::get!(gCheatCodes) as usize, 0)
 }
 
-struct SweepHost;
+struct SweepHost<'a>(&'a Recording);
 
-impl CheatSweepHost for SweepHost {
+impl CheatSweepHost for SweepHost<'_> {
+    fn recording_active(&self) -> bool {
+        self.0.active()
+    }
+
+    fn record(&mut self, tag: u32, bytes: &[u8]) {
+        self.0.commit(tag, bytes);
+    }
+
     fn parse(&mut self, line: &str) -> (i32, i32) {
         let (mut code, mut parameter) = (0i32, 0i32);
         parse(line.as_bytes(), &mut code, &mut parameter);
@@ -328,7 +312,13 @@ impl CheatSweepHost for SweepHost {
     }
 
     fn apply(&mut self, cheat: CheatCall) {
-        ee_gamecpp_cheats_apply(super::records::ref_of(game_cheats()), cheat.code, cheat.player, cheat.parameter);
+        ee_gamecpp_cheats_apply(
+            super::records::ref_of(game_cheats()),
+            cheat.code,
+            cheat.player,
+            cheat.parameter,
+            self.0,
+        );
     }
 
     fn set_enabled(&mut self, on: bool) -> bool {
@@ -358,11 +348,11 @@ impl CheatSweepHost for SweepHost {
 }
 
 /// EE-SIM --app-sweep's cheats (TEST ONLY: CHET, CHEF), when there are cheat codes.
-pub fn ee_gamecpp_capture_cheat_sweep() {
-    if !ee_sim::app::capture::ee_app_capture_active() || !crate::gamecpp::globals::have!(gCheatCodes) {
+pub fn ee_gamecpp_capture_cheat_sweep(world: Option<ee_sim::world::WorldView<'_>>, recording: &Recording) {
+    if !recording.active() || !crate::gamecpp::globals::have!(gCheatCodes) {
         return;
     }
-    capture_cheat_sweep(&mut SweepHost);
+    capture_cheat_sweep(&mut SweepHost(recording), world);
 }
 
 #[cfg(test)]
@@ -378,11 +368,11 @@ mod tests {
 
     #[test]
     fn host_string_reads_rust_resource_table() {
-        assert!(!Host.string(1).is_empty());
+        assert!(!Host(None).string(1).is_empty());
     }
 
     #[test]
     fn no_communications_is_no_multiplayer_session() {
-        assert!(!Host.multiplayer());
+        assert!(!Host(None).multiplayer());
     }
 }

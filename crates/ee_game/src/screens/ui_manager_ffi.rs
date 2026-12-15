@@ -29,8 +29,11 @@ impl ui_manager::EditorHost for ManagerCall {
 }
 
 /// Publish the record before constructor callbacks can look it up.
-pub(super) fn new_manager() -> *mut EeScreensUiManagerFields {
-    let rec = ui_objects::new_manager();
+pub(super) fn new_manager(
+    owner: &'static crate::sim_world::WorldCell,
+    session: std::sync::Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> *mut EeScreensUiManagerFields {
+    let rec = ui_objects::new_manager(owner, session);
     ui_manager::construct(&mut ManagerCall::new(rec as usize));
     rec
 }
@@ -49,13 +52,13 @@ pub fn ee_screens_reset_graphics_values() {
 
 /// `EEChangeGameScreen(width, height, flag)` (Empire Earth.cpp).
 pub fn ee_screens_change_game_screen(width: u32, height: u32, flag: bool) {
-    crate::gamecpp::startup::ee_gamecpp_startup_change_screen(width, height, flag);
-}
-
-/// `EEUpdateLandContinents()` (EECloakingUtilities.cpp: the units' cloak body).
-#[cfg(not(test))]
-pub fn ee_screens_update_land_continents() {
-    use ee_sim::units::uu_cloak::game::ee_units_ck_body;
-    // SAFETY: the units' cloak body's op with no arguments
-    ee_units_ck_body(ee_sim::units::uu_cloak::EE_UNITS_CK_DO_UPDATE_LAND_CONTINENTS, 0, 0, 0, 0);
+    if let Some(manager) = ui_objects::manager() {
+        crate::gamecpp::startup::ee_gamecpp_startup_change_screen(
+            manager.owner,
+            &manager.session.camera,
+            width,
+            height,
+            flag,
+        );
+    }
 }

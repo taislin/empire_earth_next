@@ -14,12 +14,7 @@ impl SeplHost for Host {
     }
 }
 
-fn names(list: u32) -> Vec<String> {
-    let mut names = Vec::new();
-    let manager = crate::screens::editor_trigx_ffi::scenario_manager();
-    ee_sim::scenario::entry::ee_scenario_en_list_names(manager, list, &mut names);
-    names.into_iter().map(|name| String::from_utf8_lossy(&name).into_owned()).collect()
-}
+use super::editor_trigx_ffi::display_names;
 
 pub(super) struct TriggerPage(Trigger);
 impl TriggerPage {
@@ -32,8 +27,8 @@ impl TriggerPage {
         match what {
             EE_SCREENS_SETR_LIST_OP => t.list_op(h, a as i32, selection),
             EE_SCREENS_SETR_ACTIVATE => {
-                use ee_sim::scenario::lists::{EE_SCENARIO_NAMES_CONDITIONS, EE_SCENARIO_NAMES_EFFECTS};
-                t.activate(h, names(EE_SCENARIO_NAMES_CONDITIONS), names(EE_SCENARIO_NAMES_EFFECTS));
+                use ee_sim::scenario::lists::NameList;
+                t.activate(h, display_names(NameList::Conditions), display_names(NameList::Effects));
             }
             EE_SCREENS_SETR_STORE => t.store(h, selection),
             EE_SCREENS_SETR_LOAD => t.load(h, selection),

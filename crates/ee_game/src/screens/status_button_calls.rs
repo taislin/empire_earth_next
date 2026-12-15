@@ -26,15 +26,26 @@ pub(crate) fn call(c: &mut impl Cpp, rec: &mut FormCallHead, op: u32, a: i64, b:
             c.sbt_chat_add_string();
         }
         EE_SCREENS_SB_OP_SHIFT => return c.sbt_shift() as i64,
+        EE_SCREENS_SB_OP_CLASS_PRESENT | EE_SCREENS_SB_OP_CLASS_GATE | EE_SCREENS_SB_OP_CLASS_NAME_ID => {
+            return rec
+                .class_at(a, |class| match op {
+                    EE_SCREENS_SB_OP_CLASS_PRESENT => 1,
+                    EE_SCREENS_SB_OP_CLASS_GATE => {
+                        i64::from(u64::from(class.fields.mCategory) == super::hud_views::CATEGORY_GATE)
+                    }
+                    _ => i64::from(class.fields.mNameStringID),
+                })
+                .unwrap_or(0);
+        }
         EE_SCREENS_SB_OP_CLASS_LAND_BUILDING => {
-            let class = c.sbt_class(a);
-            return (c.sbt_class_is_land_building(class) && !c.sbt_class_naval_building(class)) as i64;
+            let class = c.sbt_class(rec, a);
+            return (c.sbt_class_is_land_building(class) && !c.sbt_class_naval_building(rec, a)) as i64;
         }
         EE_SCREENS_SB_OP_CALAMITY_CLASS_COST => {
             let calamity = c.sbt_calamity_class(a);
             return c.sbt_calamity_cost(calamity);
         }
-        EE_SCREENS_SB_OP_IN_FANATIC_SET => return c.sbt_in_fanatic_set(a) as i64,
+        EE_SCREENS_SB_OP_IN_FANATIC_SET => return c.sbt_in_fanatic_set(rec, a) as i64,
         EE_SCREENS_SB_OP_UNIT_CLOAKED => {
             let unit = c.sbt_unit(a);
             return c.sbt_unit_cloaked(unit) as i64;
@@ -50,11 +61,11 @@ pub(crate) fn call(c: &mut impl Cpp, rec: &mut FormCallHead, op: u32, a: i64, b:
             return c.sbt_conversion_cost(unit);
         }
         EE_SCREENS_SB_OP_CLASS_UPGRADE_NAMED => {
-            let class = c.sbt_class(a);
+            let class = c.sbt_class(rec, a);
             return c.sbt_class_upgrade_named(class) as i64;
         }
         EE_SCREENS_SB_OP_CLASS_POPULATION => {
-            let class = c.sbt_class(a);
+            let class = c.sbt_class(rec, a);
             return c.sbt_class_population(class);
         }
         _ => {}

@@ -75,7 +75,7 @@ impl ObjectTypes {
             EE_SCREENS_SEET_SHOW => {
                 show_actions(c, IDS_OBJECT_EFFECT, 300.0, IDS_TRIGGER_OBJECT_EFFECT_FIRST, IDS_CLASS_ATTRIBUTE);
                 label(c, 2, IDS_TRIGGER_SCREEN_TAB_OBJECT, 220.0, 641.0, 200.0, 20.0);
-                c.show_target(1, [220.0, 666.0], 200, Some((MODE_OBJECT, NAMES_OBJECTS)));
+                c.show_target(1, [220.0, 666.0], 200, Some((MODE_OBJECT, NameList::Objects)));
             }
             EE_SCREENS_SEET_UPDATE_NAME => self.update_name(c),
             _ => {}
@@ -196,7 +196,7 @@ fn task<H: SeplHost + ?Sized>(c: &mut Fx<H>, actions: &ChoiceIds, area: bool, sl
                 scen,
                 [x, y],
                 200,
-                Some(if area { (MODE_AREA, NAMES_AREAS) } else { (MODE_OBJECT, NAMES_OBJECTS) }),
+                Some(if area { (MODE_AREA, NameList::Areas) } else { (MODE_OBJECT, NameList::Objects) }),
             );
             let y = c.target_rect(scen)[3] + 10.0;
             label(c, 4, IDS_ACTION, x, y, 200.0, 20.0);

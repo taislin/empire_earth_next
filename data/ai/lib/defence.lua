@@ -120,13 +120,17 @@ local function class(t)
     return c
 end
 
-function M.setup(opts)
+function M.configure(opts)
     for k, v in pairs(opts or {}) do
         M.opts[k] = v
     end
     if M.opts.fast_return then   -- (S3)
         M.opts.away_min, M.opts.clear_ms = 2000, 3000
     end
+end
+
+function M.setup(opts)
+    M.configure(opts)
     if ai.reflex ~= nil then
         ai.reflex{militia = false, danger = false}   -- this module is the militia and the flight
         if M.opts.boats then

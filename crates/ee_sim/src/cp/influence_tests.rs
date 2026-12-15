@@ -78,10 +78,17 @@ fn unit_reads_follow_the_owner_and_reject_an_expired_generation() {
     let mut f = crate::world::view_tests::fixture();
     let handle = f.soldier_addr as u64;
     let old_id = f.soldier_id;
+    let unit_influence = |unit: u64| {
+        crate::cp::read_unit(unit, |w, u| {
+            let change = InfluenceChange::Remove.read(w, u)?;
+            Some((change.player, change.value))
+        })
+        .flatten()
+    };
     assert_eq!(unit_influence(handle).map(|(owner, _)| owner), Some(1));
     assert_eq!(unit_influence(f.tree_addr as u64), None, "no class");
     assert_eq!(unit_influence(0), None);
-    let (new_id, reused) = crate::cp::cp_world_mut(|w| {
+    let (new_id, reused) = crate::world::game_hooks::with_world_mut(|w| {
         let mut unit = w.units_mut().remove(old_id).unwrap().unit;
         unit.rts.mPlayer = None;
         w.units_mut().insert(unit, false)
@@ -92,4 +99,37 @@ fn unit_reads_follow_the_owner_and_reject_an_expired_generation() {
     assert!(crate::cp::read_unit(old_id, |_, _| ()).is_none());
     assert_eq!(crate::cp::read_unit(handle, |_, u| u.unit_id()).flatten(), Some(new_id));
     assert_eq!(unit_influence(handle), None, "no longer owned");
+}
+
+#[test]
+fn influence_changes_capture_the_source_or_destination_before_the_table_write() {
+    let f = crate::world::view_tests::fixture();
+    let set = |value| {
+        crate::world::game_hooks::with_world_mut(|world| {
+            let unit = world.units_mut().get_mut(f.soldier_id).unwrap();
+            unit.rts.mTileX = 1;
+            unit.rts.mTileY = 3;
+            let class = unit.unit.mUnitClass.unwrap();
+            world.class_mut(class).unwrap().fields.mInfluence = value;
+        })
+    };
+    let read =
+        |change: InfluenceChange| crate::cp::read_unit(f.soldier_id, |world, unit| change.read(world, unit)).flatten();
+    let mut table = EeCpInfluence::new(18, 9, 2);
+    set(17);
+    let handle = f.soldier_addr as u64;
+    assert!(InfluenceChange::Place.prepare(handle).is_none(), "no published influence table");
+    let place = read(InfluenceChange::Place).unwrap();
+    let enter = read(InfluenceChange::Enter(10, 11)).unwrap();
+    let leave = read(InfluenceChange::Leave).unwrap();
+    set(0);
+    place.apply(&mut table);
+    enter.apply(&mut table);
+    assert_eq!((table.value(1, 0, 0), table.value(1, 1, 1)), (17, 17));
+    leave.apply(&mut table);
+    assert_eq!(table.value(1, 0, 0), 0);
+    assert!(read(InfluenceChange::Leave).is_none());
+    table.add(1, -3, 1, 3);
+    read(InfluenceChange::Remove).unwrap().apply(&mut table);
+    assert_eq!(table.value(1, 0, 0), 0);
 }

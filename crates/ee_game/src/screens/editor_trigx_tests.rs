@@ -21,9 +21,6 @@ const FINDS: &[u32] = &[
     EE_SCREENS_SEETX_OBJECT,
     EE_SCREENS_SEETX_TRIGGER,
     EE_SCREENS_SEETX_CALAMITY,
-    EE_SCREENS_SEETX_GRAPHIC,
-    EE_SCREENS_SEETX_UNIT_TYPE_CLASS,
-    EE_SCREENS_SEETX_TECH_NODE,
     EE_SCREENS_SEETX_EFFECT_ENTRY,
     EE_SCREENS_SEETX_CONDITION_ENTRY,
     EE_SCREENS_SETRX_CONDITION,
@@ -140,29 +137,9 @@ fn handle(op: u32) -> usize {
 // ---- the generic host
 
 #[test]
-fn target_names_follow_the_requested_scenario_list_and_return_its_size() {
-    use crate::screens::editor_effects::{NAMES_AREAS, NAMES_OBJECTS};
-    for (kind, count) in [(NAMES_AREAS, 0), (NAMES_OBJECTS, 3)] {
-        let (r, fake) = with(&[(EE_SCREENS_SEETX_NAMES_GET, count)], |x| {
-            seet(x, false, EE_SCREENS_SEET_OP_NAMES, &mut Statement::default(), &mut [0, 0, kind, 0], &mut [0.0; 4])
-        });
-        assert_eq!(r, Some(count));
-        assert_eq!(fake.ops(), [EE_SCREENS_SEETX_NAMES_GET]);
-        assert_eq!(fake.seen[0].i[0], kind);
-    }
-}
-
-#[test]
-fn an_op_the_cpp_answers_is_not_composed() {
+fn unknown_and_inapplicable_operations_are_ignored() {
     let (r, fake) = with(&[], |x| {
-        seet(
-            x,
-            false,
-            EE_SCREENS_SEET_OP_GRAPHIC_COUNT,
-            &mut Statement { args: [1, 0, 0], ..Default::default() },
-            &mut [0; 4],
-            &mut [0.0; 4],
-        )
+        seet(x, false, u32::MAX, &mut Statement { args: [1, 0, 0], ..Default::default() }, &mut [0; 4], &mut [0.0; 4])
     });
     assert_eq!(r, None);
     assert!(fake.seen.is_empty());
@@ -243,143 +220,20 @@ fn the_lists_entry_operations() {
 }
 
 #[test]
-fn techs_keep_the_shown_then_sort() {
-    // the node ids 10, 11, 12, then the two epochs pushed; 11 not shown, 12 makes a unit (dropped with i2 != 0)
-    let mut kept: Vec<i32> = vec![10, 11, 12];
-    let mut seen = Vec::new();
-    let mut x = |op: u32, _p: &mut Statement<'_>, i: &mut [i32; 4], _f: &mut [f32; 4]| -> i32 {
-        seen.push(op);
-        match op {
-            EE_SCREENS_SEETX_EPOCH_COUNT => 2,
-            EE_SCREENS_SEETX_TECHS_PUSH => {
-                kept.push(i[0]);
-                0
-            }
-            EE_SCREENS_SEETX_TECHS_COUNT => kept.len() as i32,
-            EE_SCREENS_SEETX_TECHS_AT => kept[i[0] as usize],
-            EE_SCREENS_SEETX_TECH_SHOWN => (i[0] != 11) as i32,
-            EE_SCREENS_SEETX_TECH_NO_UNIT => (i[0] != 12) as i32,
-            EE_SCREENS_SEETX_TECHS_ERASE => {
-                kept.remove(i[0] as usize);
-                0
-            }
-            _ => 0,
-        }
-    };
-    let r = seet(&mut x, true, EE_SCREENS_SEET_OP_TECHS, &mut Statement::default(), &mut [0, 0, 1, 0], &mut [0.0; 4]);
-    drop(x);
-    assert_eq!(r, Some(3));
-    assert_eq!(
-        seen[..6],
-        [
-            EE_SCREENS_SEETX_TECHS_CLEAR,
-            EE_SCREENS_SEETX_TECHS_NODE_IDS,
-            EE_SCREENS_SEETX_EPOCH_COUNT,
-            EE_SCREENS_SEETX_TECHS_PUSH,
-            EE_SCREENS_SEETX_EPOCH_COUNT,
-            EE_SCREENS_SEETX_TECHS_PUSH,
-        ]
-    );
-    assert_eq!(seen[seen.len() - 2..], [EE_SCREENS_SEETX_TECHS_SORT, EE_SCREENS_SEETX_TECHS_COUNT]);
-    assert_eq!(kept, [10, 0, 1]);
-}
-
-#[test]
-fn tech_names_take_the_unit_class_when_there_is_one() {
-    let (_, fake) = with(
-        &[
-            (EE_SCREENS_SEETX_NODE_UNIT_CLASS, 4),
-            (EE_SCREENS_SEETX_CLASS_EXISTS, 1),
-            (EE_SCREENS_SEETX_CLASS_NAME_ID, 77),
-        ],
-        |x| {
-            assert_eq!(tech_name(x, 3), b"s77");
-            None
-        },
-    );
-    assert_eq!(fake.of(EE_SCREENS_SEETX_NODE_NAME_ID).len(), 0);
-    let (_, _) = with(&[(EE_SCREENS_SEETX_NODE_UNIT_CLASS, -1), (EE_SCREENS_SEETX_NODE_NAME_ID, 9)], |x| {
-        assert_eq!(tech_name(x, 3), b"s9");
-        None
-    });
-    let (_, _) = with(&[(EE_SCREENS_SEETX_TECH_NODE, 0)], |x| {
-        assert!(tech_name(x, 3).is_empty());
-        None
-    });
-}
-
-#[test]
-fn a_fonts_tech_line_names_its_node() {
-    let mut buf = [0u8; 64];
-    let mut x = |op: u32, p: &mut Statement<'_>, _i: &mut [i32; 4], _f: &mut [f32; 4]| -> i32 {
-        match op {
-            EE_SCREENS_SEETX_TECH_NODE => p.found(5),
-            EE_SCREENS_SEETX_NODE_UNIT_CLASS => -1,
-            EE_SCREENS_SEETX_NODE_ID => 42,
-            EE_SCREENS_TRGX_R_STRING => p.write(b"FONTS"),
-            _ => 0,
-        }
-    };
-    let r = seet(
-        &mut x,
-        false,
-        EE_SCREENS_SEET_OP_TECH_LINE,
-        &mut Statement { output: &mut buf, ..Default::default() },
-        &mut [0, 64, 3, 0],
-        &mut [0.0; 4],
-    );
-    let want = b"BAD Node 42 - (name not available in release)";
-    assert_eq!(r, Some(want.len() as i32));
-    assert_eq!(&buf[..want.len()], want);
-}
-
-#[test]
-fn unit_types_put_type_zero_first() {
-    let (_, fake) = with(&[], |x| {
-        assert!(unit_type_less(x, 0, 5));
-        None
-    });
-    assert!(fake.seen.is_empty());
-}
-
-#[test]
 fn the_unit_type_domain() {
-    for (domains, want) in [
-        (1, EE_SCREENS_SEET_D_AIR),
-        (5, EE_SCREENS_SEET_D_AIR),
-        (4, EE_SCREENS_SEET_D_SEA),
-        (2, EE_SCREENS_SEET_D_LAND),
-    ] {
-        let mut i = [0, 0, 3, 0];
-        let (r, _) = with(
-            &[
-                (EE_SCREENS_SEETX_CLASS_SELECTABLE, 1),
-                (EE_SCREENS_SEETX_CLASS_TYPE, 17),
-                (EE_SCREENS_SEETX_CLASS_DOMAINS, domains),
-            ],
-            |x| seet(x, false, EE_SCREENS_SEET_OP_UNIT_TYPE, &mut Statement::default(), &mut i, &mut [0.0; 4]),
-        );
-        assert_eq!(r, Some(want));
-        assert_eq!(i[2], 17);
+    use FavoriteDomain::*;
+    for (domains, want) in [(1, Air), (5, Air), (0x81, Air), (4, Sea), (6, Sea), (2, Land), (0, Land)] {
+        assert_eq!(FavoriteDomain::of(domains), want);
     }
-    let (r, _) = with(&[], |x| {
-        seet(x, false, EE_SCREENS_SEET_OP_UNIT_TYPE, &mut Statement::default(), &mut [0, 0, 3, 0], &mut [0.0; 4])
-    });
-    assert_eq!(r, Some(-1), "not selectable");
 }
 
 #[test]
-fn calamity_and_graphic_reads() {
+fn calamity_and_behavior_reads() {
     let mut i = [0, 0, 2, 0];
     let (r, _) = with(&[(EE_SCREENS_SEETX_CALAMITY_ID, 8), (EE_SCREENS_SEETX_CALAMITY_NAME, 9)], |x| {
         seet(x, false, EE_SCREENS_SEET_OP_CALAMITY, &mut Statement::default(), &mut i, &mut [0.0; 4])
     });
     assert_eq!((r, i[2], i[3]), (Some(1), 8, 9));
-    let (r, fake) = with(&[], |x| {
-        seet(x, false, EE_SCREENS_SEET_OP_GRAPHIC, &mut Statement::default(), &mut [0, 0, 2, 0], &mut [0.0; 4])
-    });
-    assert_eq!(r, Some(0), "not listed");
-    assert_eq!(fake.ops(), [EE_SCREENS_SEETX_GRAPHIC, EE_SCREENS_SEETX_GRAPHIC_LISTED]);
     let (r, _) = with(&[], |x| {
         seet(x, false, EE_SCREENS_SEET_OP_BEHAVIOR, &mut Statement::default(), &mut [0, 0, 2, 99], &mut [0.0; 4])
     });
@@ -448,7 +302,7 @@ fn the_object_fields_by_kind() {
     assert_eq!(fake.seen[1].i[..2], [EE_SCREENS_SEOB_F_PARENT, -1]);
     assert_eq!(fake.seen[1].p0, handle(EE_SCREENS_SEETX_OBJECT));
     // the flags and numbers: in the object's record in the scenario store, by its id
-    let oid = ee_sim::scenario::store::new_element(ee_sim::scenario::lists::EE_SCENARIO_LIST_OBJECTS).unwrap();
+    let oid = ee_sim::scenario::store::new_element(ee_sim::scenario::lists::ScenarioElementKind::Objects);
     let mut fake = Fake::new(&[]);
     fake.object = Some(oid.to_raw() as usize);
     {
@@ -493,44 +347,6 @@ fn the_object_fields_by_kind() {
         assert_eq!(get, Some(0));
     }
 }
-
-#[test]
-fn unit_types_skip_projectiles_and_missiles() {
-    // classes 1..4: 1 a projectile, 2 missing, 3 selectable, then the sort; two types kept
-    let mut out = [0u32; 4];
-    let mut x = |op: u32, _p: &mut Statement<'_>, i: &mut [i32; 4], _f: &mut [f32; 4]| -> i32 {
-        match op {
-            EE_SCREENS_SEETX_CLASS_COUNT => 4,
-            EE_SCREENS_SEETX_CLASS_EXISTS => (i[0] != 2) as i32,
-            EE_SCREENS_SEETX_CLASS_CATEGORY => {
-                if i[0] == 1 {
-                    9
-                } else {
-                    0
-                }
-            }
-            EE_SCREENS_SEETX_CLASS_SELECTABLE_AT => 1,
-            EE_SCREENS_SEOBX_TYPES_COUNT => 2,
-            EE_SCREENS_SEOBX_TYPES_AT => 30 + i[0],
-            EE_SCREENS_SEOBX_TYPES_PUSH => {
-                assert!(i[0] == 0 || i[0] == 3, "pushed {}", i[0]);
-                0
-            }
-            _ => 0,
-        }
-    };
-    let r = seob(
-        &mut x,
-        EE_SCREENS_SEOB_OP_UNIT_TYPES,
-        &mut Statement { types: &mut out, ..Default::default() },
-        &mut [1, 0, 0, 0],
-        &mut [0.0; 4],
-    );
-    assert_eq!(r, Some(2));
-    assert_eq!(out, [30, 0, 0, 0], "only i0 written");
-}
-
-// ---- the trigger screen and the trigger tab
 
 #[test]
 fn trigger_values_and_wrappers() {
@@ -601,22 +417,30 @@ fn a_trigger_jump_selects_the_target_before_switching_pages() {
 
 #[test]
 fn the_views_leave_and_enter() {
-    let (_, fake) = with(&[], |x| sets(x, EE_SCREENS_SETS_OP_VIEW, [1, 0, 0], &mut [0; 4], &mut [0.0; 4]));
+    let camera = ee_sim::world::camera_targets::CameraTargets::default();
+    camera.set_following(true);
+    let (_, fake) = with(&[], |x| {
+        sets_view(x, 1, false, &camera);
+        None
+    });
+    assert!(!camera.following());
     assert_eq!(
         fake.ops(),
         [
             EE_SCREENS_SETSX_SET_GAME_VIEW,
             EE_SCREENS_SETSX_CLEAR_529066,
-            EE_SCREENS_SETSX_CLEAR_FOLLOWING,
             EE_SCREENS_SETSX_CLEAR_529068,
             EE_SCREENS_SETSX_MINIMAP,
             EE_SCREENS_SETSX_REDRAW_ALL,
         ]
     );
     assert_eq!(fake.seen[0].f[3], 606.0);
+    camera.set_following(true);
     let (_, fake) = with(&[(EE_SCREENS_SETSX_MINIMAP, 1)], |x| {
-        sets(x, EE_SCREENS_SETS_OP_VIEW, [1, 0, 0], &mut [1, 0, 0, 0], &mut [0.0; 4])
+        sets_view(x, 1, true, &camera);
+        None
     });
+    assert!(!camera.following());
     let ops = fake.ops();
     assert_eq!(
         ops[..3],

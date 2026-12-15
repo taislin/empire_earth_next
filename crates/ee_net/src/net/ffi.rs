@@ -5,11 +5,14 @@ use crate::net::native;
 use crate::net::qhost::{Ev, FileH, Msg as QMsg, QHost, Thr};
 
 /// Shared operations for the lock-step client, server, and playback queues.
+/// A received packet is decoded by the session that owns the network queue.
+pub type MessageImporter = dyn Fn(&[u8]) -> Msg + Send + Sync;
+
 /// Message and file handles are opaque. The caller owns all buffers, including
 /// the returned transfer block, so callbacks never retain temporary addresses.
 pub struct MessageIo {
     pub export: fn(Msg) -> Vec<u8>,
-    pub import: fn(&[u8]) -> Msg,
+    pub import: Box<MessageImporter>,
     pub make_fixed: fn(u8, &[u32]) -> Msg,
     pub wait_id: fn(Msg, &mut u32) -> bool,
     pub player_input: fn(Msg, u32, &mut Msg) -> i32,
@@ -247,7 +250,7 @@ pub type EeNetQHostFn = fn(ctx: usize, op: EeNetQOp, a: usize, b: usize, c: usiz
 pub struct QFfiHost {
     pub ctx: usize,
     pub f: EeNetQHostFn,
-    pub io: &'static MessageIo,
+    pub io: MessageIo,
     pub native: bool,
 }
 
@@ -346,7 +349,7 @@ impl QHost for QFfiHost {
         bytes.len() as u32
     }
     fn msg_from_bytes(&self, data: Option<&[u8]>) -> QMsg {
-        data.map_or(0, self.io.import)
+        data.map_or(0, &self.io.import)
     }
     fn deliver(&self, kind: u32, m: QMsg) -> i32 {
         self.call(EeNetQOp::Deliver, kind as usize, m, 0, 0) as i32

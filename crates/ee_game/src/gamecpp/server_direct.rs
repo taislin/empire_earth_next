@@ -212,11 +212,6 @@ pub(crate) fn form_is_current(id: i64) -> bool {
     }
 }
 
-/// `gUIManager->IsFormVisible(gUIManager->GetFormByID(id))`.
-pub(crate) fn form_visible(id: i64) -> bool {
-    world_stack::is_visible(world_stack::form_by_id(id as u32))
-}
-
 /// `gUIManager->Push(gUIManager->GetFormByID(id))`.
 pub(crate) fn push_form(id: i64) {
     // the lobby's form is model-backed: it has no form object; its screen is pushed at once

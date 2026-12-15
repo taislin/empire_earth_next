@@ -173,3 +173,73 @@ fn tile_query_keeps_the_modifier_alive_only_in_its_own_world() {
     drop(query);
     assert!(lookup(handle as u64).is_none());
 }
+
+#[test]
+fn sector_costs_and_corner_links_use_the_same_area_table() {
+    use crate::astar::cm::EeAStarCmTable::{PathSectors, PathSubSectors};
+    use crate::astar::objects::AreaTable;
+    use crate::astar::sector_rec::EeAStarSubSectorLink;
+    let mut areas = AreaTable::new();
+    let (_, a) = areas.alloc(PathSectors);
+    let (_, b) = areas.alloc(PathSectors);
+    let (_, from) = areas.alloc(PathSubSectors);
+    let (_, to) = areas.alloc(PathSubSectors);
+    areas.sub_mut(from).unwrap().rec.sector = a;
+    areas.sub_mut(to).unwrap().rec.sector = a;
+    assert_eq!(SectorStep::read(&areas, from, to).cost(), 1);
+    areas.sub_mut(to).unwrap().rec.sector = b;
+    areas.sector_mut(b).unwrap().center.x = 3;
+    assert_eq!(SectorStep::read(&areas, from, to).cost(), 10);
+    areas.sector_mut(b).unwrap().center.y = 4;
+    assert_eq!(SectorStep::read(&areas, from, to).cost(), 14);
+
+    let mut flags = [false; 17];
+    areas.sub_mut(from).unwrap().rec.id = 7;
+    areas.sub_mut(from).unwrap().rec.kind = 3;
+    assert!(has_passable_link(&areas, &flags, areas.sub(to).unwrap(), from));
+    areas.sub_mut(to).unwrap().rec.lists.insert_link(EeAStarSubSectorLink { id: 7, first: 0, second: from });
+    assert!(!has_passable_link(&areas, &flags, areas.sub(to).unwrap(), from));
+    flags[3] = true;
+    assert!(has_passable_link(&areas, &flags, areas.sub(to).unwrap(), from));
+}
+
+#[test]
+fn avoidance_penalizes_only_hostile_neighbors_and_only_once() {
+    use crate::world::{view_tests::FakeWorld, Player};
+    let mut world = FakeWorld::default();
+    let mut player = Box::new(Player::new());
+    let mut enemy = Box::new(Player::new());
+    player.rts.mPlayerID = 1;
+    player.saved.mEnemies[2] = 1;
+    enemy.rts.mPlayerID = 2;
+    world.rts.mPlayers[1] = std::ptr::from_mut(&mut *player).cast();
+    world.rts.mPlayers[2] = std::ptr::from_mut(&mut *enemy).cast();
+    let view = WorldView::fixture(&world);
+    let mut table = crate::cp::influence::EeCpInfluence::new(90, 9, 3);
+    let step =
+        SectorStep { location: crate::astar::hull::EeHullPoint::new(18, 18), kind: 0, straight: false, other: true };
+    table.add(1, 20, 19, 19);
+    table.add(2, 30, 36, 18);
+    assert_eq!(step.avoidance_cost(&view, &table, 9, 1), 14);
+    table.add(2, 10, 9, 18);
+    table.add(2, 15, 27, 27);
+    assert_eq!(step.avoidance_cost(&view, &table, 9, 1), 364);
+    assert_eq!(step.avoidance_cost(&view, &table, 0, 1), 14);
+    assert_eq!(step.avoidance_cost(&view, &table, 9, 2), 14);
+}
+
+#[test]
+fn storm_draws_follow_the_same_stream_as_weather_and_only_that_session() {
+    let shaper = new_storm_shaper(AStarRect::default(), AStarRect::default(), 3, true, false);
+    let (weather, query) = world_view::read_world(|w| {
+        assert!(Arc::ptr_eq(&w.shared.environment.random, &w.shared.random));
+        (w.shared.environment.clone(), TileModifier::resolve(w, ptr_of(&shaper)).unwrap())
+    });
+    let mut expected = ee_base::random::EeURandom { seed: weather.random.seed(), ..Default::default() };
+    assert_eq!(weather.random.generate().to_bits(), expected.generate().to_bits());
+    let other = crate::World::new();
+    let accepted = query.with_view(|view| modifiers::ModView::random_at_most(view, 0.5));
+    assert_eq!(accepted, expected.generate() <= 0.5);
+    assert_eq!(weather.random.seed(), expected.seed);
+    assert_eq!(other.shared.random.seed(), 1);
+}

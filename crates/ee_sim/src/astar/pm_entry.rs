@@ -72,17 +72,16 @@ pub(crate) fn bounded_inputs(unit_id: u32, kind: i32, from: (i32, i32), to: (i32
 mod game {
     use super::*;
     use crate::astar::pm::with_path_host;
-    use crate::astar::pm_capture::{capture_close, capture_open, capture_word};
+    use crate::astar::pm_capture::bounded;
+    fn put(record: &mut crate::app::capture_record::Record, words: &[u32]) {
+        for &word in words {
+            record.u32(word);
+        }
+    }
 
     /// `EEPathCaptureUnitID`: the unit's id, 0xffffffff for none.
     fn unit_id(unit: u64) -> u32 {
         crate::astar::world_view::read_unit(unit, |u| u.rts.mUnitID).unwrap_or(0xffff_ffff)
-    }
-
-    fn put(words: &[u32]) {
-        for &w in words {
-            capture_word(w);
-        }
     }
 
     /// `FindPath(unit, map, from, to, window, path, kind, revs, modifier, visited)` of the game's manager: the
@@ -102,39 +101,39 @@ mod game {
         modifier: u64,
         visited: bool,
     ) -> (Vec<EePoint>, Vec<EePoint>) {
-        let capture = capture_open(3);
-        if capture {
-            // SAFETY: the caller's contract
-            put(&find_path_inputs(unit_id(unit), from, to, b, kind, revs, modifier != 0, visited));
-        }
-        let mut path: Vec<EePoint> = Vec::new();
-        let mut seen: Vec<EePoint> = Vec::new();
-        let window = [b.bottom, b.left, b.right, b.top];
         with_path_host(|host| {
-            crate::astar::pm_bounded::find_path(
-                host,
-                unit,
-                map,
-                from,
-                to,
-                window,
-                &mut path,
-                i64::from(kind),
-                i64::from(revs),
-                modifier,
-                visited.then_some(&mut seen),
-            )
-        });
-        if capture {
-            let mut w = Words(Vec::new());
-            w.tiles(&path);
-            if visited {
-                w.tiles(&seen);
-            }
-            put(&w.0);
-        }
-        capture_close();
-        (path, seen)
+            bounded(host, 3, |host, mut capture| {
+                if let Some(record) = capture.as_deref_mut() {
+                    put(record, &find_path_inputs(unit_id(unit), from, to, b, kind, revs, modifier != 0, visited));
+                }
+                let mut path: Vec<EePoint> = Vec::new();
+                let mut seen: Vec<EePoint> = Vec::new();
+                let window = [b.bottom, b.left, b.right, b.top];
+                crate::astar::pm_bounded::find_path(
+                    host,
+                    unit,
+                    map,
+                    from,
+                    to,
+                    window,
+                    &mut path,
+                    i64::from(kind),
+                    i64::from(revs),
+                    modifier,
+                    visited.then_some(&mut seen),
+                );
+                if let Some(record) = capture {
+                    let mut w = Words(Vec::new());
+                    w.tiles(&path);
+                    if visited {
+                        w.tiles(&seen);
+                    }
+                    put(record, &w.0);
+                }
+                (path, seen)
+            })
+        })
+        .unwrap_or_default()
     }
 
     /// [`find_path_visited`] without the visited tiles.
@@ -168,22 +167,22 @@ mod game {
         to: (i32, i32),
         margin: i32,
     ) -> (bool, Vec<EePathPoint>) {
-        let capture = capture_open(4);
-        if capture {
-            // SAFETY: the caller's contract
-            put(&bounded_inputs(unit_id(unit), kind, from, to, margin));
-        }
-        let (reached, path) = with_path_host(|host| {
-            crate::astar::pm_bounded::find_bounded_path(host, unit, map, i64::from(kind), from, to, margin)
+        with_path_host(|host| {
+            bounded(host, 4, |host, mut capture| {
+                if let Some(record) = capture.as_deref_mut() {
+                    put(record, &bounded_inputs(unit_id(unit), kind, from, to, margin));
+                }
+                let (reached, path) =
+                    crate::astar::pm_bounded::find_bounded_path(host, unit, map, i64::from(kind), from, to, margin);
+                if let Some(record) = capture {
+                    let mut w = Words(Vec::new());
+                    w.i(reached as i32).points(&path);
+                    put(record, &w.0);
+                }
+                (reached, path)
+            })
         })
-        .unwrap_or_default();
-        if capture {
-            let mut w = Words(Vec::new());
-            w.i(reached as i32).points(&path);
-            put(&w.0);
-        }
-        capture_close();
-        (reached, path)
+        .unwrap_or_default()
     }
 }
 

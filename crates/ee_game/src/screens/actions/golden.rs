@@ -24,8 +24,11 @@ impl ActionHost for Replay<'_> {
     fn lobby(&mut self, _: LobbyTransition) {
         panic!("unexpected lobby transition in the toolkit replay");
     }
-    fn minimap(&mut self, _: MinimapAction) {
+    fn minimap(&mut self, _: MinimapAction, _: &SharedWorld) {
         panic!("unexpected HUD event in the toolkit replay");
+    }
+    fn run(&mut self, action: Action, _: &SharedWorld) {
+        self.call(EE_SCREENS_ACTION_RUN, action);
     }
     fn call(&mut self, op: u32, action: Action) -> u32 {
         let want = self.calls.next().unwrap_or_else(|| panic!("{}: an extra call {op} {action}", self.case));
@@ -67,10 +70,12 @@ fn replays_the_golden() {
                     .iter()
                     .filter(|a| matches!(a,Pending::Action(value) if Some(value.id())==last))
                     .count();
-                actions.process(&mut h);
+                actions.process(&mut h, crate::sim_world::cell(), &Default::default());
             }
             "undo" => assert_eq!(Some(actions.undo(&mut h).to_string().as_str()), *result, "{header}"),
-            "redo" => assert_eq!(Some(actions.redo(&mut h).to_string().as_str()), *result, "{header}"),
+            "redo" => {
+                assert_eq!(Some(actions.redo(&mut h, &Default::default()).to_string().as_str()), *result, "{header}")
+            }
             "clear" => {
                 let queue = match words[3] {
                     "0" => Queue::Actions,
@@ -90,14 +95,19 @@ fn replays_the_golden() {
 
 /// A host that records the calls; every action undoable.
 #[derive(Default)]
-struct Record(Vec<(u32, Action)>, Vec<(usize, MinimapAction)>, Vec<(usize, LobbyTransition)>);
+struct Record(Vec<(u32, Action)>, Vec<(usize, MinimapAction)>, Vec<(usize, LobbyTransition)>, Vec<f32>);
 
 impl ActionHost for Record {
     fn lobby(&mut self, action: LobbyTransition) {
         self.2.push((self.0.len(), action));
     }
-    fn minimap(&mut self, action: MinimapAction) {
+    fn minimap(&mut self, action: MinimapAction, session: &SharedWorld) {
+        self.3.push(session.camera.zoom());
         self.1.push((self.0.len(), action));
+    }
+    fn run(&mut self, action: Action, session: &SharedWorld) {
+        self.3.push(session.camera.zoom());
+        self.call(EE_SCREENS_ACTION_RUN, action);
     }
     fn call(&mut self, op: u32, action: Action) -> u32 {
         self.0.push((op, action));
@@ -106,15 +116,31 @@ impl ActionHost for Record {
 }
 
 #[test]
+fn minimap_and_game_actions_read_the_dispatch_session_including_redo() {
+    let actions = Actions::new();
+    let mut host = Record::default();
+    let first = SharedWorld::default();
+    let second = SharedWorld::default();
+    first.camera.set_zoom(0.25);
+    second.camera.set_zoom(0.75);
+    actions.post_minimap(MinimapAction::Camera(Ge2DPoint { x: 1., y: 2. }));
+    actions.post(&mut host, 5);
+    actions.process(&mut host, crate::sim_world::cell(), &first);
+    assert_eq!(actions.undo(&mut host), 0);
+    assert_eq!(actions.redo(&mut host, &second), 0);
+    assert_eq!(host.3, [0.25, 0.25, 0.75]);
+}
+
+#[test]
 fn undo_and_redo_move_an_action_between_the_lists() {
     let actions = Actions::new();
     let mut h = Record::default();
     assert_eq!(actions.undo(&mut h), EE_SCREENS_ACTION_NONE);
     actions.post(&mut h, 5);
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert_eq!(actions.undo(&mut h), 0);
     assert_eq!((actions.len(Queue::Undo), actions.len(Queue::Redo)), (0, 1));
-    assert_eq!(actions.redo(&mut h), 0);
+    assert_eq!(actions.redo(&mut h, &Default::default()), 0);
     assert_eq!((actions.len(Queue::Undo), actions.len(Queue::Redo)), (1, 0));
     assert_eq!(h.0.last(), Some(&(EE_SCREENS_ACTION_RUN, 5)));
 }
@@ -123,7 +149,7 @@ fn undo_and_redo_move_an_action_between_the_lists() {
 fn nothing_queued_takes_no_lock() {
     let actions = Actions::new();
     let mut h = Record::default();
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert!(h.0.is_empty());
 }
 
@@ -137,7 +163,7 @@ fn minimap_input_keeps_each_point_in_queue_order_under_the_game_lock() {
     actions.post(&mut h, 9);
     actions.post_minimap(drag);
     assert_eq!(actions.len(Queue::Actions), 3);
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert_eq!(
         h.0,
         [
@@ -152,7 +178,7 @@ fn minimap_input_keeps_each_point_in_queue_order_under_the_game_lock() {
     assert_eq!(actions.len(Queue::Undo), 1);
     actions.post_minimap(order);
     actions.clear(&mut h, Queue::Actions);
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert_eq!(h.1.len(), 2);
     assert_eq!(h.0.len(), 5);
 }
@@ -172,7 +198,7 @@ fn transferred_save_action_is_released_once_even_if_never_run() {
     let accepted = save();
     let accepted_id = accepted.handle();
     actions.post_owned(accepted);
-    actions.process(&mut host);
+    actions.process(&mut host, crate::sim_world::cell(), &Default::default());
     assert_eq!(actions.undo(&mut host), 0);
     assert!(with_fields(accepted_id, |_| ()).is_some());
     actions.clear(&mut host, Queue::Redo);
@@ -187,13 +213,13 @@ fn lobby_transitions_run_in_order_and_are_cancellable_without_reference_counts()
     let mut h = Record::default();
     actions.post_lobby(LobbyTransition::Open);
     actions.post_lobby(LobbyTransition::StartHostedGame);
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert_eq!(h.0, [(EE_SCREENS_ACTION_LOCK, 0), (EE_SCREENS_ACTION_UNLOCK, 0)]);
     assert_eq!(h.2, [(1, LobbyTransition::Open), (1, LobbyTransition::StartHostedGame)]);
     assert_eq!(actions.len(Queue::Undo), 0);
     actions.post_lobby(LobbyTransition::ReturnFromGame);
     actions.clear(&mut h, Queue::Actions);
-    actions.process(&mut h);
+    actions.process(&mut h, crate::sim_world::cell(), &Default::default());
     assert_eq!(h.2.len(), 2);
     assert_eq!(h.0.len(), 2);
 }
@@ -223,8 +249,11 @@ fn posted_pause_survives_the_poster_until_run_or_cancellation() {
         fn lobby(&mut self, _: LobbyTransition) {
             unreachable!()
         }
-        fn minimap(&mut self, _: MinimapAction) {
+        fn minimap(&mut self, _: MinimapAction, _: &SharedWorld) {
             unreachable!()
+        }
+        fn run(&mut self, action: Action, _: &SharedWorld) {
+            self.call(EE_SCREENS_ACTION_RUN, action);
         }
         fn call(&mut self, op: u32, action: Action) -> u32 {
             match op {
@@ -249,7 +278,7 @@ fn posted_pause_survives_the_poster_until_run_or_cancellation() {
         release(pause);
         assert!(with_fields(pause, |_| ()).is_some());
         if run {
-            actions.process(&mut host);
+            actions.process(&mut host, crate::sim_world::cell(), &Default::default());
         } else {
             actions.clear(&mut host, Queue::Actions);
         }

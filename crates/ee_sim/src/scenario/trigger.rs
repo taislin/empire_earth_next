@@ -3,6 +3,7 @@
 //! outputs the C++ applies (`AddTimedEffect` in order, the trigger's state).
 
 use crate::scenario::ftol;
+use crate::scenario::host::ScenarioRead;
 use crate::scenario::host::*;
 
 /// `kSMTriggerOperator*`.
@@ -47,7 +48,7 @@ pub struct EeScenarioTimedEffect {
 /// `EESMTConditionWrapper::Evaluate`: the entry's condition (negated if set); `next` whether the chain goes on (AND:
 /// the result, OR: its negation, end: never; another operator leaves it).
 pub fn entry<H: Host>(host: &mut H, e: &EeScenarioConditionEntry, next: &mut bool) -> bool {
-    let mut result = host.read(EE_SCENARIO_READ_CONDITION, e.condition as i32, 0) == 1;
+    let mut result = host.read(ScenarioRead::Condition(e.condition as i32)) == 1;
     if e.is_not {
         result = !result;
     }
@@ -107,7 +108,7 @@ pub fn evaluate<H: Host>(
         state.is_on = false;
     }
     let groups = effects.iter().filter(|e| e.op == EE_SCENARIO_OPERATOR_OR).count() as i32;
-    let chosen = if groups > 0 { host.read(EE_SCENARIO_READ_RANDOM, 0, groups) as i32 } else { 0 };
+    let chosen = if groups > 0 { host.read(ScenarioRead::Random(0, groups)) as i32 } else { 0 };
     let mut group = 0i32;
     for e in effects {
         if group == chosen {
@@ -130,16 +131,16 @@ mod tests {
     struct World {
         results: Vec<i64>,
         draws: Vec<i64>,
-        log: Vec<(u32, i32, i32)>,
+        log: Vec<ScenarioRead>,
     }
 
     impl Host for World {
-        fn read4(&mut self, op: u32, a: i32, b: i32, _c: i32, _d: i32) -> i64 {
-            self.log.push((op, a, b));
+        fn read(&mut self, op: ScenarioRead) -> i64 {
+            self.log.push(op);
             match op {
-                EE_SCENARIO_READ_CONDITION => *self.results.get(a as usize).unwrap_or(&-1),
-                EE_SCENARIO_READ_RANDOM => self.draws.remove(0),
-                _ => panic!("unexpected read {op}"),
+                ScenarioRead::Condition(a) => *self.results.get(a as usize).unwrap_or(&-1),
+                ScenarioRead::Random(_a, _b) => self.draws.remove(0),
+                _ => panic!("unexpected read {op:?}"),
             }
         }
     }
@@ -161,7 +162,16 @@ mod tests {
         let mut s = on();
         let mut out = vec![];
         evaluate(&mut w, &mut s, false, conditions, &[e(0, 0, 4)], 1000.0, &mut out);
-        (s.has_fired, w.log.iter().map(|r| r.1).collect())
+        (
+            s.has_fired,
+            w.log
+                .iter()
+                .map(|r| match *r {
+                    ScenarioRead::Condition(i) | ScenarioRead::Random(i, _) => i,
+                    _ => unreachable!(),
+                })
+                .collect(),
+        )
     }
 
     #[test]
@@ -226,7 +236,7 @@ mod tests {
             let mut out = vec![];
             evaluate(&mut w, &mut s, false, &[c(0, 0)], &fx, 10.0, &mut out);
             assert_eq!(out.iter().map(|t| t.effect).collect::<Vec<_>>(), want);
-            assert_eq!(w.log.last(), Some(&(EE_SCENARIO_READ_RANDOM, 0, 2)));
+            assert_eq!(w.log.last(), Some(&ScenarioRead::Random(0, 2)));
             assert!(s.is_on && s.has_fired);
         }
         // a draw past the groups schedules nothing (the original's inclusive range)

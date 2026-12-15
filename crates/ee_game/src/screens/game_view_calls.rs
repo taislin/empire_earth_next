@@ -10,7 +10,12 @@ use crate::screens::scenario_screens::{
 };
 
 /// A group's values (`EE_SCREENS_VIEW_*`; the world's and a player's members are the world views', filled after).
-pub(crate) fn view(c: &mut impl Cpp, group: u32, arg: u32) -> EeScreensGameView {
+pub(crate) fn view(
+    c: &mut impl Cpp,
+    group: u32,
+    arg: u32,
+    camera: Option<&ee_sim::world::camera_targets::CameraTargets>,
+) -> EeScreensGameView {
     let mut v = EeScreensGameView::default();
     match group {
         EE_SCREENS_VIEW_SOUND => {
@@ -30,7 +35,6 @@ pub(crate) fn view(c: &mut impl Cpp, group: u32, arg: u32) -> EeScreensGameView 
             v.settings_zoom_enabled = c.gv_settings_zoom();
             v.zoom_enabled = c.gv_zoom_enabled();
             v.difficulty = c.gv_difficulty();
-            v.free_camera = c.gv_free_camera();
             v.screen_active = c.gv_screen_active();
             v.saved_main_form = c.gv_saved_main_form();
             v.max_zoom = c.gv_max_zoom();
@@ -50,7 +54,7 @@ pub(crate) fn view(c: &mut impl Cpp, group: u32, arg: u32) -> EeScreensGameView 
         EE_SCREENS_VIEW_WORLD => {
             v.camera_mode = c.gv_camera_mode();
             v.lock_speed = c.gv_lock_speed();
-            v.zoom = c.gv_zoom();
+            v.zoom = camera.map_or(0., |camera| camera.zoom());
             v.scenario_game = c.gv_scenario_game();
             v.speed_step = c.gv_speed_step();
             v.speed_low = c.gv_speed_low();
@@ -153,24 +157,33 @@ mod tests {
         let mut f = Fake::default();
         f.answer("gv_rasterizer_count", &[3]).answer("gv_rasterizer_is_current", &[0, 1]);
         f.answer("gv_has_header", &[1]).answer("gv_header_players", &[4]);
-        let v = view(&mut f, EE_SCREENS_VIEW_SETTINGS, 0);
+        let v = view(&mut f, EE_SCREENS_VIEW_SETTINGS, 0, None);
         assert_eq!((v.current_rasterizer, v.header_players), (1, 4));
         assert!(!f.calls().contains("gv_pgs"));
         assert_eq!(f.log.iter().filter(|l| l.starts_with("gv_rasterizer_is_current")).count(), 2);
     }
 
     #[test]
+    fn world_zoom_belongs_to_the_view_camera() {
+        let camera = ee_sim::world::camera_targets::CameraTargets::default();
+        camera.set_zoom(0.75);
+        let mut f = Fake::default();
+        assert_eq!(view(&mut f, EE_SCREENS_VIEW_WORLD, 0, Some(&camera)).zoom, 0.75);
+        assert_eq!(view(&mut f, EE_SCREENS_VIEW_WORLD, 0, None).zoom, 0.);
+    }
+
+    #[test]
     fn the_session_and_the_intro() {
         let mut f = Fake::default();
-        assert_eq!(view(&mut f, EE_SCREENS_VIEW_SESSION, 0), EeScreensGameView::default());
+        assert_eq!(view(&mut f, EE_SCREENS_VIEW_SESSION, 0, None), EeScreensGameView::default());
         assert_eq!(f.calls(), "gv_comms()");
         let mut f = Fake::default();
         f.answer("gv_comms", &[1]).answer("gv_is_server", &[1]).answer("gv_server_migrating", &[1]);
-        assert!(view(&mut f, EE_SCREENS_VIEW_SESSION, 0).cannot_exit);
+        assert!(view(&mut f, EE_SCREENS_VIEW_SESSION, 0, None).cannot_exit);
         assert!(!f.calls().contains("gv_client_playback"));
         let mut f = Fake::default();
         f.answer("gv_intro_loading", &[1]).answer("gv_intro_scroll", &[1]);
-        let v = view(&mut f, EE_SCREENS_VIEW_INTRO, 0);
+        let v = view(&mut f, EE_SCREENS_VIEW_INTRO, 0, None);
         assert_eq!(v.si_flags, EE_SCREENS_SI_FLAG_LOADING | EE_SCREENS_SI_FLAG_SCROLL);
     }
 

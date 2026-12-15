@@ -7,8 +7,7 @@ pub use crate::app::ambient::{EeAppAmbientCounts, EeAppAmbientFields, EeAppAmbie
 pub use crate::app::camera::EeAppCameraFields;
 pub use crate::app::settings::EeAppSettingsFields;
 pub use crate::gamecpp::db_media::{
-    EeGameAnimal, EeGameAnimalMembers, EeGameButton, EeGameButtonMembers, EeGameCliff, EeGameCliffMembers,
-    EeGameTerrain, EeGameTerrainColor, EeGameTerrainMembers,
+    EeGameButton, EeGameCliff, EeGameCliffMembers, EeGameTerrain, EeGameTerrainColor, EeGameTerrainMembers,
 };
 pub use crate::gamecpp::persist_parts::EeGameSaveHeaderFields;
 pub use crate::physics::{EePhysicsMembers, EePhysicsObject};

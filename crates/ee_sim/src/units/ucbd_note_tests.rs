@@ -8,9 +8,6 @@ struct World {
 }
 
 impl UcbdWorld for World {
-    fn stream(&mut self) -> Option<NoteStream<64>> {
-        self.stream.clone()
-    }
     fn ticks(&mut self) -> u32 {
         self.tick
     }
@@ -23,15 +20,15 @@ impl UcbdWorld for World {
 #[test]
 fn only_the_outermost_note_records_and_a_later_tick_writes_the_record() {
     let mut w = World { stream: Some(NoteStream::default()), tick: 5, ..Default::default() };
-    let mut outer = Note::begin(&mut w, 1);
-    let inner = Note::begin(&mut w, 9);
+    let mut outer = Note::begin(w.stream.as_ref(), 1);
+    let inner = Note::begin(w.stream.as_ref(), 9);
     assert!(outer.is_on() && !inner.is_on());
     inner.end(&mut w);
     outer.i(2);
     outer.end(&mut w);
     assert!(w.records.is_empty());
     w.tick = 6;
-    Note::begin(&mut w, 3).end(&mut w);
+    Note::begin(w.stream.as_ref(), 3).end(&mut w);
     // the tick 5 record: one call of words 1, 2
     let mut digest = FNV_OFFSET;
     for word in [1u32, 2] {
@@ -46,7 +43,7 @@ fn only_the_outermost_note_records_and_a_later_tick_writes_the_record() {
 #[test]
 fn nothing_records_without_the_capture() {
     let mut w = World::default();
-    let note = Note::begin(&mut w, 1);
+    let note = Note::begin(w.stream.as_ref(), 1);
     assert!(!note.is_on());
     note.end(&mut w);
     assert!(w.records.is_empty());
@@ -88,7 +85,7 @@ impl NoteWorld for Notes {
 }
 
 fn on(kind: u32) -> Note {
-    Note::begin(&mut World { stream: Some(NoteStream::default()), ..Default::default() }, kind)
+    Note::begin(Some(&NoteStream::default()), kind)
 }
 
 fn bits(v: f32) -> u32 {
@@ -130,7 +127,36 @@ fn a_units_state_is_its_path_location_goal_and_point() {
 
 #[test]
 fn an_off_note_reads_nothing_and_keeps_no_words() {
-    let mut n = Note::begin(&mut World::default(), 0);
+    let mut n = Note::begin(None, 0);
     n.i(1).c(&mut Notes, 7).u(&mut Notes, 1).s(&mut Notes, 1).ts(&[]).ul(&mut Notes, &[1]);
     assert!(n.words().is_empty() && !n.is_on());
+}
+
+#[test]
+fn note_finishes_on_its_original_clock_and_stream() {
+    use crate::app::capture::tests::recorded_as;
+    use crate::combat::capture::records;
+    let bytes = recorded_as("class-body", |owner| {
+        let diagnostics = Default::default();
+        let clock = &owner.clock;
+        clock.publish();
+        let pending = Note::for_session(1, &diagnostics, owner);
+        let nested = recorded_as("class-body-nested", |other| {
+            let other_diagnostics = Default::default();
+            let other_clock = &other.clock;
+            other_clock.publish();
+            other_clock.update(|s| s.mNumTicksDone = 55);
+            Note::for_session(7, &other_diagnostics, other).commit();
+            clock.update(|s| s.mNumTicksDone = 12);
+            pending.commit();
+        });
+        assert!(nested.is_empty());
+        clock.update(|s| s.mNumTicksDone = 13);
+        Note::for_session(2, &diagnostics, owner).commit();
+    });
+    let rows = records(&bytes).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tag, UCBD);
+    assert_eq!(&rows[0].payload[..4], &12u32.to_le_bytes());
+    assert_eq!(&rows[0].payload[4..8], &1u32.to_le_bytes());
 }

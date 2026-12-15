@@ -166,7 +166,7 @@ pub struct EeGfxRenderObject {
 pub struct EeGfxUnitsScene<'a> {
     pub context: *mut c_void,
     /// the main viewport (`gU4E8F08`): read at each use, the passes change its depth range
-    pub viewport: *const GeViewport,
+    pub viewport: &'a ee_sim::world::camera_targets::FrameViewport,
     /// `gOrthographicView`, `gRenderSnapshot.mInCinematic`, `gShowCollisionSpheres`, `gInterpolateFrames`,
     /// `gModelDetail`, `gFreeCamera`, `gUnitPanelActive`
     pub orthographic: bool,
@@ -360,8 +360,7 @@ impl<'a> EeGfxUnitsScene<'a> {
     }
     /// The main viewport as it is now (a copy).
     fn viewport(&self) -> GeViewport {
-        // SAFETY: the scene's viewport is the global, readable on the renderer's thread
-        unsafe { *self.viewport }
+        self.viewport.snapshot()
     }
 }
 

@@ -8,16 +8,14 @@ use core::ffi::c_void;
 
 use ee_base::input::{bindings::EntityHandle, hotkey::HotKeyEvent};
 
-use crate::gamecpp::records::{g_player, g_world, try_with_unit};
+use crate::gamecpp::records::{g_player, g_world, try_with_unit_in};
 use crate::gamecpp::{h, O};
 
 /// cbindgen:ignore
 mod sys {
 
     pub(crate) use crate::gamecpp::editor_actions_host::sea_new as ee_screenscpp_sea_new;
-    pub(crate) use ee_sim::units::ghost_body::game::{preview_at, preview_gate_at};
-    pub(crate) use ee_sim::units::ghost_make::game::ee_units_ghost_create_gate;
-    pub(crate) use ee_sim::units::unit_calls::game::ee_units_unit_call;
+    pub(crate) use crate::gamecpp::ghost_preview::{preview_at, preview_gate_at};
 }
 
 static SEUNX_TILES: std::sync::Mutex<Vec<[i32; 2]>> = std::sync::Mutex::new(Vec::new());
@@ -32,46 +30,38 @@ fn pick_unit(x: f32, y: f32) -> usize {
     crate::gamecpp::picker::pick_default_at([x, y], 0, true)
 }
 
-/// `editor->GetSelectedUnit(index)` (the registry's unit of the selection's id).
-fn selected_unit(index: i32) -> usize {
-    let id = super::editor_form_ffi::selected_unit_id(index as u32);
-    crate::rts::units::ee_rts_unit_resolve(id) as usize
-}
-
 /// Copy the cargo's identity and display name while the host holds the world.
-pub(crate) fn cargo_row(carrier: i32, index: i32) -> Option<(u32, Vec<u8>)> {
-    let selected = selected_unit(carrier);
-    if selected == 0 {
-        return None;
-    }
-    let unit = {
-        let complex = crate::gamecpp::records::complex_of(selected);
-        if complex == 0 {
-            return None;
-        }
-        let handle = try_with_unit(complex, |u| u.complex.mCargo.get(index as usize).copied())??;
-        crate::gamecpp::records::unit_handle_opt(handle)
-    };
-    if unit == 0 {
-        return None;
-    }
-    let name = crate::screens::uit_direct::sh_unit_name_id(unit);
-    Some((
-        crate::screens::ui14a_direct::sh_unit_id(unit),
-        crate::screens::hud_direct::resource_string(name).unwrap_or_default().to_vec(),
-    ))
+pub(crate) fn cargo_row(owner: &crate::sim_world::WorldCell, carrier: i32, index: i32) -> Option<(u32, Vec<u8>)> {
+    let id = super::editor_form_ffi::selected_unit_id(carrier as u32);
+    let (unit_id, name) = owner.inspect(std::panic::Location::caller(), |w| {
+        let selected = ee_sim::units::ffi::resolve_unit_in(w, id)?;
+        let complex = w.units().get(selected.unit.mComplexUnit?)?;
+        let cargo = complex.complex.mCargo.get(index as usize).copied().flatten()?;
+        let unit = w.units().get(cargo)?;
+        let name = unit.unit.mUnitClass.and_then(|key| w.class(key)).map_or(0, |cls| cls.fields.mNameStringID as i64);
+        Some((unit.rts.mUnitID, name))
+    })?;
+    Some((unit_id, crate::screens::hud_direct::resource_string(name).unwrap_or_default().to_vec()))
 }
 
 /// The unit tab's statements answered here (p1 the object, p2 a second one); None for
 /// the C++ host's.
-pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], out: &mut usize) -> Option<i32> {
+pub(crate) fn seunx(
+    owner: &crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+    op: u32,
+    p: [usize; 3],
+    i: &mut [i32; 4],
+    f: &mut [f32; 4],
+    out: &mut usize,
+) -> Option<i32> {
     use super::editor_unit_ffi::UnitAction;
     use crate::screens::editor_more_direct::{unit_gate, unit_wall};
     use crate::screens::editor_seunx::*;
     use crate::screens::editor_unit::*;
     use crate::screens::editor_whole::*;
     use crate::screens::game_actions::{EE_SCREENS_GA_EDITOR_CLICK, EE_SCREENS_GA_EDITOR_LASSO};
-    use ee_sim::units::ucb_gate::{EE_UNITS_UCB_DO_CLEAR_GATE_HIGHLIGHTS, EE_UNITS_UCB_DO_FIND_GATE_WALL};
+    use ee_sim::units::ucb_gate::{self, game::GameG};
     let mut slot = |v: usize| *out = v;
     let mouse = || crate::gamecpp::msg_direct::mouse_position();
     match op {
@@ -79,14 +69,7 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], 
         EE_SCREENS_SEUN_OP_GATE_HIGHLIGHTS => {
             let g = unit_gate(p[0]).snapshot();
             let player = g_player(g.player as u32 as usize) as u64;
-            let what = EE_UNITS_UCB_DO_CLEAR_GATE_HIGHLIGHTS;
-            ee_sim::units::ucb_gate::game::ee_units_ucb_gate(
-                what,
-                (0, 0),
-                (player, g.wall_type as i32 as i64, 0),
-                0.0,
-                None,
-            );
+            ucb_gate::clear_gate_highlights(&mut GameG, player, g.wall_type as i32 as i64);
         }
         EE_SCREENS_SEUN_OP_GATE_PLAYER => {
             let g = unit_gate(p[1]).snapshot();
@@ -119,7 +102,13 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], 
         EE_SCREENS_SEUNX_PREVIEW_WALL => {
             let wall = unit_wall(p[1]).snapshot();
             let tiles = SEUNX_TILES.lock().unwrap_or_else(|e| e.into_inner());
-            crate::screens::ui15a_direct::preview_wall_rust(&tiles, wall.technology as i32, wall.player as i32);
+            crate::screens::ui15a_direct::preview_wall_rust(
+                owner,
+                session,
+                &tiles,
+                wall.technology as i32,
+                wall.player as i32,
+            );
         }
         EE_SCREENS_SEUNX_ACTION_LASSO => slot(UnitAction::Selection(EE_SCREENS_GA_EDITOR_LASSO).register()),
         EE_SCREENS_SEUNX_ACTION_PLACE_UNIT => slot(UnitAction::placement(EE_SCREENS_SEW_PLACE_UNIT)),
@@ -132,32 +121,44 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], 
             slot(sea_new(EE_SCREENS_SEW_DELETE_UNIT, [-1, i[1], (i[0] != 0) as i32, 0]));
         }
         EE_SCREENS_SEUNX_LOCK_ENTER => {
-            crate::gamecpp::app_direct::ghost_lock(g_world(), true);
+            session.ghost_units.section.enter();
         }
         EE_SCREENS_SEUNX_LOCK_LEAVE => {
-            crate::gamecpp::app_direct::ghost_lock(g_world(), false);
+            session.ghost_units.section.leave();
         }
-        EE_SCREENS_SEUNX_PREVIEW_PLACEMENT => sys::preview_at(mouse()),
-        EE_SCREENS_SEUNX_PREVIEW_GATE => sys::preview_gate_at(mouse(), &mut i[2]),
+        EE_SCREENS_SEUNX_PREVIEW_PLACEMENT => sys::preview_at(owner, session, mouse()),
+        EE_SCREENS_SEUNX_PREVIEW_GATE => sys::preview_gate_at(owner, session, mouse(), &mut i[2]),
         EE_SCREENS_SEUNX_FIND_GATE_WALL => {
-            let tile = (i[0] as i32 as u32 as i64) | ((i[1] as i32 as u32 as i64) << 32);
-            let what = EE_UNITS_UCB_DO_FIND_GATE_WALL;
-            let r = ee_sim::units::ucb_gate::game::ee_units_ucb_gate(what, (0, 0), (0, tile, 0), 0.0, Some(&mut i[2]));
-            return Some((r != 0) as i32);
+            let Some(dir) = ucb_gate::find_gate_wall(&mut GameG, [i[0], i[1]]).filter(|d| *d >= 0) else {
+                return Some(0);
+            };
+            i[2] = dir as i32;
+            return Some(1);
         }
         EE_SCREENS_SEUNX_CREATE_GATE => {
             let g = unit_gate(p[1]).snapshot();
-            let player = g_player(g.player as u32 as usize) as *mut c_void;
-            sys::ee_units_ghost_create_gate(0.0, g.unit_class as *mut c_void, player);
+            let player = g_player(g.player as u32 as usize);
+            ee_sim::units::ghost_make::create_gate(
+                &mut crate::gamecpp::ghost_preview::footprint(owner, &session.ghost_units),
+                0.0,
+                g.unit_class as u64,
+                player as u64,
+            );
         }
-        EE_SCREENS_SEUNX_SELECTED_COMPLEX => slot(crate::gamecpp::records::complex_of(selected_unit(i[0]) as usize)),
+        EE_SCREENS_SEUNX_SELECTED_COMPLEX => {
+            let id = super::editor_form_ffi::selected_unit_id(i[0] as u32);
+            slot(owner.inspect(std::panic::Location::caller(), |w| {
+                ee_sim::units::ffi::resolve_unit_in(w, id)
+                    .map_or(0, |u| w.units().handle_of_opt(u.unit.mComplexUnit) as usize)
+            }));
+        }
         EE_SCREENS_SEUNX_CARGO_UNITS => {
-            return Some(try_with_unit(p[1], |u| u.complex.mCargo.len() as i32).unwrap_or(0))
+            return Some(try_with_unit_in(owner, p[1], |u| u.complex.mCargo.len() as i32).unwrap_or(0))
         }
         EE_SCREENS_SEUNX_PICK_UNIT => slot(pick_unit(f[0], f[1])),
         EE_SCREENS_SEUNX_UNIT_DEREFERENCE => crate::gamecpp::unit_dereference(p[1] as _),
         EE_SCREENS_SEUNX_UNIT_KILL => {
-            sys::ee_units_unit_call(ee_sim::units::unit_calls::EE_UNITS_VC_KILL, p[1] as *mut c_void, 0, 0, 0, 0);
+            ee_sim::units::unit_calls::game::kill(p[1] as u64, false, false, false);
         }
         EE_SCREENS_SEUNX_L_DOUBLE => return Some(crate::screens::input_direct::mouse_left_just_double_pressed() as i32),
         EE_SCREENS_SEUNX_KEY_DELETE => slot(crate::screens::input_direct::key(0xd3).0),
@@ -167,22 +168,22 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4], 
         }
         EE_SCREENS_SEUNX_KEY_DOWN => return Some((EntityHandle(p[1]).value() != 0) as i32),
         EE_SCREENS_SEUNX_CURRENT_PLAYER => {
-            return Some(crate::screens::uit_direct::current_player_id());
+            return Some(crate::screens::hud_views::local_player_id());
         }
-        _ => return crate::screens::editor_more_direct::seunx(op, p, i, f),
+        _ => return crate::screens::editor_more_direct::seunx(owner, op, p, i, f),
     }
     Some(0)
 }
 
-/// Name of a selected unit or an entry in the sorted object list.
+/// Name of a selected unit.
 pub(crate) fn seobx(op: u32, _p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> Option<i32> {
     use crate::screens::editor_trigx::*;
     match op {
         EE_SCREENS_SEOBX_SELECTED_NAME_ID => {
-            let unit = selected_unit(i[0]);
+            let unit = super::editor_form_ffi::selected_unit(i[0] as u32);
             Some(crate::screens::uit_direct::sh_unit_name_id(unit) as i32)
         }
-        _ => crate::screens::editor_sorted::seobx(op, i),
+        _ => None,
     }
 }
 

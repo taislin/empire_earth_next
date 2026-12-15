@@ -17,62 +17,12 @@ impl Mem {
 }
 
 impl FilePrims for Mem {
-    fn read_u32(&mut self, v: &mut u32) -> i32 {
-        self.take(4).map_or(1, |b| {
-            *v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-            0
-        })
-    }
-    fn read_i32(&mut self, v: &mut i32) -> i32 {
-        self.take(4).map_or(1, |b| {
-            *v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-            0
-        })
-    }
-    fn read_f32(&mut self, v: &mut f32) -> i32 {
-        self.take(4).map_or(1, |b| {
-            *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-            0
-        })
-    }
-    fn read_bool(&mut self, v: &mut u8) -> i32 {
-        self.take(1).map_or(1, |b| {
-            *v = b[0];
-            0
-        })
-    }
-    fn read_u16(&mut self, v: &mut u16) -> i32 {
-        self.take(2).map_or(1, |b| {
-            *v = u16::from_le_bytes([b[0], b[1]]);
-            0
-        })
-    }
     fn read_bytes(&mut self, data: &mut [u8], read: &mut u32) -> i32 {
         self.take(data.len()).map_or(1, |b| {
             data.copy_from_slice(&b);
             *read = data.len() as u32;
             0
         })
-    }
-    fn write_u32(&mut self, v: u32) -> i32 {
-        self.bytes.extend_from_slice(&v.to_le_bytes());
-        0
-    }
-    fn write_i32(&mut self, v: i32) -> i32 {
-        self.bytes.extend_from_slice(&v.to_le_bytes());
-        0
-    }
-    fn write_f32(&mut self, v: f32) -> i32 {
-        self.bytes.extend_from_slice(&v.to_le_bytes());
-        0
-    }
-    fn write_bool(&mut self, v: bool) -> i32 {
-        self.bytes.push(u8::from(v));
-        0
-    }
-    fn write_u16(&mut self, v: u16) -> i32 {
-        self.bytes.extend_from_slice(&v.to_le_bytes());
-        0
     }
     fn write_bytes(&mut self, data: &[u8], written: &mut u32) -> i32 {
         self.bytes.extend_from_slice(data);
@@ -81,54 +31,37 @@ impl FilePrims for Mem {
     }
 }
 
-fn io(i: i64) -> EeUnitsPlayerSaveIo {
-    EeUnitsPlayerSaveIo { i, ..Default::default() }
+#[test]
+fn values_round_trip_at_the_saved_games_widths() {
+    let mut m = crate::cp::file::test_file::Bytes::default();
+    assert_eq!(m.write_ulong(0xffff_fffe), 0);
+    assert_eq!(m.write_long(-3), 0);
+    assert_eq!(m.write_float(1.5), 0);
+    assert_eq!(m.write_bool(true), 0);
+    assert_eq!(m.write_ushort(0x2345), 0);
+    assert_eq!(m.data, [254, 255, 255, 255, 253, 255, 255, 255, 0, 0, 192, 63, 1, 69, 35]);
+    m.data[12] = 7;
+    let (mut u, mut i, mut f, mut b, mut s) = (0, 0, 0., false, 0);
+    assert_eq!(m.read_ulong(&mut u), 0);
+    assert_eq!(m.read_long(&mut i), 0);
+    assert_eq!(m.read_float(&mut f), 0);
+    assert_eq!(m.read_bool(&mut b), 0);
+    assert_eq!(m.read_ushort(&mut s), 0);
+    assert_eq!((u, i, f, b, s), (0xffff_fffe, -3, 1.5, true, 0x2345));
 }
 
 #[test]
-fn values_round_trip_with_the_long_adapters_widths() {
-    let mut m = Mem::default();
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_ULONG, &mut io(0x1_ffff_fffe)), 0);
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_LONG, &mut io(-3)), 0);
-    let mut f = EeUnitsPlayerSaveIo { f: 1.5, ..Default::default() };
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_FLOAT, &mut f), 0);
-    let mut b = EeUnitsPlayerSaveIo { b: 7, ..Default::default() };
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_BOOL, &mut b), 0);
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_USHORT, &mut io(0x1_2345)), 0);
-    assert_eq!(m.bytes.len(), 4 + 4 + 4 + 1 + 2);
-
-    let mut v = io(0);
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_ULONG, &mut v), 0);
-    assert_eq!(v.i, 0xffff_fffe, "4 bytes, zero-extended");
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_LONG, &mut v), 0);
-    assert_eq!(v.i, -3, "sign-extended");
-    let mut f = EeUnitsPlayerSaveIo::default();
-    primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_FLOAT, &mut f);
-    assert_eq!(f.f, 1.5);
-    let mut b = EeUnitsPlayerSaveIo::default();
-    primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_BOOL, &mut b);
-    assert_eq!(b.b, 1);
-    let mut s = io(0);
-    primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_USHORT, &mut s);
-    assert_eq!(s.i, 0x2345);
+fn a_failed_read_preserves_seeded_fields() {
+    let mut m = crate::cp::file::test_file::Bytes::default();
+    let (mut u, mut i, mut b) = (u32::MAX, -5, true);
+    assert_ne!(m.read_ulong(&mut u), 0);
+    assert_ne!(m.read_long(&mut i), 0);
+    assert_ne!(m.read_bool(&mut b), 0);
+    assert_eq!((u, i, b), (u32::MAX, -5, true));
 }
 
 #[test]
-fn a_failed_read_keeps_the_old_value_through_the_copy() {
-    let mut m = Mem::default();
-    let mut v = io(-1);
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_ULONG, &mut v), 1);
-    assert_eq!(v.i, 0xffff_ffff, "the old value through the 32-bit copy");
-    let mut l = io(0x1_0000_0005);
-    primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_LONG, &mut l);
-    assert_eq!(l.i, 5);
-    let mut b = EeUnitsPlayerSaveIo { b: 9, ..Default::default() };
-    primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_BOOL, &mut b);
-    assert_eq!(b.b, 1, "a bool as 0 or 1");
-}
-
-#[test]
-fn levels_are_0x40_raw_bytes_and_other_operations_answer_minus_one() {
+fn levels_are_0x40_raw_bytes() {
     let mut m = Mem::default();
     let out: [i32; 16] = core::array::from_fn(|i| (i as i32) * 3 - 5);
     assert_eq!(write_levels(&mut m, &out), 0);
@@ -136,5 +69,4 @@ fn levels_are_0x40_raw_bytes_and_other_operations_answer_minus_one() {
     let mut back = [0i32; 16];
     assert_eq!(read_levels(&mut m, &mut back), 0);
     assert_eq!(back, out);
-    assert_eq!(primitive(&mut m, 50, &mut io(0)), -1);
 }

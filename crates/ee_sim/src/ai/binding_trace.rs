@@ -46,7 +46,7 @@ impl Bindings {
 
 /// 0 off, 1 hashes, 2 hashes and text (`EE_AI_BINDING_TRACE`, read once per session).
 fn mode(session: &super::Session) -> i32 {
-    session.traces.bindings.mode(|| std::env::var("EE_AI_BINDING_TRACE").ok())
+    session.traces.bindings.mode(|| session.inputs().binding_trace.clone())
 }
 
 /// Whether the binding trace is on.

@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn chat_does_not_reenter_the_world() {
-        crate::ai::ai_world_mut(|world| {
+        crate::world::game_hooks::with_world_mut(|world| {
             push(&world.ai_session, 7, b"hello");
             assert_eq!(poll(&world.ai_session), Some((7, b"hello".to_vec())));
         });

@@ -1,8 +1,8 @@
 //! A map tile's game side in Rust (game core lane, round 9; was EETile.cpp): the building images' part of the
-//! checksum, the load, the out-of-sync dump and the save, an image's removal, and the terrain type (deep and shallow
+//! checksum, the load, the out-of-sync dump and the save, and the terrain type (deep and shallow
 //! water from the tile's height and its corners). Each C++ call or member is a case of the lane B chain
 //! (EEMiniMap.cpp's `EECore9OpB3`). The map's Rust calls these bodies directly (`ee_gamecpp_tile_*`; EETile's C++
-//! forwards are gone since the scenario/RTS lane's round 4), and an image's removal from C++. The RTSTile part of the
+//! forwards are gone since the scenario/RTS lane's round 4), with image removal handled by the simulation. The RTSTile part of the
 //! checksum, load, dump and save is rts tile.rs', called directly.
 //!
 //! Simulation code (RUST_PLAN 2.1): the terrain type's comparisons are the C++'s.
@@ -13,7 +13,11 @@ use std::ffi::c_void;
 
 use ee_base::fs::{CppFile, FsFile};
 
-use ee_sim::units::dop_calls::{ee_units_dop_call, EE_UNITS_DC_SAVE};
+#[cfg(not(test))]
+use ee_sim::units::dm_body;
+use ee_sim::units::dop_calls;
+use ee_sim::units::obj_fields::DoppelgangerView;
+use ee_sim::world::game_hooks::GameWorld;
 
 use super::{fwrite_bytes, P};
 use crate::rts::tile as rts_tile;
@@ -39,17 +43,28 @@ fn images(tile: P) -> Vec<ee_sim::ids::DoppelgangerId> {
     super::map::tile_doppelgangers(tile)
 }
 
-/// A building image's unit's id.
-fn image_unit_id(d: ee_sim::ids::DoppelgangerId) -> u32 {
-    // SAFETY: the unit's record
-    crate::gamecpp::records::un_rts_mut(crate::gamecpp::records::dop::unit(d)).mUnitID
+/// Capture each building image's unit ID in tile order before doing any I/O.
+fn image_unit_ids(owner: &dyn GameWorld, tile: P) -> Vec<u32> {
+    let images = images(tile);
+    if images.is_empty() {
+        return Vec::new();
+    }
+    owner.inspect(|world| {
+        images
+            .into_iter()
+            .map(|id| {
+                let image = DoppelgangerView::new(world, id).expect("live tile image");
+                image.unit().expect("live image unit").rts.mUnitID
+            })
+            .collect()
+    })
 }
 
 /// EETile::GetChecksum: the tile's base checksum plus the unit ids of its building images.
-pub fn tile_checksum(t: P, players: u32) -> i32 {
+pub fn tile_checksum(owner: &dyn GameWorld, t: P, players: u32) -> i32 {
     let mut sum: i32 = 0;
-    for d in images(t) {
-        sum = sum.wrapping_add(image_unit_id(d) as i32);
+    for id in image_unit_ids(owner, t) {
+        sum = sum.wrapping_add(id as i32);
     }
     base(|c| rts_tile::checksum(c, t as usize, players)).wrapping_add(sum)
 }
@@ -62,67 +77,47 @@ pub fn tile_load(t: P, major: u32, minor: u32, file: P, players: u32) -> i32 {
     if result == 0 {
         for _ in 0..count {
             #[cfg(not(test))]
-            let d = ee_sim::units::dm_body::game::ee_units_dm_body(
-                ee_sim::units::dm_body::EE_UNITS_DM_DO_LOAD,
-                file as *mut c_void,
+            dm_body::load(
+                &mut dm_body::game::Game::for_owner(crate::sim_world::cell()),
+                file as u64,
                 major as i64,
                 minor as i64,
-                0,
-            ) as P;
+                t as u64,
+            );
             #[cfg(test)]
-            let d: P = {
-                let _ = (major, minor);
-                0
-            };
-            // the loaded doppelganger crosses the manager's integer answer as its id (`to_raw`)
-            ee_sim::units::obj_fields::set_doppelganger_tile(d as u64, t as u64);
+            let _ = (major, minor);
         }
     }
     result
 }
 
 /// EETile::Dump: the building images' unit ids, then the base state, to the out-of-sync dump.
-pub fn tile_dump(t: P, file: P, players: u32) {
-    for (i, d) in images(t).into_iter().enumerate() {
-        let s = format!("Doppelganger {} has unit id of {}\n", i as u32, image_unit_id(d));
+pub fn tile_dump(owner: &dyn GameWorld, t: P, file: P, players: u32) {
+    for (i, id) in image_unit_ids(owner, t).into_iter().enumerate() {
+        let s = format!("Doppelganger {} has unit id of {}\n", i as u32, id);
         fwrite_bytes(file, s.as_bytes());
     }
     base(|c| rts_tile::dump(c, t as usize, file, players));
 }
 
-/// EETile::RemoveDoppelganger: the image removed from the tile, if it is there.
-pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: ee_sim::ids::DoppelgangerId) {
-    let t = tile as P;
-    if let Some(i) = images(t).iter().position(|&d| d == image) {
-        // SAFETY: live tile
-        super::records::at_head_mut::<ee_sim::world::Tile>(t, 0).remove_doppelganger_at(i);
-    }
-}
-
 /// EETile::Save: the tile and its valid building images that belong to it (or to none); the first error.
-pub fn tile_save(t: P, file: P, players: u32) -> i32 {
+pub(super) fn tile_save(owner: &crate::sim_world::WorldCell, t: P, file: P, players: u32) -> i32 {
     let mut result = base(|c| rts_tile::save(c, t as usize, file, players));
     if result == 0 {
-        let kept: Vec<ee_sim::ids::DoppelgangerId> = images(t)
-            .into_iter()
-            .filter(|&d| {
-                crate::gamecpp::records::dop::is_valid(d)
-                    && (crate::gamecpp::records::dop::tile(d) == 0 || crate::gamecpp::records::dop::tile(d) == t as P)
+        let ids = images(t);
+        let kept = if ids.is_empty() {
+            Vec::new()
+        } else {
+            owner.inspect(std::panic::Location::caller(), |world| {
+                ids.into_iter().filter_map(|id| dop_calls::ImageSave::capture(world, id, t as u64)).collect()
             })
-            .collect();
+        };
         result = CppFile(file as *mut c_void).write_i32(kept.len() as u32 as i32) as i32;
-        if result == 0 {
-            let mut j = 0;
-            while j < kept.len() && result == 0 {
-                result = ee_units_dop_call(
-                    EE_UNITS_DC_SAVE,
-                    kept[j].to_raw(),
-                    core::ptr::with_exposed_provenance_mut::<c_void>(file),
-                    0,
-                    0,
-                ) as i32;
-                j += 1;
+        for image in kept {
+            if result != 0 {
+                break;
             }
+            result = image.write(CppFile(core::ptr::with_exposed_provenance_mut(file))) as i32;
         }
     }
     result

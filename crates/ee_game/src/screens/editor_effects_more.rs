@@ -219,7 +219,7 @@ fn media<H: SeplHost + ?Sized>(c: &mut Fx<H>, k: u32, slot: u32) {
             c.show_amount(x, y);
             label(c, 6, IDS_TRIGGER_SCREEN_TAB_OBJECT, 10.0, 690.0, 200.0, 20.0);
             let y = c.bottom(Caption, 6) + 2.0;
-            c.show_target(1, [10.0, y], 200, Some((MODE_OBJECT, NAMES_OBJECTS)));
+            c.show_target(1, [10.0, y], 200, Some((MODE_OBJECT, NameList::Objects)));
         }
         // send chat message (`EESETSETMediaSendMessage`)
         (3, EE_SCREENS_SEET_STORE) => {
@@ -649,7 +649,7 @@ impl AiTypes {
                 c.set_checked(0, e.mIsAttack);
                 c.set_checked(1, e.mUsesFavorites);
                 let added = c.objects();
-                let names = c.names(NAMES_OBJECTS);
+                let names = c.names(NameList::Objects);
                 c.model.lock().trigger_draft.military.load(names, added);
                 c.bind_pair(0, RadioAction::Scenario);
             }
@@ -871,16 +871,13 @@ impl AiTypes {
                 for (_, list) in lists {
                     list.clear();
                 }
-                let n = c.op(EE_SCREENS_SEET_OP_UNIT_TYPE_COUNT, 0, 0, 0, 0).max(0);
-                for i in 0..n {
-                    let (domain, ty) = c.unit_type(i as u32);
-                    let list = match domain {
-                        EE_SCREENS_SEET_D_AIR => &self.air,
-                        EE_SCREENS_SEET_D_SEA => &self.sea,
-                        EE_SCREENS_SEET_D_LAND => &self.land,
-                        _ => continue,
+                for entry in c.h.scenario_unit_types() {
+                    let list = match FavoriteDomain::of(entry.domains) {
+                        FavoriteDomain::Air => &self.air,
+                        FavoriteDomain::Sea => &self.sea,
+                        FavoriteDomain::Land => &self.land,
                     };
-                    list.push(ty);
+                    list.push(entry.unit_type);
                 }
                 let y = c.player_rect(0)[3] + 5.0;
                 label(c, 3, IDS_FAVORITE_AIR, 10.0, y, 200.0, 20.0);
@@ -983,7 +980,7 @@ fn build_object<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
         EE_SCREENS_SEET_SHOW => {
             label(c, 3, IDS_TRIGGER_SCREEN_TAB_OBJECT, 405.0, 641.0, 200.0, 20.0);
             let y = c.bottom(Caption, 3) + 3.0;
-            c.show_target(1, [405.0, y], 200, Some((MODE_OBJECT, NAMES_OBJECTS)));
+            c.show_target(1, [405.0, y], 200, Some((MODE_OBJECT, NameList::Objects)));
         }
         _ => {}
     }

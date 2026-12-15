@@ -1,10 +1,9 @@
-//! Safe Rust entry points for the game's shared rules, `.civ` reader, and animal lookup
+//! Safe Rust entry points for the game's shared rules and `.civ` reader
 //! (formerly the C-ABI layer in `include/rust/ee_rust.h`).
 
 use crate::node::Kind;
 use crate::rules::Rules;
 use crate::text;
-use std::ffi::c_void;
 use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// A keyed .civ text's upgrades: each key with its line.
@@ -31,11 +30,6 @@ pub fn civ_read(text: &[u8], w: &[u8]) -> Result<(Vec<u8>, CivKeys), Vec<u8>> {
         }
     }
     Ok((name, keys))
-}
-
-/// `EEAnimal::Find`: the last animal type of a unit type, or null.
-pub fn ee_data_animal_find(unit_type: i32) -> *mut c_void {
-    crate::db_tables::find_animal(unit_type)
 }
 
 // ------------------------------------------------------------------------------------------------ rules

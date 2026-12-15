@@ -5,7 +5,7 @@
 
 use core::ffi::c_void;
 
-use crate::gamecpp::globals::{get, have, set};
+use crate::gamecpp::globals::{get, have};
 use crate::screens::game_cpp::EeScreensShimULongOut;
 
 // ---- the globals
@@ -31,26 +31,24 @@ pub(crate) fn uim_has_manager() -> bool {
 pub(crate) fn sh_has_user_interface() -> bool {
     have!(gUserInterface)
 }
-pub(crate) fn mm_free_camera() -> bool {
-    get!(gFreeCamera)
-}
-pub(crate) fn ug_free_camera() -> bool {
-    get!(gFreeCamera)
-}
 pub(crate) fn ug_sight_on() {
-    set!(gSightUpdatesEnabled, true);
+    let _guard = crate::gamecpp::WorldReadGuard::acquire();
+    ee_sim::units::uu_cases::set_sight_updates(true);
 }
 
 // ---- other modules' exports
 
-pub(crate) fn ghost_count() -> u32 {
-    ee_sim::app::ghosts::ee_app_ghost_count() as u32
+pub(crate) fn ghost_count(rec: &super::hud_direct::FormCallHead) -> u32 {
+    rec.owner.map_or(0, |owner| owner.inspect(std::panic::Location::caller(), ee_sim::app::ghosts::count_in) as u32)
 }
-pub(crate) fn sh_ghost_count() -> u32 {
-    ghost_count()
-}
-pub(crate) fn pt_node_build_time(node: usize) -> i64 {
-    crate::tech_tree::objects::ee_gamecpp_tech_obj_build_time(crate::tech_tree::objects::live(node)) as i64
+pub(crate) fn pt_node_build_time(owner: Option<&crate::sim_world::WorldCell>, node: usize) -> i64 {
+    let node = crate::tech_tree::objects::live(node);
+    match owner {
+        Some(owner) => owner
+            .inspect(std::panic::Location::caller(), |world| ee_sim::tech::tree_objects::build_time(world, node))
+            as i64,
+        None => crate::tech_tree::objects::node_build_time(node),
+    }
 }
 pub(crate) fn sbt_node_hot_key(node: usize) -> usize {
     use crate::tech_tree::objects::{live, nd};
@@ -58,8 +56,11 @@ pub(crate) fn sbt_node_hot_key(node: usize) -> usize {
 }
 /// `ee_gamecpp_order_at_cursor(&GE2DPoint(x, y), NULL)`.
 pub(crate) fn md_order_at_none(x: f32, y: f32) {
+    let Some(ui) = super::ui_objects::ui() else { return };
     let point = ee_base::math::types::Ge2DPoint { x, y };
     crate::gamecpp::utilities::ee_gamecpp_order_at_cursor(
+        ui.owner,
+        &ui.session,
         core::ptr::from_ref(&point).cast::<c_void>(),
         core::ptr::null_mut(),
     );
@@ -67,9 +68,6 @@ pub(crate) fn md_order_at_none(x: f32, y: f32) {
 /// Split the HUD timer into whole minutes and remaining seconds.
 pub(crate) fn mg_minutes_seconds(time: u32, minutes: EeScreensShimULongOut, seconds: EeScreensShimULongOut) {
     (*minutes.0, *seconds.0) = crate::physics::minutes_and_seconds(get!(gPhysics), time);
-}
-pub(crate) fn ug_collect_computers() {
-    ee_sim::ai::next_game::schedule::ee_ai_collect_computer_players()
 }
 pub(crate) fn civ_builder_button_blinking(blinking: bool) {
     crate::screens::civ_whole_ffi::ee_screens_cb_set_blinking(blinking);

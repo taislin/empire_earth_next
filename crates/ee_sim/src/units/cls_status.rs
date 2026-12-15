@@ -12,12 +12,7 @@
 // written (they differ from the flipped comparison and `clamp` for a NaN).
 #![allow(clippy::unnecessary_cast, clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)]
 
-use crate::units::step::{
-    EeUnitsCamoEvent, EeUnitsPowerIn, EeUnitsPowerOut, EE_UNITS_CAMO_CAMOUFLAGED_OFF, EE_UNITS_CAMO_CAMOUFLAGED_ON,
-    EE_UNITS_CAMO_CLOAKABLE_OFF, EE_UNITS_CAMO_CLOAKABLE_ON, EE_UNITS_CAMO_CLOAKED_OFF, EE_UNITS_CAMO_CLOAKED_ON,
-    EE_UNITS_CAMO_HIDE, EE_UNITS_CAMO_MAX_EVENTS, EE_UNITS_CAMO_SET_SECOND, EE_UNITS_CAMO_SET_TIMER,
-    EE_UNITS_CAMO_SHOW,
-};
+use crate::units::step::{self, CamouflageEvent, EeUnitsPowerIn, UnitStep};
 use crate::units::unit_fields::EeUnitsComplexUnitFields;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 
@@ -39,6 +34,7 @@ fn bits(f: f32) -> u32 {
 /// The physics' clock: `mTickTimeMs`, `GetTickTime()`, `mGameTime`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clock {
+    pub cinematic: bool,
     pub tick_ms: i64,
     pub tick_time: f32,
     pub game_time: i64,
@@ -91,11 +87,14 @@ impl From<&EeUnitsComplexUnitFields> for StatusFields {
 
 /// Read together before consulting the clock or applying any events.
 pub struct CamouflageStart {
+    pub capture: Option<std::sync::Arc<crate::app::capture::Recording>>,
     pub id: u32,
     pub unit_type: u64,
     pub timer: u32,
     pub second: u32,
     pub no_vital: bool,
+    pub tick_ms: i64,
+    pub events: Vec<CamouflageEvent>,
 }
 
 /// The world the status ticks ask (the game's: cls_status_host.rs).
@@ -105,13 +104,10 @@ pub trait StatusHost {
     fn edit_cx(&mut self, obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields));
     fn unit_meta(&mut self, obj: u64) -> UnitMeta;
     fn stats(&mut self, unit: u64) -> EeUnitsUnitClassUpgradeFields;
-    fn land_building(&mut self, class: u64) -> bool;
     fn class_fields(&mut self, class: u64) -> crate::units::unit_class_fields::EeUnitsUnitClassFields;
     fn camouflage_start(&mut self, unit: u64) -> CamouflageStart;
-    fn clock(&mut self) -> Clock;
-    /// `gWorld.mInCinematic`, `EEGetRules().mCombat.mPowerRegenerationInterval`
-    fn in_cinematic(&mut self) -> bool;
-    fn power_interval(&mut self) -> i64;
+    /// Snapshot the unit again after cloak detection has run its callbacks.
+    fn fade_state(&mut self, unit: u64, capitol: bool) -> (StatusFields, bool, Clock);
     /// `EEIsCloakedEnemyOf(unit, gWorld.GetCurrentPlayer())`; the mini map's move of the unit onto (`show`) or off
     /// its tile
     fn cloaked_enemy(&mut self, unit: u64) -> bool;
@@ -123,8 +119,9 @@ pub trait StatusHost {
     /// the class's `UpdateCloakDetection(unit)`
     fn cloak_detection(&mut self, class: u64, unit: u64);
     /// TEST ONLY: whether the capture runs; `EEUnitStepNote(kind, id, words)`
-    fn noting(&mut self) -> bool;
-    fn note(&mut self, kind: u32, id: u32, words: &[u32]);
+    fn note(&mut self, recording: &crate::app::capture::Recording, kind: u32, id: u32, words: &[u32]) {
+        recording.unit_notes().step(kind, id, words);
+    }
     /// ee_units step.rs' `ee_units_step_camouflage` and `ee_units_step_power` (over the unit store)
     /// `HasEffect(8)`: the area effects' cloak radius (`mAffectingAreaEffects.ApplyModifiers(3, 0, out, unit)`)
     fn area_cloak_radius(&mut self, unit: u64) -> Option<i64>;
@@ -134,31 +131,6 @@ pub trait StatusHost {
     fn position(&mut self, obj: u64) -> [f32; 3];
     fn units_near(&mut self, point: [f32; 3], radius: f32) -> Vec<u64>;
     fn enemy(&mut self, player: u64, id: i32) -> bool;
-    /// the unit's `GetMaxVelocity()`; `gPhysics->mRandom.Generate()`, `gPhysics->GetRandom(min, max)`
-    fn max_velocity(&mut self, unit: u64) -> f32;
-    fn random(&mut self) -> f32;
-    fn random_range(&mut self, min: f32, max: f32) -> f32;
-    #[allow(clippy::too_many_arguments)] // the decision's inputs
-    fn step_camouflage(
-        &mut self,
-        id: u32,
-        unit: u64,
-        timer: u32,
-        second: u32,
-        no_vital: bool,
-        tick_ms: i64,
-    ) -> Vec<EeUnitsCamoEvent>;
-    #[allow(clippy::too_many_arguments)] // the decision's inputs
-    fn step_power(
-        &mut self,
-        id: u32,
-        unit: u64,
-        power: i64,
-        timer: i64,
-        built: bool,
-        land: bool,
-        inp: &EeUnitsPowerIn,
-    ) -> EeUnitsPowerOut;
 }
 
 /// `CamouflageNote`'s 48 words at most.
@@ -175,78 +147,54 @@ impl Words {
 /// `EEUnitClass::UpdateCamouflageTimer(unit)`: the timers' events (the mini map's move only when the unit is then
 /// a cloaked enemy of the local player), then for a cloakable unit the detection and the cloak's fade.
 pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let CamouflageStart { id, unit_type, timer, second, no_vital } = h.camouflage_start(unit);
+    let CamouflageStart { capture, id, unit_type, timer, second, no_vital, tick_ms, events } = h.camouflage_start(unit);
     let mut note = Words(Vec::new());
-    let noting = h.noting() && ((timer & 0x7fff_ffff) > 0 || second > 0);
-    let clock = h.clock();
+    let noting = capture.as_deref().filter(|_| (timer & 0x7fff_ffff) > 0 || second > 0);
     note.add(timer);
     note.add(second);
     note.add(u32::from(no_vital));
-    note.add(clock.tick_ms as u32);
-    let events = h.step_camouflage(id, unit, timer, second, no_vital, clock.tick_ms);
-    for e in events.iter().take(EE_UNITS_CAMO_MAX_EVENTS) {
-        match e.code {
-            EE_UNITS_CAMO_SHOW | EE_UNITS_CAMO_HIDE => {
-                let moved = h.cloaked_enemy(unit);
-                if moved {
-                    h.mini_map_move(unit, e.code == EE_UNITS_CAMO_SHOW);
+    note.add(tick_ms as u32);
+    for event in events.into_iter().take(16) {
+        let (mut code, value) = event.note_words();
+        match event {
+            CamouflageEvent::MapVisible(show) => {
+                if h.cloaked_enemy(unit) {
+                    h.mini_map_move(unit, show);
+                    code |= 0x100;
                 }
-                note.add(e.code | if moved { 0x100 } else { 0 });
             }
-            EE_UNITS_CAMO_CLOAKABLE_OFF | EE_UNITS_CAMO_CLOAKABLE_ON => {
-                h.set_cloakable_chain(unit, e.code == EE_UNITS_CAMO_CLOAKABLE_ON);
-                note.add(e.code);
-            }
-            EE_UNITS_CAMO_CLOAKED_OFF | EE_UNITS_CAMO_CLOAKED_ON => {
-                h.set_cloaked_chain(unit, e.code == EE_UNITS_CAMO_CLOAKED_ON);
-                note.add(e.code);
-            }
-            EE_UNITS_CAMO_CAMOUFLAGED_OFF | EE_UNITS_CAMO_CAMOUFLAGED_ON => {
-                // `SetCamouflaged`: the timer's top bit
+            CamouflageEvent::Cloakable(on) => h.set_cloakable_chain(unit, on),
+            CamouflageEvent::Cloaked(on) => h.set_cloaked_chain(unit, on),
+            CamouflageEvent::Camouflaged(on) => {
                 h.edit_cx(unit, &mut |cx| {
-                    let t = cx.mCamouflageTimer as u32;
-                    let t = if e.code == EE_UNITS_CAMO_CAMOUFLAGED_ON { t | 0x8000_0000 } else { t & 0x7fff_ffff };
-                    cx.mCamouflageTimer = t as _;
+                    let timer = cx.mCamouflageTimer as u32;
+                    cx.mCamouflageTimer = if on { timer | 0x8000_0000 } else { timer & 0x7fff_ffff } as _;
                 });
-                note.add(e.code);
             }
-            EE_UNITS_CAMO_SET_TIMER => {
-                h.edit_cx(unit, &mut |cx| cx.mCamouflageTimer = e.value as _);
-                note.add(e.code);
-                note.add(e.value);
-            }
-            EE_UNITS_CAMO_SET_SECOND => {
-                h.edit_cx(unit, &mut |cx| cx.mU32C = e.value as _);
-                note.add(e.code);
-                note.add(e.value);
-            }
-            _ => {}
+            CamouflageEvent::Timer(t) => h.edit_cx(unit, &mut |cx| cx.mCamouflageTimer = t as _),
+            CamouflageEvent::SecondTimer(t) => h.edit_cx(unit, &mut |cx| cx.mU32C = t as _),
+        }
+        note.add(code);
+        if let Some(v) = value {
+            note.add(v);
         }
     }
-    if noting {
+    if let Some(recording) = noting {
         let status = h.status(unit);
         note.add(status.timer as u32);
         note.add(status.second as u32);
-        h.note(STEP_CAMOUFLAGE, id, &note.0);
+        h.note(recording, STEP_CAMOUFLAGE, id, &note.0);
     }
     if !h.status(unit).cloakable {
         return;
     }
     h.cloak_detection(class, unit);
-    let status = h.status(unit);
+    let (status, visible_capitol, clock) = h.fade_state(unit, unit_type == T_CAPITOL);
     let before = status.opacity;
     let cloaked = status.cloakable && status.cloaked;
-    let power = h.stats(unit).mPower;
-    let pulse = unit_type == T_CAPITOL && power > 0 && !h.cloaked_enemy(unit) && status.pulse;
-    let clock = h.clock();
-    let opacity = crate::units::step::ee_units_step_cloak_fade(
-        before,
-        u8::from(cloaked),
-        clock.tick_time,
-        u8::from(pulse),
-        clock.game_time,
-    );
-    if h.noting() {
+    let pulse = visible_capitol && status.pulse;
+    let opacity = crate::units::step::cloak_fade(before, cloaked, clock.tick_time, pulse, clock.game_time);
+    if let Some(recording) = capture.as_deref() {
         let words = [
             bits(before),
             u32::from(cloaked),
@@ -255,61 +203,83 @@ pub fn update_camouflage_timer<H: StatusHost + ?Sized>(h: &mut H, class: u64, un
             clock.game_time as u32,
             bits(opacity),
         ];
-        h.note(STEP_CLOAK_FADE, id, &words);
+        h.note(recording, STEP_CLOAK_FADE, id, &words);
     }
     h.set_opacity_chain(unit, opacity);
 }
 
-/// `EEUnitClass::RegeneratePower(unit)`: the regeneration over the unit store (step.rs `step_power`), its writes
-/// through the C++'s setters' stores.
-pub fn regenerate_power<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    let meta = h.unit_meta(unit);
-    let s = h.stats(unit);
-    let in_cinematic = h.in_cinematic();
-    let land = h.land_building(class);
-    let clock = h.clock();
-    let interval = h.power_interval();
-    let status = h.status(unit);
-    let mut words = [
-        s.mPowerRegeneration as u32,
-        s.mPower as u32,
-        u32::from(in_cinematic),
-        u32::from(land),
-        u32::from(status.built),
-        status.power as u32,
-        status.regen_timer as u32,
-        clock.tick_ms as u32,
-        interval as u32,
-        0,
-        0,
-        0,
-        0,
-    ];
-    let inp = EeUnitsPowerIn {
-        regeneration: s.mPowerRegeneration as i64,
-        max_power: s.mPower as i64,
-        in_cinematic: u8::from(in_cinematic),
-        interval,
-        tick_ms: clock.tick_ms,
-    };
-    let out = h.step_power(meta.id, unit, status.power as i64, status.regen_timer as i64, status.built, land, &inp);
-    if out.write != 0 {
-        h.edit_cx(unit, &mut |cx| {
-            if out.set_power != 0 && cx.mPower as i64 != out.power {
-                cx.mPower = out.power as _;
+impl UnitStep<'_> {
+    /// The store may override the unit members. Apply its result to the
+    /// original arena generation, then capture the actual post-write values.
+    pub(super) fn power(self, class: u64, clock: Clock, interval: i64) {
+        let UnitStep { world, handle, key, id, capture } = self;
+        let unit = key.and_then(|key| world.units().get(key));
+        let s = unit
+            .and_then(|u| world.upgrade(crate::ids::StatsHandle::opt_u64(u.unit.mStats)))
+            .map(|s| s.fields)
+            .unwrap_or_default();
+        let land = world
+            .unit_classes()
+            .by_handle(class)
+            .is_some_and(|c| crate::units::cls_dispatch::is_land_building(c.fields.mCategory as usize));
+        let in_cinematic = clock.cinematic;
+        let status = unit.map(|u| StatusFields::from(&u.complex)).unwrap_or_default();
+        let mut words = [
+            s.mPowerRegeneration as u32,
+            s.mPower as u32,
+            u32::from(in_cinematic),
+            u32::from(land),
+            u32::from(status.built),
+            status.power as u32,
+            status.regen_timer as u32,
+            clock.tick_ms as u32,
+            interval as u32,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let inp = EeUnitsPowerIn {
+            regeneration: s.mPowerRegeneration as i64,
+            max_power: s.mPower as i64,
+            in_cinematic: u8::from(in_cinematic),
+            interval,
+            tick_ms: clock.tick_ms,
+        };
+        let member = crate::units::store::EeUnitRecord {
+            power: i64::from(status.power),
+            power_regen_timer: i64::from(status.regen_timer),
+            built: u8::from(status.built),
+            land_building: u8::from(land),
+            ..Default::default()
+        };
+        let out =
+            world.with_unit_store_ctx(|s, d| step::step_power(s, &mut d.unit_notes().reads, id, handle, &member, &inp));
+        if out.write != 0 {
+            if let Some(u) = key.and_then(|key| world.units_mut().get_mut(key)) {
+                let cx = &mut u.complex;
+                if out.set_power != 0 && i64::from(cx.mPower) != out.power {
+                    cx.mPower = out.power as i32;
+                }
+                if i64::from(cx.mPowerRegenTimer) != out.regen_timer {
+                    cx.mPowerRegenTimer = out.regen_timer as i32;
+                }
             }
-            if cx.mPowerRegenTimer as i64 != out.regen_timer {
-                cx.mPowerRegenTimer = out.regen_timer as _;
+        }
+        if capture {
+            let after = key.and_then(|key| world.units().get(key));
+            words[9] = u32::from(out.write);
+            words[10] = u32::from(out.set_power);
+            if let Some(u) = after {
+                if out.set_power != 0 {
+                    words[11] = u.complex.mPower as u32;
+                }
+                if out.write != 0 {
+                    words[12] = u.complex.mPowerRegenTimer as u32;
+                }
             }
-        });
-    }
-    if h.noting() {
-        let status = h.status(unit);
-        words[9] = u32::from(out.write);
-        words[10] = u32::from(out.set_power);
-        words[11] = if words[10] != 0 { status.power as u32 } else { 0 };
-        words[12] = if words[9] != 0 { status.regen_timer as u32 } else { 0 };
-        h.note(STEP_POWER, meta.id, &words);
+            world.shared.recording.unit_notes().step(STEP_POWER, id, &words);
+        }
     }
 }
 
@@ -364,28 +334,39 @@ pub fn update_cloak_detection<H: StatusHost + ?Sized>(h: &mut H, class: u64, uni
     }
 }
 
-/// `EEUnitClass::UnitDamaged(unit, attacker, damage)`: a moving, living space unit rocks by a random roll to
-/// either side, clamped to the maximum roll.
-pub fn unit_damaged<H: StatusHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
-    const MIN_ROLL: f32 = 0.05;
-    const MAX_ROLL: f32 = 0.2;
-    let domains = h.class_fields(class).mDomains;
-    if domains & 8 == 0 || unit == 0 || !(h.max_velocity(unit) > 0.0) {
-        return;
+/// Snapshot the victim's class and its complex unit together. The RNG and
+/// the resulting roll update must run after releasing the world.
+pub struct DamageRoll {
+    unit: u64,
+    random: std::sync::Arc<ee_base::random::RandomStream>,
+}
+
+impl DamageRoll {
+    pub fn prepare(world: &crate::World, victim: &crate::world::Unit) -> Option<Self> {
+        if world.class(victim.unit.mUnitClass?)?.fields.mDomains & 8 == 0 {
+            return None;
+        }
+        let unit = world.units().get(victim.unit.mComplexUnit?)?;
+        (unit.unit.mHitPoints > 0 && crate::units::pm_flight::rates_in(world, unit).linear.max > 0.)
+            .then(|| Self { unit: unit.as_handle(), random: world.shared.random.clone() })
     }
-    if !(h.unit_meta(unit).hit_points > 0) {
-        return;
+
+    /// `EEUnitClass::UnitDamaged` rocks a moving, living space unit to either side.
+    pub(super) fn apply_to<H: StatusHost + ?Sized>(self, h: &mut H) {
+        const MIN_ROLL: f32 = 0.05;
+        const MAX_ROLL: f32 = 0.2;
+        let unit = self.unit;
+        let (min, max) = if self.random.generate() < 0.5 { (MIN_ROLL, MAX_ROLL) } else { (-MAX_ROLL, -MIN_ROLL) };
+        let delta = self.random.generate() * (max - min) + min;
+        let mut value = h.status(unit).roll;
+        value += delta;
+        if value > MAX_ROLL {
+            value = MAX_ROLL;
+        } else if value < -MAX_ROLL {
+            value = -MAX_ROLL;
+        }
+        h.edit_cx(unit, &mut |cx| cx.mRoll = value);
     }
-    let delta =
-        if h.random() < 0.5 { h.random_range(MIN_ROLL, MAX_ROLL) } else { h.random_range(-MAX_ROLL, -MIN_ROLL) };
-    let mut value = h.status(unit).roll;
-    value += delta;
-    if value > MAX_ROLL {
-        value = MAX_ROLL;
-    } else if value < -MAX_ROLL {
-        value = -MAX_ROLL;
-    }
-    h.edit_cx(unit, &mut |cx| cx.mRoll = value);
 }
 
 #[cfg(test)]
@@ -401,14 +382,15 @@ mod tests {
         cx: Box<EeUnitsComplexUnitFields>,
         class: Box<EeUnitsUnitClassFields>,
         stats: Box<EeUnitsUnitClassUpgradeFields>,
-        events: Vec<EeUnitsCamoEvent>,
+        events: Vec<CamouflageEvent>,
         detection: Option<(bool, f32)>,
-        power: EeUnitsPowerOut,
         enemy: bool,
         near: Vec<u64>,
         log: Vec<String>,
         notes: Vec<(u32, Vec<u32>)>,
     }
+
+    const TEST_CLOCK: Clock = Clock { tick_ms: 125, tick_time: 0.125, game_time: 9000, cinematic: false };
 
     impl StatusHost for Mock {
         fn status(&mut self, _obj: u64) -> StatusFields {
@@ -431,9 +413,6 @@ mod tests {
         fn stats(&mut self, _unit: u64) -> EeUnitsUnitClassUpgradeFields {
             *self.stats
         }
-        fn land_building(&mut self, _class: u64) -> bool {
-            true
-        }
         fn class_fields(&mut self, _class: u64) -> EeUnitsUnitClassFields {
             *self.class
         }
@@ -453,32 +432,20 @@ mod tests {
         fn enemy(&mut self, _player: u64, _id: i32) -> bool {
             true
         }
-        fn max_velocity(&mut self, _unit: u64) -> f32 {
-            1.0
-        }
-        fn random(&mut self) -> f32 {
-            0.25
-        }
-        fn random_range(&mut self, min: f32, max: f32) -> f32 {
-            (min + max) * 0.5
-        }
         fn camouflage_start(&mut self, _unit: u64) -> CamouflageStart {
             CamouflageStart {
+                capture: Some(Default::default()),
                 id: self.rts.mUnitID,
                 unit_type: self.class.mUnitType as u64,
                 timer: self.cx.mCamouflageTimer,
                 second: self.cx.mU32C,
                 no_vital: false,
+                tick_ms: TEST_CLOCK.tick_ms,
+                events: self.events.clone(),
             }
         }
-        fn clock(&mut self) -> Clock {
-            Clock { tick_ms: 125, tick_time: 0.125, game_time: 9000 }
-        }
-        fn in_cinematic(&mut self) -> bool {
-            false
-        }
-        fn power_interval(&mut self) -> i64 {
-            5000
+        fn fade_state(&mut self, unit: u64, capitol: bool) -> (StatusFields, bool, Clock) {
+            (self.status(unit), capitol && self.stats.mPower > 0 && !self.cloaked_enemy(unit), TEST_CLOCK)
         }
         fn cloaked_enemy(&mut self, _unit: u64) -> bool {
             self.enemy
@@ -503,34 +470,8 @@ mod tests {
                 self.cx.mOpacity = opacity;
             }
         }
-        fn noting(&mut self) -> bool {
-            true
-        }
-        fn note(&mut self, kind: u32, _id: u32, words: &[u32]) {
+        fn note(&mut self, _: &crate::app::capture::Recording, kind: u32, _id: u32, words: &[u32]) {
             self.notes.push((kind, words.to_vec()));
-        }
-        fn step_camouflage(
-            &mut self,
-            _id: u32,
-            _unit: u64,
-            _t: u32,
-            _s: u32,
-            _v: bool,
-            _ms: i64,
-        ) -> Vec<EeUnitsCamoEvent> {
-            self.events.clone()
-        }
-        fn step_power(
-            &mut self,
-            _id: u32,
-            _u: u64,
-            _p: i64,
-            _t: i64,
-            _b: bool,
-            _l: bool,
-            _i: &EeUnitsPowerIn,
-        ) -> EeUnitsPowerOut {
-            self.power
         }
     }
 
@@ -540,10 +481,10 @@ mod tests {
         m.cx.mCamouflageTimer = 7;
         m.enemy = true;
         m.events = vec![
-            EeUnitsCamoEvent { code: EE_UNITS_CAMO_SET_TIMER, value: 3 },
-            EeUnitsCamoEvent { code: EE_UNITS_CAMO_CAMOUFLAGED_ON, value: 0 },
-            EeUnitsCamoEvent { code: EE_UNITS_CAMO_HIDE, value: 0 },
-            EeUnitsCamoEvent { code: EE_UNITS_CAMO_CLOAKABLE_ON, value: 0 },
+            CamouflageEvent::Timer(3),
+            CamouflageEvent::Camouflaged(true),
+            CamouflageEvent::MapVisible(false),
+            CamouflageEvent::Cloakable(true),
         ];
         update_camouflage_timer(&mut m, 0, 1);
         assert_eq!(m.cx.mCamouflageTimer as u32, 0x8000_0003);
@@ -576,17 +517,29 @@ mod tests {
 
     #[test]
     fn power_writes_and_notes() {
-        let mut m = Mock::default();
-        m.stats.mPowerRegeneration = 2;
-        m.stats.mPower = 10;
-        m.cx.mPower = 4;
-        m.cx.mPowerRegenTimer = 100;
-        m.cx.mIsBuilt = true;
-        m.power = EeUnitsPowerOut { write: 1, set_power: 1, power: 6, regen_timer: 5000 };
-        regenerate_power(&mut m, 0, 1);
-        assert_eq!(m.cx.mPower, 6);
-        assert_eq!(m.cx.mPowerRegenTimer, 5000);
-        assert_eq!(m.notes[0], (STEP_POWER, vec![2, 10, 0, 1, 1, 4, 100, 125, 5000, 1, 1, 6, 5000]));
+        let mut world = crate::World::new();
+        let mut class = crate::world::UnitClass::new();
+        class.fields.mCategory = 2;
+        let class = world.unit_classes_mut().insert(crate::ids::ClassId::new(5), class);
+        let mut stats = crate::world::unit_class_upgrade::UnitClassUpgrade::new(None);
+        stats.fields.mPowerRegeneration = 2;
+        stats.fields.mPower = 10;
+        let stats = world.register_upgrade(stats);
+        let mut unit = Box::new(crate::world::Unit::new(true));
+        unit.rts.mUnitID = 13;
+        unit.unit.mStats = crate::ids::StatsHandle::from_u64(stats);
+        unit.complex.mPower = 4;
+        unit.complex.mPowerRegenTimer = 100;
+        unit.complex.mIsBuilt = true;
+        let (id, handle) = world.units_mut().insert(unit, false);
+        let mut expected = crate::units::notes::Notes::default();
+        UnitStep::new(&mut world, handle, true).power(class, Clock { tick_ms: 125, ..Default::default() }, 5000);
+        let unit = world.units().get(id).unwrap();
+        assert_eq!(unit.complex.mPower, 6);
+        assert_eq!(unit.complex.mPowerRegenTimer, 5000);
+        assert_eq!(world.shared.recording.unit_notes().reads.unrecorded, 1);
+        expected.step(STEP_POWER, 13, &[2, 10, 0, 1, 1, 4, 100, 125, 5000, 1, 1, 6, 5000]);
+        assert_eq!(world.shared.recording.unit_notes().commit(2), expected.commit(2));
     }
 
     #[test]
@@ -609,14 +562,33 @@ mod tests {
     #[test]
     fn a_space_unit_rocks() {
         let mut m = Mock::default();
-        m.unit.mHitPoints = 1;
-        m.class.mDomains = 8;
+        let mut world = crate::World::new();
+        let id = crate::ids::ClassId::new(2);
+        let mut class = crate::world::UnitClass::new();
+        class.fields.mDomains = 8;
+        world.unit_classes_mut().insert(id, class);
+        let mut stats = crate::world::UnitClassUpgrade::new(None);
+        stats.fields.mMaxVelocity = 1.;
+        let mut moving = Box::new(crate::world::Unit::new(true));
+        moving.unit.mStats = crate::ids::StatsHandle::from_u64(world.register_upgrade(stats));
+        moving.unit.mHitPoints = 1;
+        let (complex, _) = world.units_mut().insert(moving, false);
+        let mut victim = crate::world::Unit::new(false);
+        victim.unit.mUnitClass = Some(id);
+        victim.unit.mComplexUnit = Some(complex);
         m.cx.mRoll = 0.1;
-        unit_damaged(&mut m, 0, 1);
+        world.shared.random.set_seed(1);
+        let roll = DamageRoll::prepare(&world, &victim).unwrap();
+        assert_eq!(world.shared.random.seed(), 1);
+        roll.apply_to(&mut m);
+        assert_eq!(world.shared.random.seed(), 1_210_316_419);
         assert_eq!(m.cx.mRoll, 0.2);
-        m.class.mDomains = 2;
+        world.class_mut(id).unwrap().fields.mDomains = 2;
         m.cx.mRoll = 0.0;
-        unit_damaged(&mut m, 0, 1);
+        assert!(DamageRoll::prepare(&world, &victim).is_none());
+        world.class_mut(id).unwrap().fields.mDomains = 8;
+        world.units_mut().get_mut(complex).unwrap().unit.mHitPoints = 0;
+        assert!(DamageRoll::prepare(&world, &victim).is_none());
         assert_eq!(m.cx.mRoll, 0.0);
     }
 }

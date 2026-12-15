@@ -1,219 +1,6 @@
-//! The goal host's compound operations split into the C++ statements they were (the units' lane, round 6; were
-//! EEUGRust.cpp's `GoalOp` cases): every goal body (rust_goal.rs, the kinds' modules, the combat goals) still asks
-//! the operation it asked (`EE_UNITS_GOAL_HOST_START_ACTION`, `..._CALAMITY_CLASS`, ...); [`split`], called by the
-//! base fields' wrapper (goal_obj.rs `base_host_op`) for every operation, answers a compound one here: its choices,
-//! loops and arithmetic in Rust, each C++ statement one `EE_UNITS_GOAL_HOST_X_*` case of `GoalOp`, asked in the
-//! original's order. The plain member reads are the world views' ([`GoalSplitHost::read`]).
-
+//! Resolve compound goal requests in the original statement order.
 use crate::units::rust_goal::*;
 use ee_base::math::types::Ge3DPoint;
-
-// ---- the statements (`GoalOp`'s `EE_UNITS_GOAL_HOST_X_*` cases; `a`, `b` the handles, `io` the rest)
-/// `a->StartAction(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_START_ACTION: i32 = 600;
-/// `EEUnitCast<EEComplexUnit>(gWorld.GetUnit(a))`
-pub const EE_UNITS_GOAL_HOST_X_FIND_COMPLEX: i32 = 601;
-/// `gWorld.GetUnit(a)`
-pub const EE_UNITS_GOAL_HOST_X_FIND_PLAIN: i32 = 602;
-/// `a->mActiveGroup->TellGroup(a, f[0..3])`
-pub const EE_UNITS_GOAL_HOST_X_TELL_GROUP: i32 = 603;
-/// (604..611: the typed file calls, Rust's: goal_obj.rs file_call)
-/// the context's `mText != NULL`
-pub const EE_UNITS_GOAL_HOST_X_HAS_TEXT: i32 = 612;
-/// `*mText += text`
-pub const EE_UNITS_GOAL_HOST_X_APPEND_TEXT: i32 = 613;
-/// `fputs(text, mDump)`
-pub const EE_UNITS_GOAL_HOST_X_APPEND_DUMP: i32 = 614;
-/// `a->mPlayer->mTechnologies->Get(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_PLAYER_TECH: i32 = 615;
-/// node `a`'s `mData->mCalamity`
-pub const EE_UNITS_GOAL_HOST_X_NODE_CALAMITY: i32 = 616;
-/// `EECalamityManager::GetInstance()->GetCalamityClass(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_CALAMITY_CLASS_OF: i32 = 617;
-/// calamity class `a`'s `GetTargetKind()`
-pub const EE_UNITS_GOAL_HOST_X_CALAMITY_TARGET_KIND: i32 = 618;
-/// calamity class `a`'s `GetCost()`
-pub const EE_UNITS_GOAL_HOST_X_CALAMITY_COST: i32 = 619;
-/// calamity class `a`'s `mRange`
-pub const EE_UNITS_GOAL_HOST_X_CALAMITY_RANGE: i32 = 620;
-/// `a->mPlayer->GetPlayerID()`
-pub const EE_UNITS_GOAL_HOST_X_UNIT_PLAYER_ID: i32 = 621;
-/// `CreateUnitCalamity(i[0], i[1], i[2], i[3])`
-pub const EE_UNITS_GOAL_HOST_X_CREATE_UNIT_CALAMITY: i32 = 622;
-/// `CreateLocationCalamity(i[0], i[1], i[2], i[3], i[4])`
-pub const EE_UNITS_GOAL_HOST_X_CREATE_LOCATION_CALAMITY: i32 = 623;
-/// `CreateGlobalCalamity(i[0], i[1], i[3])`
-pub const EE_UNITS_GOAL_HOST_X_CREATE_GLOBAL_CALAMITY: i32 = 624;
-/// `EEIsInContactRange(a, b, f[0])`
-pub const EE_UNITS_GOAL_HOST_X_IN_CONTACT_RANGE: i32 = 625;
-/// `gContinentManager.GetPathAreaAt(a)`
-pub const EE_UNITS_GOAL_HOST_X_PATH_AREA_AT: i32 = 626;
-/// path area `a`'s `GetHullBounds().mTop`
-pub const EE_UNITS_GOAL_HOST_X_AREA_TOP: i32 = 627;
-/// `.mBottom`
-pub const EE_UNITS_GOAL_HOST_X_AREA_BOTTOM: i32 = 628;
-/// `.mLeft`
-pub const EE_UNITS_GOAL_HOST_X_AREA_LEFT: i32 = 629;
-/// `.mRight`
-pub const EE_UNITS_GOAL_HOST_X_AREA_RIGHT: i32 = 630;
-/// `gWorld.mMap->GetTile(i[0], i[1])`
-pub const EE_UNITS_GOAL_HOST_X_MAP_TILE: i32 = 631;
-/// `gWorld.mMap->IsEdgeTile(i[0], i[1])`
-pub const EE_UNITS_GOAL_HOST_X_EDGE_TILE: i32 = 632;
-/// tile `b`'s `IsVisibleTo(a->mPlayer)`
-pub const EE_UNITS_GOAL_HOST_X_TILE_VISIBLE: i32 = 633;
-/// `a->mUnitClass->mDomains`
-pub const EE_UNITS_GOAL_HOST_X_CLASS_DOMAINS: i32 = 634;
-/// `gWorld.mMap->mTerrainMesh.GetIsSpaceMap()`
-pub const EE_UNITS_GOAL_HOST_X_SPACE_MAP: i32 = 635;
-/// `a->mUnitClass->CanMoveOnTerrain(a, i[0])`
-pub const EE_UNITS_GOAL_HOST_X_CAN_MOVE_ON_TERRAIN: i32 = 636;
-/// `gMapWidth`
-pub const EE_UNITS_GOAL_HOST_X_MAP_WIDTH: i32 = 637;
-/// `gMapHeight`
-pub const EE_UNITS_GOAL_HOST_X_MAP_HEIGHT: i32 = 638;
-/// `gWorld.mMap->mL195614`
-pub const EE_UNITS_GOAL_HOST_X_MAP_L195614: i32 = 639;
-/// `gWorld.mMap->mL195610`
-pub const EE_UNITS_GOAL_HOST_X_MAP_L195610: i32 = 640;
-/// `a->mUnitClass->mUnitType`
-pub const EE_UNITS_GOAL_HOST_X_CLASS_UNIT_TYPE: i32 = 641;
-/// `gContinentManager.GetContinentAt(a)` (as an `EEAIArea*`)
-pub const EE_UNITS_GOAL_HOST_X_CONTINENT_AT: i32 = 642;
-/// `gContinentManager.GetRandomContinent(kContinentCategoryNone, gPhysics->mRandom)` (a draw)
-pub const EE_UNITS_GOAL_HOST_X_RANDOM_CONTINENT: i32 = 643;
-/// area `a`'s `GetRandomPoint()` into `i[0]`, `i[1]`
-pub const EE_UNITS_GOAL_HOST_X_AREA_RANDOM_POINT: i32 = 644;
-/// `EEFindNearbyTarget(a)`
-pub const EE_UNITS_GOAL_HOST_X_FIND_NEARBY_TARGET: i32 = 645;
-/// `a->mPlayer->NoticeForeignUnit(b)`
-pub const EE_UNITS_GOAL_HOST_X_NOTICE_FOREIGN_UNIT: i32 = 646;
-/// `a`'s class is a transport (`EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>` not NULL)
-pub const EE_UNITS_GOAL_HOST_X_IS_TRANSPORT: i32 = 647;
-/// the transport class's `CanUnloadAt(a, i[0], i[1])`
-pub const EE_UNITS_GOAL_HOST_X_TRANSPORT_CAN_UNLOAD_AT: i32 = 648;
-/// `EEIsTileFree(a, i[0], i[1])`
-pub const EE_UNITS_GOAL_HOST_X_TILE_FREE: i32 = 649;
-/// the transport class's `FindUnloadTiles(a, the four tiles of `text`)`
-pub const EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES: i32 = 650;
-/// the airplane class's `FindUnloadTiles`
-pub const EE_UNITS_GOAL_HOST_X_AIRPLANE_UNLOAD_TILES: i32 = 651;
-/// the transport class's `CanUnloadNear(a, a->GetCargo(0), the three tiles of `text`)`
-pub const EE_UNITS_GOAL_HOST_X_CAN_UNLOAD_NEAR: i32 = 652;
-/// `gSpaceUnloadSoundID`
-pub const EE_UNITS_GOAL_HOST_X_SPACE_UNLOAD_SOUND: i32 = 653;
-/// `EESoundObject::Get(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_SOUND_GET: i32 = 654;
-/// `a->mUnitClass->GetSoundParameters(a, b, &f[0], &f[1], &f[2])`
-pub const EE_UNITS_GOAL_HOST_X_SOUND_PARAMETERS: i32 = 655;
-/// sound `a`'s `Play(f[0], f[1], f[2])`
-pub const EE_UNITS_GOAL_HOST_X_SOUND_PLAY: i32 = 656;
-/// sound `a`'s `Play()`
-pub const EE_UNITS_GOAL_HOST_X_SOUND_PLAY_PLAIN: i32 = 657;
-/// `a->mWaypoints.empty()`
-pub const EE_UNITS_GOAL_HOST_X_NO_WAYPOINTS: i32 = 658;
-/// the transport class's `CanLoad(a, b)`
-pub const EE_UNITS_GOAL_HOST_X_TRANSPORT_CAN_LOAD: i32 = 659;
-/// the transport class's `FindRendezvousTiles(&` the shared complex unit list (goal_more.rs) `, a, the two tiles of `text`)`
-pub const EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS: i32 = 660;
-/// `a->mPlayer->GetTechTree()->Get(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_TECH_TREE_GET: i32 = 661;
-/// node `a`'s researched event's first effect's `mNewUnitClass`
-pub const EE_UNITS_GOAL_HOST_X_NODE_NEW_CLASS: i32 = 662;
-/// `gUnitClassTable[i[0]]`
-pub const EE_UNITS_GOAL_HOST_X_CLASS_TABLE: i32 = 663;
-/// class `a`'s `GetTechnology()`
-pub const EE_UNITS_GOAL_HOST_X_CLASS_TECHNOLOGY: i32 = 664;
-/// node `a`'s `GetIsAvailable()`
-pub const EE_UNITS_GOAL_HOST_X_NODE_AVAILABLE: i32 = 665;
-/// `b->CanTake(a, i[0])`
-pub const EE_UNITS_GOAL_HOST_X_CAN_TAKE: i32 = 666;
-/// `EEReplaceUnit(a, a->mPlayer->mPlayerID, class b)`
-pub const EE_UNITS_GOAL_HOST_X_REPLACE_UNIT: i32 = 667;
-/// node `a`'s `mData->mID`
-pub const EE_UNITS_GOAL_HOST_X_NODE_ID: i32 = 668;
-/// node `a`'s `mData->mKind`
-pub const EE_UNITS_GOAL_HOST_X_NODE_KIND: i32 = 669;
-/// node `a`'s `GetBuildTime()`
-pub const EE_UNITS_GOAL_HOST_X_NODE_BUILD_TIME: i32 = 670;
-/// `a->mPlayer`
-pub const EE_UNITS_GOAL_HOST_X_UNIT_PLAYER: i32 = 671;
-/// player `a`'s `mTechnologies != NULL`
-pub const EE_UNITS_GOAL_HOST_X_PLAYER_HAS_TECH: i32 = 672;
-/// player `a`'s `mTechnologies->Research(b->mUnitClass->GetTechnology(), NULL)`
-pub const EE_UNITS_GOAL_HOST_X_RESEARCH_CLASS: i32 = 673;
-/// player `a`'s `CheckButtonsPreloaded(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_CHECK_BUTTONS: i32 = 674;
-/// `a->SetBuilt(1, 1, 1)`
-pub const EE_UNITS_GOAL_HOST_X_SET_BUILT: i32 = 675;
-/// player `a`'s `mTechnologies->Get(i[0])->GetIsAvailable()`
-pub const EE_UNITS_GOAL_HOST_X_PLAYER_TECH_AVAILABLE: i32 = 676;
-/// `EECreateSpaceWallEnergyWall(a)`
-pub const EE_UNITS_GOAL_HOST_X_SPACE_WALL: i32 = 677;
-/// `gWorld.GetCurrentPlayer()`
-pub const EE_UNITS_GOAL_HOST_X_CURRENT_PLAYER: i32 = 678;
-/// `a->mStats->mCreationSound`
-pub const EE_UNITS_GOAL_HOST_X_CREATION_SOUND: i32 = 679;
-/// `gSoundManager->Play(sound a's sample, its volume, 0, 1, false, NULL)`
-pub const EE_UNITS_GOAL_HOST_X_PLAY_SAMPLE: i32 = 680;
-/// `gUIManager->GetMainGameForm()`
-pub const EE_UNITS_GOAL_HOST_X_MAIN_GAME_FORM: i32 = 681;
-/// `gUIManager->GetMainGameForm()->mRefreshGroup = true`
-pub const EE_UNITS_GOAL_HOST_X_REFRESH_GROUP: i32 = 682;
-/// `a->mNextPart`
-pub const EE_UNITS_GOAL_HOST_X_NEXT_PART: i32 = 683;
-/// `a->SetHitPoints(a->mStats->mMaxHitPoints)`
-pub const EE_UNITS_GOAL_HOST_X_FULL_HIT_POINTS: i32 = 684;
-/// `a->Kill(0, 0, 0)`
-pub const EE_UNITS_GOAL_HOST_X_KILL: i32 = 685;
-/// `a->GetPlayer()->ScaleCost(node b's GetCost(i[0], 0x20, 1.0f))`
-pub const EE_UNITS_GOAL_HOST_X_SCALED_COST: i32 = 686;
-/// `a->GetPlayer()->AddResource(i[0], i[1])`
-pub const EE_UNITS_GOAL_HOST_X_ADD_RESOURCE: i32 = 687;
-/// player `a`'s `mEvents.AddEvent(b's tile, 2, a, i[0], false)`
-pub const EE_UNITS_GOAL_HOST_X_ADD_EVENT: i32 = 688;
-/// the wonder's chat line (another player's `a` started `b`)
-pub const EE_UNITS_GOAL_HOST_X_WONDER_CHAT: i32 = 689;
-/// `a->mPlayer->LoadUnitClassMedia(b->mUnitClass->GetUnitType())`
-pub const EE_UNITS_GOAL_HOST_X_LOAD_CLASS_MEDIA: i32 = 690;
-/// `a->LoadMedia(false)`
-pub const EE_UNITS_GOAL_HOST_X_LOAD_MEDIA: i32 = 691;
-/// `gDataPreLoading->PostUnloadUnitClass(a's player id, a's unit type)`
-pub const EE_UNITS_GOAL_HOST_X_POST_UNLOAD_CLASS: i32 = 692;
-/// `a->PartFinished()`
-pub const EE_UNITS_GOAL_HOST_X_PART_FINISHED: i32 = 693;
-/// `a->mPlayer->IsHuman()`
-pub const EE_UNITS_GOAL_HOST_X_IS_HUMAN: i32 = 694;
-/// `a->mPlayer->mComputerPlayer`
-pub const EE_UNITS_GOAL_HOST_X_COMPUTER_PLAYER: i32 = 695;
-/// computer player `a`'s `mActiveGroup`
-pub const EE_UNITS_GOAL_HOST_X_CP_ACTIVE_GROUP: i32 = 696;
-/// selected group `a`'s `GetNumUnits()`
-pub const EE_UNITS_GOAL_HOST_X_GROUP_NUM_UNITS: i32 = 697;
-/// selected group `a`'s `Clear()`
-pub const EE_UNITS_GOAL_HOST_X_GROUP_CLEAR: i32 = 698;
-/// the basic citizen class's `FindStorage(a, i[0] != 0)`
-pub const EE_UNITS_GOAL_HOST_X_CITIZEN_FIND_STORAGE: i32 = 699;
-/// `a->mUnitClass->FindAction(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_FIND_ACTION: i32 = 700;
-/// `a->SetGoal(EEUGRust::NewAttackUnit(a, b, i[0] != 0, false), 1, 0)`
-pub const EE_UNITS_GOAL_HOST_X_SET_ATTACK_GOAL: i32 = 701;
-/// `EEFindLoadedGhost(a)`
-pub const EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST: i32 = 702;
-/// `EEFindLoadedGhostUnit(a)`
-pub const EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST_UNIT: i32 = 703;
-/// `a->DepleteResource(1)`
-pub const EE_UNITS_GOAL_HOST_X_DEPLETE_ONE: i32 = 704;
-/// `a->AddResourceAmount(1)`
-pub const EE_UNITS_GOAL_HOST_X_ADD_RESOURCE_AMOUNT: i32 = 705;
-/// `a->SetLastResource(b)`
-pub const EE_UNITS_GOAL_HOST_X_SET_LAST_RESOURCE: i32 = 706;
-/// `a->mStats->mGatherTimes[i[0]]`
-pub const EE_UNITS_GOAL_HOST_X_GATHER_TIME: i32 = 707;
-/// the game variant's `mWorkTimeFactor` into `f[0]`
-pub const EE_UNITS_GOAL_HOST_X_WORK_TIME_FACTOR: i32 = 708;
-/// `a->SetWorkTimer(i[0])`
-pub const EE_UNITS_GOAL_HOST_X_SET_WORK_TIMER: i32 = 709;
 
 /// `kMovementAir`
 const MOVEMENT_AIR: i64 = 1;
@@ -238,234 +25,340 @@ const HUNT_ACTION: i64 = 0x7e0;
 pub enum UnitRead {
     ActiveGroup,
     HitPoints,
-    ResourceAmount,
-    ResourceType,
     CommandType,
-    GarrisonCount,
-    CargoRoom,
-    IsDisabled,
-    Animation,
     TileX,
     TileY,
     Id,
 }
 
+/// The carrier and destination belong to the same simulation tick. Release
+/// both records before depositing, which can change the load and play audio.
+#[derive(Clone, Copy)]
+pub struct Deposit {
+    pub amount: i64,
+    pub carried: u64,
+    pub accepted: u64,
+}
+
+impl Deposit {
+    pub(super) fn read(world: &crate::World, unit: u64, container: u64) -> Option<Self> {
+        let carrier = world.units().get_by_handle(unit)?;
+        let amount = i64::from(carrier.unit.mResourceAmount);
+        if amount <= 0 {
+            return None;
+        }
+        let target = world.units().get_by_handle(container)?;
+        Some(Self {
+            amount,
+            carried: u64::from(carrier.unit.mResourceType),
+            accepted: u64::from(target.unit.mResourceType),
+        })
+    }
+    fn allowed(&self) -> bool {
+        self.amount > 0 && (self.accepted == RESOURCE_ANY || self.carried == self.accepted)
+    }
+}
+
+/// `kResourceAny`
+pub(super) const RESOURCE_ANY: u64 = 1;
+
+#[derive(Clone, Copy, Default)]
+pub struct GatherTime {
+    pub ticks: i32,
+    /// Stone uses raw ticks and never reads the game variant table.
+    variant: Option<usize>,
+}
+
+impl GatherTime {
+    pub(super) fn read(world: &crate::World, unit: u64, resource: u64) -> Self {
+        use crate::world::UnitView;
+        let target = UnitView::from_world_handle(world, resource).expect("a resource handle");
+        let land =
+            target.class_in(world).is_some_and(|c| crate::units::cls_dispatch::is_land_building(c.category() as usize));
+        let kind = target.resource_type();
+        let index = crate::units::uu_reads::resource_index(kind, target.has_tile_node(), land);
+        let ticks = UnitView::from_world_handle(world, unit)
+            .and_then(|u| u.stats())
+            .and_then(|s| s.upgrade().fields.mGatherTimes.get(index as usize).copied())
+            .unwrap_or_default();
+        Self { ticks, variant: (kind != RESOURCE_STONE).then(|| crate::world::view::game_variant_id(world)) }
+    }
+
+    fn scaled(self, scale: impl FnOnce(usize) -> f32) -> i32 {
+        self.variant.map_or(self.ticks, |id| ee_base::math::um::lrintf(scale(id) * self.ticks as f32))
+    }
+
+    fn work_ticks(self) -> i32 {
+        self.scaled(|id| ee_data::tables::game_variant(id).unwrap_or_default().mWorkTimeFactor)
+    }
+}
+
+use super::audio::Cue;
+use super::uc_body::UnitSound;
+
+#[derive(Clone, Copy)]
+pub enum GoalSound {
+    Spatial(i64),
+    Clock,
+    Creation,
+}
+
+#[cfg(not(test))]
+impl crate::units::cu_records::RecordQuery for GoalSound {
+    type Value = (Cue, u64);
+    fn resolve(self, world: &crate::World, unit: u64) -> Self::Value {
+        let id = match self {
+            Self::Spatial(id) => id,
+            Self::Clock => SOUND_WONDER_CLOCK,
+            Self::Creation => return (super::audio::UnitCue::Creation.resolve(world, unit), 0),
+        };
+        let class = world
+            .units()
+            .get_by_handle(unit)
+            .and_then(|u| u.unit.mUnitClass)
+            .and_then(|id| world.class(id))
+            .map_or(0, |c| c.as_handle());
+        (Cue::new(world, world.shared.sounds.handle(id as u32) as u64), class)
+    }
+}
+
+/// Ground units stay on their own continent. Space fighters may always
+/// sample another one, even when a terrain restriction would ground a flier.
+fn local_continent(domains: i64, space_blocked: bool, kind: impl FnOnce() -> i64) -> bool {
+    (domains & MOVEMENT_AIR == 0 || space_blocked) && kind() != UNIT_TYPE_SP15_SPACE_FIGHTER
+}
+
 /// What a split asks: the C++ statements (`raw`) and the Rust reads and calls.
 pub trait GoalSplitHost {
+    #[cfg(not(test))]
+    fn continent(&mut self, unit: u64) -> u64;
+    #[cfg(test)]
+    fn continent(&mut self, a: u64) -> u64 {
+        let h = self;
+        let domains = op0(h, GoalOp::ClassDomains, a, 0);
+        let blocked = domains & MOVEMENT_AIR != 0
+            && op0(h, GoalOp::SpaceMap, 0, 0) != 0
+            && op_ints(h, GoalOp::CanMoveOnTerrain, a, 0, &[12]) == 0;
+        let ground = local_continent(domains, blocked, || op0(h, GoalOp::ClassUnitType, a, 0));
+        (if ground { op0(h, GoalOp::ContinentAt, a, 0) } else { op0(h, GoalOp::RandomContinent, 0, 0) }) as u64
+    }
+    /// Create at the resource position and return the fire slot value.
+    #[cfg(not(test))]
+    fn beam_effect(&mut self, unit: u64, resource: u64) -> u32;
+    #[cfg(test)]
+    fn beam_effect(&mut self, _: u64, _: u64) -> u32 {
+        panic!("unexpected mining beam")
+    }
+    #[cfg(not(test))]
+    fn calamity_class(&mut self, unit: u64, io: &mut EeUnitsGoalIo) -> i64;
+    #[cfg(test)]
+    fn calamity_class(&mut self, unit: u64, io: &mut EeUnitsGoalIo) -> i64 {
+        let node = op_ints(self, GoalOp::PlayerTech, unit, 0, &[io.i[0]]) as u64;
+        if node == 0 {
+            return 0;
+        }
+        io.i[0] = op0(self, GoalOp::NodeCalamity, node, 0);
+        self.raw(GoalOp::CalamityClassOf, 0, 0, io)
+    }
+
+    #[cfg(not(test))]
+    fn goal_sound(&mut self, unit: u64, sound: GoalSound) -> (Cue, u64);
+    #[cfg(test)]
+    fn goal_sound(&mut self, unit: u64, sound: GoalSound) -> (Cue, u64) {
+        let id = match sound {
+            GoalSound::Spatial(id) => op_ints(self, GoalOp::SoundGet, 0, 0, &[id]),
+            GoalSound::Clock => op_ints(self, GoalOp::SoundGet, 0, 0, &[SOUND_WONDER_CLOCK]),
+            GoalSound::Creation => op0(self, GoalOp::CreationSound, unit, 0),
+        };
+        (Cue::mock(id as u64), 0)
+    }
+    #[cfg(not(test))]
+    fn sound_parameters(&mut self, source: UnitSound) -> [f32; 3];
+    #[cfg(test)]
+    fn sound_parameters(&mut self, UnitSound { unit, sound, .. }: UnitSound) -> [f32; 3] {
+        let mut io = EeUnitsGoalIo::default();
+        self.raw(GoalOp::SoundParameters, unit, sound, &mut io);
+        [io.f[0], io.f[1], io.f[2]]
+    }
+    fn play_cue(&mut self, cue: Cue, params: Option<[f32; 3]>) {
+        #[cfg(not(test))]
+        match params {
+            Some(at) => cue.one_shot(at),
+            None => cue.play(super::audio::Playback::DefaultVolume),
+        }
+        #[cfg(test)]
+        match params {
+            Some(at) => {
+                let mut io = EeUnitsGoalIo::default();
+                io.f[..3].copy_from_slice(&at);
+                self.raw(GoalOp::SoundPlay, cue.handle, 0, &mut io);
+            }
+            None => {
+                op0(self, GoalOp::PlaySample, cue.handle, 0);
+            }
+        }
+    }
+    fn clock(&mut self, cue: Cue) {
+        #[cfg(not(test))]
+        cue.one_shot([1., 0., 1.]);
+        #[cfg(test)]
+        op0(self, GoalOp::SoundPlayPlain, cue.handle, 0);
+    }
+
     /// one `GoalOp` case
-    fn raw(&mut self, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64;
+    fn raw(&mut self, op: GoalOp, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64;
     /// unit `unit`'s member
     fn read(&mut self, unit: u64, what: UnitRead) -> i64;
     /// `GetPosition`
     fn position(&mut self, unit: u64) -> [f32; 3];
     /// `ee_units_uu_deposit_load(unit, container)` (uu_world.rs)
     fn deposit_load(&mut self, unit: u64, container: u64);
-    /// `ee_units_uu_resource_index(unit)`
-    fn resource_index(&mut self, unit: u64) -> i64;
+    fn deposit(&mut self, unit: u64, container: u64) -> Option<Deposit>;
+    fn gather_time(&mut self, unit: u64, resource: u64) -> i32;
 }
 
-fn op0<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64) -> i64 {
+fn op0<H: GoalSplitHost + ?Sized>(h: &mut H, op: GoalOp, a: u64, b: u64) -> i64 {
     h.raw(op, a, b, &mut EeUnitsGoalIo::default())
 }
 
-fn op_ints<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, ints: &[i64]) -> i64 {
+fn op_ints<H: GoalSplitHost + ?Sized>(h: &mut H, op: GoalOp, a: u64, b: u64, ints: &[i64]) -> i64 {
     let mut io = EeUnitsGoalIo::default();
     io.i[..ints.len()].copy_from_slice(ints);
     h.raw(op, a, b, &mut io)
 }
 
 /// A call over tiles handed in place via `io.i[2k], io.i[2k + 1]`.
-fn with_tiles<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo, _n: usize) -> i64 {
+fn with_tiles<H: GoalSplitHost + ?Sized>(
+    h: &mut H,
+    op: GoalOp,
+    a: u64,
+    b: u64,
+    io: &mut EeUnitsGoalIo,
+    _n: usize,
+) -> i64 {
     h.raw(op, a, b, io)
 }
 
 /// `GetSoundParameters` then `Play` of sound `sound` for unit `unit` (nothing for no sound).
 fn play_unit_sound<H: GoalSplitHost + ?Sized>(h: &mut H, unit: u64, sound_id: i64) {
-    let sound = op_ints(h, EE_UNITS_GOAL_HOST_X_SOUND_GET, 0, 0, &[sound_id]) as u64;
-    if sound != 0 {
-        let mut io = EeUnitsGoalIo::default();
-        h.raw(EE_UNITS_GOAL_HOST_X_SOUND_PARAMETERS, unit, sound, &mut io);
-        h.raw(EE_UNITS_GOAL_HOST_X_SOUND_PLAY, sound, 0, &mut io);
+    let (cue, class) = h.goal_sound(unit, GoalSound::Spatial(sound_id));
+    if cue.handle != 0 {
+        let params = h.sound_parameters(UnitSound { class, unit, sound: cue.handle });
+        h.play_cue(cue, Some(params));
     }
 }
 
 /// Answers the compound operation `op` (`Some`) from its statements, or `None`: `op` is one statement already.
-pub fn split<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
+pub fn split<H: GoalSplitHost + ?Sized>(h: &mut H, op: GoalOp, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
     Some(match op {
-        EE_UNITS_GOAL_HOST_START_ACTION => {
-            op_ints(h, EE_UNITS_GOAL_HOST_X_START_ACTION, a, 0, &[io.i[0]]);
+        GoalOp::StartAction => {
+            op_ints(h, GoalOp::BeginAction, a, 0, &[io.i[0]]);
             if io.i[1] == 0 {
-                op0(h, EE_UNITS_GOAL_HOST_ACTION_CHANGED, a, 0);
+                op0(h, GoalOp::ActionChanged, a, 0);
             }
             0
         }
-        EE_UNITS_GOAL_HOST_FIND_UNIT => {
-            op0(h, if b != 0 { EE_UNITS_GOAL_HOST_X_FIND_COMPLEX } else { EE_UNITS_GOAL_HOST_X_FIND_PLAIN }, a, 0)
-        }
-        EE_UNITS_GOAL_HOST_TELL_GROUP => {
+        GoalOp::FindUnit => op0(h, if b != 0 { GoalOp::FindComplex } else { GoalOp::FindPlain }, a, 0),
+        GoalOp::TellGroup => {
             if h.read(a, UnitRead::ActiveGroup) != 0 {
-                h.raw(EE_UNITS_GOAL_HOST_X_TELL_GROUP, a, b, io);
+                h.raw(GoalOp::NotifyGroup, a, b, io);
             }
-            0
-        }
-        EE_UNITS_GOAL_HOST_APPEND => {
-            let op = if op0(h, EE_UNITS_GOAL_HOST_X_HAS_TEXT, 0, 0) != 0 {
-                EE_UNITS_GOAL_HOST_X_APPEND_TEXT
-            } else {
-                EE_UNITS_GOAL_HOST_X_APPEND_DUMP
-            };
-            h.raw(op, a, b, io);
             0
         }
         // the cast calamity's
-        EE_UNITS_GOAL_HOST_CALAMITY_CLASS => {
-            let node = op_ints(h, EE_UNITS_GOAL_HOST_X_PLAYER_TECH, a, 0, &[io.i[0]]) as u64;
-            if node == 0 {
-                return Some(0);
-            }
-            let calamity = op0(h, EE_UNITS_GOAL_HOST_X_NODE_CALAMITY, node, 0);
-            io.i[1] = calamity;
-            io.i[2] = calamity;
-            op_ints(h, EE_UNITS_GOAL_HOST_X_CALAMITY_CLASS_OF, 0, 0, &[calamity])
-        }
-        EE_UNITS_GOAL_HOST_CALAMITY_INFO => {
-            io.i[0] = op0(h, EE_UNITS_GOAL_HOST_X_CALAMITY_TARGET_KIND, a, 0);
-            io.i[1] = op0(h, EE_UNITS_GOAL_HOST_X_CALAMITY_COST, a, 0);
-            io.i[2] = op0(h, EE_UNITS_GOAL_HOST_X_CALAMITY_RANGE, a, 0);
-            0
-        }
-        EE_UNITS_GOAL_HOST_CREATE_CALAMITY => {
+        GoalOp::CalamityClass => h.calamity_class(a, io),
+        GoalOp::CreateCalamity => {
             let calamity = io.i[1];
             let source = h.read(a, UnitRead::Id);
-            let player = op0(h, EE_UNITS_GOAL_HOST_X_UNIT_PLAYER_ID, io.i[4] as u64, 0);
+            let player = op0(h, GoalOp::UnitPlayerId, io.i[4] as u64, 0);
             match io.i[0] {
                 3 => {
                     let target = h.read(b, UnitRead::Id);
-                    op_ints(h, EE_UNITS_GOAL_HOST_X_CREATE_UNIT_CALAMITY, 0, 0, &[calamity, source, target, player])
+                    op_ints(h, GoalOp::CreateUnitCalamity, 0, 0, &[calamity, source, target, player])
                 }
-                2 => op_ints(
-                    h,
-                    EE_UNITS_GOAL_HOST_X_CREATE_LOCATION_CALAMITY,
-                    0,
-                    0,
-                    &[calamity, source, io.i[2], io.i[3], player],
-                ),
-                _ => op_ints(h, EE_UNITS_GOAL_HOST_X_CREATE_GLOBAL_CALAMITY, 0, 0, &[calamity, source, 0, player]),
+                2 => op_ints(h, GoalOp::CreateLocationCalamity, 0, 0, &[calamity, source, io.i[2], io.i[3], player]),
+                _ => op_ints(h, GoalOp::CreateGlobalCalamity, 0, 0, &[calamity, source, 0, player]),
             }
         }
-        EE_UNITS_GOAL_HOST_CONTACT_RANGE => {
+        GoalOp::ContactRange => {
             let target = h.position(b);
             let point = h.position(a);
             let p = Ge3DPoint { x: point[0], y: point[1], z: point[2] };
             let distance = p.distance_to_squared(Ge3DPoint { x: target[0], y: target[1], z: target[2] });
             let mut args = EeUnitsGoalIo::default();
             args.f[0] = distance;
-            h.raw(EE_UNITS_GOAL_HOST_X_IN_CONTACT_RANGE, a, b, &mut args)
+            h.raw(GoalOp::InContactRange, a, b, &mut args)
         }
         // the explore goal's
-        EE_UNITS_GOAL_HOST_PATH_AREA_BOUNDS => {
-            let area = op0(h, EE_UNITS_GOAL_HOST_X_PATH_AREA_AT, a, 0) as u64;
+        GoalOp::PathAreaBounds => {
+            let area = op0(h, GoalOp::PathAreaAt, a, 0) as u64;
             if area == 0 {
                 return Some(0);
             }
-            io.i[0] = op0(h, EE_UNITS_GOAL_HOST_X_AREA_TOP, area, 0);
-            io.i[1] = op0(h, EE_UNITS_GOAL_HOST_X_AREA_BOTTOM, area, 0);
-            io.i[2] = op0(h, EE_UNITS_GOAL_HOST_X_AREA_LEFT, area, 0);
-            io.i[3] = op0(h, EE_UNITS_GOAL_HOST_X_AREA_RIGHT, area, 0);
+            io.i[0] = op0(h, GoalOp::AreaTop, area, 0);
+            io.i[1] = op0(h, GoalOp::AreaBottom, area, 0);
+            io.i[2] = op0(h, GoalOp::AreaLeft, area, 0);
+            io.i[3] = op0(h, GoalOp::AreaRight, area, 0);
             1
         }
-        EE_UNITS_GOAL_HOST_TILE_SCREEN => {
+        GoalOp::TileScreen => {
             let (x, y) = (io.i[0], io.i[1]);
-            let tile = op_ints(h, EE_UNITS_GOAL_HOST_X_MAP_TILE, 0, 0, &[x, y]) as u64;
-            if tile == 0
-                || op_ints(h, EE_UNITS_GOAL_HOST_X_EDGE_TILE, 0, 0, &[x, y]) != 0
-                || op0(h, EE_UNITS_GOAL_HOST_X_TILE_VISIBLE, a, tile) != 0
-            {
+            let tile = op_ints(h, GoalOp::InteriorTile, 0, 0, &[x, y]) as u64;
+            if tile == 0 || op0(h, GoalOp::TileVisible, a, tile) != 0 {
                 return Some(1);
             }
             i64::from(
-                (op0(h, EE_UNITS_GOAL_HOST_X_CLASS_DOMAINS, a, 0) & MOVEMENT_AIR) != 0
-                    && (op0(h, EE_UNITS_GOAL_HOST_X_SPACE_MAP, 0, 0) == 0
-                        || op_ints(h, EE_UNITS_GOAL_HOST_X_CAN_MOVE_ON_TERRAIN, a, 0, &[12]) != 0),
+                (op0(h, GoalOp::ClassDomains, a, 0) & MOVEMENT_AIR) != 0
+                    && (op0(h, GoalOp::SpaceMap, 0, 0) == 0 || op_ints(h, GoalOp::CanMoveOnTerrain, a, 0, &[12]) != 0),
             )
         }
-        EE_UNITS_GOAL_HOST_MAP_DIMENSIONS => {
-            io.i[0] = op0(h, EE_UNITS_GOAL_HOST_X_MAP_WIDTH, 0, 0);
-            io.i[1] = op0(h, EE_UNITS_GOAL_HOST_X_MAP_HEIGHT, 0, 0);
-            io.i[2] = op0(h, EE_UNITS_GOAL_HOST_X_MAP_L195614, 0, 0);
-            io.i[3] = op0(h, EE_UNITS_GOAL_HOST_X_MAP_L195610, 0, 0);
-            0
-        }
-        EE_UNITS_GOAL_HOST_CONTINENT_POINT => {
-            let ground = ((op0(h, EE_UNITS_GOAL_HOST_X_CLASS_DOMAINS, a, 0) & MOVEMENT_AIR) == 0
-                || (op0(h, EE_UNITS_GOAL_HOST_X_SPACE_MAP, 0, 0) != 0
-                    && op_ints(h, EE_UNITS_GOAL_HOST_X_CAN_MOVE_ON_TERRAIN, a, 0, &[12]) == 0))
-                && op0(h, EE_UNITS_GOAL_HOST_X_CLASS_UNIT_TYPE, a, 0) != UNIT_TYPE_SP15_SPACE_FIGHTER;
-            let area = if ground {
-                op0(h, EE_UNITS_GOAL_HOST_X_CONTINENT_AT, a, 0)
-            } else {
-                op0(h, EE_UNITS_GOAL_HOST_X_RANDOM_CONTINENT, 0, 0)
-            } as u64;
+        GoalOp::ContinentPoint => {
+            let area = h.continent(a);
             if area == 0 {
                 return Some(0);
             }
-            h.raw(EE_UNITS_GOAL_HOST_X_AREA_RANDOM_POINT, area, 0, io);
+            h.raw(GoalOp::AreaRandomPoint, area, 0, io);
             1
         }
-        EE_UNITS_GOAL_HOST_NOTICE_FOREIGN => {
-            let target = op0(h, EE_UNITS_GOAL_HOST_X_FIND_NEARBY_TARGET, a, 0) as u64;
+        GoalOp::NoticeForeign => {
+            let target = op0(h, GoalOp::FindNearbyTarget, a, 0) as u64;
             if target != 0 {
-                op0(h, EE_UNITS_GOAL_HOST_X_NOTICE_FOREIGN_UNIT, a, target);
+                op0(h, GoalOp::NoticeForeignUnit, a, target);
             }
             0
         }
         // the unload transport's
-        EE_UNITS_GOAL_HOST_CAN_UNLOAD_AT => {
-            if op0(h, EE_UNITS_GOAL_HOST_X_IS_TRANSPORT, a, 0) != 0 {
-                op_ints(h, EE_UNITS_GOAL_HOST_X_TRANSPORT_CAN_UNLOAD_AT, a, 0, &[io.i[0], io.i[1]])
+        GoalOp::CanUnloadAt => {
+            if op0(h, GoalOp::IsTransport, a, 0) != 0 {
+                op_ints(h, GoalOp::TransportCanUnloadAt, a, 0, &[io.i[0], io.i[1]])
             } else {
-                op_ints(h, EE_UNITS_GOAL_HOST_X_TILE_FREE, a, 0, &[io.i[0], io.i[1]])
+                op_ints(h, GoalOp::TileFree, a, 0, &[io.i[0], io.i[1]])
             }
         }
-        EE_UNITS_GOAL_HOST_FIND_UNLOAD_TILES => {
-            let op = if op0(h, EE_UNITS_GOAL_HOST_X_IS_TRANSPORT, a, 0) != 0 {
-                EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES
+        GoalOp::FindUnloadTiles => {
+            let op = if op0(h, GoalOp::IsTransport, a, 0) != 0 {
+                GoalOp::TransportUnloadTiles
             } else {
-                EE_UNITS_GOAL_HOST_X_AIRPLANE_UNLOAD_TILES
+                GoalOp::AirplaneUnloadTiles
             };
             with_tiles(h, op, a, 0, io, 4);
             0
         }
-        EE_UNITS_GOAL_HOST_CAN_UNLOAD_NEAR => with_tiles(h, EE_UNITS_GOAL_HOST_X_CAN_UNLOAD_NEAR, a, 0, io, 3),
-        EE_UNITS_GOAL_HOST_UNLOAD_SOUND | EE_UNITS_GOAL_HOST_PLAY_SOUND => {
-            if op == EE_UNITS_GOAL_HOST_UNLOAD_SOUND {
-                io.i[0] = if io.i[0] != 0 { op0(h, EE_UNITS_GOAL_HOST_X_SPACE_UNLOAD_SOUND, 0, 0) } else { 0x184 };
+        GoalOp::CanUnloadNear => with_tiles(h, GoalOp::CanUnloadAtPoint, a, 0, io, 3),
+        GoalOp::UnloadSound | GoalOp::PlaySound => {
+            if op == GoalOp::UnloadSound {
+                io.i[0] = if io.i[0] != 0 { op0(h, GoalOp::SpaceUnloadSound, 0, 0) } else { 0x184 };
             }
             play_unit_sound(h, a, io.i[0]);
             0
         }
-        // the load goals' (zeros for no unit)
-        EE_UNITS_GOAL_HOST_LOAD_UNIT => {
-            if a != 0 {
-                let fields = [
-                    h.read(a, UnitRead::GarrisonCount),
-                    h.read(a, UnitRead::CargoRoom),
-                    h.read(a, UnitRead::HitPoints),
-                    h.read(a, UnitRead::IsDisabled),
-                    op0(h, EE_UNITS_GOAL_HOST_X_NO_WAYPOINTS, a, 0),
-                    h.read(a, UnitRead::Animation),
-                ];
-                io.i[..6].copy_from_slice(&fields);
-            }
-            0
+        // Load goals
+        GoalOp::CanLoad => {
+            i64::from(op0(h, GoalOp::IsTransport, a, 0) != 0 && op0(h, GoalOp::TransportCanLoad, a, b) != 0)
         }
-        EE_UNITS_GOAL_HOST_CAN_LOAD => i64::from(
-            op0(h, EE_UNITS_GOAL_HOST_X_IS_TRANSPORT, a, 0) != 0
-                && op0(h, EE_UNITS_GOAL_HOST_X_TRANSPORT_CAN_LOAD, a, b) != 0,
-        ),
-        EE_UNITS_GOAL_HOST_RENDEZVOUS => {
+        GoalOp::Rendezvous => {
             if io.i[4] == 0 {
-                with_tiles(h, EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS, a, 0, io, 2);
+                with_tiles(h, GoalOp::FindRendezvous, a, 0, io, 2);
             } else {
                 // the transport base's rendezvous: its own tile for both
                 let (x, y) = (h.read(a, UnitRead::TileX), h.read(a, UnitRead::TileY));
@@ -473,174 +366,153 @@ pub fn split<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: 
             }
             0
         }
-        EE_UNITS_GOAL_HOST_GARRISON_UPGRADE => {
-            let node = op_ints(h, EE_UNITS_GOAL_HOST_X_TECH_TREE_GET, a, 0, &[io.i[0]]) as u64;
+        GoalOp::GarrisonUpgrade => {
+            let node = op_ints(h, GoalOp::TechTreeGet, a, 0, &[io.i[0]]) as u64;
             io.i[0] = i64::from(node != 0);
             if node == 0 {
                 return Some(0);
             }
-            let upgrade = op0(h, EE_UNITS_GOAL_HOST_X_NODE_NEW_CLASS, node, 0);
-            let class = op_ints(h, EE_UNITS_GOAL_HOST_X_CLASS_TABLE, 0, 0, &[upgrade]) as u64;
+            let upgrade = op0(h, GoalOp::NodeNewClass, node, 0);
+            let class = op_ints(h, GoalOp::ClassTable, 0, 0, &[upgrade]) as u64;
             let available = if class != 0 {
-                let technology = op0(h, EE_UNITS_GOAL_HOST_X_CLASS_TECHNOLOGY, class, 0);
-                op_ints(h, EE_UNITS_GOAL_HOST_X_TECH_TREE_GET, a, 0, &[technology]) as u64
+                let technology = op0(h, GoalOp::ClassTechnology, class, 0);
+                op_ints(h, GoalOp::TechTreeGet, a, 0, &[technology]) as u64
             } else {
                 0
             };
             io.i[1] = upgrade;
-            io.i[2] = i64::from(available != 0 && op0(h, EE_UNITS_GOAL_HOST_X_NODE_AVAILABLE, available, 0) != 0);
+            io.i[2] = i64::from(available != 0 && op0(h, GoalOp::NodeAvailable, available, 0) != 0);
             0
         }
-        EE_UNITS_GOAL_HOST_DEPOSIT => {
-            if h.read(a, UnitRead::ResourceAmount) > 0 {
-                let kind = h.read(a, UnitRead::ResourceType);
-                if op_ints(h, EE_UNITS_GOAL_HOST_X_CAN_TAKE, a, b, &[kind]) != 0 {
-                    h.deposit_load(a, b);
-                }
+        GoalOp::Deposit => {
+            if h.deposit(a, b).is_some_and(|load| load.allowed()) {
+                h.deposit_load(a, b);
             }
             0
         }
-        EE_UNITS_GOAL_HOST_REPLACE_CLASS => {
-            let class = op_ints(h, EE_UNITS_GOAL_HOST_X_CLASS_TABLE, 0, 0, &[io.i[0]]) as u64;
+        GoalOp::ReplaceClass => {
+            let class = op_ints(h, GoalOp::ClassTable, 0, 0, &[io.i[0]]) as u64;
             if class != 0 {
-                op0(h, EE_UNITS_GOAL_HOST_X_REPLACE_UNIT, a, class);
+                op0(h, GoalOp::ReplaceUnit, a, class);
             }
             0
         }
         // the build/repair goal's
-        EE_UNITS_GOAL_HOST_NODE_INFO => {
+        GoalOp::NodeInfo => {
             if a != 0 {
-                io.i[0] = op0(h, EE_UNITS_GOAL_HOST_X_NODE_ID, a, 0);
-                io.i[1] = op0(h, EE_UNITS_GOAL_HOST_X_NODE_KIND, a, 0);
-                io.i[2] = op0(h, EE_UNITS_GOAL_HOST_X_NODE_BUILD_TIME, a, 0);
+                io.i[0] = op0(h, GoalOp::NodeId, a, 0);
+                io.i[1] = op0(h, GoalOp::NodeKind, a, 0);
+                io.i[2] = op0(h, GoalOp::NodeBuildTime, a, 0);
             }
             0
         }
-        EE_UNITS_GOAL_HOST_COMPLETE_BUILDING => {
+        GoalOp::CompleteBuilding => {
             // FinishBuilding's completion of an unbuilt building by the worker's player
-            let player = op0(h, EE_UNITS_GOAL_HOST_X_UNIT_PLAYER, a, 0) as u64;
-            if player != 0 && op0(h, EE_UNITS_GOAL_HOST_X_PLAYER_HAS_TECH, player, 0) != 0 {
-                op0(h, EE_UNITS_GOAL_HOST_X_RESEARCH_CLASS, player, b);
+            let player = op0(h, GoalOp::UnitPlayer, a, 0) as u64;
+            if player != 0 && op0(h, GoalOp::PlayerHasTech, player, 0) != 0 {
+                op0(h, GoalOp::ResearchClass, player, b);
             }
-            op_ints(h, EE_UNITS_GOAL_HOST_X_CHECK_BUTTONS, player, 0, &[io.i[0]]);
-            op0(h, EE_UNITS_GOAL_HOST_X_SET_BUILT, b, 0);
-            if op0(h, EE_UNITS_GOAL_HOST_X_CLASS_UNIT_TYPE, b, 0) == UNIT_TYPE_WALL_SPACE
-                && op_ints(h, EE_UNITS_GOAL_HOST_X_PLAYER_TECH_AVAILABLE, player, 0, &[TECH_WALL_SPACE]) != 0
+            op_ints(h, GoalOp::CheckButtons, player, 0, &[io.i[0]]);
+            op0(h, GoalOp::SetBuilt, b, 0);
+            if op0(h, GoalOp::ClassUnitType, b, 0) == UNIT_TYPE_WALL_SPACE
+                && op_ints(h, GoalOp::PlayerTechAvailable, player, 0, &[TECH_WALL_SPACE]) != 0
             {
-                op0(h, EE_UNITS_GOAL_HOST_X_SPACE_WALL, b, 0);
+                op0(h, GoalOp::SpaceWall, b, 0);
             }
-            if player == op0(h, EE_UNITS_GOAL_HOST_X_CURRENT_PLAYER, 0, 0) as u64 {
-                let sound = op0(h, EE_UNITS_GOAL_HOST_X_CREATION_SOUND, b, 0) as u64;
-                if sound != 0 {
-                    op0(h, EE_UNITS_GOAL_HOST_X_PLAY_SAMPLE, sound, 0);
+            if player == op0(h, GoalOp::CurrentPlayer, 0, 0) as u64 {
+                let (cue, _) = h.goal_sound(b, GoalSound::Creation);
+                if cue.handle != 0 {
+                    h.play_cue(cue, None);
                 }
             }
-            if op0(h, EE_UNITS_GOAL_HOST_X_MAIN_GAME_FORM, 0, 0) != 0 {
-                op0(h, EE_UNITS_GOAL_HOST_X_REFRESH_GROUP, 0, 0);
-            }
+            op0(h, GoalOp::RefreshGroup, 0, 0);
             0
         }
-        EE_UNITS_GOAL_HOST_FILL_PARTS => {
-            let mut part = op0(h, EE_UNITS_GOAL_HOST_X_NEXT_PART, a, 0) as u64;
+        GoalOp::FillParts => {
+            let mut part = op0(h, GoalOp::NextPart, a, 0) as u64;
             while part != 0 {
-                op0(h, EE_UNITS_GOAL_HOST_X_FULL_HIT_POINTS, part, 0);
-                part = op0(h, EE_UNITS_GOAL_HOST_X_NEXT_PART, part, 0) as u64;
+                op0(h, GoalOp::FullHitPoints, part, 0);
+                part = op0(h, GoalOp::NextPart, part, 0) as u64;
             }
             0
         }
-        EE_UNITS_GOAL_HOST_CANCEL_FOUNDATION => {
+        GoalOp::CancelFoundation => {
             // CancelFoundation: the foundation killed, its cost refunded to the worker's player
             let node = io.i[0] as u64;
-            op0(h, EE_UNITS_GOAL_HOST_X_KILL, a, 0);
+            op0(h, GoalOp::Kill, a, 0);
             for i in 2..7 {
-                let value = op_ints(h, EE_UNITS_GOAL_HOST_X_SCALED_COST, b, node, &[i]);
-                op_ints(h, EE_UNITS_GOAL_HOST_X_ADD_RESOURCE, b, 0, &[i, value]);
+                let value = op_ints(h, GoalOp::ScaledCost, b, node, &[i]);
+                op_ints(h, GoalOp::AddResource, b, 0, &[i, value]);
             }
             0
         }
-        EE_UNITS_GOAL_HOST_BUILD_EVENT => {
+        GoalOp::BuildEvent => {
             let event = if io.i[0] != 0 { 0x7c42 } else { 0x273a };
-            op_ints(h, EE_UNITS_GOAL_HOST_X_ADD_EVENT, a, b, &[event]);
+            op_ints(h, GoalOp::AddEvent, a, b, &[event]);
             0
         }
-        EE_UNITS_GOAL_HOST_FOUNDATION_STARTED => {
+        GoalOp::FoundationStarted => {
             // Work's foundation become a building site: the wonder's notice and clock, the media, the parts
             if io.i[0] != 0 {
-                if op0(h, EE_UNITS_GOAL_HOST_X_UNIT_PLAYER, a, 0) != op0(h, EE_UNITS_GOAL_HOST_X_CURRENT_PLAYER, 0, 0) {
-                    op0(h, EE_UNITS_GOAL_HOST_X_WONDER_CHAT, a, b);
+                if op0(h, GoalOp::UnitPlayer, a, 0) != op0(h, GoalOp::CurrentPlayer, 0, 0) {
+                    op0(h, GoalOp::WonderChat, a, b);
                 }
-                let sound = op_ints(h, EE_UNITS_GOAL_HOST_X_SOUND_GET, 0, 0, &[SOUND_WONDER_CLOCK]) as u64;
-                if sound != 0 {
-                    op0(h, EE_UNITS_GOAL_HOST_X_SOUND_PLAY_PLAIN, sound, 0);
+                let (cue, _) = h.goal_sound(a, GoalSound::Clock);
+                if cue.handle != 0 {
+                    h.clock(cue);
                 }
             }
-            op0(h, EE_UNITS_GOAL_HOST_X_LOAD_CLASS_MEDIA, a, b);
-            op0(h, EE_UNITS_GOAL_HOST_X_LOAD_MEDIA, a, 0);
-            op0(h, EE_UNITS_GOAL_HOST_X_POST_UNLOAD_CLASS, a, 0);
-            let mut part = op0(h, EE_UNITS_GOAL_HOST_X_NEXT_PART, a, 0) as u64;
+            op0(h, GoalOp::LoadClassMedia, a, b);
+            op0(h, GoalOp::LoadMedia, a, 0);
+            op0(h, GoalOp::PostUnloadClass, a, 0);
+            let mut part = op0(h, GoalOp::NextPart, a, 0) as u64;
             while part != 0 {
-                op_ints(h, EE_UNITS_GOAL_HOST_SET_HIT_POINTS, part, 0, &[2]);
-                op0(h, EE_UNITS_GOAL_HOST_X_LOAD_CLASS_MEDIA, part, part);
-                op0(h, EE_UNITS_GOAL_HOST_X_LOAD_MEDIA, part, 0);
-                op0(h, EE_UNITS_GOAL_HOST_X_POST_UNLOAD_CLASS, part, 0);
-                op0(h, EE_UNITS_GOAL_HOST_X_PART_FINISHED, part, 0);
-                part = op0(h, EE_UNITS_GOAL_HOST_X_NEXT_PART, part, 0) as u64;
+                op_ints(h, GoalOp::SetHitPoints, part, 0, &[2]);
+                op0(h, GoalOp::LoadClassMedia, part, part);
+                op0(h, GoalOp::LoadMedia, part, 0);
+                op0(h, GoalOp::PostUnloadClass, part, 0);
+                op0(h, GoalOp::PartFinished, part, 0);
+                part = op0(h, GoalOp::NextPart, part, 0) as u64;
             }
-            op0(h, EE_UNITS_GOAL_HOST_X_PART_FINISHED, a, 0);
+            op0(h, GoalOp::PartFinished, a, 0);
             0
         }
         // the gather goal's
-        EE_UNITS_GOAL_HOST_STORAGE_SEARCH => {
+        GoalOp::StorageSearch => {
             // FindStorage's search (an AI may order a settlement for the gatherer instead: the resource manager's
             // BuildSettlementFor only cleared the computer player's selection; main's stage 6)
             let command = h.read(a, UnitRead::CommandType) as u32;
-            op0(h, EE_UNITS_GOAL_HOST_RELEASE_FIRE, a, 0);
+            op0(h, GoalOp::ReleaseFire, a, 0);
             if (command == ACTION_FIND_STORAGE || command == ACTION_FIND_NEW_STORAGE)
-                && op0(h, EE_UNITS_GOAL_HOST_X_IS_HUMAN, a, 0) == 0
+                && op0(h, GoalOp::IsHuman, a, 0) == 0
             {
-                let cp = op0(h, EE_UNITS_GOAL_HOST_X_COMPUTER_PLAYER, a, 0) as u64;
-                let group = if cp != 0 { op0(h, EE_UNITS_GOAL_HOST_X_CP_ACTIVE_GROUP, cp, 0) as u64 } else { 0 };
-                if group != 0 && op0(h, EE_UNITS_GOAL_HOST_X_GROUP_NUM_UNITS, group, 0) > 0 {
-                    op0(h, EE_UNITS_GOAL_HOST_X_GROUP_CLEAR, group, 0);
+                let cp = op0(h, GoalOp::ComputerPlayer, a, 0) as u64;
+                let group = if cp != 0 { op0(h, GoalOp::CpActiveGroup, cp, 0) as u64 } else { 0 };
+                if group != 0 && op0(h, GoalOp::GroupNumUnits, group, 0) > 0 {
+                    op0(h, GoalOp::GroupClear, group, 0);
                 }
             }
             let renew = h.read(a, UnitRead::CommandType) as u32 == ACTION_FIND_NEW_STORAGE;
-            op_ints(h, EE_UNITS_GOAL_HOST_X_CITIZEN_FIND_STORAGE, a, 0, &[i64::from(renew)])
+            op_ints(h, GoalOp::CitizenFindStorage, a, 0, &[i64::from(renew)])
         }
-        EE_UNITS_GOAL_HOST_HUNT => {
-            if !(h.read(b, UnitRead::HitPoints) > 0
-                && op_ints(h, EE_UNITS_GOAL_HOST_X_FIND_ACTION, a, 0, &[HUNT_ACTION]) != 0)
-            {
+        GoalOp::Hunt => {
+            if !(h.read(b, UnitRead::HitPoints) > 0 && op_ints(h, GoalOp::FindAction, a, 0, &[HUNT_ACTION]) != 0) {
                 return Some(0);
             }
-            op_ints(h, EE_UNITS_GOAL_HOST_X_SET_ATTACK_GOAL, a, b, &[io.i[0]]);
-            op_ints(h, EE_UNITS_GOAL_HOST_X_START_ACTION, a, 0, &[HUNT_ACTION]);
-            op0(h, EE_UNITS_GOAL_HOST_ACTION_CHANGED, a, 0);
+            op_ints(h, GoalOp::SetAttackGoal, a, b, &[io.i[0]]);
+            op_ints(h, GoalOp::BeginAction, a, 0, &[HUNT_ACTION]);
+            op0(h, GoalOp::ActionChanged, a, 0);
             1
         }
-        EE_UNITS_GOAL_HOST_FIND_GHOST => op0(
-            h,
-            if b != 0 { EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST } else { EE_UNITS_GOAL_HOST_X_FIND_LOADED_GHOST_UNIT },
-            a,
-            0,
-        ),
         // the gathering's (world.rs)
-        EE_UNITS_GOAL_HOST_TAKE_ONE => {
-            op0(h, EE_UNITS_GOAL_HOST_X_DEPLETE_ONE, a, 0);
-            op0(h, EE_UNITS_GOAL_HOST_X_ADD_RESOURCE_AMOUNT, b, 0);
-            op0(h, EE_UNITS_GOAL_HOST_X_SET_LAST_RESOURCE, b, a);
+        GoalOp::TakeOne => {
+            op0(h, GoalOp::DepleteOne, a, 0);
+            op0(h, GoalOp::CreditGatherer, b, a);
             0
         }
-        EE_UNITS_GOAL_HOST_WORK_TIMER => {
-            // the gather time of the resource (variant-scaled except stone)
-            let index = h.resource_index(b);
-            let mut rate = op_ints(h, EE_UNITS_GOAL_HOST_X_GATHER_TIME, a, 0, &[index]) as i32;
-            if h.read(b, UnitRead::ResourceType) as u64 != RESOURCE_STONE {
-                let mut args = EeUnitsGoalIo::default();
-                h.raw(EE_UNITS_GOAL_HOST_X_WORK_TIME_FACTOR, 0, 0, &mut args);
-                rate = ee_base::math::um::lrintf(args.f[0] * rate as f32);
-            }
-            op_ints(h, EE_UNITS_GOAL_HOST_X_SET_WORK_TIMER, a, 0, &[i64::from(rate)]);
+        GoalOp::WorkTimer => {
+            let rate = h.gather_time(a, b);
+            op_ints(h, GoalOp::SetWorkTimer, a, 0, &[i64::from(rate)]);
             0
         }
         _ => return crate::units::goal_more::split_more(h, op, a, b, io),
@@ -650,38 +522,177 @@ pub fn split<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: 
 /// The game's: `GoalOp` (the wrapped table) and the world views.
 pub struct FfiSplit<'a>(pub &'a EeUnitsGoalHost);
 
+pub(super) struct ScopedFfiSplit<'a> {
+    pub host: &'a EeUnitsGoalHost,
+    pub owner: Option<&'a dyn crate::world::game_hooks::GameWorld>,
+}
+
 impl GoalSplitHost for FfiSplit<'_> {
-    fn raw(&mut self, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64 {
-        if let Some(v) = crate::units::tech_cases::goal(op, a, b, io.i[0]) {
+    #[cfg(not(test))]
+    fn continent(&mut self, unit: u64) -> u64 {
+        ScopedFfiSplit { host: self.0, owner: None }.continent(unit)
+    }
+    #[cfg(not(test))]
+    fn calamity_class(&mut self, unit: u64, io: &mut EeUnitsGoalIo) -> i64 {
+        ScopedFfiSplit { host: self.0, owner: None }.calamity_class(unit, io)
+    }
+    #[cfg(not(test))]
+    fn beam_effect(&mut self, unit: u64, resource: u64) -> u32 {
+        ScopedFfiSplit { host: self.0, owner: None }.beam_effect(unit, resource)
+    }
+    #[cfg(not(test))]
+    fn goal_sound(&mut self, unit: u64, sound: GoalSound) -> (Cue, u64) {
+        ScopedFfiSplit { host: self.0, owner: None }.goal_sound(unit, sound)
+    }
+    #[cfg(not(test))]
+    fn sound_parameters(&mut self, source: UnitSound) -> [f32; 3] {
+        ScopedFfiSplit { host: self.0, owner: None }.sound_parameters(source)
+    }
+    fn raw(&mut self, op: GoalOp, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64 {
+        ScopedFfiSplit { host: self.0, owner: None }.raw(op, a, b, io)
+    }
+    fn read(&mut self, unit: u64, what: UnitRead) -> i64 {
+        ScopedFfiSplit { host: self.0, owner: None }.read(unit, what)
+    }
+    fn position(&mut self, unit: u64) -> [f32; 3] {
+        ScopedFfiSplit { host: self.0, owner: None }.position(unit)
+    }
+    fn deposit_load(&mut self, unit: u64, container: u64) {
+        ScopedFfiSplit { host: self.0, owner: None }.deposit_load(unit, container);
+    }
+    fn deposit(&mut self, unit: u64, container: u64) -> Option<Deposit> {
+        ScopedFfiSplit { host: self.0, owner: None }.deposit(unit, container)
+    }
+    fn gather_time(&mut self, unit: u64, resource: u64) -> i32 {
+        ScopedFfiSplit { host: self.0, owner: None }.gather_time(unit, resource)
+    }
+}
+
+impl GoalSplitHost for ScopedFfiSplit<'_> {
+    #[cfg(not(test))]
+    fn continent(&mut self, unit: u64) -> u64 {
+        use super::cu_records::RecordQuery;
+        use super::goal_view::Query;
+        // Resolve movement and the manager together. The actual selection can
+        // read area records and trace the draw, so run it after the borrow.
+        enum Source {
+            Tile(i32, i32),
+            Random(std::sync::Arc<ee_base::random::RandomStream>),
+        }
+        let (manager, source) = crate::astar::world_view::with_manager(|world, manager| {
+            let value = |q: Query| q.resolve(world, unit).unwrap_or_default();
+            let domains = value(Query::Domains);
+            let blocked = domains & MOVEMENT_AIR != 0
+                && super::rec::MapSource::Published.select(world).is_some_and(|m| m.terrain.is_space_map())
+                && value(Query::CanMoveOnTerrain(12)) == 0;
+            let ground = local_continent(domains, blocked, || value(Query::UnitType));
+            let source = if ground {
+                let (_, x, y) = crate::astar::cm_queries::unit_facts_in(world, unit);
+                Source::Tile(x, y)
+            } else {
+                Source::Random(world.shared.random.clone())
+            };
+            (manager.record().expect("registered continent manager"), source)
+        });
+        match source {
+            Source::Tile(x, y) => manager.continent_at(x, y),
+            Source::Random(random) => crate::astar::cm_query::random_continent(manager, 0, &random),
+        }
+    }
+
+    #[cfg(not(test))]
+    fn calamity_class(&mut self, unit: u64, io: &mut EeUnitsGoalIo) -> i64 {
+        let Some(super::tech_cases::Caster { index, class, .. }) =
+            super::tech_cases::Caster::read(unit, io.i[0] as i32)
+        else {
+            return 0;
+        };
+        io.i[0] = i64::from(index);
+        let Some(class) = class else {
+            return 0;
+        };
+        io.i[1] = i64::from(crate::tech::calamity_class::ee_calamity_class_target_kind(class.kind));
+        io.i[2] = i64::from(class.cost);
+        io.i[3] = i64::from(class.range);
+        io.i[4] = i64::from(class.kind == crate::tech::calamity_update::kind::VOLCANO);
+        io.i[5] = i64::from(class.unit_class);
+        class.handle as i64
+    }
+
+    #[cfg(not(test))]
+    fn beam_effect(&mut self, unit: u64, resource: u64) -> u32 {
+        use crate::world::effects::{EffectPlace, EffectRequest};
+        let ([x, y, z], catalog, effects) =
+            super::unit_geom::geometry_for_owner(self.owner, resource, |world, source| {
+                Some((super::unit_geom::position(source), world.shared.graphic_effects.clone(), world.shared.effects))
+            })
+            .expect("a live unit");
+        let graphic_effect =
+            catalog.get(crate::game_ids::EEGraphicEffectID::kGraphicEffectSpaceCitizenMiningBeam as u32) as u64;
+        effects.create(&EffectRequest {
+            graphic_effect,
+            place: EffectPlace::UnitToPoint { unit, at: ee_base::math::types::Ge3DPoint { x, y, z }, goal_index: 0 },
+        });
+        // The original beam request always stored zero, even after successful creation.
+        0
+    }
+    #[cfg(not(test))]
+    fn goal_sound(&mut self, unit: u64, sound: GoalSound) -> (Cue, u64) {
+        use super::cu_records::RecordQuery;
+        sound.live(unit)
+    }
+    #[cfg(not(test))]
+    fn sound_parameters(&mut self, UnitSound { class, unit, sound }: UnitSound) -> [f32; 3] {
+        let mut params = [0.; 3];
+        let [volume, pan, pitch] = &mut params;
+        super::uck_dispatch::game::sound_params(
+            [class, unit, sound],
+            &mut super::uc_rest::SoundOuts { volume, pan, pitch },
+        );
+        params
+    }
+
+    fn raw(&mut self, op: GoalOp, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> i64 {
+        if let Some(v) =
+            crate::units::tech_cases::goal_in(self.owner, crate::units::tech_cases::GoalCall { op, a, b, arg: io.i[0] })
+        {
             return v;
         }
         #[cfg(not(test))]
-        if let Some(v) = crate::units::goal_view::goal_view(op, a, b, io) {
+        if let Some(v) = crate::units::goal_view::goal_view_in(self.owner, op, a, b, io) {
             return v;
         }
-        (self.0.op)(&self.0.context, op, [a, b], io)
+        let request = match op {
+            GoalOp::ReplaceUnit => GoalService::ReplaceUnit { unit: a, class: b },
+            GoalOp::SetBuilt => GoalService::FinishBuilding { building: a },
+            GoalOp::RefreshGroup => GoalService::RefreshGroup,
+            GoalOp::WonderChat => GoalService::WonderChat { unit: a, building: b },
+            _ => return 0,
+        };
+        (self.host.op)(request)
     }
     fn read(&mut self, unit: u64, what: UnitRead) -> i64 {
-        crate::units::goal_obj::with_world_read(|token| {
-            let u = crate::units::rec::unit_view(token, unit).expect("a unit handle");
-            match what {
-                UnitRead::ActiveGroup => u.active_group_handle() as i64,
-                UnitRead::HitPoints => u.hit_points(),
-                UnitRead::ResourceAmount => u.resource_amount(),
-                UnitRead::ResourceType => u.resource_type() as i64,
-                UnitRead::CommandType => i64::from(u.command_type()),
-                UnitRead::GarrisonCount => i64::from(u.complex_fields().mGarrisonCount),
-                UnitRead::CargoRoom => i64::from(u.complex_fields().mCargoRoom),
-                UnitRead::IsDisabled => i64::from(u.complex_fields().mIsDisabled),
-                UnitRead::Animation => u.complex_fields().mAnimation as i64,
-                UnitRead::TileX => u.tile_xy().0,
-                UnitRead::TileY => u.tile_xy().1,
-                UnitRead::Id => i64::from(u.id()),
-            }
-        })
+        let project = |u: &crate::world::UnitView<'_>| match what {
+            UnitRead::ActiveGroup => u.active_group_handle() as i64,
+            UnitRead::HitPoints => u.hit_points(),
+            UnitRead::CommandType => i64::from(u.command_type()),
+            UnitRead::TileX => u.tile_xy().0,
+            UnitRead::TileY => u.tile_xy().1,
+            UnitRead::Id => i64::from(u.id()),
+        };
+        match self.owner {
+            Some(owner) => owner.inspect(|w| {
+                let u = crate::world::UnitView::from_world_handle(w, unit).expect("a unit handle");
+                project(&u)
+            }),
+            None => crate::world::RecordRead::scope(|token| {
+                let u = crate::units::rec::unit_view(token, unit).expect("a unit handle");
+                project(&u)
+            }),
+        }
     }
     fn position(&mut self, unit: u64) -> [f32; 3] {
-        crate::units::unit_geom::position_of(unit)
+        crate::units::unit_geom::position_of_for_owner(self.owner, unit)
     }
     fn deposit_load(&mut self, unit: u64, container: u64) {
         #[cfg(not(test))]
@@ -689,14 +700,23 @@ impl GoalSplitHost for FfiSplit<'_> {
         #[cfg(test)]
         let _ = (unit, container);
     }
-    fn resource_index(&mut self, unit: u64) -> i64 {
-        #[cfg(not(test))]
-        return i64::from(crate::units::uu_ffi::ee_units_uu_resource_index(unit));
-        #[cfg(test)]
-        {
-            let _ = unit;
-            0
-        }
+    #[cfg(not(test))]
+    fn deposit(&mut self, unit: u64, container: u64) -> Option<Deposit> {
+        use crate::units::cu_records::RecordQuery;
+        crate::units::goal_view::DepositAt(container).live(unit)
+    }
+    #[cfg(test)]
+    fn deposit(&mut self, unit: u64, container: u64) -> Option<Deposit> {
+        crate::world::game_hooks::with_world(|world| Deposit::read(world, unit, container))
+    }
+    #[cfg(not(test))]
+    fn gather_time(&mut self, unit: u64, resource: u64) -> i32 {
+        use crate::units::cu_records::RecordQuery;
+        crate::units::goal_view::GatherFrom(resource).live(unit).work_ticks()
+    }
+    #[cfg(test)]
+    fn gather_time(&mut self, unit: u64, resource: u64) -> i32 {
+        crate::world::game_hooks::with_world(|world| GatherTime::read(world, unit, resource)).work_ticks()
     }
 }
 

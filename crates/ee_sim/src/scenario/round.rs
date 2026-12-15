@@ -1,96 +1,72 @@
 //! `EEScenarioManager::Update`, each physics tick: the dialog queue, the clocks, and every 500 ms while a human
 //! plays the trigger round (each trigger's `Evaluate`, the due timed effects run once each, the run ones erased,
-//! the chat text cleared), then the end of a cinematic once its letterbox is gone. The world through one operation
-//! callback (`EE_SCENARIO_ROUND_*`); the manager's numbers and timed effects through the host, read again after
+//! the chat text cleared), then the end of a cinematic once its letterbox is gone. The manager state is read again after
 //! every callback (an effect may start or end a cinematic, show a dialog, schedule or re-arm a timed effect).
 
 #![allow(clippy::unnecessary_cast)]
 
 use crate::scenario::manager::{EeScenarioManagerFields, EeScenarioTimedQueue};
 
-/// `gWorld.mGameSpeed`'s bits (an `f32`).
-pub const EE_SCENARIO_ROUND_GAME_SPEED: u32 = 0;
-/// `gPhysics->GetTickSeconds()`'s bits (an `f32`).
-pub const EE_SCENARIO_ROUND_TICK_SECONDS: u32 = 1;
-/// `mMessages.size()`.
-pub const EE_SCENARIO_ROUND_MESSAGE_COUNT: u32 = 2;
-/// Whether the dialogs wait: no communications, or the game paused (1/0).
-pub const EE_SCENARIO_ROUND_DIALOG_PAUSED: u32 = 3;
-/// Whether a player is human and not an observer (1/0).
-pub const EE_SCENARIO_ROUND_HUMAN_PLAYING: u32 = 4;
-/// `gWorld.mInCinematic` (1/0).
-pub const EE_SCENARIO_ROUND_IN_CINEMATIC: u32 = 5;
-/// `MoveCameraToStart()`.
-pub const EE_SCENARIO_ROUND_MOVE_CAMERA: u32 = 6;
-/// `mTriggers.size()`.
-pub const EE_SCENARIO_ROUND_TRIGGER_COUNT: u32 = 7;
-/// `GetTrigger(a)->Evaluate(time)`.
-pub const EE_SCENARIO_ROUND_EVALUATE_TRIGGER: u32 = 8;
-/// `mEffects[a] != NULL` (1/0; the original's unchecked index).
-pub const EE_SCENARIO_ROUND_EFFECT_EXISTS: u32 = 9;
-/// `mEffects[a]->Execute(b != 0)`.
-pub const EE_SCENARIO_ROUND_EXECUTE: u32 = 10;
-/// `mLastChatText.Clear()`.
-pub(crate) const EE_SCENARIO_ROUND_CLEAR_CHAT: u32 = 11;
-/// TEST ONLY: the SMUP record (`a`: the human flag) while the capture is on.
-pub const EE_SCENARIO_ROUND_CAPTURE: u32 = 12;
-/// The letterbox's state `gF4BE374`'s bits (an `f32`; 1 once it is gone).
-pub const EE_SCENARIO_ROUND_LETTERBOX: u32 = 13;
-/// `ExitCinematic()`.
-pub const EE_SCENARIO_ROUND_EXIT_CINEMATIC: u32 = 14;
-/// `mMessages[a].mIsCinematic` (1/0).
-pub const EE_SCENARIO_ROUND_MESSAGE_CINEMATIC: u32 = 15;
-/// `&mMessages[a]` (its record is its first base: no vtable since scenario/RTS round 3).
-pub const EE_SCENARIO_ROUND_MESSAGE_AT: u32 = 95;
-/// Dialog message a shown and erased: the one-shot sounds stopped for a voiced one, posted to the interface, the
-/// camera moved to its unit (when it exists and the scroll speed is not negative).
-pub const EE_SCENARIO_ROUND_SHOW_MESSAGE: u32 = 16;
-/// No message to show: the interface's messages hidden, the one-shot sounds stopped.
-pub const EE_SCENARIO_ROUND_HIDE_MESSAGES: u32 = 17;
-
-/// The trigger interval (ms; `kTriggerInterval`).
 pub const TRIGGER_INTERVAL: f32 = 500.0;
 
 /// The manager and the world as the round sees them.
-pub trait Round {
-    /// One operation (`EE_SCENARIO_ROUND_*`).
-    fn op(&mut self, op: u32, a: i64, b: i64, time: f32) -> i64;
+pub trait ManagerState {
     /// The manager's numbers, for one short look or change (no callback runs inside).
     fn fields<R>(&mut self, f: impl FnOnce(&mut EeScenarioManagerFields) -> R) -> R;
     /// The timed effects, for one short look or change.
     fn queue<R>(&mut self, f: impl FnOnce(&mut EeScenarioTimedQueue) -> R) -> R;
 }
 
-fn bits(v: i64) -> f32 {
-    f32::from_bits(v as u32)
+pub trait Round: ManagerState {
+    fn game_speed(&mut self) -> f32;
+    fn tick_seconds(&mut self) -> f32;
+    fn message_count(&mut self) -> usize;
+    fn dialog_paused(&mut self) -> bool;
+    fn message_cinematic(&mut self, index: usize) -> bool;
+    fn show_message(&mut self, index: usize);
+    fn hide_messages(&mut self);
+    fn human_playing(&mut self) -> bool;
+    fn in_cinematic(&mut self) -> bool;
+    fn move_camera(&mut self);
+    fn trigger_count(&mut self) -> usize;
+    fn evaluate_trigger(&mut self, index: usize);
+    type Effect;
+    fn next_due(&mut self, cursor: &mut i32) -> Option<(Self::Effect, bool)>;
+    fn execute(&mut self, effect: Self::Effect, cinematic: bool);
+    fn finish_round(&mut self);
+    fn capture(&mut self, human: bool);
+    fn letterbox(&mut self) -> f32;
+    fn exit_cinematic(&mut self);
 }
 
 /// `EEScenarioManager::Update`.
 pub fn update<H: Round>(h: &mut H) {
-    let speed = bits(h.op(EE_SCENARIO_ROUND_GAME_SPEED, 0, 0, 0.0));
-    let mut tick = bits(h.op(EE_SCENARIO_ROUND_TICK_SECONDS, 0, 0, 0.0)) * 1000.0;
-    if h.op(EE_SCENARIO_ROUND_MESSAGE_COUNT, 0, 0, 0.0) > 0 && !h.fields(|f| f.mIsShowingDialog) {
+    let speed = h.game_speed();
+    let mut tick = h.tick_seconds() * 1000.0;
+    if h.message_count() > 0 && !h.fields(|f| f.mIsShowingDialog) {
         show_dialog(h);
     }
-    let human = h.op(EE_SCENARIO_ROUND_HUMAN_PLAYING, 0, 0, 0.0) != 0;
-    if h.op(EE_SCENARIO_ROUND_IN_CINEMATIC, 0, 0, 0.0) != 0 {
+    let human = h.human_playing();
+    if h.in_cinematic() {
         tick /= speed;
     }
-    h.fields(|f| {
+    let (moving, mut timer) = h.fields(|f| {
         f.mTime += tick;
         f.mTriggerTimer += tick;
+        (f.mIsMovingCamera, f.mTriggerTimer)
     });
     if human {
-        if h.fields(|f| f.mIsMovingCamera && f.mTriggerTimer >= 0.0) {
-            h.op(EE_SCENARIO_ROUND_MOVE_CAMERA, 0, 0, 0.0);
+        if moving && timer >= 0.0 {
+            h.move_camera();
+            timer = h.fields(|f| f.mTriggerTimer);
         }
-        if h.fields(|f| f.mTriggerTimer >= TRIGGER_INTERVAL) {
+        if timer >= TRIGGER_INTERVAL {
             round(h, human);
         }
     }
-    if h.fields(|f| f.mIsEndingCinematic) && bits(h.op(EE_SCENARIO_ROUND_LETTERBOX, 0, 0, 0.0)) == 1.0 {
+    if h.fields(|f| f.mIsEndingCinematic) && h.letterbox() == 1.0 {
         h.fields(|f| f.mIsEndingCinematic = false);
-        h.op(EE_SCENARIO_ROUND_EXIT_CINEMATIC, 0, 0, 0.0);
+        h.exit_cinematic();
     }
 }
 
@@ -98,57 +74,57 @@ pub fn update<H: Round>(h: &mut H) {
 /// first cinematic one) shown and `mIsShowingDialog` set, or, with none to show, the messages hidden.
 pub fn show_dialog<H: Round>(h: &mut H) {
     h.fields(|f| f.mIsShowingDialog = false);
-    if h.op(EE_SCENARIO_ROUND_DIALOG_PAUSED, 0, 0, 0.0) != 0 {
+    if h.dialog_paused() {
         return;
     }
-    let count = h.op(EE_SCENARIO_ROUND_MESSAGE_COUNT, 0, 0, 0.0);
+    let count = h.message_count();
     if count > 0 {
-        let index = if h.op(EE_SCENARIO_ROUND_IN_CINEMATIC, 0, 0, 0.0) != 0 {
-            (0..count).find(|&i| h.op(EE_SCENARIO_ROUND_MESSAGE_CINEMATIC, i, 0, 0.0) != 0)
-        } else {
-            Some(0)
-        };
+        let index = if h.in_cinematic() { (0..count).find(|&i| h.message_cinematic(i)) } else { Some(0) };
         if let Some(i) = index {
-            h.op(EE_SCENARIO_ROUND_SHOW_MESSAGE, i, 0, 0.0);
+            h.show_message(i);
             h.fields(|f| f.mIsShowingDialog = true);
             return;
         }
     }
-    h.op(EE_SCENARIO_ROUND_HIDE_MESSAGES, 0, 0, 0.0);
+    h.hide_messages();
 }
 
-/// The trigger round: the triggers (their count read once, as a `long`), then the timed effects in order (the list's
-/// size read again each step: an effect may add or re-arm one), each due one (its time as a float at most the clock)
-/// whose effect exists, not run, and in the cinematic when one plays, marked run and executed; then the run ones
-/// erased, the timer reset and the chat text cleared.
-// the negated test is the original's: a NaN clock skips every entry
-#[allow(clippy::neg_cmp_op_on_partial_ord)]
+/// Scan until the next callback, releasing the queue before executing the effect.
+/// A callback can reorder the queue, rearm an entry, change the clock or start a
+/// cinematic. Resume at the next numeric index with fresh inputs each time.
+pub(super) fn next_due<E>(
+    queue: &mut EeScenarioTimedQueue,
+    cursor: &mut i32,
+    time: f32,
+    cinematic: bool,
+    resolve: impl Fn(u32) -> Option<E>,
+) -> Option<(E, bool)> {
+    while *cursor < queue.entries.len() as i32 {
+        let entry = &mut queue.entries[*cursor as usize];
+        *cursor += 1;
+        // A NaN clock makes no entry due.
+        if entry.mTime as f32 <= time && !entry.mHasRun && (!cinematic || entry.mIsInCinematic) {
+            if let Some(effect) = resolve(entry.mEffectIndex) {
+                entry.mHasRun = true;
+                return Some((effect, entry.mIsInCinematic));
+            }
+        }
+    }
+    None
+}
+
+/// The trigger count is fixed for this round, but each trigger observes the current time.
 fn round<H: Round>(h: &mut H, human: bool) {
-    let count = h.op(EE_SCENARIO_ROUND_TRIGGER_COUNT, 0, 0, 0.0) as i32;
+    let count = h.trigger_count() as i32;
     for t in 0..count {
-        let time = h.fields(|f| f.mTime);
-        h.op(EE_SCENARIO_ROUND_EVALUATE_TRIGGER, t as i64, 0, time);
+        h.evaluate_trigger(t as usize);
     }
-    let mut e: i32 = 0;
-    while e < h.queue(|q| q.entries.len() as i32) {
-        let entry = h.queue(|q| q.entries[e as usize]);
-        if !(entry.mTime as f32 <= h.fields(|f| f.mTime)) {
-            e += 1;
-            continue;
-        }
-        if h.op(EE_SCENARIO_ROUND_EFFECT_EXISTS, entry.mEffectIndex as i64, 0, 0.0) != 0
-            && !entry.mHasRun
-            && (h.op(EE_SCENARIO_ROUND_IN_CINEMATIC, 0, 0, 0.0) == 0 || entry.mIsInCinematic)
-        {
-            h.queue(|q| q.entries[e as usize].mHasRun = true);
-            h.op(EE_SCENARIO_ROUND_EXECUTE, entry.mEffectIndex as i64, entry.mIsInCinematic as i64, 0.0);
-        }
-        e += 1;
+    let mut cursor = 0;
+    while let Some((effect, cinematic)) = h.next_due(&mut cursor) {
+        h.execute(effect, cinematic);
     }
-    h.queue(|q| q.erase_run());
-    h.fields(|f| f.mTriggerTimer = 0.0);
-    h.op(EE_SCENARIO_ROUND_CLEAR_CHAT, 0, 0, 0.0);
-    h.op(EE_SCENARIO_ROUND_CAPTURE, human as i64, 0, 0.0);
+    h.finish_round();
+    h.capture(human);
 }
 
 /// `EEScenarioManager::MoveCameraToStart`'s step: the camera's focus `at` moved by up to `step` (shared between x and
@@ -183,28 +159,40 @@ pub fn camera_step(m: &mut EeScenarioManagerFields, at: &mut [f32; 2], step: f32
     true
 }
 
-/// The C ABI's round host: the manager's typed id and the operation callback.
-pub struct EeScenarioRoundHost {
+/// Trigger updates carry the computer difficulty preference for the duration of the round.
+pub struct EeScenarioRoundHost<'w, G> {
+    /// The world address stays fixed while triggers run. Read fields afresh after callbacks.
+    /// Preparing or destroying detached managers requires no world.
+    pub(crate) scene: super::world_views::ScenarioContext<'w>,
     pub manager: crate::ids::ScenarioManagerId,
-    pub op: fn(manager: crate::ids::ScenarioManagerId, op: u32, a: i64, b: i64, time: f32) -> i64,
+    difficulty: Option<i32>,
+    game: std::marker::PhantomData<G>,
 }
-
-impl Round for EeScenarioRoundHost {
-    fn op(&mut self, op: u32, a: i64, b: i64, time: f32) -> i64 {
-        // the statement sequences composed in Rust (cinematic.rs, manager_compose.rs); the C++ answers the rest
-        if let Some(value) = crate::scenario::cinematic::compose(self, op, a) {
-            return value;
-        }
-        if let Some(value) = crate::scenario::manager_compose::compose(self, op, a) {
-            return value;
-        }
-        (self.op)(self.manager, op, a, b, time)
+impl<'w, G> EeScenarioRoundHost<'w, G> {
+    pub(crate) fn new(
+        manager: crate::ids::ScenarioManagerId,
+        difficulty: Option<i32>,
+        scene: super::world_views::ScenarioContext<'w>,
+    ) -> Self {
+        Self { manager, difficulty, scene, game: std::marker::PhantomData }
     }
+    pub(crate) fn world(&self) -> crate::world::WorldView<'w> {
+        self.scene.view.expect("active scenario round")
+    }
+    pub(crate) fn difficulty(&self) -> i32 {
+        self.difficulty.expect("trigger evaluation during update")
+    }
+}
+impl<G> ManagerState for EeScenarioRoundHost<'_, G> {
     fn fields<R>(&mut self, f: impl FnOnce(&mut EeScenarioManagerFields) -> R) -> R {
-        crate::scenario::store::with_manager_mut(self.manager, |m| f(&mut m.fields)).expect("live scenario manager")
+        self.scene
+            .update_or_global(|w| w.scenario_mut().manager_mut(self.manager).map(|m| f(&mut m.fields)))
+            .expect("live scenario manager")
     }
     fn queue<R>(&mut self, f: impl FnOnce(&mut EeScenarioTimedQueue) -> R) -> R {
-        crate::scenario::store::with_manager_mut(self.manager, |m| f(&mut m.timed)).expect("live scenario manager")
+        self.scene
+            .update_or_global(|w| w.scenario_mut().manager_mut(self.manager).map(|m| f(&mut m.timed)))
+            .expect("live scenario manager")
     }
 }
 
@@ -212,6 +200,15 @@ impl Round for EeScenarioRoundHost {
 mod tests {
     use super::*;
 
+    #[test]
+    fn trigger_difficulty_belongs_to_the_update() {
+        let mid = crate::ids::ScenarioManagerId::from_raw(1 << 32).unwrap();
+        let first = EeScenarioRoundHost::<()>::new(mid, Some(2), Default::default());
+        let second = EeScenarioRoundHost::<()>::new(mid, Some(1), Default::default());
+        assert_eq!(first.difficulty(), 2);
+        assert_eq!(second.difficulty(), 1);
+        assert_eq!(first.difficulty(), 2);
+    }
     #[test]
     fn the_camera_steps_towards_the_start() {
         let mut m =
@@ -267,55 +264,66 @@ mod tests {
     }
 
     impl Round for Mock {
-        fn op(&mut self, op: u32, a: i64, b: i64, time: f32) -> i64 {
-            match op {
-                EE_SCENARIO_ROUND_GAME_SPEED => self.speed.to_bits() as i64,
-                EE_SCENARIO_ROUND_TICK_SECONDS => self.tick.to_bits() as i64,
-                EE_SCENARIO_ROUND_MESSAGE_COUNT => self.messages,
-                EE_SCENARIO_ROUND_DIALOG_PAUSED => self.paused as i64,
-                EE_SCENARIO_ROUND_MESSAGE_CINEMATIC => self.cinematic_messages.contains(&a) as i64,
-                EE_SCENARIO_ROUND_SHOW_MESSAGE => {
-                    self.log.push(format!("dialog {a}"));
-                    0
-                }
-                EE_SCENARIO_ROUND_HIDE_MESSAGES => {
-                    self.log.push("hide".into());
-                    0
-                }
-                EE_SCENARIO_ROUND_HUMAN_PLAYING => self.human as i64,
-                EE_SCENARIO_ROUND_IN_CINEMATIC => self.cinematic as i64,
-                EE_SCENARIO_ROUND_MOVE_CAMERA => {
-                    self.log.push("camera".into());
-                    0
-                }
-                EE_SCENARIO_ROUND_TRIGGER_COUNT => self.triggers,
-                EE_SCENARIO_ROUND_EVALUATE_TRIGGER => {
-                    self.log.push(format!("trigger {a} {time}"));
-                    0
-                }
-                EE_SCENARIO_ROUND_EFFECT_EXISTS => (a != 9) as i64,
-                EE_SCENARIO_ROUND_EXECUTE => {
-                    self.log.push(format!("execute {a} {b}"));
-                    let f = self.on_execute;
-                    f(self, a);
-                    0
-                }
-                EE_SCENARIO_ROUND_CLEAR_CHAT => {
-                    self.log.push("chat".into());
-                    0
-                }
-                EE_SCENARIO_ROUND_CAPTURE => {
-                    self.log.push(format!("capture {a}"));
-                    0
-                }
-                EE_SCENARIO_ROUND_LETTERBOX => self.letterbox.to_bits() as i64,
-                EE_SCENARIO_ROUND_EXIT_CINEMATIC => {
-                    self.log.push("exit".into());
-                    0
-                }
-                _ => panic!("op {op}"),
-            }
+        fn game_speed(&mut self) -> f32 {
+            self.speed
         }
+        fn tick_seconds(&mut self) -> f32 {
+            self.tick
+        }
+        fn message_count(&mut self) -> usize {
+            self.messages as usize
+        }
+        fn dialog_paused(&mut self) -> bool {
+            self.paused
+        }
+        fn message_cinematic(&mut self, index: usize) -> bool {
+            self.cinematic_messages.contains(&(index as i64))
+        }
+        fn show_message(&mut self, index: usize) {
+            self.log.push(format!("dialog {index}"))
+        }
+        fn hide_messages(&mut self) {
+            self.log.push("hide".into())
+        }
+        fn human_playing(&mut self) -> bool {
+            self.human
+        }
+        fn in_cinematic(&mut self) -> bool {
+            self.cinematic
+        }
+        fn move_camera(&mut self) {
+            self.log.push("camera".into())
+        }
+        fn trigger_count(&mut self) -> usize {
+            self.triggers as usize
+        }
+        fn evaluate_trigger(&mut self, index: usize) {
+            self.log.push(format!("trigger {index} {}", self.f.mTime))
+        }
+        type Effect = u32;
+        fn next_due(&mut self, cursor: &mut i32) -> Option<(u32, bool)> {
+            next_due(&mut self.q, cursor, self.f.mTime, self.cinematic, |index| (index != 9).then_some(index))
+        }
+        fn execute(&mut self, index: u32, cinematic: bool) {
+            self.log.push(format!("execute {index} {}", cinematic as u8));
+            (self.on_execute)(self, index as i64)
+        }
+        fn finish_round(&mut self) {
+            self.q.erase_run();
+            self.f.mTriggerTimer = 0.0;
+            self.log.push("chat".into())
+        }
+        fn capture(&mut self, human: bool) {
+            self.log.push(format!("capture {}", human as u8))
+        }
+        fn letterbox(&mut self) -> f32 {
+            self.letterbox
+        }
+        fn exit_cinematic(&mut self) {
+            self.log.push("exit".into())
+        }
+    }
+    impl ManagerState for Mock {
         fn fields<R>(&mut self, f: impl FnOnce(&mut EeScenarioManagerFields) -> R) -> R {
             f(&mut self.f)
         }
@@ -376,6 +384,29 @@ mod tests {
         update(&mut m);
         assert_eq!(m.log, ["execute 3 1", "chat", "capture 1"]);
         assert_eq!(m.q.entries, vec![entry(1, 1000, false)]);
+    }
+
+    #[test]
+    fn timed_effects_refresh_the_clock_and_cinematic_after_a_callback() {
+        let mut m = Mock::new();
+        m.triggers = 0;
+        m.f.mTriggerTimer = 500.0;
+        m.f.mTime = 500.0;
+        m.q.entries = vec![entry(1, 100, false), entry(2, 200, false), entry(3, 1000, true)];
+        m.on_execute = |m, index| {
+            if index == 1 {
+                assert!(m.q.entries[0].mHasRun);
+                m.cinematic = true;
+                m.f.mTime = 1000.0;
+            }
+        };
+        update(&mut m);
+        assert_eq!(m.log, ["execute 1 0", "execute 3 1", "chat", "capture 1"]);
+        assert_eq!(m.q.entries, [entry(2, 200, false)]);
+        m.f.mTime = f32::NAN;
+        m.cinematic = false;
+        assert!(m.next_due(&mut 0).is_none());
+        assert!(!m.q.entries[0].mHasRun);
     }
 
     #[test]

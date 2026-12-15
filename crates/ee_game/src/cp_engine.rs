@@ -6,6 +6,8 @@
 //! stays with the computer player (EECPNext.cpp).
 
 use std::sync::OnceLock;
+mod modules;
+pub(crate) use modules::lua_modules;
 
 use ee_sim::ai::json;
 use ee_sim::ai::manifest::{self, Entry};
@@ -105,22 +107,12 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
 /// `EECPEngineLog`'s line of an already formatted text (`%s`: up to its first NUL, cut at 899 bytes as the C++'s
 /// 900-byte buffer): "EE-AI engine <text>" to the debug output, the game log when one is open, EE-SIM's stderr.
 pub fn log(text: &[u8]) {
-    let text = &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())];
-    let text = &text[..text.len().min(899)];
-    let line = cat(&[b"EE-AI engine ", text, b"\n"]);
-    // `ESDebugOut("%s", text)`: the Error System's filters and the debugger
-    #[cfg(not(test))]
-    ee_base::error::debug_out(&line);
-    if crate::game_log::ee_game_log_on() {
-        crate::game_log::log_line_bytes(&line);
-    }
-    if ee_base::plat_core::sim::gPlatSimMode.get() != 0 {
-        use std::io::Write;
-        let mut e = std::io::stderr().lock();
-        let _ = e.write_all(b"SIM ");
-        let _ = e.write_all(&line);
-        let _ = e.flush();
-    }
+    // The manifest may be loaded from a menu before a player is assigned.
+    let shared = crate::sim_world::shared();
+    ee_sim::ai::manifest::write_engine_log(&shared.log, text, |_line| {
+        #[cfg(not(test))]
+        ee_base::error::debug_out(_line);
+    });
 }
 
 // ---- the manifest
@@ -197,7 +189,7 @@ fn cs(text: &[u8]) -> &[u8] {
 }
 
 /// Keep the parsed records themselves for the lifetime of the process.
-fn ais() -> &'static [Entry] {
+pub(crate) fn ais() -> &'static [Entry] {
     static AIS: OnceLock<Vec<Entry>> = OnceLock::new();
     AIS.get_or_init(read_manifest)
 }
@@ -218,11 +210,7 @@ pub fn by_choice(choice: u64) -> Option<usize> {
 
 /// `EECPAIByID`
 pub fn by_id(id: &[u8]) -> Option<usize> {
-    find_id(ais(), id)
-}
-
-fn find_id(entries: &[Entry], id: &[u8]) -> Option<usize> {
-    entries.iter().position(|a| a.id == id)
+    manifest::find_id(ais(), id)
 }
 
 /// Safe manifest entry lookup by index.
@@ -398,6 +386,7 @@ mod tests {
 
     #[test]
     fn saved_ai_ids_match_whole_manifest_ids() {
+        use ee_sim::ai::manifest::find_id;
         let entries = [entry("boom", false), entry("boom_2", true)];
         assert_eq!(find_id(&entries, b"boom_2"), Some(1));
         assert_eq!(find_id(&entries, b"boom"), Some(0));

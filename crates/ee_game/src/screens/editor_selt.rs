@@ -407,8 +407,7 @@ pub fn handle_408(x: &mut Seltx, t: usize, terrain_index: u32, unload: bool) {
 
 /// Same class-body selection as the simulation's IsLandBuilding dispatcher.
 pub fn is_land_building(category: u32) -> bool {
-    use ee_sim::units::cls_dispatch::{EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
-    matches!(EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING].get(category as usize), Some(1 | 3))
+    ee_sim::units::cls_dispatch::is_land_building(category as usize)
 }
 
 /// `Handle402`: a unit class's media loaded for a player, its placement ghost made at the mouse (turned as the unit

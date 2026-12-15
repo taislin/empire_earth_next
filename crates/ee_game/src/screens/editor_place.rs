@@ -16,8 +16,6 @@ use ee_base::math::types::GeTransformation;
 
 // ---- the host's ops (`ee_screenscpp_sep`: `t` a transformation, `i` up to 8 integers, `f` up to 4 floats)
 
-/// The ghosts' lock taken (i0 != 0) or let go.
-pub const EE_SCREENS_SEP_GHOST_LOCK: u32 = 1;
 /// -> the ghosts' count.
 pub const EE_SCREENS_SEP_GHOST_COUNT: u32 = 2;
 /// The ghost i0 -> whether it can be placed (0 also when there is no such ghost); i1 its class's type, i2, i3 its
@@ -87,6 +85,9 @@ const SEP_NONE: i32 = -1;
 
 /// The world.
 pub trait SepHost {
+    /// Hold this session's placement lock for the entire operation, including any post.
+    fn with_placement<R: Default>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R;
+
     /// Reference each returned unit part and write its id into the caller's slice.
     fn parts(&mut self, id: i32, out: &mut [i32]) -> usize;
 
@@ -184,54 +185,56 @@ impl SepPlace {
     /// `Place(player)`: a unit queued for each placeable ghost and the action (`owner`) posted; whether any was.
     pub fn place<H: SepHost + ?Sized>(&mut self, h: &mut H, owner: usize, player: i32) -> bool {
         let mut placed = false;
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[1]);
-        let count = op(h, EE_SCREENS_SEP_GHOST_COUNT, &[]);
-        for k in 0..count {
-            let g = ghost(h, k);
-            if !g.can_place {
-                if g.flags & EE_SCREENS_SEP_F_GRANARY != 0 && count > 1 {
-                    self.units.clear();
-                    placed = false;
+        h.with_placement(|h| {
+            let count = op(h, EE_SCREENS_SEP_GHOST_COUNT, &[]);
+            for k in 0..count {
+                let g = ghost(h, k);
+                if !g.can_place {
+                    if g.flags & EE_SCREENS_SEP_F_GRANARY != 0 && count > 1 {
+                        self.units.clear();
+                        placed = false;
+                        break;
+                    }
+                    continue;
+                }
+                if g.flags & EE_SCREENS_SEP_F_CLASS == 0 {
+                    continue;
+                }
+                let mut t = g.t;
+                let (x, y, z);
+                if g.flags & EE_SCREENS_SEP_F_SMALL != 0 {
+                    (x, y, z) = (t.m[0][3], t.m[1][3], t.m[2][3]);
+                } else {
+                    // a ghost at the map's low edge has its corner tile off the map: skipped (the port's guard)
+                    let offset = (g.tile_size as f32 * 0.5) as i32;
+                    if g.tile.0 < offset || g.tile.1 < offset {
+                        continue;
+                    }
+                    x = snapped(g.tile.0, g.tile_size);
+                    y = snapped(g.tile.1, g.tile_size);
+                    let mut i = [x as i32, y as i32, 0, 0, 0, 0, 0, 0];
+                    let mut f = [0.0f32; 4];
+                    if h.sep(EE_SCREENS_SEP_TILE_HEIGHT, 0, &mut GeTransformation::IDENTITY.clone(), &mut i, &mut f)
+                        == 0
+                    {
+                        continue;
+                    }
+                    z = f[0];
+                }
+                set_position(&mut t, x, y, z);
+                let container = board(h, player, SEP_NONE, g.unit_type);
+                op(h, EE_SCREENS_SEP_LOAD_MEDIA, &[player, g.unit_type]);
+                self.units.push(SepPlaced { container, t, player, unit_type: g.unit_type, animation: g.animation });
+                placed = true;
+                if g.flags & EE_SCREENS_SEP_F_AIRPORT != 0 {
                     break;
                 }
-                continue;
             }
-            if g.flags & EE_SCREENS_SEP_F_CLASS == 0 {
-                continue;
+            if placed {
+                h.sep(EE_SCREENS_SEP_POST, owner, &mut GeTransformation::IDENTITY.clone(), &mut [0; 8], &mut [0.0; 4]);
             }
-            let mut t = g.t;
-            let (x, y, z);
-            if g.flags & EE_SCREENS_SEP_F_SMALL != 0 {
-                (x, y, z) = (t.m[0][3], t.m[1][3], t.m[2][3]);
-            } else {
-                // a ghost at the map's low edge has its corner tile off the map: skipped (the port's guard)
-                let offset = (g.tile_size as f32 * 0.5) as i32;
-                if g.tile.0 < offset || g.tile.1 < offset {
-                    continue;
-                }
-                x = snapped(g.tile.0, g.tile_size);
-                y = snapped(g.tile.1, g.tile_size);
-                let mut i = [x as i32, y as i32, 0, 0, 0, 0, 0, 0];
-                let mut f = [0.0f32; 4];
-                if h.sep(EE_SCREENS_SEP_TILE_HEIGHT, 0, &mut GeTransformation::IDENTITY.clone(), &mut i, &mut f) == 0 {
-                    continue;
-                }
-                z = f[0];
-            }
-            set_position(&mut t, x, y, z);
-            let container = board(h, player, SEP_NONE, g.unit_type);
-            op(h, EE_SCREENS_SEP_LOAD_MEDIA, &[player, g.unit_type]);
-            self.units.push(SepPlaced { container, t, player, unit_type: g.unit_type, animation: g.animation });
-            placed = true;
-            if g.flags & EE_SCREENS_SEP_F_AIRPORT != 0 {
-                break;
-            }
-        }
-        if placed {
-            h.sep(EE_SCREENS_SEP_POST, owner, &mut GeTransformation::IDENTITY.clone(), &mut [0; 8], &mut [0.0; 4]);
-        }
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[0]);
-        placed
+            placed
+        })
     }
 
     /// `Virtual4`: each queued unit made, the last queued first.
@@ -292,27 +295,27 @@ impl SepMove {
     /// `PutDown`: when the first ghost can be placed, each part's place from its ghost (and the transport under the
     /// mouse it may board), then the drop posted.
     pub fn put_down<H: SepHost + ?Sized>(&mut self, h: &mut H, owner: usize) {
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[1]);
-        if ghost(h, 0).can_place {
-            self.moving = false;
-            for (k, e) in self.entries.iter_mut().enumerate() {
-                let g = ghost(h, k as i32);
-                e.container = SEP_NONE;
-                e.t = g.t;
-                if g.flags & EE_SCREENS_SEP_F_FLIES != 0 {
-                    e.t.m[2][3] = g.cruise;
+        h.with_placement(|h| {
+            if ghost(h, 0).can_place {
+                self.moving = false;
+                for (k, e) in self.entries.iter_mut().enumerate() {
+                    let g = ghost(h, k as i32);
+                    e.container = SEP_NONE;
+                    e.t = g.t;
+                    if g.flags & EE_SCREENS_SEP_F_FLIES != 0 {
+                        e.t.m[2][3] = g.cruise;
+                    }
+                    if g.flags & EE_SCREENS_SEP_F_SMALL != 0 {
+                        e.tile = g.tile;
+                    } else {
+                        e.tile = (snapped(g.tile.0, g.tile_size) as i32, snapped(g.tile.1, g.tile_size) as i32);
+                    }
+                    e.yaw = g.t.orientation().yaw;
+                    e.container = board(h, -1, e.unit, g.unit_type);
                 }
-                if g.flags & EE_SCREENS_SEP_F_SMALL != 0 {
-                    e.tile = g.tile;
-                } else {
-                    e.tile = (snapped(g.tile.0, g.tile_size) as i32, snapped(g.tile.1, g.tile_size) as i32);
-                }
-                e.yaw = g.t.orientation().yaw;
-                e.container = board(h, -1, e.unit, g.unit_type);
+                h.sep(EE_SCREENS_SEP_POST, owner, &mut GeTransformation::IDENTITY.clone(), &mut [0; 8], &mut [0.0; 4]);
             }
-            h.sep(EE_SCREENS_SEP_POST, owner, &mut GeTransformation::IDENTITY.clone(), &mut [0; 8], &mut [0.0; 4]);
-        }
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[0]);
+        });
     }
 
     /// `Cancel`: the picked-up unit deleted, every part let go.
@@ -334,57 +337,58 @@ impl SepMove {
 
     /// `Virtual4`: lifting the parts and showing the first one's ghost, or putting each down.
     pub fn run<H: SepHost + ?Sized>(&mut self, h: &mut H) {
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[1]);
-        if self.moving {
-            for e in &self.entries {
-                op(h, EE_SCREENS_SEP_LIFT, &[e.unit]);
-            }
-            if let Some(first) = self.entries.first() {
-                let unit = first.unit;
-                op(h, EE_SCREENS_SEP_CLEAR_GHOSTS, &[]);
-                let mut t = GeTransformation::IDENTITY;
-                let (flags, _) = op_t(h, EE_SCREENS_SEP_UNIT, &mut t, &[unit], 0.0);
-                let yaw = if flags & EE_SCREENS_SEP_U_COMPLEX != 0 { t.orientation().yaw } else { 0.0 };
-                op_t(h, EE_SCREENS_SEP_GHOST_FOR, &mut t, &[unit], yaw);
-            }
-        } else {
-            // the height the levelling passes on (the original's one variable for every part)
-            let mut z = 0.0f32;
-            while let Some(mut e) = self.entries.pop() {
-                let mut location = GeTransformation::IDENTITY;
-                let (flags, _) = op_t(h, EE_SCREENS_SEP_UNIT, &mut location, &[e.unit], 0.0);
-                if flags & EE_SCREENS_SEP_U_COMPLEX != 0 {
-                    if e.container != SEP_NONE {
-                        op(h, EE_SCREENS_SEP_LOAD_INTO, &[e.unit, e.container]);
-                    } else {
-                        let yaw = e.t.orientation().yaw;
-                        let pitch = if flags & EE_SCREENS_SEP_U_FLIES == 0 && flags & EE_SCREENS_SEP_U_PITCHES != 0 {
-                            op_t(h, EE_SCREENS_SEP_TERRAIN_PITCH, &mut e.t, &[], 0.0).1
-                        } else {
-                            0.0
-                        };
-                        e.t.set_orientation(RotationOrder::Ypr, yaw, pitch, 0.0);
-                        op(h, EE_SCREENS_SEP_MOVE_TO, &[e.unit, e.tile.0, e.tile.1]);
-                        op_t(h, EE_SCREENS_SEP_SET_LOCATION, &mut e.t, &[e.unit], 0.0);
-                        if flags & EE_SCREENS_SEP_U_AIRPORT != 0 {
-                            z = op_t(h, EE_SCREENS_SEP_AIRPORT, &mut e.t, &[e.unit], z).1;
-                        }
-                        if flags & EE_SCREENS_SEP_U_BUILDING != 0 {
-                            z = e.t.m[2][3];
-                            z = op_t(h, EE_SCREENS_SEP_LEVEL, &mut e.t, &[e.unit, e.tile.0, e.tile.1], z).1;
-                            e.t.m[2][3] = z;
-                            op_t(h, EE_SCREENS_SEP_SET_LOCATION, &mut e.t, &[e.unit], 0.0);
-                        }
-                    }
-                } else {
-                    // (long)x, (long)y: truncated
-                    op(h, EE_SCREENS_SEP_MOVE_TO, &[e.unit, e.t.m[0][3] as i32, e.t.m[1][3] as i32]);
+        h.with_placement(|h| {
+            if self.moving {
+                for e in &self.entries {
+                    op(h, EE_SCREENS_SEP_LIFT, &[e.unit]);
                 }
-                op(h, EE_SCREENS_SEP_RELEASE, &[e.unit]);
+                if let Some(first) = self.entries.first() {
+                    let unit = first.unit;
+                    op(h, EE_SCREENS_SEP_CLEAR_GHOSTS, &[]);
+                    let mut t = GeTransformation::IDENTITY;
+                    let (flags, _) = op_t(h, EE_SCREENS_SEP_UNIT, &mut t, &[unit], 0.0);
+                    let yaw = if flags & EE_SCREENS_SEP_U_COMPLEX != 0 { t.orientation().yaw } else { 0.0 };
+                    op_t(h, EE_SCREENS_SEP_GHOST_FOR, &mut t, &[unit], yaw);
+                }
+            } else {
+                // the height the levelling passes on (the original's one variable for every part)
+                let mut z = 0.0f32;
+                while let Some(mut e) = self.entries.pop() {
+                    let mut location = GeTransformation::IDENTITY;
+                    let (flags, _) = op_t(h, EE_SCREENS_SEP_UNIT, &mut location, &[e.unit], 0.0);
+                    if flags & EE_SCREENS_SEP_U_COMPLEX != 0 {
+                        if e.container != SEP_NONE {
+                            op(h, EE_SCREENS_SEP_LOAD_INTO, &[e.unit, e.container]);
+                        } else {
+                            let yaw = e.t.orientation().yaw;
+                            let pitch = if flags & EE_SCREENS_SEP_U_FLIES == 0 && flags & EE_SCREENS_SEP_U_PITCHES != 0
+                            {
+                                op_t(h, EE_SCREENS_SEP_TERRAIN_PITCH, &mut e.t, &[], 0.0).1
+                            } else {
+                                0.0
+                            };
+                            e.t.set_orientation(RotationOrder::Ypr, yaw, pitch, 0.0);
+                            op(h, EE_SCREENS_SEP_MOVE_TO, &[e.unit, e.tile.0, e.tile.1]);
+                            op_t(h, EE_SCREENS_SEP_SET_LOCATION, &mut e.t, &[e.unit], 0.0);
+                            if flags & EE_SCREENS_SEP_U_AIRPORT != 0 {
+                                z = op_t(h, EE_SCREENS_SEP_AIRPORT, &mut e.t, &[e.unit], z).1;
+                            }
+                            if flags & EE_SCREENS_SEP_U_BUILDING != 0 {
+                                z = e.t.m[2][3];
+                                z = op_t(h, EE_SCREENS_SEP_LEVEL, &mut e.t, &[e.unit, e.tile.0, e.tile.1], z).1;
+                                e.t.m[2][3] = z;
+                                op_t(h, EE_SCREENS_SEP_SET_LOCATION, &mut e.t, &[e.unit], 0.0);
+                            }
+                        }
+                    } else {
+                        // (long)x, (long)y: truncated
+                        op(h, EE_SCREENS_SEP_MOVE_TO, &[e.unit, e.t.m[0][3] as i32, e.t.m[1][3] as i32]);
+                    }
+                    op(h, EE_SCREENS_SEP_RELEASE, &[e.unit]);
+                }
+                op(h, EE_SCREENS_SEP_CLEAR_GHOSTS, &[]);
             }
-            op(h, EE_SCREENS_SEP_CLEAR_GHOSTS, &[]);
-        }
-        op(h, EE_SCREENS_SEP_GHOST_LOCK, &[0]);
+        });
     }
 }
 
@@ -403,6 +407,13 @@ mod tests {
     }
 
     impl SepHost for Rec {
+        fn with_placement<R: Default>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+            self.log.push("enter".into());
+            let result = work(self);
+            self.log.push("leave".into());
+            result
+        }
+
         fn parts(&mut self, id: i32, out: &mut [i32]) -> usize {
             let mut n = 0;
             for (slot, unit) in out.iter_mut().zip(self.units.iter().filter(|u| u.0 == id)) {
@@ -525,7 +536,7 @@ mod tests {
         h.log.clear();
         m.run(&mut h);
         let ops: Vec<&str> = h.log.iter().map(|l| l.split(' ').next().unwrap()).collect();
-        assert_eq!(ops, ["1", "14", "14", "15", "17", "1"]);
+        assert_eq!(ops, ["enter", "14", "14", "15", "17", "leave"]);
         // put down on placeable ghosts (a flier's altitude kept from its class)
         h.ghosts = vec![
             (

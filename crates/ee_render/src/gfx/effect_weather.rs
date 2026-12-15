@@ -62,6 +62,8 @@ impl<H: Effect3DHost> StormHost for Weather<'_, H> {
     fn step_toward(&mut self, from: [i32; 2], to: [i32; 2]) -> [i32; 2] {
         self.0.storm_step_toward(from, to)
     }
+}
+impl<H: Effect3DHost> effect_storm::RainHost for Weather<'_, H> {
     fn ripple(&mut self, x: f32, y: f32) {
         self.0.storm_ripple(x, y)
     }

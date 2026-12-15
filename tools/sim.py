@@ -1,7 +1,7 @@
-"""TEST ONLY: run the headless simulation EE-SIM.exe (build.py --sim; src/Empire Earth/Empire Earth/EESim.cpp).
+"""TEST ONLY: run the headless simulation staged by tools/build_game.py.
 
-On Linux and macOS the simulation is ee-sim (tools/xbuild.py sim or game: the game's exe under that name; ee-aoc
---sim is the same), by default build/xbuild/<host>/game/ee-sim; --exe takes either.
+The default executable is build/game/EE-SIM.exe on Windows and build/game/ee-sim on Linux and macOS.
+On POSIX, --exe also accepts the game binary ee-aoc and supplies --sim.
 
 EE-SIM.exe plays a seeded computer-vs-computer random-map game with the game's own code (no window, rendering,
 sound or debugger harness) as fast as the CPU allows and writes a JSON report. It reads the data root EE_DATA_ROOT

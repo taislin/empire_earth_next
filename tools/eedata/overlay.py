@@ -36,7 +36,7 @@ STRUCT_SOURCES = {
     'EEGameVariantData': 'crates/ee_data/src/tables.rs',
     'EEStartingResourcesRecord': 'crates/ee_data/src/tables.rs',
     'EEAmbientSoundRecord': 'crates/ee_data/src/tables.rs',
-    'UIDbDataHotKeys': 'crates/ee_base/src/input/hotkey.rs',
+    'UIDbDataHotKeys': 'crates/ee_game/src/screens/shortcut_table.rs',
     'EERandomMapRecord': 'crates/ee_data/src/tables.rs',
     'EETerrainGrayTextureRecord': 'crates/ee_data/src/tables.rs',
 }
@@ -254,7 +254,7 @@ VIRTUAL_STRUCTS = {
         ('mUseExclusiveCoords', 'bool', 1, 'named'),
         ('pad_0x10b', 'pad', 1, 'pad'),
     ],
-    # dbuihotkey.dat, decoded by ee_base::input::hotkey::DbHotKey
+    # dbuihotkey.dat, decoded by ee_game::screens::shortcut_table::DbHotKey
     'UIDbDataHotKeys': [('mUnused', 'raw', 4, 'unused'), ('mID', 's32', 1, 'named'),
                         ('mLabel', 'str', 100, 'label'), ('mModifiers', 'u32', 3, 'named'),
                         ('mKey', 'u32', 1, 'named')],

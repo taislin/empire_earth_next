@@ -150,6 +150,7 @@ fn the_hurricane_grows_spawns_and_plays_its_animation() {
     h.calls.clear();
     // the spawn timer is due at once: one tag point (one draw), the linked effect's result, a new timer (one draw)
     let g = EeGfxGraphicFacts { has_linked1: true, ..facts() };
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &g, &mut h).0, 10);
     assert_ne!(seed, random_seed());
@@ -176,6 +177,7 @@ fn the_hurricane_grows_spawns_and_plays_its_animation() {
     let mut none = Host { spawns: 0, ..host() };
     let mut q = made(&mut none);
     none.calls.clear();
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     let seed = random_seed();
     run(EeGfxEffect3DOp::Step, &mut q, &g, &mut none);
     assert_eq!(none.calls[2], "spawn 0 0 0");

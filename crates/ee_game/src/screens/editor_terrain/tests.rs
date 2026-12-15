@@ -144,7 +144,7 @@ fn mouse_and_check() {
 #[test]
 fn model_picks_publish_terrain_and_colour_without_reading_controls() {
     let mut h = Rec::new();
-    let form = crate::screens::editor_form::EditorForm::new(0x50);
+    let form = crate::screens::editor_form::EditorForm::new(0x50, Default::default());
     let t = TerrainTab::from_tables(tables(), 0x50, form.model.clone());
     h.log.clear();
     t.pick_type(&mut h, 2);

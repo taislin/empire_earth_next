@@ -92,6 +92,9 @@ impl Mock {
 }
 
 impl TrHost for Mock {
+    fn unload_origin(&mut self, unit: u64) -> (Tile, crate::units::uu_line::CombatCapture) {
+        (self.unit(unit).tile, Default::default())
+    }
     fn unit(&mut self, obj: u64) -> TrUnit {
         let u = self.u(obj);
         TrUnit {
@@ -176,7 +179,7 @@ impl TrHost for Mock {
     fn line_blocked(&mut self, _x1: i32, _y1: i32, _x2: i32, _y2: i32) -> bool {
         false
     }
-    fn tile_line(&mut self, from: Tile, to: Tile) -> Vec<Tile> {
+    fn tile_line(&mut self, _: &crate::units::uu_line::CombatCapture, from: Tile, to: Tile) -> Vec<Tile> {
         // a straight line along x or y (the tests' lines)
         let (dx, dy) = ((to[0] - from[0]).signum(), (to[1] - from[1]).signum());
         let n = (to[0] - from[0]).abs().max((to[1] - from[1]).abs());
@@ -192,7 +195,7 @@ impl TrHost for Mock {
         out
     }
     fn line_tiles(&mut self, from: Tile, to: Tile) -> Vec<Tile> {
-        self.tile_line(from, to)
+        self.tile_line(&Default::default(), from, to)
     }
     fn path_length(&mut self, _unit: u64, _tile: &mut Tile, _walls: bool) -> f32 {
         self.path

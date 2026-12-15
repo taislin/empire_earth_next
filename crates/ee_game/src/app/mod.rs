@@ -14,8 +14,6 @@
 //! - [`map_capture`]: the capture's map records, MAPC and MAPS (TEST ONLY), over the views and the mesh.
 //! - [`cheat_capture`]: the app profile's cheat sweep, CHET and CHEF (TEST ONLY).
 //! - [`world_capture`]: the capture's MAPK, MAPP, MMPX, MMSN and CHLS records (TEST ONLY) of the data the C++ hands over.
-//! - [`minimap`]: `EEMiniMap`'s cells (sight counts, building and unit dots, the unit layer's pixels), the terrain
-//!   pixels' colours and the redraw's walk ([`minimap_ffi`]: its C ABI, the object the C++ class owns).
 //! - [`cheats`]: `EECheatCodes`' table, chat line parse, lookup, list and dispatch ([`cheats_ffi`]: its C ABI).
 //! - [`storm`]: `EEEMStorm`'s name, fades, step and route costs as a record the C++ class derives from and bodies
 //!   over a host ([`storm_ffi`]: its C ABI).
@@ -24,11 +22,10 @@
 
 pub mod ambient;
 pub mod camera;
-pub mod camera_ffi;
 pub mod cheat_capture;
 pub mod game_options;
 pub mod map_capture;
-pub mod minimap;
+pub use ee_sim::app::minimap;
 pub mod save_io;
 pub mod settings;
 pub mod settings_ffi;
@@ -40,7 +37,5 @@ mod ambient_tests;
 mod camera_tests;
 #[cfg(test)]
 mod game_options_tests;
-#[cfg(test)]
-mod minimap_tests;
 #[cfg(test)]
 mod settings_tests;

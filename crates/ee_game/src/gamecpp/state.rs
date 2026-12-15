@@ -13,8 +13,9 @@ use crate::gamecpp::{cpf, pobj};
 use std::ffi::c_void;
 
 use ee_base::math::types::Ge3DPoint;
-use ee_sim::units::player_lists::{player_list, EE_UNITS_LISTS_ALLIES};
-use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
+use ee_sim::units::player_body::StartingResources;
+use ee_sim::units::player_lists::{player_list, PlayerList};
+use ee_sim::world::player_fields::{EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
 
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 
@@ -22,33 +23,17 @@ use super::global_objects as gobj;
 use super::wstr;
 use super::P;
 
-/// The game state's three pointer lists (were `EEGameState::mPlayers`, `mLoadedPlayers` and `mRestorables`, standard
-/// vectors; game core round 16). One game state (gGameState), so one set.
+use ee_sim::world::restore::Restorable;
+
+/// Game state player slots and overflow from a loaded save.
 #[derive(Default)]
 struct Lists {
     /// the players by id (Create, the loaded game's; NULL slots between)
     players: Vec<P>,
     /// a loaded game's players past the slots (deleted by StartGame)
     loaded: Vec<P>,
-    /// the loaded objects whose pointers StartGame repairs, in load order
-    restorables: Vec<Restorable>,
 }
-
-/// A loaded object whose pointers StartGame repairs: the effect manager (`EEEffectManager*`; its Rust object's
-/// repair), the environment manager (`EEEnvironmentManager*`; no vtable since game core round 24: its RepairPointers
-/// is [`super::weather::ee_gamecpp_env_repair`]), the saved calamities (`EEPCalamityHelper`, no vtable since player/tech round 9: its
-/// RepairPointers is [`super::persist_parts::ee_gamecpp_pch_repair`]) or a doppelganger (no `FSRestorable` since
-/// units round 19, repaired by its kind: ee_sim units dop_calls.rs).
-#[derive(Clone, Copy)]
-enum Restorable {
-    Effects(P),
-    Environment(P),
-    Calamities(P),
-    Doppelganger(ee_sim::ids::DoppelgangerId),
-}
-
-static LISTS: std::sync::Mutex<Lists> =
-    std::sync::Mutex::new(Lists { players: Vec::new(), loaded: Vec::new(), restorables: Vec::new() });
+static LISTS: std::sync::Mutex<Lists> = std::sync::Mutex::new(Lists { players: Vec::new(), loaded: Vec::new() });
 
 fn lists<R>(f: impl FnOnce(&mut Lists) -> R) -> R {
     f(&mut LISTS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -71,11 +56,15 @@ pub fn players_resize(n: usize) {
 
 /// `mPlayers[i] = pl`.
 pub fn player_set(i: usize, pl: P) {
+    store_player(i, pl, None);
+}
+
+fn store_player(i: usize, pl: P, initial: Option<StartingResources>) {
     lists(|l| l.players[i] = pl);
     #[cfg(not(test))]
-    if let Some(id) = ee_sim::ids::PlayerId::from_index(i) {
-        crate::sim_world::with_world_mut(|w| w.stage_player(id, pl));
-    }
+    ee_sim::units::player_body::game::stage_player(i, pl as u64, initial);
+    #[cfg(test)]
+    let _ = initial;
 }
 
 /// `mLoadedPlayers.push_back(pl)`.
@@ -91,26 +80,6 @@ pub fn loaded_len() -> usize {
 /// `mLoadedPlayers[i]` (NULL past the end).
 pub fn loaded(i: usize) -> P {
     lists(|l| l.loaded.get(i).copied().unwrap_or(0))
-}
-
-/// `mRestorables.push_back(m)` for the loaded effect manager (`m` an `EEEffectManager*`).
-pub fn restorable_push_effects(manager: P) {
-    lists(|l| l.restorables.push(Restorable::Effects(manager)));
-}
-
-/// `mRestorables.push_back(m)` for the loaded environment manager (`m` an `EEEnvironmentManager*`).
-pub fn restorable_push_environment(manager: P) {
-    lists(|l| l.restorables.push(Restorable::Environment(manager)));
-}
-
-/// The loaded calamity helper among the restorables (its place in the load order).
-pub fn restorable_push_calamities(helper: P) {
-    lists(|l| l.restorables.push(Restorable::Calamities(helper)));
-}
-
-/// `mRestorables.push_back(d)` for a loaded doppelganger (`d` an `EEDoppelganger*`).
-pub fn ee_gamecpp_state_doppelganger_push(doppelganger: ee_sim::ids::DoppelgangerId) {
-    lists(|l| l.restorables.push(Restorable::Doppelganger(doppelganger)));
 }
 
 /// `gGameState.GetPlayer(i)` (CreateMiniMap's local player).
@@ -156,11 +125,6 @@ fn prts<'a>(pl: P) -> &'a mut EeUnitsRtsPlayerFields {
 fn psaved<'a>(pl: P) -> &'a mut EeUnitsPlayerSaved {
     // SAFETY: as prts
     crate::gamecpp::records::saved(pl)
-}
-
-fn pfields<'a>(pl: P) -> &'a mut EeUnitsPlayerFields {
-    // SAFETY: as prts
-    crate::gamecpp::records::pl_fields_mut(pl)
 }
 
 /// The options' slot `i` (an `EEGameOptionsPlayer*`).
@@ -292,9 +256,9 @@ pub fn ee_gamecpp_state_reset(st: *mut c_void) {
 
 /// EEGameState::Clear: the map, the scenario, effect, calamity and weather managers and every player deleted, then
 /// the state's defaults (Init) and Reset.
-pub fn ee_gamecpp_state_clear(st: *mut c_void) {
+pub fn ee_gamecpp_state_clear(owner: &crate::sim_world::WorldCell, st: *mut c_void) {
     let st = st as P;
-    super::app_direct_ops::st_delete_map(tail(st).mMap as P);
+    super::app_direct_ops::st_delete_map(owner, tail(st).mMap as P);
     tail(st).mMap = core::ptr::null_mut();
     super::app_direct_ops::st_delete_scenario(tail(st).mScenarioManager as P);
     tail(st).mScenarioManager = core::ptr::null_mut();
@@ -304,7 +268,11 @@ pub fn ee_gamecpp_state_clear(st: *mut c_void) {
     tail(st).mCalamityHelper = core::ptr::null_mut();
     super::delete_environment(tail(st).mEnvironmentManager as P);
     tail(st).mEnvironmentManager = core::ptr::null_mut();
-    lists(|l| l.restorables.clear());
+    // Clear abandons the loaded state. Reset alone hands it to the world
+    // and must retain the work scheduled for the first physics tick.
+    let session = owner.shared();
+    session.restorables.clear();
+    session.fixups.discard();
     let mut i: u32 = 0;
     while i < player_count(st) {
         super::player_alloc::delete(player_at(st, i));
@@ -316,18 +284,17 @@ pub fn ee_gamecpp_state_clear(st: *mut c_void) {
 }
 
 /// EEGameState::RepairRestorables: every restorable repairs its pointers with the loaded save's versions.
-pub fn ee_gamecpp_state_repair_restorables(st: *mut c_void) {
-    let st = st as P;
+pub fn ee_gamecpp_state_repair_restorables(shared: &ee_sim::world::game_hooks::SharedWorld) {
     let mut i = 0;
-    while let Some(r) = lists(|l| l.restorables.get(i).copied()) {
-        let t = tail(st);
-        let (major, minor) = (t.mMajorVersion, t.mMinorVersion);
+    while let Some(r) = shared.restorables.at(i) {
         match r {
             Restorable::Effects(m) => {
                 // SAFETY: a loaded EEEffectManager: its one member, mRust, at offset 0 (no vtable)
                 let rust =
                     *super::records::at_head_mut::<*mut ee_render::gfx::ffi_manager::EeGfxEffectManager>(m as usize, 0);
-                ee_render::gfx::ffi_manager::ee_gfx_manager_repair(rust);
+                crate::sim_world::WorldScope::with_current(|scope| {
+                    ee_render::gfx::ffi_manager::ee_gfx_manager_repair(scope.token(), rust)
+                });
             }
             Restorable::Environment(m) => {
                 super::weather::ee_gamecpp_env_repair(m as *mut c_void);
@@ -336,13 +303,7 @@ pub fn ee_gamecpp_state_repair_restorables(st: *mut c_void) {
                 super::persist_parts::pch_repair(helper);
             }
             Restorable::Doppelganger(r) => {
-                ee_sim::units::dop_calls::ee_units_dop_call(
-                    ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
-                    r.to_raw(),
-                    std::ptr::null_mut(),
-                    major as i64,
-                    minor as i64,
-                );
+                ee_sim::units::dop_calls::repair_pointers(r.to_raw(), shared);
             }
         }
         i += 1;
@@ -494,7 +455,7 @@ fn create_loaded(st: P, opt: P, err: P, file: &mut P, l: &Locals) -> bool {
 }
 
 /// A new game's players, teams, managers and (for a random map) map made from the options (`mLoadType` 0, 3).
-fn create_new(st: P, opt: P, l: &Locals) {
+fn create_new(owner: &crate::sim_world::WorldCell, st: P, opt: P, l: &Locals) {
     crate::screens::ui_objects::ui_set_load_progress(0.1);
     crate::screens::ui_objects::ui_set_loading_text(IDS_CREATING_WORLD as i32);
     let mut used = [false; 16];
@@ -562,23 +523,17 @@ fn create_new(st: P, opt: P, l: &Locals) {
             }
         }
         super::set_player_color(pl, slot_fields(l.slot.0).mColor as usize);
-        if opts(opt).mLoadType == 0 && !prts(pl).mObserverMode {
-            let points =
-                ee_data::tables::ee_data_world_entry(WORLD_CIVILIZATION_BUILDER_POINTS as u32).mLongValue as u32;
-            ee_sim::units::player_objects::with_player_civ_mut(pl as u64, |_, civ| {
-                civ.mMaxPoints = points;
-                civ.mAvailablePoints = points;
-            });
-        }
-        pfields(pl).mMaxStartingCitizens = slot_fields(l.slot.0).mStartingCitizens as i32;
-        for j in 1..6i64 {
-            let amount =
-                super::app_direct::resource_level_amount(opts(opt).mResources as i64 as i32 as usize, (j - 1) as usize);
-            psaved(pl).mResourceCaps[(j + 1) as usize] = amount as i32;
-        }
+        let civ_points = (opts(opt).mLoadType == 0 && !prts(pl).mObserverMode)
+            .then(|| ee_data::tables::ee_data_world_entry(WORLD_CIVILIZATION_BUILDER_POINTS as u32).mLongValue as u32);
+        let level = opts(opt).mResources as i64 as i32 as usize;
+        let initial = StartingResources {
+            citizens: slot_fields(l.slot.0).mStartingCitizens as i32,
+            civ_points,
+            caps: std::array::from_fn(|index| super::app_direct::resource_level_amount(level, index) as i32),
+        };
         players_resize(player_id as usize + 1);
         tail(st).mNumPlayersMade = (player_id + 1) as i32;
-        player_set(player_id as usize, pl);
+        store_player(player_id as usize, pl, Some(initial));
         player_id += 1;
     }
     let mut player_id: u32 = 1;
@@ -612,7 +567,7 @@ fn create_new(st: P, opt: P, l: &Locals) {
     while i < player_count(st) {
         let pl = player_at(st, i);
         psaved(pl).mChatType = 0;
-        for ally in player_list(pl as u64, EE_UNITS_LISTS_ALLIES) {
+        for ally in player_list(pl as u64, PlayerList::Allies) {
             if crate::gamecpp::records::player_is_human(ally as P) {
                 psaved(pl).mChatType = 1;
                 break;
@@ -639,13 +594,15 @@ fn create_new(st: P, opt: P, l: &Locals) {
     };
     let (width, height) = super::options::ee_gamecpp_options_map_dimensions(opt as *mut c_void);
     let terrain = super::globals::get!(gDefaultTerrain);
-    tail(st).mMap = super::map_more::map_new(width, height, player_count(st), terrain).cast();
+    let (map, session) = super::map_more::map_new(owner, width, height, player_count(st), terrain);
+    tail(st).mMap = map.cast();
     let middle = 0.5f32 + ((width + height) as u32) as f32 * 0.5f32;
     *center(st) = Ge3DPoint::new(middle, middle, 0.0);
     tail(st).mScenarioManager = super::new_scenario_manager() as *mut _;
-    tail(st).mEffectManager = Box::into_raw(Box::new(ee_render::gfx::ffi_manager::ee_gfx_manager_new())).cast();
+    let environment = session.environment.clone();
+    tail(st).mEffectManager = super::persistent::new_effect_manager(session).cast();
     tail(st).mCalamityHelper = super::persist_parts::new_calamities() as *mut _;
-    tail(st).mEnvironmentManager = super::app_direct_ops::st_new_environment_manager() as *mut _;
+    tail(st).mEnvironmentManager = super::weather::new_manager(environment) as *mut _;
     let mut i: u32 = 0;
     while i < player_count(st) {
         let pl = player_at(st, i);
@@ -671,15 +628,18 @@ fn create_new(st: P, opt: P, l: &Locals) {
             }
             i += 1;
         }
-        tail(st).mRandomSeed = super::records::user_interface().seed() as i64 as i32;
+        let interface = super::records::user_interface();
+        tail(st).mRandomSeed = interface.seed() as i64 as i32;
         let mut place = [0.0f32; 3];
         let (seed, map) = (tail(st).mRandomSeed, tail(st).mMap as P);
         let generator = super::wstr::c_string(opt + super::global_objects::OPT_MAP_TYPE);
+        let catalog = interface.generators.clone();
+        drop(interface);
         super::rmap_host::create_random_map(
             opts(opt).mEpochStart,
             &rmap_players,
             local_index as u32,
-            generator.as_ref().map_or(&[][..], |name| name.as_bytes()),
+            catalog.script(generator.as_ref().map_or(&[][..], |name| name.as_bytes())),
             seed as u32,
             map,
             &mut place,
@@ -747,7 +707,12 @@ struct Locals {
 
 /// EEGameState::Create: a saved game, scenario or campaign scenario loaded (the error message set on failure), or
 /// the players, teams, managers and random map of a new game made; whether it succeeded.
-pub fn ee_gamecpp_state_create(st: *mut c_void, opt: *mut c_void, err: *mut c_void) -> bool {
+pub fn ee_gamecpp_state_create(
+    owner: &crate::sim_world::WorldCell,
+    st: *mut c_void,
+    opt: *mut c_void,
+    err: *mut c_void,
+) -> bool {
     let (st, opt, err) = (st as P, opt as P, err as P);
     let l = Locals {
         slot: super::OwnedPtr::new(super::options_player_new(), super::options_player_delete),
@@ -762,7 +727,7 @@ pub fn ee_gamecpp_state_create(st: *mut c_void, opt: *mut c_void, err: *mut c_vo
     let mut result = true;
     ee_gamecpp_state_init(st as *mut c_void);
     if crate::gamecpp::globals::have!(gPhysics) {
-        crate::gamecpp::sim_calls::cu_set_pool_size(500, 40);
+        owner.update(std::panic::Location::caller(), |world| world.units_mut().set_pool_size(500, 40));
     }
     if opts(opt).mLoadType == 5 {
         opts(opt).mLoadType = 3;
@@ -771,7 +736,7 @@ pub fn ee_gamecpp_state_create(st: *mut c_void, opt: *mut c_void, err: *mut c_vo
     if load_type != 0 && load_type != 3 && load_type != 5 {
         result = create_loaded(st, opt, err, &mut file, &l);
     } else {
-        create_new(st, opt, &l);
+        create_new(owner, st, opt, &l);
     }
     super::file_spec_delete(file);
     drop(l);

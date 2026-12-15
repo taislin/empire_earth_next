@@ -1,128 +1,159 @@
 use super::*;
-use crate::units::uc_mock::Mock;
 
 #[test]
-fn action_changed_runs_its_kind_or_the_shots_members() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 13);
-    action_changed(&mut h, 1, 2);
-    assert_eq!(h.args(EE_UNITS_UCK_ACTION_CHANGED), [(0, i64::from(EE_UNITS_ACTION_LAND), 0)]);
-    assert_eq!(h.args(EE_UNITS_UCK_BODY), [(0, EE_UNITS_BODY_ACTION_CHANGED as i64, 0)]);
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 17);
-    action_changed(&mut h, 1, 2);
-    assert!(h.has(EE_UNITS_UCK_PROJECTILE_ACTION_CHANGED));
-    assert!(!h.has(EE_UNITS_UCK_ACTION_CHANGED));
-}
-
-#[test]
-fn update_runs_a_sequence_or_a_member() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 22);
-    update(&mut h, 1, 2);
-    assert_eq!(h.args(EE_UNITS_UCK_UPDATE), [(0, i64::from(EE_UNITS_UPDATE_NAVAL), 0)]);
-    // the temple's priest update only once built, dead or in physics action 2
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 4);
-    update(&mut h, 1, 2);
-    assert!(!h.has(EE_UNITS_UCK_PRIEST_UPDATE));
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 4).answer(EE_UNITS_UCK_PRIEST_UPDATES, 1);
-    update(&mut h, 1, 2);
-    assert!(h.has(EE_UNITS_UCK_PRIEST_UPDATE));
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 0);
-    update(&mut h, 1, 2);
-    assert_eq!(h.ops(), [EE_UNITS_UCK_BODY]);
-}
-
-#[test]
-fn stepped_updates_match_the_class_dispatch_table_and_keep_the_initial_frame() {
-    let mut u = Box::new(crate::world::Unit::new(true));
+fn priest_update_uses_the_live_foundation_and_freezes_the_original_frame() {
+    let world = crate::World::new();
+    let mut unit = Box::new(crate::world::Unit::new(true));
     let mut class = crate::world::UnitClass::new();
-    u.rts.mUnitID = 83;
-    for category in 0..=256 {
-        class.fields.mCategory = category;
-        u.physical_model.frame = 0xffff_fffb;
-        let step = ClassUpdate::read(&u, &class);
-        u.physical_model.frame = 1;
-
-        let row = EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_UPDATE].get(category as usize).copied().unwrap_or(0);
-        let mut regular =
-            Mock::default().answer(EE_UNITS_UCK_BODY, i64::from(row)).answer(EE_UNITS_UCK_PRIEST_UPDATES, 1);
-        update(&mut regular, class.as_handle(), u.as_handle());
-
-        let mut stepped = Mock::default().answer(EE_UNITS_UCK_PRIEST_UPDATES, 1);
-        let mut sequence = None;
-        step.run(&mut stepped, |kind, handle, target| {
-            assert_eq!(handle, class.as_handle());
-            assert_eq!((target.unit, target.id, target.frame), (u.as_handle(), 83, 0xffff_fffb));
-            sequence = Some(kind);
-        });
-        let mut expected = regular.ops();
-        assert_eq!(expected.remove(0), EE_UNITS_UCK_BODY);
-        if let Some(kind) = sequence {
-            assert_eq!(expected, [EE_UNITS_UCK_UPDATE]);
-            assert_eq!(regular.args(EE_UNITS_UCK_UPDATE), [(0, i64::from(kind), 0)]);
-            assert!(stepped.ops().is_empty());
-        } else {
-            assert_eq!(stepped.ops(), expected);
-        }
+    class.fields.mCategory = 0x1e;
+    unit.rts.mUnitID = 83;
+    for (foundation, hp, physics, expected) in [
+        (true, 1, 1, Update::None),
+        (true, 1, 2, Update::Priest),
+        (true, 0, 0, Update::Priest),
+        (false, 1, 0, Update::Priest),
+    ] {
+        unit.physical_model.frame = 0xffff_fffb;
+        unit.unit.mHitPoints = hp;
+        unit.complex.mIsFoundation = foundation;
+        unit.complex.mCurrentPhysicsAction = physics;
+        let step = ClassUpdate::read(&world, &unit, &class);
+        unit.physical_model.frame = 1;
+        assert_eq!(step.update, expected);
+        assert_eq!(step.class, class.as_handle());
+        assert_eq!((step.target.unit, step.target.id, step.target.frame), (unit.as_handle(), 83, 0xffff_fffb));
     }
 }
 
 #[test]
-fn effects_run_on_their_conditions() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 4).answer(EE_UNITS_UCK_RIPPLES_DUE_4, 1);
-    update_effects(&mut h, 1, 2);
-    assert_eq!(h.ops(), [EE_UNITS_UCK_BODY, EE_UNITS_UCK_RIPPLES_DUE_4, EE_UNITS_UCK_UPDATE_RIPPLES]);
-    let mut h = Mock::default().answer(EE_UNITS_UCK_BODY, 6);
-    update_effects(&mut h, 1, 2);
-    assert!(!h.has(EE_UNITS_UCK_UPDATE_TRAIL));
+fn building_update_reads_its_own_calamities_after_dispatch() {
+    let world = crate::World::new();
+    let other = crate::World::new();
+    let unit = Box::new(crate::world::Unit::new(true));
+    let mut class = crate::world::UnitClass::new();
+    class.fields.mCategory = 2;
+    let step = ClassUpdate::read(&world, &unit, &class);
+    assert_eq!(step.update, Update::Sequence(UpdateSequence::Building));
+    other.shared.environment.calamities.add_active(9, 0x17);
+    assert!(!step.calamities.is_active(0x17));
+    world.shared.environment.calamities.add_active(7, 0x17);
+    assert!(step.calamities.is_active(0x17));
+    world.shared.environment.calamities.remove_active(0);
+    assert!(!step.calamities.is_active(0x17));
 }
 
 #[test]
-fn the_shots_answer_their_own_conditions() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_CONDITION, -2).answer(EE_UNITS_UCK_MISSILE_CONDITION, 7);
-    assert_eq!(evaluate_condition(&mut h, 1, 2, 30), 7);
-    assert_eq!(h.args(EE_UNITS_UCK_MISSILE_CONDITION), [(0, 30, 0)]);
-    let mut h = Mock::default().answer(EE_UNITS_UCK_CONDITION, 1);
-    assert_eq!(evaluate_condition(&mut h, 1, 2, 30), 1);
+fn class_effects_keep_derived_class_exceptions() {
+    use Effect::*;
+    let effects = [
+        None, None, Dock, Catalina, Naval, Land, Naval, None, Land, Projectile, None, Projectile, Trail, Naval, Naval,
+        Land, Naval, None, Naval, Dock, Naval, Naval, Naval, Land, Dock, Dock, None, Naval, None, None, Dock, None,
+        None, Naval, None,
+    ];
+    for (category, &kinds) in EE_UNIT_CLASS_KINDS.iter().enumerate() {
+        assert_eq!(effect_for(kinds), effects.get(category).copied().unwrap_or(Effect::None));
+    }
 }
 
 #[test]
-fn arrival_is_the_deepest_kinds_test() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_KINDS, (EE_CLASS_KIND_AIR_ANIMAL | EE_CLASS_KIND_LANDABLE) as i64);
-    has_arrived(&mut h, 1, 2, 0.5);
-    assert_eq!(h.args(EE_UNITS_UCK_LANDING_ARRIVED), [(0, 1, 0)]);
-    assert_eq!(h.floats_of(EE_UNITS_UCK_LANDING_ARRIVED)[0][0], 0.5);
-    let mut h =
-        Mock::default().answer(EE_UNITS_UCK_KINDS, EE_CLASS_KIND_NAVAL as i64).answer(EE_UNITS_UCK_NAVAL_ARRIVED, 1);
-    assert!(has_arrived(&mut h, 1, 2, 0.5));
-    let mut h = Mock::default();
-    has_arrived(&mut h, 1, 2, 0.5);
-    assert!(h.has(EE_UNITS_UCK_BASE_ARRIVED));
+fn arrival_and_room_use_the_most_specific_transport() {
+    let arrival_for = |k| arrival_for(k, |animal| animal, || unreachable!());
+    assert_eq!(arrival_for(class_kinds_of(0x1c)), Arrival::Decided(true));
+    assert_eq!(arrival_for(class_kinds_of(3)), Arrival::Decided(false));
+    assert_eq!(arrival_for(class_kinds_of(0x12)), Arrival::Transport);
+    assert_eq!(arrival_for(EE_CLASS_KIND_NAVAL), Arrival::Naval);
+    assert!(room_for(EE_CLASS_KIND_LAND_TRANSPORT, || unreachable!()));
+    assert!(!room_for(class_kinds_of(0x1d), || false));
+    assert!(room_for(class_kinds_of(0x1d), || true));
+    assert!(!room_for(EE_CLASS_KIND_LAND, || unreachable!()));
 }
 
 #[test]
-fn transports_have_room_and_buildings_release() {
-    let mut h = Mock::default().answer(EE_UNITS_UCK_KINDS, EE_CLASS_KIND_LAND_TRANSPORT as i64);
-    assert!(has_room(&mut h, 1, 2, 3));
-    let mut h = Mock::default().answer(EE_UNITS_UCK_KINDS, EE_CLASS_KIND_FORTRESS as i64);
-    assert!(!has_room(&mut h, 1, 2, 3));
-    assert_eq!(h.args(EE_UNITS_UCK_FORTRESS_HAS_ROOM), [(3, 0, 0)]);
-    let mut h = Mock::default()
-        .answer(EE_UNITS_UCK_KINDS, (EE_CLASS_KIND_BUILDING | EE_CLASS_KIND_NAVAL_BUILDING) as i64)
-        .answer(EE_UNITS_UCK_NAVAL_SELECT, 1);
-    assert!(select_to_release(&mut h, 1, 2));
-    assert!(!h.has(EE_UNITS_UCK_BUILDING_SELECT));
-    assert!(!select_to_release(&mut Mock::default(), 1, 2));
+fn action_and_update_match_original_class_priorities() {
+    let actions = [
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::Building),
+        Action::Sequence(ActionSequence::Airplane),
+        Action::Sequence(ActionSequence::Naval),
+        Action::Sequence(ActionSequence::Land),
+        Action::Sequence(ActionSequence::Citizen),
+        Action::Sequence(ActionSequence::Helicopter),
+        Action::Sequence(ActionSequence::Land),
+        Action::Projectile,
+        Action::Sequence(ActionSequence::SubmergedNaval),
+        Action::Projectile,
+        Action::Missile,
+        Action::Sequence(ActionSequence::BasicPriest),
+        Action::Sequence(ActionSequence::BasicPriest),
+        Action::Sequence(ActionSequence::Land),
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::HelicopterTransport),
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::Building),
+        Action::Missile,
+        Action::Sequence(ActionSequence::Building),
+        Action::Sequence(ActionSequence::Citizen),
+        Action::Sequence(ActionSequence::Land),
+        Action::Sequence(ActionSequence::MiningBuilding),
+        Action::Sequence(ActionSequence::Gate),
+        Action::Sequence(ActionSequence::HelicopterPriest),
+        Action::Sequence(ActionSequence::SubmergedNaval),
+        Action::Sequence(ActionSequence::AirAnimal),
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::BuildingPriest),
+        Action::Sequence(ActionSequence::Spaceship),
+        Action::Sequence(ActionSequence::Building),
+        Action::Sequence(ActionSequence::Base),
+        Action::Sequence(ActionSequence::PlanetSpaceship),
+    ];
+    let updates = [
+        Update::Sequence(UpdateSequence::Ambient),
+        Update::None,
+        Update::Sequence(UpdateSequence::Building),
+        Update::Sequence(UpdateSequence::Landable),
+        Update::Sequence(UpdateSequence::Naval),
+        Update::Sequence(UpdateSequence::Land),
+        Update::Sequence(UpdateSequence::LandCitizen),
+        Update::Sequence(UpdateSequence::Helicopter),
+        Update::Sequence(UpdateSequence::Land),
+        Update::Projectile,
+        Update::Sequence(UpdateSequence::SubmergedNaval),
+        Update::Bomb,
+        Update::Missile,
+        Update::Sequence(UpdateSequence::BasicPriest),
+        Update::Sequence(UpdateSequence::BasicPriest),
+        Update::Sequence(UpdateSequence::Land),
+        Update::Sequence(UpdateSequence::LandTransport),
+        Update::Sequence(UpdateSequence::HelicopterTransport),
+        Update::Sequence(UpdateSequence::Transport),
+        Update::Sequence(UpdateSequence::Building),
+        Update::Torpedo,
+        Update::Sequence(UpdateSequence::NavalBuilding),
+        Update::Sequence(UpdateSequence::NavalCitizen),
+        Update::Sequence(UpdateSequence::Land),
+        Update::Sequence(UpdateSequence::MiningBuilding),
+        Update::Sequence(UpdateSequence::Gate),
+        Update::Sequence(UpdateSequence::BasicPriest),
+        Update::Sequence(UpdateSequence::SubmergedNaval),
+        Update::Sequence(UpdateSequence::AirAnimal),
+        Update::Sequence(UpdateSequence::Fortress),
+        Update::Priest,
+        Update::Sequence(UpdateSequence::Spaceship),
+        Update::Sequence(UpdateSequence::SpaceBuilding),
+        Update::Sequence(UpdateSequence::Transport),
+        Update::Sequence(UpdateSequence::Landable),
+    ];
+    for (i, &k) in EE_UNIT_CLASS_KINDS.iter().enumerate() {
+        assert_eq!(&action_for(k), actions.get(i).unwrap_or(&Action::Sequence(ActionSequence::Base)));
+        assert_eq!(&update_for(k), updates.get(i).unwrap_or(&Update::None));
+    }
 }
 
 #[test]
-fn boarding_and_surrounding_tiles_by_kind() {
-    let mut h = Mock::default();
-    assert!(!boarding_location(&mut h, 1, 2, 3, 4, 5));
-    let mut h = Mock::default()
-        .answer(EE_UNITS_UCK_KINDS, EE_CLASS_KIND_TRANSPORT as i64)
-        .answer(EE_UNITS_UCK_BOARDING_LOCATION, 1);
-    assert!(boarding_location(&mut h, 1, 2, 3, 4, 5));
-    assert_eq!(h.args(EE_UNITS_UCK_BOARDING_LOCATION), [(3, 4, 5)]);
-    let mut h = Mock::default().answer(EE_UNITS_UCK_KINDS, (EE_CLASS_KIND_GATE | EE_CLASS_KIND_BUILDING) as i64);
-    surrounding_tiles(&mut h, 1, 2, 9, 1, 0);
-    assert_eq!(h.args(EE_UNITS_UCK_GATE_SURROUNDING), [(9, 1, 0)]);
+fn unclassified_units_use_the_base_action_without_a_frame_update() {
+    for mask in [0, 1 << 63] {
+        assert_eq!(action_for(mask), Action::Sequence(ActionSequence::Base));
+        assert_eq!(update_for(mask), Update::None);
+    }
 }

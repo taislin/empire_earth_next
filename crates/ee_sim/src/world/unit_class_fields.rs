@@ -3,7 +3,7 @@
 //! records of unit_fields.rs. The fields keep their C++ names and types (`c_long`/`c_ulong` are the C++ `long`/
 //! `unsigned long` on every data model) and their order; `mAirTrafficType` and `mCommands` (+0x28, +0x3c in the
 //! original, between the names and the research list) come first, then the block from `mCruiseAltitude` (+0x11c)
-//! to `mIsParatrooperBomber` (+0x326). The volatile `mIsMediaLoaded` stays a C++ member; the never-read `mB329` and
+//! to `mIsParatrooperBomber` (+0x326). The unused members `mIsMediaLoaded`, `mB329` and
 //! `mS32A` are gone. The constructor's copies from the database row are ee_sim::units::unit_class_fields' `fill`.
 
 #![allow(non_snake_case)]

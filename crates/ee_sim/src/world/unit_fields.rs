@@ -7,7 +7,7 @@
 //!
 //! The unit store (ee_sim::units::store) and the views (view.rs) read these records directly: a store record holds the addresses of its object's
 //! records ([`crate::units::store::EeUnitRecord`]'s `rts_fields`, `unit_fields`, `complex_fields`) and every read of the
-//! store refreshes the mirrored values from them ([`crate::units::store::refresh`]), where the C++ used to report each
+//! store refreshes the mirrored values from them ([`crate::units::store::StoreCtx::get`]), where the C++ used to report each
 //! write through a holder.
 //!
 //! The records' `bool`s are read by the store as bytes (a byte other than 0 or 1, as a hand-edited save can leave

@@ -1,4 +1,6 @@
 //! The reads' bodies over a mock world (no game, data or window).
+use crate::combat::query_views::{Field, FixtureReads};
+use crate::combat::store::EeCombatStoredUnit;
 
 use std::collections::BTreeMap;
 
@@ -61,7 +63,7 @@ struct World {
     sight: f32,
     scale: f32,
     contact_point: [f32; 3],
-    acts: Vec<(i32, u64, i32)>,
+    acts: Vec<Effect>,
     intersections: Vec<(u64, bool, u32, f32)>,
 }
 
@@ -71,87 +73,105 @@ impl World {
     }
 }
 
-impl QueryHost for World {
-    fn read(&mut self, code: i32, object: u64, arg: i32) -> u32 {
+impl FixtureReads for World {
+    fn sample(&mut self, code: Field, object: u64, arg: i32) -> u32 {
         let u = self.unit(object);
         match code {
-            EE_COMBAT_Q_TILE_X => u.tile.0 as u32,
-            EE_COMBAT_Q_TILE_Y => u.tile.1 as u32,
-            EE_COMBAT_Q_HIT_POINTS => u.hp as u32,
-            EE_COMBAT_Q_MAX_HIT_POINTS => u.max_hp as u32,
-            EE_COMBAT_Q_STATS_SCALE => u.stats_scale.to_bits(),
-            EE_COMBAT_Q_MODEL => u.model as u32,
-            EE_COMBAT_Q_BUILT => u.built as u32,
-            EE_COMBAT_Q_UNIT_TYPE => u.unit_type,
-            EE_COMBAT_Q_CATEGORY => u.category,
-            EE_COMBAT_Q_CLASS_FLAGS => u.flags,
-            EE_COMBAT_Q_TARGETABLE => u.targetable as u32,
-            EE_COMBAT_Q_PLAYER_ID => self.players[&object].0,
-            EE_COMBAT_Q_ENEMY => self.players[&object].1[arg as usize] as u32,
-            EE_COMBAT_Q_FIRING_HIGH => u.firing_high as u32,
-            EE_COMBAT_Q_FIRE_OVER_WALLS => u.fire_over_walls as u32,
-            EE_COMBAT_Q_PASSABLE => u.passable as u32,
-            EE_COMBAT_Q_UNIT_SET => {
+            Field::TileX => u.tile.0 as u32,
+            Field::TileY => u.tile.1 as u32,
+            Field::HitPoints => u.hp as u32,
+            Field::MaxHitPoints => u.max_hp as u32,
+            Field::StatsScale => u.stats_scale.to_bits(),
+            Field::Model => u.model as u32,
+            Field::Built => u.built as u32,
+            Field::UnitType => u.unit_type,
+            Field::Category => u.category,
+            Field::ClassFlags => u.flags,
+            Field::Targetable => u.targetable as u32,
+            Field::PlayerId => self.players[&object].0,
+            Field::Enemy => self.players[&object].1[arg as usize] as u32,
+            Field::FiringHigh => u.firing_high as u32,
+            Field::FireOverWalls => u.fire_over_walls as u32,
+            Field::Passable => u.passable as u32,
+            Field::UnitSet => {
                 assert_eq!(arg, 0x2a);
                 u.in_set as u32
             }
-            EE_COMBAT_Q_SCALE => self.scale.to_bits(),
-            EE_COMBAT_Q_COMMAND => u.command,
-            EE_COMBAT_Q_SIDE_PART => u.side_part as u32,
-            EE_COMBAT_Q_PATH_ATTEMPTS => self.path_attempts,
-            EE_COMBAT_Q_CAN_REACH_UNIT => self.can_reach as u32,
-            EE_COMBAT_Q_ATTACK_REACHABLE => self.attack_reachable as u32,
-            EE_COMBAT_Q_IGNORED => self.ignored as u32,
-            EE_COMBAT_Q_SEARCH_TIMER => self.search_timer as u32,
-            EE_COMBAT_Q_LINE_OF_SIGHT => self.sight.to_bits(),
-            EE_COMBAT_Q_SEEN => u.seen as u32,
-            EE_COMBAT_Q_DUMMY_HEAD => (object == 0 || u.dummy) as u32,
-            EE_COMBAT_Q_SPECIAL_ATTACK => self.special as u32,
-            EE_COMBAT_Q_RANGE => self.range.to_bits(),
-            EE_COMBAT_Q_HEAL_RANGE => self.heal_range.to_bits(),
-            EE_COMBAT_Q_PROJECTILE_CATEGORY => self.projectile,
-            EE_COMBAT_Q_COLLISION_RADIUS => self.collision.to_bits(),
-            EE_COMBAT_Q_HIT_DISTANCE_SQUARED => u.hit_distance.to_bits(),
-            EE_COMBAT_Q_TAG_COUNT => self.tag_count,
-            EE_COMBAT_Q_WEAPON_TAG => self.weapon_tag,
-            EE_COMBAT_Q_IN_RANGE_TO_HIT => self.in_range as u32,
-            EE_COMBAT_Q_BALLISTIC_HIT => self.ballistic[self.weapon_tag as usize] as u32,
-            EE_COMBAT_Q_CONTACT_RANGE => {
+            Field::Scale => self.scale.to_bits(),
+            Field::Command => u.command,
+            Field::SidePart => u.side_part as u32,
+            Field::PathAttempts => self.path_attempts,
+            Field::CanReachUnit => self.can_reach as u32,
+            Field::AttackReachable => self.attack_reachable as u32,
+            Field::Ignored => self.ignored as u32,
+            Field::SearchTimer => self.search_timer as u32,
+            Field::LineOfSight => self.sight.to_bits(),
+            Field::Seen => u.seen as u32,
+            Field::DummyHead => (object == 0 || u.dummy) as u32,
+            Field::SpecialAttack => self.special as u32,
+            Field::Range => self.range.to_bits(),
+            Field::HealRange => self.heal_range.to_bits(),
+            Field::ProjectileCategory => self.projectile,
+            Field::CollisionRadius => self.collision.to_bits(),
+            Field::HitDistanceSquared => u.hit_distance.to_bits(),
+            Field::TagCount => self.tag_count,
+            Field::WeaponTag => self.weapon_tag,
+            Field::InRangeToHit => self.in_range as u32,
+            Field::BallisticHit => self.ballistic[self.weapon_tag as usize] as u32,
+            Field::ContactRange => {
                 assert_eq!(f32::from_bits(arg as u32), u.hit_distance);
                 self.contact as u32
             }
-            EE_COMBAT_Q_ATTACK_GOAL => (u.goal_target != 0) as u32,
-            EE_COMBAT_Q_REGION_COUNT => self.region.as_ref().map_or(EE_COMBAT_Q_NONE, |r| r.len() as u32),
-            EE_COMBAT_Q_CONTACT_X => self.contact_point[0].to_bits(),
-            EE_COMBAT_Q_CONTACT_Y => self.contact_point[1].to_bits(),
-            EE_COMBAT_Q_CONTACT_Z => self.contact_point[2].to_bits(),
-            _ => panic!("read {code}"),
+            Field::AttackGoal => (u.goal_target != 0) as u32,
+            Field::ContactX => self.contact_point[0].to_bits(),
+            Field::ContactY => self.contact_point[1].to_bits(),
+            Field::ContactZ => self.contact_point[2].to_bits(),
+            _ => panic!("read {code:?}"),
         }
     }
-
-    fn handle(&mut self, code: i32, object: u64, arg: i32) -> u64 {
-        let u = self.unit(object);
-        match code {
-            EE_COMBAT_H_COMPLEX => object,
-            EE_COMBAT_H_PREVIOUS_PART => u.previous,
-            EE_COMBAT_H_OWNER => u.owner,
-            EE_COMBAT_H_GOAL_TARGET => u.goal_target,
-            EE_COMBAT_H_PLAYER => u.player,
-            EE_COMBAT_H_REGION_UNIT => self.region.as_ref().unwrap()[arg as usize],
-            EE_COMBAT_H_TILE_PREV => u.prev,
-            EE_COMBAT_H_TILE_NEXT => u.next,
-            EE_COMBAT_H_TARGET => self.target,
-            _ => panic!("handle {code}"),
-        }
+}
+impl QueryHost for World {
+    fn region_units(&mut self, _unit: u64) -> Option<Vec<u64>> {
+        self.region.clone()
     }
 
-    fn act(&mut self, code: i32, object: u64, arg: i32) {
-        if code == EE_COMBAT_A_WEAPON_TAG {
-            self.weapon_tag = arg as u32;
-        }
-        self.acts.push((code, object, arg));
+    fn complex_unit(&mut self, object: u64) -> u64 {
+        object
     }
-
+    fn previous_part(&mut self, object: u64) -> u64 {
+        self.unit(object).previous
+    }
+    fn unit_owner(&mut self, object: u64) -> u64 {
+        self.unit(object).owner
+    }
+    fn goal_target(&mut self, object: u64) -> u64 {
+        self.unit(object).goal_target
+    }
+    fn unit_player(&mut self, object: u64) -> u64 {
+        self.unit(object).player
+    }
+    fn previous_on_tile(&mut self, object: u64) -> u64 {
+        self.unit(object).prev
+    }
+    fn next_on_tile(&mut self, object: u64) -> u64 {
+        self.unit(object).next
+    }
+    fn attack_target(&mut self) -> u64 {
+        self.target
+    }
+    fn active_goal_target(&mut self, _object: u64) -> u64 {
+        panic!("unexpected active goal")
+    }
+    fn mark_firing_high(&mut self, object: u64) {
+        self.acts.push(Effect::FiringHigh(object));
+    }
+    fn set_weapon_tag(&mut self, object: u64, tag: u32) {
+        self.weapon_tag = tag;
+        self.acts.push(Effect::WeaponTag(object, tag));
+    }
+    fn ignore_target(&mut self, object: u64) {
+        self.acts.push(Effect::Ignore(object));
+    }
     fn location(&mut self, object: u64) -> GeTransformation {
         let mut t = GeTransformation::IDENTITY;
         let p = self.unit(object).location;
@@ -251,7 +271,7 @@ fn the_region_walk_skips_friends_shots_and_buildings() {
     assert_eq!(impact_unit(&mut w, SHOT), OTHER);
     assert_eq!(w.intersections, vec![(OTHER, true, 1, 1.0)]);
     // a fire-high set unit that is not the target: the launcher fires high
-    assert_eq!(w.acts, vec![(EE_COMBAT_A_FIRING_HIGH, LAUNCHER, 0)]);
+    assert_eq!(w.acts, vec![Effect::FiringHigh(LAUNCHER)]);
     // a bomb hits buildings
     let mut w2 = shot_world();
     w2.units.get_mut(&TARGET).unwrap().location = [50.0, 0.0, 0.0];
@@ -309,7 +329,7 @@ fn reach_by_contact_range_and_ballistics() {
     w.units.get_mut(&TARGET).unwrap().hp = 1;
     // ranged without a projectile class: the range test
     w.units.get_mut(&SHOT).unwrap().flags = 0;
-    w.projectile = EE_COMBAT_Q_NONE;
+    w.projectile = u32::MAX;
     w.in_range = true;
     assert!(in_reach(&mut w, SHOT, TARGET));
     // a ballistic shooter tries its tag points from the current one round
@@ -318,7 +338,7 @@ fn reach_by_contact_range_and_ballistics() {
     w.weapon_tag = 1;
     w.ballistic = vec![true, false, false];
     assert!(in_reach(&mut w, SHOT, TARGET));
-    assert_eq!(w.acts, vec![(EE_COMBAT_A_WEAPON_TAG, SHOT, 2), (EE_COMBAT_A_WEAPON_TAG, SHOT, 0)]);
+    assert_eq!(w.acts, vec![Effect::WeaponTag(SHOT, 2), Effect::WeaponTag(SHOT, 0)]);
     assert_eq!(w.weapon_tag, 0, "the point that hit");
     w.acts.clear();
     w.ballistic = vec![false; 3];
@@ -346,7 +366,7 @@ fn still_reachable_or_ignored() {
     assert!(w.acts.is_empty());
     w.path_attempts = 26;
     assert!(!still_reachable(&mut w, SHOT));
-    assert_eq!(w.acts, vec![(EE_COMBAT_A_IGNORE, TARGET, 0)]);
+    assert_eq!(w.acts, vec![Effect::Ignore(TARGET)]);
     w.acts.clear();
     w.ignored = true;
     assert!(!still_reachable(&mut w, SHOT));
@@ -366,14 +386,14 @@ fn a_gate_is_closed_by_its_first_part() {
     w.units.insert(TARGET, Unit { category: CATEGORY_GATE, previous: OTHER, ..Default::default() });
     w.units.insert(OTHER, Unit { previous: WALL, ..Default::default() });
     w.units.insert(WALL, Unit { command: ACTION_CLOSED, ..Default::default() });
-    assert!(!gate_closed(&mut w, SHOT));
+    assert!(!gate_closed(&mut w));
     w.units.get_mut(&WALL).unwrap().command = 0;
-    assert!(gate_closed(&mut w, SHOT), "not closed: true (the original's name)");
+    assert!(gate_closed(&mut w), "not closed: true (the original's name)");
     w.units.get_mut(&TARGET).unwrap().side_part = true;
-    assert!(!gate_closed(&mut w, SHOT));
+    assert!(!gate_closed(&mut w));
     w.units.get_mut(&TARGET).unwrap().category = CATEGORY_BUILDING;
     w.units.get_mut(&TARGET).unwrap().side_part = false;
-    assert!(!gate_closed(&mut w, SHOT));
+    assert!(!gate_closed(&mut w));
 }
 
 fn chain_world() -> World {
@@ -491,22 +511,50 @@ fn every_turret_must_face() {
 
 /// A host that answers the C++'s values (the store's must win where it has the unit).
 struct Plain {
-    asked: Vec<i32>,
+    asked: Vec<Field>,
 }
 
-impl QueryHost for Plain {
-    fn read(&mut self, code: i32, _object: u64, _arg: i32) -> u32 {
+impl FixtureReads for Plain {
+    fn sample(&mut self, code: Field, _object: u64, _arg: i32) -> u32 {
         self.asked.push(code);
         match code {
-            EE_COMBAT_Q_TILE_X => 5,
-            EE_COMBAT_Q_LINE_OF_SIGHT => 2.0f32.to_bits(),
+            Field::TileX => 5,
+            Field::LineOfSight => 2.0f32.to_bits(),
             _ => 1,
         }
     }
-    fn handle(&mut self, _code: i32, _object: u64, _arg: i32) -> u64 {
+}
+impl QueryHost for Plain {
+    fn complex_unit(&mut self, _object: u64) -> u64 {
         0x77
     }
-    fn act(&mut self, _code: i32, _object: u64, _arg: i32) {}
+    fn previous_part(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn unit_owner(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn goal_target(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn unit_player(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn previous_on_tile(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn next_on_tile(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn attack_target(&mut self) -> u64 {
+        0x77
+    }
+    fn active_goal_target(&mut self, _object: u64) -> u64 {
+        0x77
+    }
+    fn mark_firing_high(&mut self, _object: u64) {}
+    fn set_weapon_tag(&mut self, _object: u64, _tag: u32) {}
+    fn ignore_target(&mut self, _object: u64) {}
     fn location(&mut self, _object: u64) -> GeTransformation {
         let mut t = GeTransformation::IDENTITY;
         t.m[0][3] = 1.0;
@@ -538,7 +586,7 @@ fn plain_reads_come_from_the_unit_store() {
         domains: 6,
         container: 1,
         land_building: 1,
-        unit_type: 0x2dc,
+        unit_type: Some(0x2dc),
         category: 0x19,
         command: 15001,
         built: 1,
@@ -548,45 +596,44 @@ fn plain_reads_come_from_the_unit_store() {
     let mut host = Plain { asked: Vec::new() };
     {
         let mut h = Stored::with_world(&mut host, &world);
-        assert_eq!(h.read(EE_COMBAT_Q_TILE_X, 61, 0), 9, "the store's");
-        assert_eq!(h.read(EE_COMBAT_Q_HIT_POINTS, 61, 0), (-3i32) as u32);
+        assert_eq!(h.tile_x(61) as u32, 9, "the store's");
+        assert_eq!(h.hit_points(61) as u32, (-3i32) as u32);
         assert_eq!(h.position(61).x, 7.5);
-        assert_eq!(h.read(EE_COMBAT_Q_SEARCH_TIMER, 61, 0), 250);
-        assert_eq!(h.read(EE_COMBAT_Q_ID, 61, 0), 900_061);
-        assert_eq!(h.read(EE_COMBAT_Q_CLASS_FLAGS, 61, 0), EE_COMBAT_CLASS_WALL | EE_COMBAT_CLASS_MELEE);
-        assert_eq!(h.read(world::EE_COMBAT_Q_GOAL_KIND, 61, 0), EE_COMBAT_Q_NONE);
-        assert_eq!(h.read(world::EE_COMBAT_Q_RELOAD_TIMER, 61, 0), 40);
-        assert_eq!(h.read(world::EE_COMBAT_Q_DOMAINS, 61, 0), 6);
-        assert_eq!(h.read(world::EE_COMBAT_Q_CONTAINER, 61, 0), 1);
-        assert_eq!(h.read(world::EE_COMBAT_Q_LAND_BUILDING, 61, 0), 1);
-        assert_eq!(h.read(EE_COMBAT_Q_UNIT_TYPE, 61, 0), 0x2dc);
-        assert_eq!(h.read(EE_COMBAT_Q_CATEGORY, 61, 0), 0x19);
-        assert_eq!(h.read(EE_COMBAT_Q_COMMAND, 61, 0), 15001);
-        assert_eq!(h.read(EE_COMBAT_Q_BUILT, 61, 0), 1);
-        assert_eq!(h.handle(EE_COMBAT_H_PLAYER, 61, 0), 0x500, "the record's player");
-        assert_eq!(h.read(EE_COMBAT_Q_PLAYER_ID, 0x500, 0), 3);
-        assert_eq!(h.read(EE_COMBAT_Q_ENEMY, 0x500, 4), 1);
-        assert_eq!(h.read(EE_COMBAT_Q_ENEMY, 0x500, 2), 0);
+        assert_eq!(h.search_timer(61) as u32, 250);
+        assert_eq!(h.unit_id(61), 900_061);
+        assert_eq!(h.class_flags(61), EE_COMBAT_CLASS_WALL | EE_COMBAT_CLASS_MELEE);
+        assert_eq!(h.goal_kind(61), u32::MAX);
+        assert_eq!(h.reload_timer(61) as u32, 40);
+        assert_eq!(h.domains(61), 6);
+        assert_eq!(u32::from(h.has_container(61)), 1);
+        assert_eq!(u32::from(h.land_building(61)), 1);
+        assert_eq!(h.unit_type(61), 0x2dc);
+        assert_eq!(h.category(61), 0x19);
+        assert_eq!(h.command_type(61), 15001);
+        assert_eq!(u32::from(h.built(61)), 1);
+        assert_eq!(h.unit_player(61), 0x500, "the record's player");
+        assert_eq!(h.player_id(0x500), 3);
+        assert_eq!(u32::from(h.is_enemy(0x500, 4)), 1);
+        assert_eq!(u32::from(h.is_enemy(0x500, 2)), 0);
     }
     assert!(host.asked.is_empty(), "no host read: {:?}", host.asked);
     {
         let mut h = Stored::with_world(&mut host, &world);
         // a read the store does not mirror, no record, no table, no handle: the host's
-        assert_eq!(h.read(EE_COMBAT_Q_LINE_OF_SIGHT, 61, 0), 2.0f32.to_bits());
-        assert_eq!(h.read(EE_COMBAT_Q_TILE_X, 63, 0), 5);
+        assert_eq!(h.line_of_sight(61).to_bits(), 2.0f32.to_bits());
+        assert_eq!(h.tile_x(63) as u32, 5);
         assert_eq!(h.position(63).x, 1.0);
-        assert_eq!(h.read(EE_COMBAT_Q_TILE_X, 0, 0), 5, "no handle");
-        assert_eq!(h.read(EE_COMBAT_Q_PLAYER_ID, 0x501, 0), 1);
-        assert_eq!(h.read(EE_COMBAT_Q_ENEMY, 0x500, 17), 1, "out of the table");
-        assert_eq!(h.handle(EE_COMBAT_H_PLAYER, 63, 0), 0x77);
-        assert_eq!(h.handle(EE_COMBAT_H_OWNER, 61, 0), 0x77);
+        assert_eq!(h.tile_x(0) as u32, 5, "no handle");
+        assert_eq!(h.player_id(0x501), 1);
+        assert_eq!(u32::from(h.is_enemy(0x500, 17)), 1, "out of the table");
+        assert_eq!(h.unit_player(63), 0x77);
+        assert_eq!(h.unit_owner(61), 0x77);
     }
     assert_eq!(host.asked.len(), 5);
 }
 
 #[test]
 fn the_damage_reads_and_the_complex_unit_come_from_the_unit_store() {
-    use crate::combat::damage::{EE_COMBAT_Q_CLOAK_TIMER, EE_COMBAT_Q_HERD, EE_COMBAT_Q_RESOURCE_AMOUNT};
     use crate::combat::store::{EE_COMBAT_STORED_COMPLEX_OTHER, EE_COMBAT_STORED_COMPLEX_SELF};
     let mut world = crate::World::new();
     let unit = |object, complex| EeCombatStoredUnit {
@@ -604,14 +651,14 @@ fn the_damage_reads_and_the_complex_unit_come_from_the_unit_store() {
     world.combat_records.put_unit(unit(73, EE_COMBAT_STORED_COMPLEX_OTHER));
     let mut host = Plain { asked: Vec::new() };
     let mut h = Stored::with_world(&mut host, &world);
-    assert_eq!(h.read(EE_COMBAT_Q_RESOURCE_AMOUNT, 71, 0), 175);
-    assert_eq!(h.read(EE_COMBAT_Q_HERD, 71, 0), 1);
-    assert_eq!(h.read(EE_COMBAT_Q_CLOAK_TIMER, 71, 0), 0xffff_fff0);
-    assert_eq!(h.read(EE_COMBAT_Q_RESOURCE_AMOUNT, 72, 0), 175);
-    assert_eq!(h.handle(EE_COMBAT_H_COMPLEX, 71, 0), 71, "the unit itself");
-    assert_eq!(h.handle(EE_COMBAT_H_COMPLEX, 72, 0), 0, "none");
-    assert_eq!(h.handle(EE_COMBAT_H_COMPLEX, 73, 0), 0x77, "another object: the host's");
-    assert_eq!(h.handle(EE_COMBAT_H_COMPLEX, 0, 0), 0x77, "no handle: the host's");
+    assert_eq!(h.resource_amount(71) as u32, 175);
+    assert_eq!(u32::from(h.has_herd(71)), 1);
+    assert_eq!(h.cloak_timer(71), 0xffff_fff0);
+    assert_eq!(h.resource_amount(72) as u32, 175);
+    assert_eq!(h.complex_unit(71), 71, "the unit itself");
+    assert_eq!(h.complex_unit(72), 0, "none");
+    assert_eq!(h.complex_unit(73), 0x77, "another object: the host's");
+    assert_eq!(h.complex_unit(0), 0x77, "no handle: the host's");
 }
 
 #[test]
@@ -644,22 +691,22 @@ fn the_stats_reads_come_from_the_stats_table() {
     let mut host = Plain { asked: Vec::new() };
     {
         let mut h = Stored::with_world(&mut host, &world);
-        assert_eq!(h.read(EE_COMBAT_Q_MAX_HIT_POINTS, 81, 0), 420);
-        assert_eq!(h.read(EE_COMBAT_Q_STATS_SCALE, 81, 0), 1.25f32.to_bits());
-        assert_eq!(h.read(EE_COMBAT_Q_FIRE_OVER_WALLS, 81, 0), 1);
-        assert_eq!(h.read(EE_COMBAT_Q_RANGE, 81, 0), 6.0f32.to_bits());
-        assert_eq!(h.read(world::EE_COMBAT_Q_STATS_MAX_VELOCITY, 81, 0), 0.5f32.to_bits());
-        assert_eq!(h.read(world::EE_COMBAT_Q_ATTACK, 81, 0), 9.0f32.to_bits());
-        assert_eq!(h.read(world::EE_COMBAT_Q_RELOAD_TIME, 81, 0), 1800);
-        assert_eq!(h.read(crate::combat::damage::EE_COMBAT_Q_ARMOR, 81, 2), 4.5f32.to_bits(), "the weapon column's");
-        assert_eq!(h.read(crate::combat::damage::EE_COMBAT_Q_ARMOR, 81, 6), 0, "out of the table");
+        assert_eq!(h.max_hit_points(81) as u32, 420);
+        assert_eq!(h.stats_scale(81).to_bits(), 1.25f32.to_bits());
+        assert_eq!(u32::from(h.fire_over_walls(81)), 1);
+        assert_eq!(h.range(81).to_bits(), 6.0f32.to_bits());
+        assert_eq!(h.stats_max_velocity(81).to_bits(), 0.5f32.to_bits());
+        assert_eq!(h.attack_strength(81).to_bits(), 9.0f32.to_bits());
+        assert_eq!(h.reload_time(81) as u32, 1800);
+        assert_eq!(h.armor(81, 2).to_bits(), 4.5f32.to_bits(), "the weapon column's");
+        assert_eq!(h.armor(81, 6).to_bits(), 0, "out of the table");
         // no stats object: 0, never the host
-        assert_eq!(h.read(EE_COMBAT_Q_RANGE, 82, 0), 0);
+        assert_eq!(h.range(82).to_bits(), 0);
     }
     assert!(host.asked.is_empty(), "no host read: {:?}", host.asked);
     // no record (a test's store without the unit): the host's
     let mut h = Stored::with_world(&mut host, &world);
-    assert_eq!(h.read(EE_COMBAT_Q_RANGE, 83, 0), 1);
+    assert_eq!(h.range(83).to_bits(), 1);
 }
 
 #[test]
@@ -676,7 +723,7 @@ fn the_heal_range_test_takes_the_class_range_and_the_stored_positions() {
     // the Plain host's heal range: 1 (its default answer): 5 * 5 is outside
     let mut host = Plain { asked: Vec::new() };
     assert!(!heal_in_range(&mut Stored::with_world(&mut host, &world), 91, 92));
-    assert_eq!(host.asked, vec![EE_COMBAT_Q_HEAL_RANGE], "the range is the host's, the positions the store's");
+    assert_eq!(host.asked, vec![Field::HealRange], "the range is the host's, the positions the store's");
     // within_range's own rule over the same distance
     let d = Ge3DPoint { x: 0.0, y: 0.0, z: 0.0 }.distance_to_squared(Ge3DPoint { x: 3.0, y: 4.0, z: 0.0 });
     assert_eq!(crate::combat::within_range(d, 5.0), 1);

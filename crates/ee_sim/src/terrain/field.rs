@@ -134,10 +134,8 @@ impl Default for TerrainField {
 }
 
 impl TerrainField {
-    /// `GETerrainMesh()`'s terrain: empty, with a 64 x 64 colour fractal seeded from the clock (1 under the
-    /// simulation capture, `EE_SIM_CAPTURE`: TEST ONLY, the app lane's MAPC and MMPX).
-    pub fn new() -> Self {
-        let seed = if std::env::var_os("EE_SIM_CAPTURE").is_some() { 1 } else { ee_base::time::ee_time_get() };
+    /// Empty terrain with a 64 x 64 colour fractal using the caller's visual seed.
+    pub fn new(seed: u32) -> Self {
         let mut fractal = Box::new(EeUtilFractal::new(64));
         ColourFractal::compute(fractal.as_mut(), seed);
         Self::with_fractal(seed, fractal)

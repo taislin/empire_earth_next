@@ -105,20 +105,21 @@ pub(crate) trait ShimArg: Sized + fmt::Debug {
 use super::area_effect_lists::EffectList;
 use ee_sim::tech::area_effect::EeAreaEffectList;
 impl ShimArg for EffectList {}
+impl ShimArg for ee_sim::formations::units::Formation {}
 impl ShimArg for EeAreaEffectList {}
 
 use super::hud_direct::{BoxCallHead, EeScreensCursorRead as CursorRead, FormCallHead};
 
 #[cfg(test)]
-impl fmt::Debug for FormCallHead {
+impl fmt::Debug for FormCallHead<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("form")
     }
 }
 #[cfg(test)]
-impl ShimArg for &FormCallHead {}
+impl ShimArg for &FormCallHead<'_> {}
 #[cfg(test)]
-impl ShimArg for &mut FormCallHead {}
+impl ShimArg for &mut FormCallHead<'_> {}
 
 #[cfg(test)]
 impl fmt::Debug for BoxCallHead {
@@ -132,20 +133,33 @@ impl ShimArg for &BoxCallHead {}
 impl ShimArg for &mut BoxCallHead {}
 
 #[cfg(test)]
-impl fmt::Debug for CursorRead {
+impl fmt::Debug for CursorRead<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("cursor")
     }
 }
 #[cfg(test)]
-impl ShimArg for &CursorRead {}
+impl ShimArg for &CursorRead<'_> {}
 #[cfg(test)]
-impl ShimArg for &mut CursorRead {}
+impl ShimArg for &mut CursorRead<'_> {}
 
 macro_rules! plain_args {
     ($($t:ty),*) => { $(impl ShimArg for $t {})* };
 }
-plain_args!(u8, u32, i32, u64, i64, usize, isize, f32, bool, EeScreensShimText<'_>);
+plain_args!(
+    u8,
+    u32,
+    i32,
+    u64,
+    i64,
+    usize,
+    isize,
+    f32,
+    bool,
+    EeScreensShimText<'_>,
+    &[u32],
+    &ee_sim::app::capture::Recording
+);
 
 impl ShimArg for &mut Vec<u8> {
     #[cfg(test)]
@@ -170,6 +184,15 @@ impl ShimArg for &mut f32 {
     fn fake(self, name: &'static str, fake: &mut Fake) {
         if let Some(queue) = fake.outs.get_mut(name).filter(|q| !q.is_empty()) {
             *self = queue.remove(0) as f32;
+        }
+    }
+}
+
+#[cfg(test)]
+impl ShimArg for &mut [f32; 3] {
+    fn fake(self, name: &'static str, fake: &mut Fake) {
+        for coordinate in self {
+            coordinate.fake(name, fake);
         }
     }
 }
@@ -235,6 +258,7 @@ impl ShimRet for bool {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Fake {
+    pub areas: std::sync::Arc<AreaRecords>,
     pub log: Vec<String>,
     pub answers: std::collections::BTreeMap<&'static str, Vec<i64>>,
     pub texts: std::collections::BTreeMap<&'static str, Vec<Vec<u8>>>,
@@ -288,6 +312,7 @@ macro_rules! recorded_calls {
 
 #[cfg(test)]
 recorded_calls! {
+    fn actions_process();
     fn hot_key_new() -> usize;
     fn hot_key_set_key(key: usize, code: u32);
     fn hot_key_set_just_pressed(key: usize, event: usize);
@@ -482,24 +507,47 @@ use crate::screens::uit_sound;
 #[cfg(not(test))]
 use crate::screens::uit_world;
 
+use ee_sim::tech::area_records::AreaRecords;
+
+#[cfg(not(test))]
+pub(crate) struct AreaFfi<'a> {
+    pub owner: Option<&'a crate::sim_world::WorldCell>,
+    pub records: &'a AreaRecords,
+}
+pub(crate) trait AreaSource {
+    fn records(&self) -> &AreaRecords;
+}
+#[cfg(not(test))]
+impl AreaSource for AreaFfi<'_> {
+    fn records(&self) -> &AreaRecords {
+        self.records
+    }
+}
+#[cfg(test)]
+impl AreaSource for Fake {
+    fn records(&self) -> &AreaRecords {
+        &self.areas
+    }
+}
+
 macro_rules! shims {
-    ($( fn $name:ident ( $($arg:ident : $ty:ty),* ) $(-> $ret:ty)? = $($sym:ident)::+ ; )*) => {
+    ($api:ident $(: $source:ident)? for $host:ty; $( fn $name:ident ( $($arg:ident : $ty:ty),* ) $(-> $ret:ty)? = $([$($field:ident),+])? $($sym:ident)::+ ; )*) => {
         /// The screen operations shared by the game and its recording fake.
         #[allow(clippy::too_many_arguments)]
         #[cfg_attr(test, allow(dead_code))]
-        pub(crate) trait Cpp {
+        pub(crate) trait $api $(: $source)? {
             $( fn $name(&mut self, $($arg: $ty),*) $(-> $ret)?; )*
         }
 
         #[cfg(not(test))]
-        impl Cpp for Ffi {
+        impl $api for $host {
             $( fn $name(&mut self, $($arg: $ty),*) $(-> $ret)? {
-                $($sym)::+($($arg),*)
+                $($sym)::+($($(self.$field,)+)? $($arg),*)
             } )*
         }
 
         #[cfg(test)]
-        impl Cpp for Fake {
+        impl $api for Fake {
             $( fn $name(&mut self, $($arg: $ty),*) $(-> $ret)? {
                 let args: Vec<String> = vec![$(format!("{:?}", $arg)),*];
                 $( ShimArg::fake($arg, stringify!($name), self); )*
@@ -511,6 +559,7 @@ macro_rules! shims {
 }
 
 shims! {
+    Cpp for Ffi;
     // EEScreens.cpp's (game_calls.rs)
     fn event_dereference(event: usize) = crate::screens::game_event::release;
     fn set_game_view(left: f32, top: f32, right: f32, bottom: f32) = cpp_direct::set_game_view;
@@ -668,16 +717,10 @@ shims! {
     fn pdcs_load(file: EeScreensShimText) -> u32 = civ_direct2::pdcs_load;
     // EEScreens.cpp's more calls (game_calls_more.rs)
     fn player_event_new() -> usize = ui15a_direct::player_event_new;
-    fn hot_key_unit_x(index: u32) -> f32 = es_direct::hot_key_unit_x;
-    fn hot_key_unit_y(index: u32) -> f32 = es_direct::hot_key_unit_y;
-    fn hot_key_unit_z(index: u32) -> f32 = es_direct::hot_key_unit_z;
     fn camera_set_changed() = crate::gamecpp::camera_io::ee_screenscpp_camera_set_changed;
     fn camera_set_location(x: f32, y: f32, z: f32, flag1: bool, flag2: bool) = crate::gamecpp::camera_io::ee_screenscpp_camera_set_location;
     fn mini_map_refresh() = crate::gamecpp::minimap::ee_gamecpp_minimap_refresh;
-    fn set_camera_following(following: bool) = es_direct::set_camera_following;
-    fn ghosts_lock_enter() = es_direct::ghosts_lock_enter;
-    fn world_clear_ghosts() = cpp_direct::world_clear_ghosts;
-    fn ghosts_lock_leave() = es_direct::ghosts_lock_leave;
+    fn sc_mg_clear_ghosts(form: usize) = uit_direct::sc_mg_clear_ghosts;
     fn spec_delete_file(spec: usize) -> i32 = fs_direct::spec_delete_file;
     fn spec_create(spec: usize) = fs_direct::spec_create;
     fn spec_fopen_append(spec: usize) -> i32 = fs_direct::spec_fopen_append;
@@ -701,13 +744,10 @@ shims! {
     fn unit_has_complex(unit: usize) -> bool = uit_direct::sh_unit_has_complex;
     fn unit_has_class(unit: usize) -> bool = scr_rec::unit_has_class;
     fn unit_class_command(unit: usize, index: u32) -> u32 = scr_rec::unit_class_command;
-    fn formation_new(kind: i32) -> usize = es_direct::formation_new;
     fn send_change_formation(kind: i32) = es_direct::send_change_formation;
     fn main_form_group_disable(group: u32) = scr_direct::main_form_group_disable;
     fn main_form_background_visible(id: u32, visible: bool) = scr_direct::main_form_background_visible;
-    fn formation_set_b5c(formation: usize) = es_direct::formation_set_b5c;
-    fn selected_group_set_formation(formation: usize) = ui15a_direct::selected_group_set_formation;
-    fn formation_dereference(formation: usize) = es_direct::formation_dereference;
+    fn selected_group_take_formation(formation: ee_sim::formations::units::Formation) = ui15a_direct::selected_group_take_formation;
     fn pgs_campaign_first_from_civ() = es_direct::pgs_campaign_first_from_civ;
     fn pgs_campaign_description() = es_direct::pgs_campaign_description;
     fn pgs_campaign_is_demo() -> bool = es_direct::pgs_campaign_is_demo;
@@ -724,7 +764,7 @@ shims! {
     fn civ_request_new() -> usize = civ_direct2::civ_request_new;
     fn comms_multiplayer() -> bool = es_direct::comms_multiplayer;
     fn send_to_server(message: usize) = es_direct::send_to_server;
-    fn message_execute(message: usize) = crate::lle::nemsg::execute;
+    fn civ_request_execute(message: usize) = crate::gamecpp::message::civ_upgrades_requested;
     fn message_dereference(message: usize) = crate::lle::nemsg::release;
     fn lobby_copy_exists() -> bool = es_direct::lobby_copy_exists;
     fn lobby_copy_new() = ui15a_direct::lobby_copy_new;
@@ -768,10 +808,7 @@ shims! {
     fn mouse_input_lock_leave() = tk_direct::mouse_input_lock_leave;
     fn manager_update_ui() = input_direct::manager_update_ui;
     fn lobby_shown() -> bool = crate::won_glue::entry::lobby_shown;
-    fn actions_process() = uit_direct::actions_process;
     fn ui_resume_graphics(ui: usize) = ui14a_direct::ui_resume_graphics;
-    fn continents_clear() = ui15a_direct::continents_clear;
-    fn continents_build_regions() = ui15a_direct::continents_build_regions;
     fn player_register_herds(player: u32) = ui14a_direct::player_register_herds;
     fn player_assign_herds(player: u32) = ui14a_direct::player_assign_herds;
     fn player_register_towns(player: u32) = ui14a_direct::player_register_towns;
@@ -781,8 +818,7 @@ shims! {
     fn mini_map_redraw() = crate::gamecpp::minimap::ee_gamecpp_minimap_redraw;
     fn ambient_enable_from_settings() = crate::gamecpp::ambient_io::game_set_enabled_by_preference;
     fn ambient_restart() = crate::gamecpp::ambient_io::game_restart;
-    fn world_options_set_load_type(load_type: i32) = uit_direct::world_options_set_load_type;
-    fn world_options_set_map_type(name: EeScreensShimText) = ui15a_direct::world_options_set_map_type;
+    fn select_default_scenario(name: EeScreensShimText) = uit_direct::select_default_scenario;
     fn header_load_file(header: usize, file: usize) -> i32 = scr_direct::header_load;
     fn server_set_humans(humans: u32) = ui14a_direct::server_set_humans;
     fn server_set_multiplayer(multiplayer: bool) = ui14a_direct::server_set_multiplayer;
@@ -799,7 +835,6 @@ shims! {
     fn fpu_precision_is_53() -> bool = tk_direct::fpu_precision_is_53;
     fn fpu_rounding_mode() -> u32 = tk_direct::fpu_rounding_mode;
     fn fpu_set_rounding_mode(mode: u32) = tk_direct::fpu_set_rounding_mode;
-    fn camera_update(seconds: f32) = crate::gamecpp::camera_io::ee_screenscpp_camera_update;
     fn gfx_release_scene() = gfx_direct::release_scene;
     fn gfx_wait_50a() = gfx_direct::wait_50a;
     fn physics_post_init() = cpp_direct::physics_post_init;
@@ -815,11 +850,7 @@ shims! {
     fn chat_log_clear() = uit_direct::chat_log_clear;
     fn civ_builder_button_blinking(blinking: bool) = uit_globals::civ_builder_button_blinking;
     fn new_editor_quick_load() -> usize = editor_more_direct::new_editor_quick_load;
-    fn chat_entry_new() -> usize = crate::screens::chat_log_ffi::ee_screens_chat_entry_blank;
-    fn chat_entry_text_from_dialog(entry: usize, dialog: usize) = tk_direct::chat_entry_text_from_dialog;
-    fn chat_entry_set_type(entry: usize, kind: u32) = crate::screens::chat_log_ffi::ee_screens_chat_entry_set_kind;
-    fn chat_log_add(entry: usize) = crate::screens::chat_log_ffi::ee_screens_chat_entry_add;
-    fn chat_entry_delete(entry: usize) = crate::screens::chat_log_ffi::ee_screens_chat_entry_delete;
+    fn chat_log_dialog(dialog: usize) = crate::screens::chat_log_ffi::log_dialog;
     fn set_quit_flag() = crate::won_glue::entry::set_quit_flag;
     fn boot_client_host_gone_new() -> usize = ui15a_direct::boot_client_host_gone_new;
     fn client_disconnect() = ui14a_direct::client_disconnect;
@@ -871,15 +902,13 @@ shims! {
     fn first_distance_squared(rec: &FormCallHead, x: f32, y: f32, z: f32) -> f32 = ui15a_direct::first_distance_squared;
     fn first_min_range(rec: &FormCallHead) -> f32 = ui14a_direct::first_min_range;
     fn player_add_event(x: i64, y: i64, kind: i32) = ui15a_direct::player_add_event;
-    fn ghost_count() -> u32 = uit_globals::ghost_count;
-    fn ghost_can_place(ghost: u32) -> bool = uit_direct::ghost_can_place;
-    fn ghost_type(ghost: u32) -> u32 = uit_direct::ghost_type;
-    fn ghost_tile_x(ghost: u32) -> i64 = uit_direct::ghost_tile_x;
-    fn ghost_tile_y(ghost: u32) -> i64 = uit_direct::ghost_tile_y;
+    fn ghost_count(rec: &FormCallHead) -> u32 = uit_globals::ghost_count;
+    fn ghost_can_place(rec: &FormCallHead, ghost: u32) -> bool = uit_direct::ghost_can_place;
+    fn ghost_type(rec: &FormCallHead, ghost: u32) -> u32 = uit_direct::ghost_type;
+    fn ghost_tile_x(rec: &FormCallHead, ghost: u32) -> i64 = uit_direct::ghost_tile_x;
+    fn ghost_tile_y(rec: &FormCallHead, ghost: u32) -> i64 = uit_direct::ghost_tile_y;
     fn build_set_queued(rec: &FormCallHead, queued: bool) = uit_direct::build_set_queued;
     fn build_at(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::build_at;
-    fn camera_clear_unit_a() = crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_a;
-    fn camera_clear_unit_b() = crate::gamecpp::camera_io::ee_screenscpp_camera_clear_unit_b;
     fn hack_update(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_update;
     fn hack_point(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_point;
     fn hack_place(rec: &FormCallHead, x: f32, y: f32) = ui14a_direct::hack_place;
@@ -894,7 +923,7 @@ shims! {
     fn mf_wall_build(rec: &FormCallHead) = uit_direct::mf_wall_build;
     fn mf_gate_build(rec: &FormCallHead, x: f32, y: f32, direction: i32) = uit_direct::mf_gate_build;
     fn mf_gate_create_ghost(rec: &FormCallHead) = ui14a_direct::mf_gate_create_ghost;
-    fn gate_preview(x: f32, y: f32, direction: EeScreensShimLongOut) = ui15a_direct::gate_preview;
+    fn gate_preview(rec:&FormCallHead,x: f32, y: f32, direction: EeScreensShimLongOut) = ui15a_direct::gate_preview;
     fn mf_wall_update(rec: &FormCallHead) = ui15a_direct::mf_wall_update;
     fn mf_gate_update(rec: &FormCallHead) = ui15a_direct::mf_gate_update;
     fn mf_group_reset(rec: &FormCallHead) = ui14a_direct::mf_group_reset;
@@ -910,15 +939,11 @@ shims! {
     fn mf_picked_dereference(rec: &FormCallHead) = obj_direct::mf_picked_dereference;
     fn mf_picked_clear(rec: &mut FormCallHead) = uit_direct::mf_picked_clear;
     fn mf_form_gate_create_ghost(rec: &FormCallHead) = ui14a_direct::mf_form_gate_create_ghost;
-    fn gate_preview_at_mouse(direction: EeScreensShimLongOut) = ui15a_direct::gate_preview_at_mouse;
+    fn gate_preview_at_mouse(rec:&FormCallHead,direction: EeScreensShimLongOut) = ui15a_direct::gate_preview_at_mouse;
     fn mf_wall_start_x(rec: &FormCallHead) -> f32 = uit_direct::mf_wall_start_x;
     fn mf_wall_start_y(rec: &FormCallHead) -> f32 = uit_direct::mf_wall_start_y;
-    fn team_wonder_countdown(team: u32, value: &mut u32) -> usize = crate::gamecpp::teams::ee_screenscpp_team_wonder_countdown;
     fn mf_info_set_text(rec: &FormCallHead) = tk_direct::mf_info_set_text;
-    fn mf_info_unit_type(rec: &FormCallHead) -> u32 = uit_direct::mf_info_unit_type;
-    fn unit_class_count() -> u32 = ui14a_direct::unit_class_count;
-    fn unit_class_exists(kind: u32) -> bool = ui14a_direct::unit_class_exists;
-    fn player_class_has_button(kind: u32) -> bool = tech_direct::player_class_has_button;
+    fn mf_info_has_button(rec: &FormCallHead) -> bool = ui15a_direct::mf_info_has_button;
     fn mf_info_portrait_id(rec: &FormCallHead) -> i64 = ui15a_direct::mf_info_portrait_id;
     fn mf_info_load_sound(rec: &FormCallHead, sample: EeScreensShimULongOut, length: EeScreensShimULongOut) = ui15a_direct::mf_info_load_sound;
     fn mf_poll_new(rec: &FormCallHead, milliseconds: u32) = ui14a_direct::mf_poll_new;
@@ -1056,12 +1081,12 @@ shims! {
     fn sbt_node_kind(node: usize) -> i64 = uit_direct::sbt_node_kind;
     fn sbt_calamity_class(calamity: i64) -> usize = ui15a_direct::sbt_calamity_class;
     fn sbt_calamity_cost(calamity: usize) -> i64 = ui14a_direct::sbt_calamity_cost;
-    fn sbt_class(index: i64) -> usize = ui14a_direct::sbt_class;
+    fn sbt_class(rec: &FormCallHead, index: i64) -> usize = ui14a_direct::sbt_class;
     fn sbt_class_is_land_building(class: usize) -> bool = ui14a_direct::sbt_class_is_land_building;
-    fn sbt_class_naval_building(class: usize) -> bool = uit_direct::sbt_class_naval_building;
+    fn sbt_class_naval_building(rec: &FormCallHead, index: i64) -> bool = uit_direct::sbt_class_naval_building;
     fn sbt_class_upgrade_named(class: usize) -> bool = ui15a_direct::sbt_class_upgrade_named;
     fn sbt_class_population(class: usize) -> i64 = ui14a_direct::sbt_class_population;
-    fn sbt_in_fanatic_set(unit: i64) -> bool = ui14a_direct::sbt_in_fanatic_set;
+    fn sbt_in_fanatic_set(rec: &FormCallHead, unit: i64) -> bool = ui14a_direct::sbt_in_fanatic_set;
     fn sbt_text_string(rec: &mut FormCallHead, id: i64) = ui14a_direct::sbt_text_string;
     fn sbt_node_hot_key(node: usize) -> usize = uit_globals::sbt_node_hot_key;
     fn sbt_text_upgrade_name(rec: &mut FormCallHead, class: i64) = ui15a_direct::sbt_text_upgrade_name;
@@ -1129,7 +1154,6 @@ shims! {
     fn mg_minutes_seconds(time: u32, minutes: EeScreensShimULongOut, seconds: EeScreensShimULongOut) = uit_globals::mg_minutes_seconds;
     fn mg_timer_text(group: usize, control: u32, text: EeScreensShimText) = ui15a_direct::mg_timer_text;
     fn mg_world_unit(id: u32) -> usize = uit_world::mg_world_unit;
-    fn mg_player_unit(id: u32) -> usize = ui15a_direct::mg_player_unit;
     fn mg_formation_type() -> i64 = es_direct::mg_formation_type;
     fn mg_verify(line: i64) = ui15a_direct::mg_verify;
     fn mg_time_left(unit: usize, queue: i64) -> i64 = ui14a_direct::mg_time_left;
@@ -1139,16 +1163,9 @@ shims! {
     fn mm_modifiers() -> u32 = input_direct::mm_modifiers;
     fn mm_window_width() -> u32 = obj_direct::mm_window_width;
     fn mm_window_height() -> u32 = obj_direct::mm_window_height;
-    fn mm_pixel_to_map(row: u32, column: u32) -> f32 = mm_direct::mm_pixel_to_map;
     fn mm_bounds_edge(edge: u32) -> f32 = mm_direct::mm_bounds_edge;
     fn mm_tile_exists(x: i64, y: i64) -> bool = ui14a_direct::mm_tile_exists;
     fn mm_pointer() -> i64 = uit_direct::mm_pointer;
-    fn mm_map_width() -> i32 = uit_direct::mm_map_width;
-    fn mm_map_height() -> i32 = uit_direct::mm_map_height;
-    fn mm_map_size() -> i32 = uit_direct::mm_map_size;
-    fn mm_update_map_to_pixel(row: u32, column: u32) -> f32 = mm_direct::mm_update_map_to_pixel;
-    fn mm_set_bounds(left: f32, top: f32, right: f32, bottom: f32) = mm_direct::mm_set_bounds;
-    fn mm_set_transformation() = mm_direct::mm_set_transformation;
     // EEScreens.cpp's campaign editor model (campaign_model_calls.rs)
     fn cem_kept_clear() = str_direct::cem_kept_clear;
     fn cem_string(id: u32) -> u32 = str_direct::cem_string;
@@ -1230,7 +1247,6 @@ shims! {
     fn gv_settings_zoom() -> bool = scr_rec::gv_settings_zoom;
     fn gv_zoom_enabled() -> bool = es_direct::gv_zoom_enabled;
     fn gv_difficulty() -> i32 = es_direct::gv_difficulty;
-    fn gv_free_camera() -> bool = es_direct::gv_free_camera;
     fn gv_screen_active() -> bool = uit_direct::game_screen_active;
     fn gv_saved_main_form() -> bool = es_direct::gv_saved_main_form;
     fn gv_max_zoom() -> f32 = es_direct::gv_max_zoom;
@@ -1247,7 +1263,6 @@ shims! {
     fn gv_humans() -> u32 = es_direct::gv_humans;
     fn gv_camera_mode() -> i32 = scr_rec::gv_camera_mode;
     fn gv_lock_speed() -> bool = es_direct::gv_lock_speed;
-    fn gv_zoom() -> f32 = scr_rec::gv_zoom;
     fn gv_scenario_game() -> bool = es_direct::gv_scenario_game;
     fn gv_speed_step() -> f32 = es_direct::gv_speed_step;
     fn gv_speed_low() -> f32 = es_direct::gv_speed_low;
@@ -1421,12 +1436,6 @@ shims! {
     fn sc_mouse_entity_present() -> bool = es_direct::sc_mouse_entity_present;
     fn sc_mouse_entity_value() -> i64 = ui15a_direct::sc_mouse_entity_value;
     fn sc_mouse_entity_normalized() -> i64 = ui15a_direct::sc_mouse_entity_normalized;
-    fn sc_cam_revolve(x: f32, y: f32) = scr_rec::sc_cam_revolve;
-    fn sc_cam_rotate(x: f32, y: f32) = scr_rec::sc_cam_rotate;
-    fn sc_cam_scroll(x: f32, y: f32) = scr_rec::sc_cam_scroll;
-    fn sc_cam_reset_zoom() = scr_rec::sc_cam_reset_zoom;
-    fn sc_cam_changed() = scr_rec::sc_cam_changed;
-    fn sc_cam_set_zoom(zoom: f32) = scr_rec::sc_cam_set_zoom;
     fn sc_cam_cos(angle: f32) -> f32 = ee_base::math::ffi::ee_ge_um_cos;
     fn sc_pgs_set_page(page: i32) = scr_rec::sc_pgs_set_page;
     fn sc_pgs_protocol() = ui15a_direct::sc_pgs_protocol;
@@ -1567,21 +1576,19 @@ shims! {
     fn mf_tile_x(x: i64) = obj_direct::mf_tile_x;
     fn mf_tile_y(y: i64) = obj_direct::mf_tile_y;
     fn mf_find_gate_wall(direction: EeScreensShimLongOut) -> bool = ui15a_direct::mf_find_gate_wall;
-    fn mf_clear_ghosts() = cpp_direct::world_clear_ghosts;
+    fn mf_clear_ghosts(rec: &FormCallHead) = cpp_direct::world_clear_ghosts;
     fn mf_tiles_clear() = ui15a_direct::mf_tiles_clear;
     fn mf_tiles_add() = ui15a_direct::mf_tiles_add;
     fn mf_preview_wall_call(rec: &FormCallHead) = ui15a_direct::mf_preview_wall_call;
     fn mf_preview_wall_form(rec: &FormCallHead) = ui15a_direct::mf_preview_wall_form;
-    fn mf_preview_placement_mouse() = ui15a_direct::mf_preview_placement_mouse;
+    fn mf_preview_placement_mouse(rec:&FormCallHead) = ui15a_direct::mf_preview_placement_mouse;
     fn mf_population() -> i64 = ui14a_direct::mf_population;
     fn mf_population_limit() -> i64 = ui15a_direct::mf_population_limit;
-    fn mf_num_teams() -> i64 = crate::gamecpp::teams::ee_screenscpp_mf_num_teams;
     fn mf_label_player_color(rec: &FormCallHead, control: i64, player: i64) = ui15a_direct::mf_label_player_color;
     fn mf_wonder_format() = str_direct::mf_wonder_format;
     fn mf_wonder_print(rec: &mut FormCallHead, player: i64, time: i64) = ui15a_direct::mf_wonder_print;
     fn mf_text_time(rec: &mut FormCallHead) = ui15a_direct::mf_text_time;
     fn mf_comms_paused() -> bool = ui14a_direct::mf_comms_paused;
-    fn mf_has_teams() -> bool = crate::gamecpp::teams::ee_screenscpp_mf_has_teams;
     fn mf_pause_text(rec: &FormCallHead, value: i64) = ui14a_direct::mf_pause_text;
     fn mf_lag_status() -> i64 = uit_world::mf_lag_status;
     fn mf_lag_color(rec: &FormCallHead, control: i64, player: i64) = ui15a_direct::mf_lag_color;
@@ -1628,7 +1635,7 @@ shims! {
     fn md_can_be_attacked(rec: &FormCallHead) -> bool = ui14a_direct::md_can_be_attacked;
     fn md_has_picked(rec: &FormCallHead) -> bool = uit_direct::md_has_picked;
     fn md_in_wonder_set(rec: &FormCallHead) -> bool = ui14a_direct::md_in_wonder_set;
-    fn md_damage(a: i64, b: i64) -> f32 = uit_direct::md_damage;
+    fn md_damage(rec: &FormCallHead, a: i64, b: i64) -> f32 = uit_direct::md_damage;
     fn md_is_caster(rec: &FormCallHead) -> bool = uit_direct::md_is_caster;
     fn md_in_range_set(value: bool) = obj_direct::md_in_range_set;
     fn md_can_convert(rec: &FormCallHead, unit: i64) -> bool = ui15a_direct::md_can_convert;
@@ -1649,13 +1656,7 @@ shims! {
     fn md_set_entity_group(rec: &FormCallHead, group: i64) = ui14a_direct::md_set_entity_group;
     fn md_gate_clear(rec: &FormCallHead) = uit_direct::md_gate_clear;
     // EEUIShell.cpp's (shell_calls.rs)
-    fn sh_ghost_count() -> u32 = uit_globals::sh_ghost_count;
-    fn sh_ghosts_enter() = es_direct::ghosts_lock_enter;
-    fn sh_ghosts_leave() = es_direct::ghosts_lock_leave;
-    fn sh_ghost_turns(index: u32) -> bool = ui15a_direct::sh_ghost_turns;
-    fn sh_tr_from_ghost(index: u32) = ui15a_direct::sh_tr_from_ghost;
     fn sh_tr_orient(angle: f32) = ui15a_direct::sh_tr_orient;
-    fn sh_tr_to_ghost(index: u32) = ui15a_direct::sh_tr_to_ghost;
     fn sh_editor_selected_count() -> u32 = ui15a_direct::sh_editor_selected_count;
     fn sh_editor_selected(index: u32) -> usize = ui15a_direct::sh_editor_selected;
     fn sh_unit_has_complex(unit: usize) -> bool = uit_direct::sh_unit_has_complex;
@@ -1707,10 +1708,6 @@ shims! {
     fn up_class_technology(unit_type: i64) -> i64 = ui14a_direct::up_class_technology;
     fn up_node(technology: i64) -> usize = tech_direct::up_node;
     // EEUIFMainGame.cpp's unit hack (unit_hack_calls.rs)
-    fn uh_class_exists(index: i32) -> bool = uit_direct::uh_class_exists;
-    fn uh_class_enabled(index: i32) -> bool = uit_direct::uh_class_enabled;
-    fn uh_class_placeable(index: i32) -> bool = uit_direct::uh_class_placeable;
-    fn uh_class_name(index: i32, name: EeScreensShimOut) = ui15a_direct::uh_class_name;
     fn uh_control_value() -> i32 = input_direct::uh_control_value;
     fn uh_send_place(unit_type: i32, x: f32, y: f32, flag: i32) = ui14a_direct::uh_send_place;
     fn uh_point(x: f32, y: f32) -> bool = ui15a_direct::uh_point;
@@ -1718,9 +1715,6 @@ shims! {
     fn uh_point_y() -> f32 = obj_direct::uh_point_y;
     fn uh_point_reset() = obj_direct::uh_point_reset;
     // the select control's ops (select_units_ops.rs; EEUICSelectUnits::RustOp until UI lane round 16)
-    fn uh_class_count() -> i32 = ui14a_direct::uh_class_count;
-    fn uh_class_category(index: i32) -> i32 = uit_direct::uh_class_category;
-    fn uh_class_type(index: i32) -> i32 = uit_direct::uh_class_type;
     fn uh_tile(x: f32, y: f32) -> bool = ui14a_direct::uh_tile;
     fn uh_player_skipped(player: i32) -> bool = uit_world::uh_player_skipped;
     fn uh_local_player() -> i32 = ui14a_direct::uh_local_player;
@@ -1762,8 +1756,6 @@ shims! {
     fn hk_tile_at(x: EeScreensShimLongOut, y: EeScreensShimLongOut) = ui15a_direct::hk_tile_at;
     fn hk_target_x() -> f32 = es_direct::hk_target_x;
     fn hk_target_y() -> f32 = es_direct::hk_target_y;
-    fn hk_units_clear() = es_direct::hk_units_clear;
-    fn hk_units_push(unit: u64) = es_direct::hk_units_push;
     // EEScreens.cpp's chat log file (chat_log_ffi.rs)
     fn cl_read_ulong(file: usize, value: EeScreensShimULongOut) -> i32 = es_direct::cl_read_ulong;
     fn cl_read_string(file: usize) -> i32 = es_direct::cl_read_string;
@@ -1796,7 +1788,6 @@ shims! {
     fn cbh_request_new(player: u8, name: EeScreensShimText, upgrades: EeScreensShimText) -> usize = civ_direct2::cbh_request_new;
     fn cbh_multiplayer() -> bool = civ_direct::cbh_multiplayer;
     fn cbh_send_server(message: usize) = civ_direct2::cbh_send_server;
-    fn cbh_message_execute(message: usize) = civ_direct2::cbh_message_execute;
     fn cbh_message_release(message: usize) = civ_direct2::cbh_message_release;
     fn cbh_game_result() -> i32 = civ_direct::cbh_game_result;
     fn cbh_pause() -> i32 = civ_direct::cbh_pause;
@@ -1808,7 +1799,6 @@ shims! {
     fn cbh_civ_locked() -> bool = civ_direct::cbh_civ_locked;
     fn cbh_set_civ_chosen(value: bool) = civ_direct::cbh_set_civ_chosen;
     fn cbh_set_civ_locked(value: bool) = civ_direct::cbh_set_civ_locked;
-    fn cbh_free_camera() -> bool = civ_direct::cbh_free_camera;
     fn cbh_can_buy() -> bool = civ_direct::cbh_can_buy;
     fn cbh_campaign_name() -> bool = civ_direct2::cbh_campaign_name;
     fn cbh_custom_civs() -> bool = civ_direct::cbh_custom_civs;
@@ -1839,14 +1829,6 @@ shims! {
     fn cbh_string_clear() = str_direct::cbh_string_clear;
     fn cbh_string_at() -> usize = str_direct::cbh_string_at;
     // EECivilizationManager.cpp's simulation host and premade list (civ_manager_calls.rs)
-    fn civh_set_exists(set: i64) -> bool = civ_direct::civh_set_exists;
-    fn civh_class_count() -> i64 = civ_direct::civh_class_count;
-    fn civh_set_contains(set: i64, kind: i64) -> bool = civ_direct::civh_set_contains;
-    fn civh_class_listed(kind: i64) -> bool = civ_direct::civh_class_listed;
-    fn civh_upgrade(player: i32, kind: i64) -> usize = civ_direct::civh_upgrade;
-    fn civh_put_range(up: usize, v: f32) = civ_direct2::civh_put_range;
-    fn civh_put_max_velocity(up: usize, v: f32) = civ_direct2::civh_put_max_velocity;
-    fn civh_variant_factor(kind: i64) -> f32 = civ_direct2::civh_variant_factor;
     fn civh_hit_points(player: i32, kind: i64, factor: f32) = civ_direct2::civh_hit_points;
     fn civh_first_unit(player: i32) -> usize = civ_direct::civh_first_unit;
     fn civh_next_unit(unit: usize) -> usize = civ_direct::civh_next_unit;
@@ -1865,8 +1847,7 @@ shims! {
     fn civh_sound(kind: i64) -> usize = civ_direct2::civh_sound;
     fn civh_sound_load(sound: usize) = civ_direct2::civh_sound_load;
     fn civh_add_sound(player: i32, sound: usize) = civ_direct::civh_add_sound;
-    fn civh_effect(kind: i64) -> usize = civ_direct2::civh_effect;
-    fn civh_effect_load(effect: usize) = civ_direct2::civh_effect_load;
+    fn civh_load_effect(kind:i64)->usize=civ_direct2::civh_load_effect;
     fn civh_add_effect(player: i32, effect: usize) = civ_direct2::civh_add_effect;
     fn civh_pulse_sight(player: i32, radius: f32, kind: i64) = civ_direct::civh_pulse_sight;
     fn civh_camouflage(player: i32) = civ_direct::civh_camouflage;
@@ -1878,8 +1859,6 @@ shims! {
     fn cu_lighting(screen: u32) -> u64 = cu_direct::cu_lighting;
     fn cu_zbuffer(screen: u32) -> u64 = cu_direct::cu_zbuffer;
     fn cu_zcompare(screen: u32) -> u64 = cu_direct::cu_zcompare;
-    fn cu_depth_range(near: f32, far: f32) = cu_direct::cu_depth_range;
-    fn cu_set_viewport_view(screen: u32) = cu_direct::cu_set_viewport_view;
     fn cu_set_zbuffer_test_only(screen: u32) = cu_direct::cu_set_zbuffer_test_only;
     fn cu_set_zcompare_less(screen: u32) = cu_direct::cu_set_zcompare_less;
     fn cu_set_ambient_white(screen: u32) = cu_direct::cu_set_ambient_white;
@@ -1892,19 +1871,6 @@ shims! {
     fn cu_transform_reset() = cu_direct::cu_transform_reset;
     fn cu_transform_yaw(yaw: f32) = cu_direct::cu_transform_yaw;
     fn cu_transform_position(x: f32, y: f32, z: f32) = cu_direct::cu_transform_position;
-    fn cu_camera_zoom() -> f32 = uit_direct::cu_camera_zoom;
-    fn cu_half_width() -> f32 = cu_direct::cu_half_width;
-    fn cu_x_center() -> f32 = cu_direct::cu_x_center;
-    fn cu_y_center() -> f32 = cu_direct::cu_y_center;
-    fn cu_ortho() -> bool = cu_direct::cu_ortho;
-    fn cu_near(x: f32, y: f32, z: f32) = cu_direct::cu_near;
-    fn cu_far(x: f32, y: f32, z: f32) = cu_direct::cu_far;
-    fn cu_denorm_persp_near() = cu_direct::cu_denorm_persp_near;
-    fn cu_denorm_persp_far() = cu_direct::cu_denorm_persp_far;
-    fn cu_denorm_ortho_near() = cu_direct::cu_denorm_ortho_near;
-    fn cu_denorm_ortho_far() = cu_direct::cu_denorm_ortho_far;
-    fn cu_line_define() = cu_direct::cu_line_define;
-    fn cu_line_solve(z: f32) = cu_direct::cu_line_solve;
     fn cu_target_x() -> f32 = cu_direct::cu_target_x;
     fn cu_target_y() -> f32 = cu_direct::cu_target_y;
     fn cu_target_z() -> f32 = cu_direct::cu_target_z;
@@ -1935,84 +1901,20 @@ shims! {
     fn civf_in_scenario_editor() -> bool = scr_direct::civf_in_scenario_editor;
     fn civf_multiplayer() -> bool = civ_direct::civf_multiplayer;
     fn civf_send(message: usize) = civ_direct2::civf_send;
-    fn civf_execute(message: usize) = civ_direct2::civf_execute;
     fn civf_release(message: usize) = civ_direct2::civf_release;
     fn civf_refuse_format() = str_direct::civf_refuse_format;
     fn civf_chat_type() = civ_direct2::civf_chat_type;
     fn civf_chat() = civ_direct2::civf_chat;
-    fn civf_random() = civ_direct2::civf_random;
     fn civf_strings_clear() = str_direct::civf_strings_clear;
     fn civf_text_clear() = str_direct::civf_text_clear;
     // EEAreaEffect.cpp's host (area_effect_host.rs)
-    fn aeh_set_contains(t: usize, set: i32) -> bool = civ_direct::aeh_set_contains;
-    fn aeh_tech_node(player: i32, t: usize) -> usize = civ_direct::aeh_tech_node;
-    fn aeh_node_kind(node: usize) -> i64 = civ_direct::aeh_node_kind;
-    fn aeh_player(index: i32) -> usize = civ_direct::aeh_player;
-    fn aeh_allied(player: usize, other: usize) -> bool = ae_direct::aeh_allied;
-    fn aeh_enemy(player: usize, other: usize) -> bool = civ_direct::aeh_enemy;
-    fn aeh_built(t: usize) -> bool = civ_direct::aeh_built;
-    fn aeh_repairable(t: usize) -> bool = ae_direct::aeh_repairable;
-    fn aeh_position_x(t: usize) -> f32 = civ_direct::aeh_position_x;
-    fn aeh_position_y(t: usize) -> f32 = civ_direct::aeh_position_y;
-    fn aeh_tile_x(v: i32) = ae_direct::aeh_tile_x;
-    fn aeh_tile_y(v: i32) = ae_direct::aeh_tile_y;
-    fn aeh_continent() -> i32 = ae_direct::aeh_continent;
-    fn aeh_carrier(t: usize) -> usize = civ_direct::aeh_carrier;
-    fn aeh_unit_type(t: usize) -> u64 = civ_direct::aeh_unit_type;
-    fn aeh_planet(carrier: usize) -> i32 = civ_direct::aeh_planet;
-    fn aeh_hit_points(t: usize) -> i32 = civ_direct::aeh_hit_points;
-    fn aeh_max_hit_points(t: usize) -> i32 = civ_direct::aeh_max_hit_points;
-    fn aeh_in_cinematic() -> bool = civ_direct::aeh_in_cinematic;
-    fn aeh_set_hit_points(t: usize, v: i32) = ae_direct::aeh_set_hit_points;
-    fn aeh_cloak(t: usize) = ae_direct::aeh_cloak;
-    fn aeh_has_camouflage(t: usize) -> bool = civ_direct::aeh_has_camouflage;
-    fn aeh_camouflage_set_exists() -> bool = civ_direct::aeh_camouflage_set_exists;
-    fn aeh_camouflage_set_contains(t: usize) -> bool = civ_direct::aeh_camouflage_set_contains;
-    fn aeh_idle(t: usize) -> bool = ae_direct::aeh_idle;
-    fn aeh_camouflage_timer(t: usize) -> u64 = civ_direct::aeh_camouflage_timer;
-    fn aeh_u32c(t: usize) -> i64 = civ_direct::aeh_u32c;
-    fn aeh_current_player() -> usize = civ_direct::aeh_current_player;
-    fn aeh_set_cloakable_own(t: usize) = ae_direct::aeh_set_cloakable_own;
-    fn aeh_minimap_hide(t: usize) = ae_direct::aeh_minimap_hide;
-    fn aeh_owner(effect: usize) -> usize = civ_direct::aeh_owner;
-    fn aeh_owner_scale(owner: usize) -> f32 = civ_direct::aeh_owner_scale;
-    fn aeh_leadership(owner: usize) -> f32 = civ_direct::aeh_leadership;
-    fn aeh_garrison_bonus(owner: usize) -> f32 = civ_direct::aeh_garrison_bonus;
-    fn aeh_rect_top(v: i32) = ae_direct::aeh_rect_top;
-    fn aeh_rect_left(v: i32) = ae_direct::aeh_rect_left;
-    fn aeh_rect_right(v: i32) = ae_direct::aeh_rect_right;
-    fn aeh_rect_bottom(v: i32) = ae_direct::aeh_rect_bottom;
-    fn aeh_units_clear() = ae_direct::aeh_units_clear;
-    fn aeh_count_in_rect(effect: usize) -> i32 = ae_direct::aeh_count_in_rect;
-    fn aeh_count_in_range(effect: usize, x: i32, y: i32, range: f32) -> i32 = ae_direct::aeh_count_in_range;
-    // EEAEManager.cpp's (area_effect_manager.rs)
-    fn aem_units_clear() = ae_direct::aem_units_clear;
-    fn aem_rect_top(v: i32) = ae_direct::aem_rect_top;
-    fn aem_rect_left(v: i32) = ae_direct::aem_rect_left;
-    fn aem_rect_bottom(v: i32) = ae_direct::aem_rect_bottom;
-    fn aem_rect_right(v: i32) = ae_direct::aem_rect_right;
-    fn aem_collect_alive() = ae_direct::aem_collect_alive;
-    fn aem_units_count() -> usize = ae_direct::aem_units_count;
-    fn aem_unit_complex(index: usize) -> usize = ae_direct::aem_unit_complex;
-    fn aem_unit_protected(unit: usize) -> bool = ae_direct::aem_unit_protected;
-    fn aem_effect_radius(effect: usize) -> f32 = civ_direct::aem_effect_radius;
-    fn aem_effect_kind(effect: usize) -> i64 = civ_direct::aem_effect_kind;
-    fn aem_covers(effect: usize, player: u64, unit: usize, x: f32, y: f32) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_covers;
-    fn aem_affecting_add(unit: usize, effect: usize) = ae_direct::aem_affecting_add;
-    fn aem_applied_to(effect: usize, unit: usize) = crate::screens::area_effect_ffi::ee_screens_ae_applied_to;
-    fn aem_effects_count(manager: usize) -> usize = ae_direct::aem_effects_count;
-    fn aem_effects_at(manager: usize, index: usize) -> usize = ae_direct::aem_effects_at;
-    fn aem_is_immunity(effect: usize) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_is_immunity;
-    fn aem_affects_player(effect: usize, player: i64, other: u64) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_affects_player;
-    fn aem_affects_player_reversed(effect: usize, player: i64, other: u64) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_affects_player_reversed;
-    fn aem_in_range(effect: usize, x: f32, y: f32) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_in_range;
+    // Area effect manager
     // EEUserInterface.cpp's message host (ui_message_calls.rs)
     fn uim_pause(ui: usize) = ui14a_direct::uim_pause;
     fn uim_resume(ui: usize) = ui14a_direct::uim_resume;
     fn uim_resize_game(ui: usize) = ui14a_direct::uim_resize_game;
     fn uim_resize_menu(ui: usize) = ui14a_direct::uim_resize_menu;
     fn uim_screen_active() = uit_direct::uim_screen_active;
-    fn uim_post_load_game() = ui15a_direct::uim_post_load_game;
     fn uim_has_manager() -> bool = uit_globals::uim_has_manager;
     fn uim_main_form() -> usize = obj_direct::uim_main_form;
     fn uim_main_rust(main: usize, which: u32, a: i64) = ui14a_direct::uim_main_rust;
@@ -2033,10 +1935,6 @@ shims! {
     fn uim_error_callback(data: usize) = uit_globals::uim_error_callback;
     fn uim_delete_form(form: usize) = ui15a_direct::uim_delete_form;
     fn uim_delete_error_data(data: usize) = ui14a_direct::uim_delete_error_data;
-    fn uim_chat_show(main: usize, entry: usize) = ui15a_direct::uim_chat_show;
-    fn uim_chat_type(entry: usize) -> i64 = crate::screens::chat_log_ffi::ee_screens_chat_entry_kind;
-    fn uim_chat_log(entry: usize) = crate::screens::chat_log_ffi::ee_screens_chat_entry_log;
-    fn uim_delete_chat(entry: usize) = crate::screens::chat_log_ffi::ee_screens_chat_entry_free;
     fn uim_show_information(main: usize, info: usize) = ui15a_direct::uim_show_information;
     fn uim_delete_dialog(dialog: usize) = tk_direct::uim_delete_dialog;
     fn uim_icon_bar_posted_clear(ui: usize) = uit_direct::uim_icon_bar_posted_clear;
@@ -2050,7 +1948,6 @@ shims! {
     fn ug_path_reset() = ui15a_direct::ug_path_reset;
     fn ug_sight_on() = uit_globals::ug_sight_on;
     fn ug_restart_units() = cpp_direct::ug_restart_units;
-    fn ug_land_continents() = crate::screens::ui_manager_ffi::ee_screens_update_land_continents;
     fn ug_resize_game(ui: usize, a: bool, b: bool) = ui14a_direct::ug_resize_game;
     fn ug_resize_menu(ui: usize, a: bool, b: bool) = ui14a_direct::ug_resize_menu;
     fn ug_physics_post(message: u64) = ui15a_direct::ug_physics_post;
@@ -2059,21 +1956,15 @@ shims! {
     fn ug_save_scenario() -> i64 = ui15a_direct::ug_save_scenario;
     fn ug_save_error() = ui15a_direct::ug_save_error;
     fn ug_max_players() = cpp_direct::ug_max_players;
-    fn ug_collect_computers() = uit_globals::ug_collect_computers;
     fn ug_apply_engines() = cpp_direct::ug_apply_engines;
     fn ug_timer_running() -> bool = uit_direct::ug_timer_running;
-    fn ug_state_clear() = cpp_direct::ug_state_clear;
     fn ug_stop_sounds() = crate::gamecpp::startup::ee_gamecpp_startup_stop_sounds;
     fn ug_options_defaults() = uit_world::ug_options_defaults;
     fn ug_file_name_length(file: usize) -> u64 = ui15a_direct::ug_file_name_length;
     fn ug_file_scenario_at(file: usize) -> u64 = ui15a_direct::ug_file_scenario_at;
-    fn ug_post_load(a: bool, b: bool) = ui15a_direct::ug_post_load;
     fn ug_delete_file(file: usize) = fs_direct::spec_delete;
-    fn ug_update_interface(ui: usize) = ui14a_direct::ug_update_interface;
-    fn ug_free_camera() -> bool = uit_globals::ug_free_camera;
     fn ug_sim_run() -> bool = ui15a_direct::ug_sim_run;
     fn ug_wait_preload() = cpp_direct::ug_wait_preload;
-    fn ug_world_clear() = cpp_direct::ug_world_clear;
     fn ug_one_record() -> bool = crate::gamecpp::stats_history::ee_screenscpp_ug_one_record;
     fn ug_has_communications() -> bool = uit_globals::ug_has_communications;
     fn ug_is_client() -> bool = uit_globals::ug_is_client;
@@ -2086,119 +1977,12 @@ shims! {
     fn ug_graphics_paused() -> bool = uit_direct::ug_graphics_paused;
     fn ug_can_buy_civ() -> bool = uit_world::ug_can_buy_civ;
     fn ug_custom_civs() -> bool = uit_direct::ug_custom_civs;
-    fn ug_civ_edit() -> i32 = crate::screens::civ_whole_ffi::ee_screens_cb_edit_civilization;
-    fn ug_civ_create(civ: usize, reload: bool) -> i32 = crate::screens::civ_whole_ffi::ee_screens_cb_create_civilization;
-    // EEAEManager.cpp's Load and running state (area_effect_running.rs)
-    fn aes_unit_complex(unit: usize) -> usize = civ_direct::aes_unit_complex;
-    fn aes_own_count(unit: usize) -> usize = ae_direct::aes_own_count;
-    fn aes_own_at(unit: usize, index: usize) -> usize = ae_direct::aes_own_at;
-    fn aes_affecting_count(unit: usize) -> usize = ae_direct::aes_affecting_count;
-    fn aes_affecting_at(unit: usize, index: usize) -> usize = ae_direct::aes_affecting_at;
-    fn aes_unit_id(unit: usize) -> u64 = civ_direct::aes_unit_id;
-    fn aes_effect_x(effect: usize) -> f32 = civ_direct::aes_effect_x;
-    fn aes_effect_y(effect: usize) -> f32 = civ_direct::aes_effect_y;
-    fn aes_set_x(effect: usize, v: f32) = civ_direct::aes_set_x;
-    fn aes_set_y(effect: usize, v: f32) = civ_direct::aes_set_y;
-    fn aes_world_unit(id: u64) -> usize = ae_direct::aes_world_unit;
-    fn aes_affecting_clear(unit: usize) = ae_direct::aes_affecting_clear;
-    fn aes_clear_effects() = civ_direct::aes_clear_effects;
-    fn aes_add_active(effect: usize) = civ_direct::aes_add_active;
-    fn aes_debug_lost(count: u64) = ae_direct::aes_debug_lost;
-    fn aes_file_open(file: usize) = ae_direct::aes_file_open;
-    fn aes_file_read_count(file: usize, count: EeScreensShimULongOut) -> i32 = ae_direct::aes_file_read_count;
-    fn aes_data_clear() = ae_direct::aes_data_clear;
-    fn aes_data_read(file: usize) -> i32 = ae_direct::aes_data_read;
-    fn aes_data_id() -> i64 = ae_direct::aes_data_id;
-    fn aes_template_new() -> usize = ae_direct::aes_template_new;
-    fn aes_template_init(t: usize) -> bool = ae_direct::aes_template_init;
-    fn aes_template_error() = ae_direct::aes_template_error;
-    fn aes_templates_push(manager: usize, t: usize) = ae_direct::aes_templates_push;
-    fn aes_file_close(file: usize) = ae_direct::aes_file_close;
-    fn aem_manager() -> usize = ae_direct::aem_manager;
-    // EEAreaEffectTemplate.cpp's (area_effect_lists.rs)
-    fn ael_count(list: EffectList) -> usize = ae_direct::ael_count;
-    fn ael_at(list: EffectList, index: usize) -> usize = ae_direct::ael_at;
-    fn ael_strength(effect: usize) -> i64 = crate::screens::area_effect_ffi::ee_screens_ae_strength;
-    fn ael_remove(list: EffectList, effect: usize) = ae_direct::ael_remove;
-    fn ael_modify(effect: usize, kind: i32, value: i32, out: &mut i32) -> bool = crate::screens::area_effect_ffi::ee_screens_ae_modify;
-    fn ael_show_on(effect: usize, unit: usize) = crate::screens::area_effect_ffi::ee_screens_ae_show_on;
-    fn ael_mark_dirty(effect: usize) = crate::screens::area_effect_ffi::ee_screens_ae_mark_dirty;
-    fn ael_set_location(effect: usize, x: f32, y: f32) = civ_direct::ael_set_location;
-    fn ael_recount(effect: usize, value: f32) = crate::screens::area_effect_ffi::ee_screens_ae_recount;
-    fn ael_tick(effect: usize, unit: usize, elapsed: f32) = crate::screens::area_effect_ffi::ee_screens_ae_tick;
-    fn ael_t_effect(t: usize) -> usize = ae_direct::ael_t_effect;
-    fn ael_t_effect18(t: usize) -> usize = ae_direct::ael_t_effect18;
-    fn ael_t_media(t: usize) -> usize = ae_direct::ael_t_media;
-    fn ael_effect_load(effect: usize, on_demand: bool) = ae_direct::ael_effect_load;
-    fn ael_effect_unload(effect: usize) = ae_direct::ael_effect_unload;
-    fn ael_media_load(media: usize) = ae_direct::ael_media_load;
-    fn ael_media_unload(media: usize) = ae_direct::ael_media_unload;
-    // UI lane round 12: the area effects whole (area_effect_obj.rs, area_effect_capture.rs)
-    fn ae_template(effect: usize) -> usize = civ_direct::ae_template;
-    fn ae_set_template(effect: usize, t: usize) = civ_direct::ae_set_template;
-    fn ae_template_reference(t: usize) = ae_direct::ae_template_reference;
-    fn ae_template_dereference(t: usize) = ae_direct::ae_template_dereference;
-    fn ae_set_unit(effect: usize, unit: usize) = civ_direct::ae_set_unit;
-    fn ae_unit_reference(unit: usize) = ae_direct::ae_unit_reference;
-    fn ae_unit_dereference(unit: usize) = ae_direct::ae_unit_dereference;
-    fn ae_morale_bonus() -> i64 = ae_direct::ae_morale_bonus;
-    fn ae_unit_player_id(unit: usize) -> i32 = civ_direct::ae_unit_player_id;
-    fn ae_create_unit_effect(unit: usize, effect: usize) = ae_direct::ae_create_unit_effect;
-    fn aet_set_effect(t: usize, effect: usize) = ae_direct::aet_set_effect;
-    fn aet_set_effect18(t: usize, effect: usize) = ae_direct::aet_set_effect18;
-    fn aet_set_media(t: usize, media: usize) = ae_direct::aet_set_media;
-    fn ae_graphic_effect_get(id: i32) -> usize = ae_direct::ae_graphic_effect_get;
-    fn ae_graphic_effect_reference(effect: usize) = ae_direct::ae_graphic_effect_reference;
-    fn ae_graphic_effect_dereference(effect: usize) = ae_direct::ae_graphic_effect_dereference;
-    fn ae_media_get(id: i32) -> usize = ae_direct::ae_media_get;
-    fn aem_for_each(pass: u32, arg: usize, player: u64, elapsed: f32, x: f32, y: f32) = ae_direct::aem_for_each;
-    fn aem_apply_area_effects(unit: usize) = ae_direct::aem_apply_area_effects;
-    fn aem_remove_affecting(unit: usize) = ae_direct::aem_remove_affecting;
-    fn aem_update_area_effects(unit: usize, elapsed: f32) = ae_direct::aem_update_area_effects;
-    fn aem_effects_release(manager: usize) = ae_direct::aem_effects_release;
-    fn aem_effects_erase(manager: usize) = ae_direct::aem_effects_erase;
-    fn aem_effects_add(manager: usize, effect: usize) = ae_direct::aem_effects_add;
-    fn aem_templates_count(manager: usize) -> usize = ae_direct::aem_templates_count;
-    fn aem_template_at(manager: usize, index: usize) -> usize = ae_direct::aem_template_at;
-    fn aem_templates_clear(manager: usize) = ae_direct::aem_templates_clear;
-    fn aem_effect_new(t: usize) -> usize = ae_direct::aem_effect_new;
-    fn aem_set_effect_player(effect: usize, unit: usize) = civ_direct::aem_set_effect_player;
-    fn ael_replace(list: EffectList, kept: EeAreaEffectList) = ae_direct::ael_replace;
-    fn aec_num_players() -> u64 = civ_direct::aec_num_players;
-    fn aec_player(index: u64) -> usize = civ_direct::aec_player;
-    fn aec_first_unit(player: usize) -> usize = civ_direct::aec_first_unit;
-    fn aec_next_unit(unit: usize) -> usize = civ_direct::aec_next_unit;
-    fn aec_cloakable(unit: usize) -> bool = civ_direct::aec_cloakable;
-    fn aec_cloaked(unit: usize) -> bool = civ_direct::aec_cloaked;
-    fn aec_checksum(effect: usize) -> i64 = civ_direct::aec_checksum;
-    fn aec_template_count() -> usize = civ_direct::aec_template_count;
-    fn aec_template_at(index: usize) -> usize = civ_direct::aec_template_at;
-    fn aec_effect_index(effect: usize) -> i32 = ae_direct::aec_effect_index;
-    fn aec_media_count() -> u64 = ae_direct::aec_media_count;
-    fn aec_media_at(index: u64) -> usize = ae_direct::aec_media_at;
-    fn aec_active() -> bool = ee_sim::app::capture::ee_app_capture_active;
     // the civilization capture (civ_capture.rs)
     fn civc_player(index: i64) -> usize = civ_direct::civc_player;
-    fn civc_types_clear() = civ_direct::civc_types_clear;
-    fn civc_collect(set: i64) = civ_direct::civc_collect;
-    fn civc_types_count() -> usize = civ_direct::civc_types_count;
-    fn civc_type_at(index: usize) -> i64 = civ_direct::civc_type_at;
-    fn civc_class_upgrade(player: usize, kind: i64) -> usize = civ_direct::civc_class_upgrade;
-    fn civc_media_count(player: usize) -> u64 = civ_direct::civc_media_count;
     fn civc_name_at() -> usize = str_direct::civc_name_at;
     fn civc_name_clear() = str_direct::civc_name_clear;
     fn civc_name(out: EeScreensShimOut) = str_direct::civc_name;
     fn civc_name_length() -> u32 = str_direct::civc_name_length;
-    fn civc_civ(player: usize) -> usize = civ_direct::civc_civ;
-    fn civc_civ_purchased_count(civ: usize) -> usize = civ_direct::civc_civ_purchased_count;
-    fn civc_civ_purchased_at(civ: usize, index: usize) -> u32 = civ_direct::civc_civ_purchased_at;
-    fn civc_civ_deferred_count(civ: usize) -> usize = civ_direct::civc_civ_deferred_count;
-    fn civc_civ_deferred_at(civ: usize, index: usize) -> u32 = civ_direct::civc_civ_deferred_at;
-    fn civc_civ_name(civ: usize, out: EeScreensShimOut) = civ_direct2::civc_civ_name;
-    fn civc_civ_available(civ: usize) -> u32 = civ_direct::civc_civ_available;
-    fn civc_civ_max(civ: usize) -> u32 = civ_direct::civc_civ_max;
-    fn civc_civ_no_points(civ: usize) -> bool = civ_direct::civc_civ_no_points;
-    fn civc_civ_unchanged(civ: usize) -> bool = civ_direct::civc_civ_unchanged;
     // the HUD classes' bodies (hud_bodies.rs, UI lane round 12)
     fn mfb_group_main(form: usize) = ui15a_direct::mfb_group_main;
     fn mfb_release_grab_scroll() = cpp_direct::mfb_release_grab_scroll;
@@ -2236,7 +2020,7 @@ shims! {
     fn civl_message(text: EeScreensShimText) = civ_direct2::civl_message;
     fn civl_close(spec: usize) = civ_direct2::civl_close;
     fn civl_delete(spec: usize) = civ_direct2::civl_delete;
-    fn civl_capture(name: EeScreensShimText, user: bool, result: i64, out_name: usize, upgrades: EeScreensShimText) = civ_direct2::civl_capture;
+    fn civl_capture(name: EeScreensShimText, user: bool, result: i32, out_name: usize, upgrades: &[u32], owner: &ee_sim::app::capture::Recording) = civ_direct2::civl_capture;
     // the settings form's display questions (display_modes.rs, UI lane round 12)
     fn disp_rasterizer_count() -> usize = es_direct::disp_rasterizer_count;
     fn disp_rasterizer_index(r: usize) -> u64 = es_direct::disp_rasterizer_index;
@@ -2271,4 +2055,92 @@ shims! {
     fn uh_current_form_is(id: u32) -> bool = es_direct::uh_current_form_is;
     fn uh_in_game_form() -> bool = ui15a_direct::uh_in_game_form;
     fn uh_post_screen_shot(size: i32, plain: bool) = ui_make::uh_post_screen_shot;
+}
+
+shims! {
+    AreaCpp: AreaSource for AreaFfi<'_>;
+    fn cbh_num_players() -> u32 = civ_direct::cbh_num_players;
+    fn civh_first_unit(player: i32) -> usize = civ_direct::civh_first_unit;
+    fn civh_next_unit(unit: usize) -> usize = civ_direct::civh_next_unit;
+    fn aeh_set_contains(t: usize, set: i32) -> bool = civ_direct::aeh_set_contains;
+    fn aeh_tech_kind(player: i32, t: usize) -> i64 = civ_direct::aeh_tech_kind;
+    fn aeh_relation(player: i32, other: i32) -> i32 = civ_direct::aeh_relation;
+    fn aeh_built(t: usize) -> bool = civ_direct::aeh_built;
+    fn aeh_repairable(t: usize) -> bool = [owner] ae_direct::aeh_repairable;
+    fn aeh_position(t: usize, out: &mut [f32; 3]) = civ_direct::aeh_position;
+    fn aeh_tile_x(v: i32) = ae_direct::aeh_tile_x;
+    fn aeh_tile_y(v: i32) = ae_direct::aeh_tile_y;
+    fn aeh_continent() -> i32 = ae_direct::aeh_continent;
+    fn aeh_carrier(t: usize) -> usize = civ_direct::aeh_carrier;
+    fn aeh_unit_type(t: usize) -> u64 = civ_direct::aeh_unit_type;
+    fn aeh_planet(carrier: usize) -> i32 = civ_direct::aeh_planet;
+    fn aeh_hit_points(t: usize) -> i32 = civ_direct::aeh_hit_points;
+    fn aeh_max_hit_points(t: usize) -> i32 = civ_direct::aeh_max_hit_points;
+    fn aeh_in_cinematic() -> bool = civ_direct::aeh_in_cinematic;
+    fn aeh_set_hit_points(t: usize, v: i32) = ae_direct::aeh_set_hit_points;
+    fn aeh_owner(effect: usize) -> usize = [records] civ_direct::aeh_owner;
+    fn aeh_owner_scale(owner: usize) -> f32 = civ_direct::aeh_owner_scale;
+    fn aeh_leadership(owner: usize) -> f32 = civ_direct::aeh_leadership;
+    fn aeh_garrison_bonus(owner: usize) -> f32 = civ_direct::aeh_garrison_bonus;
+    fn aem_effect_kind(effect: usize) -> i64 = [records] civ_direct::aem_effect_kind;
+    fn aem_affecting_add(unit: usize, effect: usize) = [owner, records] ae_direct::aem_affecting_add;
+    fn aem_effects_count(manager: usize) -> usize = [records] ae_direct::aem_effects_count;
+    fn aem_effects_at(manager: usize, index: usize) -> usize = [records] ae_direct::aem_effects_at;
+    fn aes_unit_complex(unit: usize) -> usize = civ_direct::aes_unit_complex;
+    fn aes_own_count(unit: usize) -> usize = [owner] ae_direct::aes_own_count;
+    fn aes_own_at(unit: usize, index: usize) -> usize = [owner] ae_direct::aes_own_at;
+    fn aes_affecting_count(unit: usize) -> usize = [owner] ae_direct::aes_affecting_count;
+    fn aes_affecting_at(unit: usize, index: usize) -> usize = [owner] ae_direct::aes_affecting_at;
+    fn aes_unit_id(unit: usize) -> u64 = civ_direct::aes_unit_id;
+    fn aes_effect_x(effect: usize) -> f32 = [records] civ_direct::aes_effect_x;
+    fn aes_effect_y(effect: usize) -> f32 = [records] civ_direct::aes_effect_y;
+    fn aes_set_x(effect: usize, v: f32) = [records] civ_direct::aes_set_x;
+    fn aes_set_y(effect: usize, v: f32) = [records] civ_direct::aes_set_y;
+    fn aes_world_unit(id: u64) -> usize = ae_direct::aes_world_unit;
+    fn aes_affecting_clear(unit: usize) = [owner, records] ae_direct::aes_affecting_clear;
+    fn aes_clear_effects() = [owner, records] civ_direct::aes_clear_effects;
+    fn aes_add_active(effect: usize) = [records] civ_direct::aes_add_active;
+    fn aes_debug_lost(count: u64) = ae_direct::aes_debug_lost;
+    fn aes_file_open(file: usize) = ae_direct::aes_file_open;
+    fn aes_file_read_count(file: usize, count: EeScreensShimULongOut) -> i32 = ae_direct::aes_file_read_count;
+    fn aes_data_clear() = ae_direct::aes_data_clear;
+    fn aes_data_read(file: usize) -> i32 = ae_direct::aes_data_read;
+    fn aes_data_id() -> i64 = ae_direct::aes_data_id;
+    fn aes_template_new() -> usize = [records] ae_direct::aes_template_new;
+    fn aes_template_init(t: usize) -> bool = [records] ae_direct::aes_template_init;
+    fn aes_template_error() = ae_direct::aes_template_error;
+    fn aes_templates_push(manager: usize, t: usize) = [records] ae_direct::aes_templates_push;
+    fn aes_file_close(file: usize) = ae_direct::aes_file_close;
+    fn aem_manager() -> usize = [records] ae_direct::aem_manager;
+    fn ael_count(list: EffectList) -> usize = [owner] ae_direct::ael_count;
+    fn ael_at(list: EffectList, index: usize) -> usize = [owner] ae_direct::ael_at;
+    fn ael_remove(list: EffectList, effect: usize) = [owner, records] ae_direct::ael_remove;
+    fn ael_set_location(effect: usize, x: f32, y: f32) = [records] civ_direct::ael_set_location;
+    fn ael_recount(effect: usize, value: f32) = [records] crate::screens::area_effect_ffi::ee_screens_ae_recount;
+    fn ael_tick(effect: usize, unit: usize, elapsed: f32) = [owner, records] crate::screens::area_effect_ffi::ee_screens_ae_tick;
+    fn ae_template(effect: usize) -> usize = [records] civ_direct::ae_template;
+    fn ae_template_dereference(t: usize) = [records] ae_direct::ae_template_dereference;
+    fn aet_set_effect(t: usize, effect: usize) = [records] ae_direct::aet_set_effect;
+    fn aet_set_effect18(t: usize, effect: usize) = [records] ae_direct::aet_set_effect18;
+    fn aet_set_media(t: usize, media: usize) = [records] ae_direct::aet_set_media;
+    fn ae_media_get(id: i32) -> usize = ae_direct::ae_media_get;
+    fn aem_for_each(pass: u32, arg: usize, elapsed: f32) = [owner, records] ae_direct::aem_for_each;
+    fn aem_apply_area_effects(unit: usize) = ae_direct::aem_apply_area_effects;
+    fn aem_remove_affecting(unit: usize) = ae_direct::aem_remove_affecting;
+    fn aem_update_area_effects(unit: usize, elapsed: f32) = [owner, records] ae_direct::aem_update_area_effects;
+    fn aem_effects_release(manager: usize) = [records] ae_direct::aem_effects_release;
+    fn aem_effects_erase(manager: usize) = [records] ae_direct::aem_effects_erase;
+    fn aem_effects_add(manager: usize, effect: usize) = [records] ae_direct::aem_effects_add;
+    fn aem_templates_count(manager: usize) -> usize = [records] ae_direct::aem_templates_count;
+    fn aem_template_at(manager: usize, index: usize) -> usize = [records] ae_direct::aem_template_at;
+    fn aem_templates_clear(manager: usize) = [records] ae_direct::aem_templates_clear;
+    fn ael_replace(list: EffectList, kept: EeAreaEffectList) = [owner, records] ae_direct::ael_replace;
+    fn aec_next_unit(unit: usize) -> usize = civ_direct::aec_next_unit;
+    fn aec_cloakable(unit: usize) -> bool = civ_direct::aec_cloakable;
+    fn aec_cloaked(unit: usize) -> bool = civ_direct::aec_cloaked;
+    fn aec_checksum(effect: usize) -> i64 = [records] civ_direct::aec_checksum;
+    fn aec_template_count() -> usize = [records] civ_direct::aec_template_count;
+    fn aec_template_at(index: usize) -> usize = [records] civ_direct::aec_template_at;
+    fn aec_media_count() -> u64 = ae_direct::aec_media_count;
+    fn aec_media_at(index: u64) -> usize = ae_direct::aec_media_at;
 }

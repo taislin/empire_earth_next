@@ -343,8 +343,8 @@ impl Rast {
         self.dx7().card_flags(self.screen).0
     }
     /// `SetViewport(viewport)`.
-    pub(crate) fn set_viewport(self, viewport: *const GeViewport) {
-        self.update_dx7(|d| d.set_viewport(viewport_ref(viewport), self.screen));
+    pub(crate) fn set_viewport(self, viewport: &GeViewport) {
+        self.update_dx7(|d| d.set_viewport(viewport, self.screen));
     }
     /// Copy the active screen bounds for pointer hit testing.
     #[cfg_attr(test, allow(dead_code))]
@@ -388,15 +388,9 @@ pub(crate) fn game_viewport() -> *mut GeViewport {
     super::global_objects::gViewport.as_mut_ptr().cast()
 }
 
-/// `&gU4E8F08`: the frame's copy of the game's viewport (the units', the picker's and the command units').
-pub(crate) fn frame_viewport() -> *mut GeViewport {
-    static FRAME_VIEWPORT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let addr = *FRAME_VIEWPORT.get_or_init(|| {
-        let ptr = Box::into_raw(Box::new(std::mem::MaybeUninit::<GeViewport>::uninit())).cast::<GeViewport>();
-        ee_render::geval::viewport_ffi::ee_ge_viewport_default(super::records::at_head_mut(ptr as usize, 0));
-        ptr as usize
-    });
-    std::ptr::with_exposed_provenance_mut(addr)
+/// Copy the frame's settings without holding its lock across draw calls.
+pub(crate) fn frame_viewport() -> GeViewport {
+    crate::sim_world::shared().camera.frame.snapshot()
 }
 
 /// A `GERectangle` (bottom, left, right, top) as the rasterizer's clears take it: left, top, right, bottom.
@@ -413,20 +407,15 @@ fn viewport_ref<'a>(viewport: *const GeViewport) -> &'a GeViewport {
     super::records::at_head_mut(viewport as usize, 0)
 }
 
+/// Publish the game viewport immediately after each change. The frame
+/// viewport is separate and can have a different projection while drawing.
+pub(crate) fn publish_projection(camera: &ee_sim::world::camera_targets::CameraTargets, viewport: &GeViewport) {
+    camera.set_projection(*viewport, super::orthographic());
+}
+
 /// `&gViewport` as a shared reference.
 pub(crate) fn game_viewport_ref() -> &'static GeViewport {
     viewport_ref(game_viewport())
-}
-
-/// The frame's viewport (`gU4E8F08`) to read or change (the command units', the sky's; graphics and UI threads).
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn frame_viewport_mut<'a>() -> &'a mut GeViewport {
-    super::records::at_head_mut(frame_viewport() as usize, 0)
-}
-
-/// `viewport.GetViewRectangle()`.
-pub(crate) fn view_rectangle(viewport: *const GeViewport) -> GeRectangle {
-    viewport_ref(viewport).view_rectangle
 }
 
 /// `viewport.GetRearClippingDistance()`.

@@ -7,8 +7,6 @@ use crate::screens::editor_players::civs::Catalog;
 use crate::screens::editor_players::*;
 use crate::screens::hud_direct::resource_string;
 
-/// Number of premade civilizations.
-pub const EE_SCREENS_SEPX_CIV_COUNT: u32 = 200;
 /// The custom civilization files (`gCivilizationDataPath->ListFiles("*" + gSECivilizationExtension)` into the host's
 /// set): cleared, listed, counted, file i0's name without its extension (`GetIndexedSubstring(0, length - 5)`, out).
 pub const EE_SCREENS_SEPX_FILES_CLEAR: u32 = 203;
@@ -40,15 +38,11 @@ fn get_string(id: i64, out: &mut Vec<u8>) {
 }
 
 /// Resolve each civilization's label and stable file name once per tab load.
-pub(crate) fn civ_catalog(
-    x: &mut impl CivHost,
-    premade: impl Fn(u32) -> Option<ee_sim::tech::civ::EeTechCivEntry>,
-) -> Catalog {
+pub(crate) fn civ_catalog(x: &mut impl CivHost, premade: &[ee_sim::tech::civ::EeTechCivEntry]) -> Catalog {
     let mut text = Vec::new();
     get_string(EE_SCREENS_SEPX_IDS_NONE, &mut text);
     let mut entries = vec![(String::from_utf8_lossy(&text).into_owned(), Vec::new())];
-    for i in 0..x.step(EE_SCREENS_SEPX_CIV_COUNT, 0) {
-        let civ = premade(i as u32).expect("a premade civilization");
+    for civ in premade {
         get_string(i64::from(civ.mNameID), &mut text);
         let file = civ.mFileName.into_iter().take_while(|&c| c != 0).map(|c| c as u8).collect();
         entries.push((String::from_utf8_lossy(&text).into_owned(), file));
@@ -127,9 +121,26 @@ pub(crate) fn record(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
                 _ => o.mCheatCodes as i32,
             }
         }),
-        EE_SCREENS_SEPX_TT_CLASS_EXISTS => (records::uc_at(i[0] as usize) != 0) as i32,
+        EE_SCREENS_SEPX_TT_CLASS_EXISTS => {
+            #[cfg(not(test))]
+            let c = match super::editor_form_ffi::editor_owner(0) {
+                Some(owner) => records::uc_at_in(owner, i[0] as usize),
+                None => records::uc_at(i[0] as usize),
+            };
+            #[cfg(test)]
+            let c = records::uc_at(i[0] as usize);
+            (c != 0) as i32
+        }
         EE_SCREENS_SEPX_TT_AI_KIND => {
-            records::with_class_at(i[0] as usize, |c| c.unit_class().fields.mAIKind as i32).unwrap_or(0)
+            let read = |c: ee_sim::world::view::ClassView<'_>| c.unit_class().fields.mAIKind as i32;
+            #[cfg(not(test))]
+            let kind = match super::editor_form_ffi::editor_owner(0) {
+                Some(owner) => records::with_class_at_in(owner, i[0] as usize, read),
+                None => records::with_class_at(i[0] as usize, read),
+            };
+            #[cfg(test)]
+            let kind = records::with_class_at(i[0] as usize, read);
+            kind.unwrap_or(0)
         }
         EE_SCREENS_SEPX_CAP => {
             with_player_fields(player(), |_, saved| saved.mResourceCaps.get(i[2] as usize).copied().unwrap_or(0))
@@ -267,13 +278,7 @@ pub(crate) fn lists(op: u32, _p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
         EE_SCREENS_SEPX_SET_LOS => {
             let player = crate::gamecpp::records::g_player(i[0] as usize) as u64;
             if let Some(refs) = ee_sim::units::player::refs_of(player) {
-                ee_sim::units::player_diplomacy::ee_units_player_diplomacy(
-                    &refs,
-                    3,
-                    core::ptr::null_mut(),
-                    0,
-                    i[3] != 0,
-                );
+                ee_sim::units::player_diplomacy::set_shared_los(&refs, i[3] != 0);
             }
             return Some(0);
         }

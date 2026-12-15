@@ -85,37 +85,32 @@ pub struct EeUnitsUnitClassUpgradeLinks {
     pub mSelectionSounds: [SoundObjectHandle; 2],
 }
 
-impl EeUnitsUnitClassUpgradeLinks {
-    /// Reads one of the eight media slots (`0..8`: button, model, creation, death, acknowledge[0..2], selection[0..2]).
-    pub fn media_slot(&self, slot: usize) -> u64 {
-        let slots = [
-            self.mButton.raw() as u64,
-            self.mModel.raw() as u64,
-            self.mCreationSound.raw() as u64,
-            self.mDeathSound.raw() as u64,
-            self.mAcknowledgeSounds[0].raw() as u64,
-            self.mAcknowledgeSounds[1].raw() as u64,
-            self.mSelectionSounds[0].raw() as u64,
-            self.mSelectionSounds[1].raw() as u64,
-        ];
-        slots.get(slot).copied().unwrap_or(0)
-    }
+use crate::units::upgrade_media::MediaSlot;
 
-    /// Writes one of the eight media slots (`0..8`).
-    pub fn set_media_slot(&mut self, slot: usize, value: u64) {
+impl EeUnitsUnitClassUpgradeLinks {
+    pub fn media_slot(&self, slot: MediaSlot) -> u64 {
+        match slot {
+            MediaSlot::Button => self.mButton.raw() as u64,
+            MediaSlot::Model => self.mModel.raw() as u64,
+            MediaSlot::Creation => self.mCreationSound.raw() as u64,
+            MediaSlot::Death => self.mDeathSound.raw() as u64,
+            MediaSlot::AcknowledgeFirst => self.mAcknowledgeSounds[0].raw() as u64,
+            MediaSlot::AcknowledgeSecond => self.mAcknowledgeSounds[1].raw() as u64,
+            MediaSlot::SelectionFirst => self.mSelectionSounds[0].raw() as u64,
+            MediaSlot::SelectionSecond => self.mSelectionSounds[1].raw() as u64,
+        }
+    }
+    pub fn set_media_slot(&mut self, slot: MediaSlot, value: u64) {
         let raw = value as usize;
-        if slot == 0 {
-            self.mButton = ButtonHandle::from_raw(raw);
-        } else if slot == 1 {
-            self.mModel = GraphicObjectHandle::from_raw(raw);
-        } else {
-            let [ack0, ack1] = &mut self.mAcknowledgeSounds;
-            let [sel0, sel1] = &mut self.mSelectionSounds;
-            if let Some(s) =
-                [&mut self.mCreationSound, &mut self.mDeathSound, ack0, ack1, sel0, sel1].get_mut(slot.wrapping_sub(2))
-            {
-                **s = SoundObjectHandle::from_raw(raw);
-            }
+        match slot {
+            MediaSlot::Button => self.mButton = ButtonHandle::from_raw(raw),
+            MediaSlot::Model => self.mModel = GraphicObjectHandle::from_raw(raw),
+            MediaSlot::Creation => self.mCreationSound = SoundObjectHandle::from_raw(raw),
+            MediaSlot::Death => self.mDeathSound = SoundObjectHandle::from_raw(raw),
+            MediaSlot::AcknowledgeFirst => self.mAcknowledgeSounds[0] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::AcknowledgeSecond => self.mAcknowledgeSounds[1] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::SelectionFirst => self.mSelectionSounds[0] = SoundObjectHandle::from_raw(raw),
+            MediaSlot::SelectionSecond => self.mSelectionSounds[1] = SoundObjectHandle::from_raw(raw),
         }
     }
 }
@@ -123,6 +118,27 @@ impl EeUnitsUnitClassUpgradeLinks {
 #[cfg(test)]
 mod links_tests {
     use super::*;
+
+    #[test]
+    fn setting_one_media_member_preserves_all_others() {
+        let mut links = EeUnitsUnitClassUpgradeLinks::default();
+        let slots = [
+            MediaSlot::Button,
+            MediaSlot::Model,
+            MediaSlot::Creation,
+            MediaSlot::Death,
+            MediaSlot::AcknowledgeFirst,
+            MediaSlot::AcknowledgeSecond,
+            MediaSlot::SelectionFirst,
+            MediaSlot::SelectionSecond,
+        ];
+        for (i, slot) in slots.into_iter().enumerate() {
+            links.set_media_slot(slot, i as u64 + 1);
+        }
+        assert_eq!(slots.map(|slot| links.media_slot(slot)), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(links.mAcknowledgeSounds.map(|s| s.raw()), [5, 6]);
+        assert_eq!(links.mSelectionSounds.map(|s| s.raw()), [7, 8]);
+    }
 
     #[test]
     fn the_eight_media_members_are_one_array() {

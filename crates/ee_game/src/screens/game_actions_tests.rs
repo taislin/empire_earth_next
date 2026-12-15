@@ -76,10 +76,11 @@ fn a_plain_click_on_nothing_unselects_all_and_a_modified_one_does_nothing() {
 
 #[test]
 fn the_lasso_picks_its_message_by_type_and_flags() {
+    assert_eq!(lasso_type(0xdf, 0xdf), None);
+    assert_eq!(lasso_type(0xdf, 0xe0), Some(0xdf));
     let mut r = EeScreensGaFields::zeroed(EE_SCREENS_GA_LASSO);
     let mut seen = Vec::new();
     let mut h = script(|op, _, i, f| match op {
-        EE_SCREENS_GA_OP_CLASS_COUNT => 0x300,
         EE_SCREENS_GA_OP_SELECT_UNITS => {
             assert_eq!(f[..4], [11., 22., 33., 44.]);
             seen.push((i[0], i[1]));
@@ -91,7 +92,7 @@ fn the_lasso_picks_its_message_by_type_and_flags() {
         Ga::new(&mut r, &mut h).lasso_select(
             ee_base::math::types::GeRectangle { left: 11., top: 22., right: 33., bottom: 44. },
             flags,
-            ty,
+            lasso_type(ty, 0x300),
             9,
         );
     }

@@ -50,7 +50,7 @@ pub mod managers;
 pub mod model_geom;
 pub mod model_store;
 /// cbindgen:ignore
-pub mod physical;
+pub use ee_sim::geom::visibility as physical;
 /// cbindgen:ignore
 pub mod pixel;
 pub mod prim;

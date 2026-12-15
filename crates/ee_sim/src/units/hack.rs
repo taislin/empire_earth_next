@@ -4,40 +4,55 @@
 //! whether its four corners are on the map. The creations (the unit at the ground point facing pi, its reload and
 //! power; the building at its corner, built; the creation sounds) are host calls.
 
-use crate::units::host::{Host, HostRef};
+use crate::units::host::{ConstructionHost, HostRef};
 
 /// `kNoUnitClass` as the message's `int32_t`
 const NO_UNIT_CLASS: i32 = -1;
 /// `kUnitCategoryAmbient`, `kUnitCategoryResource`
-const CATEGORY_AMBIENT: i64 = 0;
-const CATEGORY_RESOURCE: i64 = 1;
+const CATEGORY_AMBIENT: u32 = 0;
+const CATEGORY_RESOURCE: u32 = 1;
+
+/// Validate every occupied corner against the same map, in engine order.
+/// The class scale is truncated before division, including for odd sizes.
+pub(super) fn building_origin(
+    [x, y]: [f32; 2],
+    scale: f32,
+    mut has_tile: impl FnMut(i64, i64) -> bool,
+) -> Option<[i64; 2]> {
+    let half = (scale as i64 / 2) as f32;
+    let (right, top) = (x + half, y + half);
+    let (left, bottom) = (x - half, y - half);
+    for (cx, cy) in [(right, top), (left, top), (right, bottom), (left, bottom)] {
+        if !has_tile(cx as i64, cy as i64) {
+            return None;
+        }
+    }
+    Some([left as i64, bottom as i64])
+}
 
 /// `EEMHackANewUnit::Execute`: the class (`unit_type`, or the sender's cheat class for none; out of the table or
 /// without a class: nothing) makes a unit for the player (`player_id`; player 0 for an ambient or resource class) at
 /// the tile point (x, y): a land building with its footprint (the player's scale of the class over two, a whole
 /// number) on the map at its lower left corner, any other unit at the point's ground. Returns the class the message
 /// keeps (the sender's cheat class when it named none).
-pub fn hack_new_unit(host: &mut impl Host, sender: HostRef, unit_type: i32, x: f32, y: f32, player_id: i64) -> i32 {
+pub fn hack_new_unit(
+    host: &mut impl ConstructionHost,
+    sender: HostRef,
+    unit_type: i32,
+    x: f32,
+    y: f32,
+    player_id: i64,
+) -> i32 {
     let unit_type = if unit_type == NO_UNIT_CLASS { host.player_hack_class(sender) } else { unit_type };
-    if unit_type as u32 as i64 >= host.unit_class_count() {
-        return unit_type;
-    }
     let Some((category, land_building)) = host.unit_class_info(unit_type) else { return unit_type };
     let player_id = if category == CATEGORY_AMBIENT || category == CATEGORY_RESOURCE { 0 } else { player_id };
     if !land_building {
         host.hack_create_unit(unit_type, x, y, player_id);
         return unit_type;
     }
-    let half = (host.player_class_scale(player_id, unit_type) as i64 / 2) as f32;
-    let (right, top) = (x + half, y + half);
-    let (left, bottom) = (x - half, y - half);
-    // the corners in the original's order: upper right, upper left, lower right, lower left
-    for (cx, cy) in [(right, top), (left, top), (right, bottom), (left, bottom)] {
-        if !host.map_has_tile(cx as i64, cy as i64) {
-            return unit_type;
-        }
+    if let Some([left, bottom]) = host.building_origin(player_id, unit_type, [x, y]) {
+        host.hack_create_building(unit_type, left, bottom, player_id);
     }
-    host.hack_create_building(unit_type, left as i64, bottom as i64, player_id);
     unit_type
 }
 
@@ -81,5 +96,16 @@ mod tests {
         h.calls.clear();
         hack_new_unit(&mut h, P, 6, 49.5, 10.0, 1);
         assert!(h.calls.is_empty());
+    }
+    #[test]
+    fn footprint_probes_sparse_corners_in_order_and_stops_at_first_hole() {
+        let mut seen = Vec::new();
+        let origin = building_origin([4.2, 6.7], 5.9, |x, y| {
+            seen.push([x, y]);
+            (x, y) != (6, 4)
+        });
+        assert_eq!(origin, None);
+        assert_eq!(seen, [[6, 8], [2, 8], [6, 4]]);
+        assert_eq!(building_origin([4.2, 6.7], 5.9, |_, _| true), Some([2, 4]));
     }
 }

@@ -24,6 +24,21 @@ fn pointers_are_named_by_first_use_in_the_record() {
 }
 
 #[test]
+fn frame_class_names_keep_live_types_and_zero_retired_handles() {
+    let mut world = ee_sim::World::new();
+    let slot = ee_sim::ids::ClassId::new(6);
+    let retired = world.unit_classes_mut().insert(slot, ee_sim::world::UnitClass::new());
+    let mut class = ee_sim::world::UnitClass::new();
+    class.fields.mUnitType = 77;
+    let live = world.unit_classes_mut().insert(slot, class);
+    let names = ClassNames::capture(&world, [retired, live, 0, live]);
+    drop(world);
+    assert_eq!(names.name(retired), 0);
+    assert_eq!(names.name(0), 0);
+    assert_eq!(names.name(live), 77);
+}
+
+#[test]
 fn pool_indices() {
     assert_eq!(pool_index(0, 0x1000, 0x10, 4), -1);
     assert_eq!(pool_index(0x1000, 0x1000, 0x10, 4), 0);
@@ -95,8 +110,7 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         lines: empty,
     };
     // SAFETY: the frame's own arrays
-    let world = ee_sim::World::new();
-    let data = unsafe { record(&world, &frame) };
+    let data = unsafe { record(&ClassNames::default(), &frame) };
     let mut w = Writer::default();
     for v in [11u32, 22, 33] {
         w.u32(v);

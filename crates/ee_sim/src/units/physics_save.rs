@@ -3,12 +3,11 @@
 //! timing averages and the civilization timer's flags, is [`EeUnitsPhysicsSaved`], which the C++ class derives from
 //! (`class EEPhysics : public RTSPhysics, public EeUnitsPhysicsSaved`, ee/EEPhysics.h): the members keep their names,
 //! C++ types and order. `EEPhysics::Load` (two era bodies, the 0.206 game-over flag and the 0.250 resource timer) and
-//! `Save` are [`load`] and [`save`] over player_save.rs's host and file primitives (`EESavePrimitive`) and two C++
-//! parts: `RTSPhysics::Load`/`Save` (the base's seed, speed and counters).
+//! `Save` are [`load`] and [`save`] over the stream and the RTS seed, speed and counters.
 
 #![allow(non_snake_case)]
 
-use crate::units::player_save::PlayerSaveHost;
+use crate::units::save_prim::SaveIo;
 
 /// `EEPhysics`' plain members (ee/EEPhysics.h), in the class's order.
 #[repr(C)]
@@ -50,10 +49,64 @@ pub struct EeUnitsPhysicsSaved {
     pub mResourceTimerPending: bool,
 }
 
-/// `RTSPhysics::Load` (the base's part, first) and `RTSPhysics::Save`.
-pub const EE_UNITS_PHYSICS_SAVE_RTS_LOAD: i32 = 101;
-pub const EE_UNITS_PHYSICS_SAVE_RTS_SAVE: i32 = 102;
+/// The single saved record for a game, shared with its physics worker.
+/// Registration precedes worker construction. Publication lasts until the
+/// worker has drained its messages, including the final shutdown tick.
+#[derive(Debug, Default)]
+pub struct SessionClock {
+    // Milliseconds supplied by the game for UI sound throttling and media retirement.
+    // This is not physics time and does not enter the save record.
+    presentation_ms: std::sync::atomic::AtomicU32,
+    saved: std::sync::Mutex<EeUnitsPhysicsSaved>,
+    running: std::sync::atomic::AtomicBool,
+}
 
+impl SessionClock {
+    /// Publish the timestamp carried by a new host input or physics tick.
+    /// Replays can supply recorded timestamps or keep the offline default of zero.
+    pub fn set_presentation_ms(&self, now: u32) {
+        self.presentation_ms.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn presentation_ms(&self) -> u32 {
+        self.presentation_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn publish(&self) {
+        self.running.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn retire(&self) {
+        self.running.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Initialization and save/load also access the record before publication.
+    pub fn saved(&self) -> EeUnitsPhysicsSaved {
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn snapshot(&self) -> Option<EeUnitsPhysicsSaved> {
+        self.running.load(std::sync::atomic::Ordering::Acquire).then(|| self.saved())
+    }
+
+    pub(crate) fn set_time_of_day_running(&self, enabled: bool) {
+        if self.running.load(std::sync::atomic::Ordering::Acquire) {
+            self.update(|saved| saved.mTimeOfDayRuns = enabled);
+        }
+    }
+
+    /// Only modify fields here. Compute values and call into the engine
+    /// outside the critical section, since those calls can read this clock.
+    pub fn update(&self, edit: impl FnOnce(&mut EeUnitsPhysicsSaved)) {
+        edit(&mut self.saved.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+/// `RTSPhysics::Load` (the base's part, first) and `RTSPhysics::Save`.
+pub trait PhysicsSave: SaveIo {
+    fn load_rts(&mut self) -> i32;
+    fn save_rts(&mut self) -> i32;
+}
 const OK: i32 = 0;
 
 /// `(long)` of a float as the x86 conversion does it (truncation; out of range or NaN: the integer indefinite).
@@ -79,10 +132,10 @@ macro_rules! read {
 /// 0xce of major 0) the game-over flag is not saved and is cleared, later it is read, and from minor 0xfa the resource
 /// timer follows. After the tick time its milliseconds are rounded (`UMFloatToLong`, as `UpdateTiming` does), after
 /// the game clock the game time is its truncation; the two averages go through one carried `unsigned long`.
-pub fn load(h: &mut impl PlayerSaveHost, r: &mut EeUnitsPhysicsSaved, major: u32, minor: u32) -> i32 {
+pub fn load(h: &mut impl PhysicsSave, r: &mut EeUnitsPhysicsSaved, major: u32, minor: u32) -> i32 {
     let old = major == 0 && minor <= 0xce;
     let mut value: u32 = 0;
-    let mut result = h.op(EE_UNITS_PHYSICS_SAVE_RTS_LOAD);
+    let mut result = h.load_rts();
     if result != OK {
         return result;
     }
@@ -141,8 +194,8 @@ pub fn load(h: &mut impl PlayerSaveHost, r: &mut EeUnitsPhysicsSaved, major: u32
 
 /// `EEPhysics::Save`: the base's part, then the members in the load's order while every write succeeds (the two
 /// averages as `unsigned long`s, the game-over flag and the resource timer always).
-pub fn save(h: &mut impl PlayerSaveHost, r: &EeUnitsPhysicsSaved) -> i32 {
-    let mut result = h.op(EE_UNITS_PHYSICS_SAVE_RTS_SAVE);
+pub fn save(h: &mut impl PhysicsSave, r: &EeUnitsPhysicsSaved) -> i32 {
+    let mut result = h.save_rts();
     macro_rules! next {
         ($e:expr) => {
             if result == OK {
@@ -180,41 +233,58 @@ pub fn save(h: &mut impl PlayerSaveHost, r: &EeUnitsPhysicsSaved) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::player_save::{EeUnitsPlayerSaveIo, PlayerSaveHost, EE_UNITS_PLAYER_SAVE_WRITE_ULONG};
-
-    /// A file of primitive values (each op reads the next or appends), failing at the `fail_at`th primitive.
+    use crate::units::save_prim::Primitive;
+    #[derive(Clone, Copy)]
+    enum Value {
+        U32(u32),
+        I32(i32),
+        F32(f32),
+        Bool(bool),
+    }
     #[derive(Default)]
     struct File {
-        values: Vec<(i32, EeUnitsPlayerSaveIo)>,
+        values: Vec<Value>,
         at: usize,
-        ops: Vec<i32>,
         fail_at: Option<usize>,
         primitives: usize,
+        base_saved: bool,
     }
-
-    impl PlayerSaveHost for File {
-        fn call(&mut self, op: i32, _index: u32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
-            self.ops.push(op);
-            if op > 100 {
-                return 0;
-            }
+    impl PhysicsSave for File {
+        fn load_rts(&mut self) -> i32 {
+            assert_eq!(self.at, 0);
+            0
+        }
+        fn save_rts(&mut self) -> i32 {
+            assert_eq!(self.primitives, 0);
+            self.base_saved = true;
+            0
+        }
+    }
+    impl SaveIo for File {
+        fn transfer(&mut self, field: Primitive<'_>) -> i32 {
             self.primitives += 1;
             if self.fail_at == Some(self.primitives) {
                 return 7;
             }
-            if op >= EE_UNITS_PLAYER_SAVE_WRITE_ULONG {
-                // a write: its read twin and the value
-                self.values.push((op - 4, *io));
-            } else {
-                let (kind, v) = self.values[self.at];
-                assert_eq!(kind, op, "read {} as op {op}", self.at);
-                self.at += 1;
-                *io = v;
+            match field {
+                Primitive::WriteU32(v) => self.values.push(Value::U32(v)),
+                Primitive::WriteI32(v) => self.values.push(Value::I32(v)),
+                Primitive::WriteF32(v) => self.values.push(Value::F32(v)),
+                Primitive::WriteBool(v) => self.values.push(Value::Bool(v)),
+                _ => {
+                    match (field, self.values[self.at]) {
+                        (Primitive::ReadU32(v), Value::U32(w)) => *v = w,
+                        (Primitive::ReadI32(v), Value::I32(w)) => *v = w,
+                        (Primitive::ReadF32(v), Value::F32(w)) => *v = w,
+                        (Primitive::ReadBool(v), Value::Bool(w)) => *v = w,
+                        _ => panic!("wrong field type at {}", self.at),
+                    }
+                    self.at += 1;
+                }
             }
             0
         }
     }
-
     fn sample() -> EeUnitsPhysicsSaved {
         EeUnitsPhysicsSaved {
             mCurrentTick: 1234,
@@ -248,7 +318,7 @@ mod tests {
         let saved = sample();
         let mut f = File::default();
         assert_eq!(save(&mut f, &saved), 0);
-        assert_eq!(f.ops[0], EE_UNITS_PHYSICS_SAVE_RTS_SAVE);
+        assert!(f.base_saved);
         assert_eq!(f.values.len(), 24);
         let mut back = EeUnitsPhysicsSaved { mShiftModeClock: 8.0, mAutoSaveClock: 3, ..Default::default() };
         assert_eq!(load(&mut f, &mut back, 0, 0x110), 0);
@@ -286,8 +356,16 @@ mod tests {
         assert!(!back.mGameOver);
         // a failed base load returns before anything
         struct Fails;
-        impl PlayerSaveHost for Fails {
-            fn call(&mut self, _: i32, _: u32, _: &mut EeUnitsPlayerSaveIo) -> i32 {
+        impl SaveIo for Fails {
+            fn transfer(&mut self, _: Primitive<'_>) -> i32 {
+                5
+            }
+        }
+        impl PhysicsSave for Fails {
+            fn load_rts(&mut self) -> i32 {
+                5
+            }
+            fn save_rts(&mut self) -> i32 {
                 5
             }
         }

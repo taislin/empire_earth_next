@@ -9,6 +9,7 @@ use crate::screens::{civ_whole, civ_whole_ffi::Host};
 static CIV_BUILDER: Mutex<CivBuilder> = Mutex::new(CivBuilder::new());
 
 struct BuilderEvent {
+    host: Host,
     form: usize,
 }
 
@@ -22,7 +23,11 @@ pub(crate) fn dispatch(event: u32) -> Option<i32> {
 }
 
 fn dispatch_on(form: u32, event: u32) -> Option<i32> {
-    crate::screens::civ_builder::dispatch(&mut BuilderEvent { form: form as usize }, &CIV_BUILDER, event)
+    crate::screens::civ_builder::dispatch(
+        &mut BuilderEvent { host: Host::default(), form: form as usize },
+        &CIV_BUILDER,
+        event,
+    )
 }
 
 /// One of the builder's forms pushed (`CivBuilderPushForm`): its screen on the screen stack, its music, then its
@@ -45,12 +50,12 @@ pub(crate) fn closed(form: u32) {
 
 impl CivBuilderHost for BuilderEvent {
     fn call(&mut self, op: u32, a: u32) -> u32 {
-        civ_whole::event_call(&mut Host, self.form, op, a).expect("builder event op")
+        civ_whole::event_call(&mut self.host, self.form, op, a).expect("builder event op")
     }
     fn text(&mut self, which: u32) -> Vec<u8> {
         civ_whole::event_text(which).expect("builder event text")
     }
     fn put_text(&mut self, which: u32, text: &[u8]) -> u32 {
-        civ_whole::event_put_text(&mut Host, which, text).expect("builder event output")
+        civ_whole::event_put_text(&mut self.host, which, text).expect("builder event output")
     }
 }

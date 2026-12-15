@@ -217,6 +217,12 @@ pub(crate) fn bounding_radius(m: EeGfxModel) -> f32 {
     }
 }
 
+/// Resolve the renderer-owned mesh after the caller has released its World borrow.
+pub fn farm_volumes(m: EeGfxModel, store: &ee_sim::geom::collision::CollisionStore) -> Option<ModelVolumes> {
+    let EeGfxModel::Built(id) = m else { return None };
+    with_built(|b| b.farm_volumes(id, store))
+}
+
 /// A built model's centre, radius and box (None for a loaded model or a stale one).
 pub(crate) fn bounding_volumes(m: EeGfxModel) -> Option<ModelVolumes> {
     match m {

@@ -164,10 +164,7 @@ fn hold_pointer(seq: u64, x: f32, y: f32, ms: u64) {
 // ---- the poll
 
 /// The game's telemetry lines (plain reads: the scroll check compares polls a second apart).
-fn telemetry(out: &mut String) {
-    let _world = crate::gamecpp::WorldReadGuard::acquire();
-    let t = crate::gamecpp::records::world_read();
-    let world = WorldView::global(&t);
+fn telemetry(world: Option<WorldView<'_>>, out: &mut String) {
     let players = world.map_or(0, |w| w.num_players());
     let physics = Call::new(Op::Physics).run();
     let (ms, ticks, over) = if physics.result != 0 { (physics.i(0), physics.i(1), physics.i(2)) } else { (-1, 0, 0) };
@@ -273,7 +270,7 @@ fn poll(dir: &str, last: &mut u64) {
         return;
     }
     let mut telem = String::new();
-    let _ = host::with_read_lock(|| telemetry(&mut telem));
+    let _ = host::with_read_lock(|scope| telemetry(scope.view(), &mut telem));
     let mut selection = super::boxsel::snapshot(); // before the UI lock (the world's read lock inside)
     selection.push_str(&super::orders::snapshot());
     let pump = host::with_ui_lock(|| {

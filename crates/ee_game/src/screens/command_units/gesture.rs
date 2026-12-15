@@ -17,13 +17,17 @@ pub(crate) struct Gesture {
 }
 
 impl Gesture {
-    pub fn new(slot: u32, view: GeRectangle) -> Self {
+    pub fn new(
+        slot: u32,
+        view: GeRectangle,
+        _camera: &std::sync::Arc<ee_sim::world::camera_targets::CameraTargets>,
+    ) -> Self {
         let rect = GeRectangle::new(view.left, view.top, view.left + 1.0, view.top + 1.0);
         Self {
             slot: Some(slot),
             rect,
             #[cfg(not(test))]
-            arrow: Some(std::sync::Arc::new(crate::screens::cu_direct::Arrow::new())),
+            arrow: Some(std::sync::Arc::new(crate::screens::cu_direct::Arrow::new(_camera.clone()))),
             ..Self::default()
         }
     }
@@ -60,6 +64,11 @@ impl Gesture {
     }
 
     #[cfg(not(test))]
+    pub fn projected_target(&self, at: Ge2DPoint) -> Option<Ge3DPoint> {
+        self.arrow.as_ref().map(|a| a.project(at, self.point.z))
+    }
+
+    #[cfg(not(test))]
     pub fn draw(&self) {
         if let (Some(angle), Some(arrow)) = (self.facing, &self.arrow) {
             arrow.draw(angle, self.point);
@@ -73,7 +82,7 @@ mod tests {
 
     #[test]
     fn facing_latches_only_past_two_percent_and_resets_after_release() {
-        let mut g = Gesture::new(73, GeRectangle::new(0.0, 25.0, 900.0, 600.0));
+        let mut g = Gesture::new(73, GeRectangle::new(0.0, 25.0, 900.0, 600.0), &Default::default());
         let down = Ge2DPoint { x: 0.8, y: 33.2 };
         let origin = Ge3DPoint { x: 2., y: 3., z: 4. };
         let target = Ge3DPoint { x: 1., y: 3., z: 9. };

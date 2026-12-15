@@ -34,7 +34,7 @@ use ee_base::string_ids::{
     IDS_LEFT_RIGHT_CLICK_TO_CANCEL_RESEARCH, IDS_MSG_LOCKED, IDS_MSG_UNLOCKED, IDS_PLAYER_HAS_CIVILIZATION_NAMED_WHICH,
     IDS_TIME_LEFT_UNTIL_WINS_WONDER_VICTORY,
 };
-use ee_base::ustring::{EeUString, EeUStringObj, EeUWideString};
+use ee_base::ustring::EeUWideString;
 use ee_base::util::strings::resource_string_for_get;
 
 use crate::gamecpp::global_objects as gobj;
@@ -88,13 +88,6 @@ fn audio_device_output_stops_at_nul_or_the_end_of_the_field() {
     name[1] = 0;
     out_audio_device(EeScreensShimOut::of(&mut out), &name);
     assert_eq!(&out[128..], &[0xff]);
-}
-
-/// `EEShimOut(out, ustring)` reads only as far as the first terminator.
-pub(crate) fn out_ustring(o: EeScreensShimOut, s: *const EeUString) {
-    let value = EeUStringObj { rec: s.cast_mut() };
-    let text = value.as_cstr();
-    o.0.extend_from_slice(text.to_bytes());
 }
 
 /// `x = UWideString()` empties the string while keeping its buffer.

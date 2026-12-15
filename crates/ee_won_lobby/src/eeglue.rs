@@ -88,25 +88,34 @@ pub enum EeWonEeGlueOp {
     LeaveGame,
     /// `LobbyIAmCaptain()` (0 or 1).
     IAmCaptain,
-    // ---- EELobbyMisc: saved games
+    // ---- EELobbyMisc: saved games. Only ReplaySave needs individual file operations.
+    // Keep the recorded numbers for the live operations in both builds.
     /// A saved game's record (an `EEPSaveGameHeader`, an `EEGameOptions`, an `FSFileSpec` set to the file `a`).
+    #[cfg(test)]
     SaveNew = 35,
     /// `spec.Open(1) == keseOK` (0 or 1).
+    #[cfg(test)]
     SaveOpen,
     /// `spec.GetLength(length)` (from 0).
+    #[cfg(test)]
     SaveLength,
     /// `spec.Close()`.
+    #[cfg(test)]
     SaveClose,
     /// The header's save versions set and `LoadFromFile(spec) == keseOK` (0 or 1).
+    #[cfg(test)]
     SaveLoadHeader,
     /// `header.mChecksum`.
+    #[cfg(test)]
     SaveChecksum,
     /// `options = header.mGameOptions`; the options' address.
+    #[cfg(test)]
     SaveOptions,
     /// The record freed.
+    #[cfg(test)]
     SaveFree,
     /// `LobbyMessageBox(gEELobbyInterface_LoadGameError, gEELobbyInterface_ErrorReadingFile)`.
-    BoxReadError,
+    BoxReadError = 43,
     /// `LobbyMessageBox(gEELobbyInterface_LoadGameError, LobbyFormatString(gEELobbyInterface_PlayerNotInGame,
     /// GUIString(a)))`.
     BoxNotInGame,
@@ -117,11 +126,13 @@ pub enum EeWonEeGlueOp {
     /// `EELobbyToGUIString(((const EEGameOptions*)a)->mPlayers[b].mName)`'s data with a reference added.
     OptionsPlayerName,
     /// `WONFile(a).GetFileName()`'s data with a reference added.
+    #[cfg(test)]
     FileName,
     /// `WONFile(a).GetSize()`.
+    #[cfg(test)]
     FileSize,
     /// `((LobbyClient*)a)->GetPlayer().mPtr`.
-    ClientPlayer,
+    ClientPlayer = 50,
     /// `&gGamePreferences.GetSettings().mGameOptions`.
     DefaultOptions,
     // ---- EELobbyInterface
@@ -202,8 +213,6 @@ pub enum EeWonEeGlueOp {
     CoreStartup,
     /// Install the sound decoder before loading the localized lobby resources.
     RootSoundDecoder = 309,
-    /// `gRasterizer->GetSecondarySurface(gScreenIndex)`.
-    SecondarySurface,
     /// `EELobbyInit()`.
     GlueInit = 318,
     /// `LobbyStart()`.
@@ -214,10 +223,6 @@ pub enum EeWonEeGlueOp {
     MouseExists,
     /// `gMouse->mPointer = a`.
     MouseSetPointer = 327,
-    /// `(long)((GESurface*)a)->GetWidth()`.
-    SurfaceWidth,
-    /// `(long)((GESurface*)a)->GetHeight()`.
-    SurfaceHeight,
     /// `EELobbyLock()`.
     LobbyLock = 331,
     /// `EELobbyUnlock()`.

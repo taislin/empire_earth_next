@@ -8,15 +8,21 @@ use super::{hud_direct::FormCallHead, ui14a_direct::with_form_call};
 
 use crate::screens::main_form::{self, EeScreensMainFormIo, FormHost};
 
-struct Host<'a>(&'a mut FormCallHead);
+struct Host<'a, 'scope>(&'a mut FormCallHead<'scope>);
 
-impl Host<'_> {
+impl Host<'_, '_> {
     fn form(&self) -> *mut c_void {
         self.0.o.mForm
     }
 }
 
-impl FormHost for Host<'_> {
+impl main_form::StatusHost for Host<'_, '_> {
+    fn wonder_countdowns(&mut self) -> Vec<(i64, u32)> {
+        self.0.owner.map(crate::civilization::wonder_countdowns).unwrap_or_default()
+    }
+}
+
+impl FormHost for Host<'_, '_> {
     fn op(&mut self, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64 {
         if a == main_form::EE_SCREENS_MF_FIELD_CLOCK_MODE {
             match op {
@@ -27,22 +33,16 @@ impl FormHost for Host<'_> {
                 _ => {}
             }
         }
-        if let Some(Some(value)) = super::main_form_fields::with_fields(self.form() as usize, |fields| {
-            super::main_form_fields::op(fields, op, a, b)
-        }) {
+        if let Some(Some(value)) = self.0.with_fields(|fields| super::main_form_fields::op(fields, op, a, b)) {
             return value;
         }
-        if let Some(r) = crate::screens::hud_views::main_form(op, a) {
+        if let Some(r) = crate::screens::hud_views::main_form(self.0.scope, op, a) {
             return r;
         }
         if op == crate::screens::mouse_modes::EE_SCREENS_MF_OP_MD_UNIT
             || op == crate::screens::mouse_modes::EE_SCREENS_MF_OP_MD_FIRST_FIELD
         {
-            let (picked, first) = (
-                crate::gamecpp::records::unit_handle_opt(self.0.o.mPicked) as u64,
-                crate::gamecpp::records::unit_handle_opt(self.0.o.mFirst) as u64,
-            );
-            if let Some(r) = crate::screens::hud_views::mouse_mode(op, a, picked, first) {
+            if let Some(r) = crate::screens::hud_views::mouse_mode(self.0, op, a) {
                 return r;
             }
         }

@@ -414,10 +414,9 @@ fn import_retry_skips_validation_and_does_not_offer_another_retry() {
 }
 
 #[test]
-fn land_building_reads_the_category_dispatch_table_and_rejects_missing_categories() {
-    use ee_sim::units::cls_dispatch::{EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
-    for (category, body) in EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING].iter().enumerate() {
-        assert_eq!(is_land_building(category as u32), *body == 1 || *body == 3);
+fn land_building_accepts_fortresses_and_excludes_naval_and_space_buildings() {
+    for category in 0..=255 {
+        assert_eq!(is_land_building(category), matches!(category, 2 | 0x13 | 0x18 | 0x19 | 0x1d | 0x1e));
     }
     assert!(!is_land_building(u32::MAX));
 }

@@ -4,8 +4,7 @@
 //! started and the load posted) and `Run` (the thread's loop: its messages collected under the queue's lock, then
 //! handled, the interface updated, the free camera moved).
 //!
-//! Every call on the world, the UI manager, the threads and the UI object is one host op ([`UiHost`],
-//! `ee_screenscpp_ui_game`), asked where and as often as the original asked it.
+//! The queue and loader retain their UI session. Replays check each host call and its order.
 
 use crate::screens::ui_thread::UiHost;
 
@@ -84,8 +83,10 @@ pub const EE_SCREENS_UG_OP_OPTIONS_DEFAULTS: u32 = 34;
 pub const EE_SCREENS_UG_OP_FILE_IS_SCENARIO: u32 = 35;
 /// `gGameOptions`' load type b and map type file a's name.
 pub const EE_SCREENS_UG_OP_LOAD_OPTIONS: u32 = 36;
-/// `gDataPreLoading->PostLoadGame(a != 0, b != 0)`.
-pub const EE_SCREENS_UG_OP_POST_LOAD: u32 = 37;
+/// Queue work on the session that received the load or restart request.
+pub trait GameLoader: UiHost {
+    fn post_load(&mut self, skip_media: bool, clear_world: bool);
+}
 /// `IDS_SAVE_GAME_ISNT_VALID` shown by `gUIManager->DisplayMessage(text, true, NULL, NULL, true)`.
 pub const EE_SCREENS_UG_OP_INVALID_SAVE: u32 = 38;
 /// `delete` file a (an `FSFile*`; none for 0).
@@ -112,18 +113,19 @@ pub const EE_SCREENS_UG_OP_QUEUE_LOCK: u32 = 48;
 /// Recorded queue operation used by the golden replay.
 #[cfg(test)]
 pub const EE_SCREENS_UG_OP_RECEIVE: u32 = 49;
-/// `HandleMessage(a, b, c)`.
+/// Recorded dispatch operation used by the golden replay.
+#[cfg(test)]
 pub const EE_SCREENS_UG_OP_HANDLE: u32 = 50;
 /// `mIsUpdating != 0`.
 pub const EE_SCREENS_UG_OP_UPDATING: u32 = 51;
 /// `UpdateInterface()`.
+#[cfg(test)]
 pub const EE_SCREENS_UG_OP_UPDATE_INTERFACE: u32 = 52;
 /// `gFreeCamera`.
+#[cfg(test)]
 pub const EE_SCREENS_UG_OP_FREE_CAMERA: u32 = 53;
 /// `TMGetTime()`.
 pub const EE_SCREENS_UG_OP_TIME: u32 = 54;
-/// `gWorld.mCameraControl.Update(f)`, f the float of a's bits.
-pub const EE_SCREENS_UG_OP_CAMERA: u32 = 55;
 /// `gPlatSimRun`.
 pub const EE_SCREENS_UG_OP_SIM_RUN: u32 = 56;
 
@@ -240,7 +242,7 @@ pub fn save_and_test_scenario(h: &mut impl UiHost) {
 /// `EEUserInterface::LoadSavedGame` (0x27757c) of a file (an `FSFile*`, deleted at the end): with a valid header,
 /// the physics' timer stopped, a local server made for the load, the splash form shown, the options' load type
 /// (1 a scenario, 2 a saved game) and map, the load posted; else the invalid file's message.
-pub fn load_saved_game(h: &mut impl UiHost, file: i64) {
+pub fn load_saved_game(h: &mut impl GameLoader, file: i64) {
     if op(h, EE_SCREENS_UG_OP_LOAD_HEADER, file) != 0 {
         op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
         stop_physics(h);
@@ -264,7 +266,7 @@ pub fn load_saved_game(h: &mut impl UiHost, file: i64) {
                 h.op(EE_SCREENS_UG_OP_LOAD_OPTIONS, file, load_type, 0);
             },
         );
-        h.op(EE_SCREENS_UG_OP_POST_LOAD, 1, 1, 0);
+        h.post_load(true, true);
         op(h, EE_SCREENS_UG_OP_GRAPHICS, 0);
     } else {
         op(h, EE_SCREENS_UG_OP_INVALID_SAVE, 0);
@@ -279,9 +281,16 @@ fn fpu_check(h: &mut impl UiHost) {
     op(h, EE_SCREENS_UG_OP_FPU, 1);
 }
 
+use ee_base::ts::EeTsPosted;
+
 /// Receive a message and both parameters while the loop owns the queue lock.
 pub trait UiQueue: UiHost {
-    fn receive(&mut self) -> Option<[i64; 3]>;
+    fn update_interface(&mut self);
+    fn free_camera(&mut self) -> bool;
+    fn update_camera(&mut self, seconds: f32);
+    fn receive(&mut self) -> Option<EeTsPosted>;
+    /// Queue lock released. Dispatch through the same owner that supplied the message.
+    fn dispatch(&mut self, message: EeTsPosted);
 }
 
 /// `EEUserInterface::Run` (0x2779b8): the UI thread until it quits (its result 0). Each pass takes every queued
@@ -300,7 +309,7 @@ pub fn run(h: &mut impl UiQueue) -> i64 {
     op(h, EE_SCREENS_UG_OP_POINTER_POST, POINTER_START);
     op(h, EE_SCREENS_UG_OP_GRAPHICS_START, 0);
     op(h, EE_SCREENS_UG_OP_FPU, 0);
-    let mut messages: Vec<[i64; 3]> = Vec::new();
+    let mut messages = Vec::new();
     while op(h, EE_SCREENS_UG_OP_QUITTING, 0) == 0 {
         op(h, EE_SCREENS_UG_OP_QUEUE_LOCK, 1);
         loop {
@@ -311,20 +320,19 @@ pub fn run(h: &mut impl UiQueue) -> i64 {
             op(h, EE_SCREENS_UG_OP_SLEEP, 1);
         }
         op(h, EE_SCREENS_UG_OP_QUEUE_LOCK, 0);
-        for m in &messages {
-            h.op(EE_SCREENS_UG_OP_HANDLE, m[0], m[1], m[2]);
+        for message in messages.drain(..) {
+            h.dispatch(message);
         }
-        messages.clear();
         fpu_check(h);
         if op(h, EE_SCREENS_UG_OP_UPDATING, 0) != 0 && op(h, EE_SCREENS_UG_OP_QUITTING, 0) == 0 {
-            op(h, EE_SCREENS_UG_OP_UPDATE_INTERFACE, 0);
+            h.update_interface();
         }
-        if op(h, EE_SCREENS_UG_OP_FREE_CAMERA, 0) == 0 {
+        if !h.free_camera() {
             last = op(h, EE_SCREENS_UG_OP_TIME, 0) as u32;
         } else {
             let time = op(h, EE_SCREENS_UG_OP_TIME, 0) as u32;
             let seconds = time.wrapping_sub(last) as f32 * 0.001;
-            op(h, EE_SCREENS_UG_OP_CAMERA, seconds.to_bits() as i64);
+            h.update_camera(seconds);
             last = time;
         }
         let pause = if op(h, EE_SCREENS_UG_OP_SIM_RUN, 0) != 0 { 20 } else { 1 };
@@ -402,10 +410,11 @@ pub const EE_SCREENS_UG_OP_CIV_CHOSEN: u32 = 87;
 /// The predefined civilization's choice: `EESetCivBuilderButtonBlinking(false)`, the player's civilization chosen
 /// and locked, the predefined civilization form's open (`EE_SCREENS_PDCS_OPEN`) and close events, the form pushed.
 pub const EE_SCREENS_UG_OP_CIV_CHOOSE: u32 = 88;
-/// `CivBuilderEditCivilization()`.
-pub const EE_SCREENS_UG_OP_CIV_EDIT: u32 = 89;
-/// `CivBuilderCreateCivilization((EECivilization*)a, b != 0)`.
-pub const EE_SCREENS_UG_OP_CIV_CREATE: u32 = 90;
+/// Start the builder on the same UI that received the request.
+pub trait CivilizationBuilder: UiHost {
+    fn edit_civilization(&mut self);
+    fn create_civilization(&mut self, civ: usize, reload: bool);
+}
 /// The computer players' AI from the world's game options' engine choices (a scenario's or the editor's seats).
 pub const EE_SCREENS_UG_OP_APPLY_ENGINES: u32 = 91;
 /// The screens' `Push` / `SwapForm` of form a by its id (the loading screen: a model-backed screen, no form).
@@ -416,15 +425,6 @@ pub const EE_SCREENS_UG_OP_SWAP_ID: u32 = 93;
 pub const EE_SCREENS_UG_FORM_SPLASH: i64 = 23;
 pub const EE_SCREENS_UG_FORM_POST_GAME_SUMMARY: i64 = 25;
 
-/// The members `ee_screens_ui_member` runs (its `which`; a, b, c their arguments).
-pub const EE_SCREENS_UG_DO_LEAVE_MAP: u32 = 1;
-pub const EE_SCREENS_UG_DO_CANCEL_GAME: u32 = 2;
-pub const EE_SCREENS_UG_DO_CLOSE_EDITOR: u32 = 3;
-pub const EE_SCREENS_UG_DO_ENTER_EDITOR: u32 = 4;
-pub const EE_SCREENS_UG_DO_LOAD_FROM_EDITOR: u32 = 5;
-pub const EE_SCREENS_UG_DO_RESTART: u32 = 6;
-pub const EE_SCREENS_UG_DO_CIV_BUILDER: u32 = 7;
-
 /// Synchronize queued UI requests before running the corresponding member.
 /// Both Return to Editor commands already posted PHYSICS_STOP. The timer may
 /// still be finishing a tick. Wait outside the world lock so the tick can
@@ -434,20 +434,6 @@ pub(crate) fn enter_editor_request(h: &mut impl UiHost, load: bool) {
         wait_for_physics_stop(h);
     }
     enter_scenario_editor(h, load);
-}
-
-/// Runs the member `which` (`EE_SCREENS_UG_DO_*`) with its arguments.
-pub fn member(h: &mut impl UiHost, which: u32, a: i64, b: i64, c: i64) {
-    match which {
-        EE_SCREENS_UG_DO_LEAVE_MAP => leave_map(h, a, b != 0),
-        EE_SCREENS_UG_DO_CANCEL_GAME => cancel_game(h),
-        EE_SCREENS_UG_DO_CLOSE_EDITOR => close_scenario_editor(h),
-        EE_SCREENS_UG_DO_ENTER_EDITOR => enter_scenario_editor(h, a != 0),
-        EE_SCREENS_UG_DO_LOAD_FROM_EDITOR => start_loading_from_editor(h),
-        EE_SCREENS_UG_DO_RESTART => restart_game(h),
-        EE_SCREENS_UG_DO_CIV_BUILDER => show_civilization_builder(h, a, b != 0, c != 0),
-        _ => {}
-    }
 }
 
 /// The physics' timer stopped (message 0x402) and waited for.
@@ -593,27 +579,27 @@ pub fn enter_scenario_editor(h: &mut impl UiHost, load: bool) {
 
 /// `EEUserInterface::StartLoadingFromEditor` (0x2777cd): the menu's size, the splash form pushed, the game screen
 /// off, the edited scenario's load posted.
-pub fn start_loading_from_editor(h: &mut impl UiHost) {
+pub fn start_loading_from_editor(h: &mut impl GameLoader) {
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
     h.op(EE_SCREENS_UG_OP_RESIZE_MENU, 1, 1, 0);
     op(h, EE_SCREENS_UG_OP_PUSH_ID, EE_SCREENS_UG_FORM_SPLASH);
     op(h, EE_SCREENS_UG_OP_WORLD_LOCK, 1);
     op(h, EE_SCREENS_UG_OP_SCREEN_INACTIVE, 0);
     op(h, EE_SCREENS_UG_OP_WORLD_LOCK, 0);
-    h.op(EE_SCREENS_UG_OP_POST_LOAD, 0, 0, 0);
+    h.post_load(false, false);
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 0);
 }
 
 /// `EEUserInterface::RestartGame` (0x279013): the physics stopped, a fresh local server, the map left to the splash
 /// form, the server set up for the load, the game reloaded.
-pub fn restart_game(h: &mut impl UiHost) {
+pub fn restart_game(h: &mut impl GameLoader) {
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
     stop_physics(h);
     op(h, EE_SCREENS_UG_OP_NEW_SERVER, 0);
     leave_map_to(h, Some(Back::Splash), false);
     op(h, EE_SCREENS_UG_OP_SCREEN_ACTIVE, 0);
     op(h, EE_SCREENS_UG_OP_SERVER_LOAD, 0);
-    h.op(EE_SCREENS_UG_OP_POST_LOAD, 1, 0, 0);
+    h.post_load(true, false);
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 0);
 }
 
@@ -621,7 +607,7 @@ pub fn restart_game(h: &mut impl UiHost) {
 /// own: under the copy and world locks, the builder's music off for either flag; the player's (`edit`) is the
 /// predefined civilization's choice when one can be bought, custom ones are not allowed and none was chosen, else
 /// the edit of the player's; otherwise the builder for `civ`. The music put back.
-pub fn show_civilization_builder(h: &mut impl UiHost, civ: i64, flag: bool, edit: bool) {
+pub fn show_civilization_builder(h: &mut impl CivilizationBuilder, civ: i64, flag: bool, edit: bool) {
     op(h, EE_SCREENS_UG_OP_CB_MUSIC, 0);
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
     op(h, EE_SCREENS_UG_OP_COPY_LOCK, 1);
@@ -636,10 +622,10 @@ pub fn show_civilization_builder(h: &mut impl UiHost, civ: i64, flag: bool, edit
         {
             op(h, EE_SCREENS_UG_OP_CIV_CHOOSE, 0);
         } else {
-            op(h, EE_SCREENS_UG_OP_CIV_EDIT, 0);
+            h.edit_civilization();
         }
     } else {
-        h.op(EE_SCREENS_UG_OP_CIV_CREATE, civ, flag as i64, 0);
+        h.create_civilization(civ as usize, flag);
     }
     op(h, EE_SCREENS_UG_OP_CB_MUSIC, 2);
     op(h, EE_SCREENS_UG_OP_WORLD_LOCK, 0);

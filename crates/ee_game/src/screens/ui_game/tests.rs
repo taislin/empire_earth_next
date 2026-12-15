@@ -1,5 +1,35 @@
 use super::*;
 
+// Operation 55 records elapsed seconds as the original float bits in UI replays.
+const UPDATE_CAMERA: u32 = 55;
+
+// Operation 37 is the original driver's PostLoadGame record.
+impl GameLoader for Replay {
+    fn post_load(&mut self, skip_media: bool, clear_world: bool) {
+        self.op(37, i64::from(skip_media), i64::from(clear_world), 0);
+    }
+}
+
+impl<F: FnMut(u32, i64, i64, i64) -> i64> GameLoader for Log<F> {
+    fn post_load(&mut self, skip_media: bool, clear_world: bool) {
+        self.op(37, i64::from(skip_media), i64::from(clear_world), 0);
+    }
+}
+
+// Operations 89 and 90 are the original edit and create calls in the UI replay.
+impl CivilizationBuilder for Replay {
+    fn edit_civilization(&mut self) {
+        self.op(89, 0, 0, 0);
+    }
+    fn create_civilization(&mut self, civ: usize, reload: bool) {
+        self.op(90, civ as i64, i64::from(reload), 0);
+    }
+}
+
+fn posted([message, first, second]: [i64; 3]) -> EeTsPosted {
+    EeTsPosted { message: message as u32, parameter1: first as _, parameter2: second as _ }
+}
+
 /// Every op and an answer from a closure.
 struct Log<F: FnMut(u32, i64, i64, i64) -> i64> {
     ops: Vec<(u32, i64, i64)>,
@@ -15,9 +45,21 @@ impl<F: FnMut(u32, i64, i64, i64) -> i64> UiHost for Log<F> {
 }
 
 impl<F: FnMut(u32, i64, i64, i64) -> i64> UiQueue for Log<F> {
-    fn receive(&mut self) -> Option<[i64; 3]> {
+    fn update_camera(&mut self, seconds: f32) {
+        self.op(UPDATE_CAMERA, i64::from(seconds.to_bits()), 0, 0);
+    }
+    fn free_camera(&mut self) -> bool {
+        self.op(EE_SCREENS_UG_OP_FREE_CAMERA, 0, 0, 0) != 0
+    }
+    fn update_interface(&mut self) {
+        self.op(EE_SCREENS_UG_OP_UPDATE_INTERFACE, 0, 0, 0);
+    }
+    fn dispatch(&mut self, m: EeTsPosted) {
+        self.op(EE_SCREENS_UG_OP_HANDLE, i64::from(m.message), m.parameter1 as i64, m.parameter2 as i64);
+    }
+    fn receive(&mut self) -> Option<EeTsPosted> {
         self.ops.push((EE_SCREENS_UG_OP_RECEIVE, 0, 0));
-        self.queue.pop_front()
+        self.queue.pop_front().map(posted)
     }
 }
 
@@ -46,7 +88,7 @@ fn run_handles_the_queue_then_quits() {
     assert_eq!(run(&mut h), 0);
     let handled: Vec<_> = h.ops.iter().filter(|o| o.0 == EE_SCREENS_UG_OP_HANDLE).collect();
     assert_eq!(handled, [&(EE_SCREENS_UG_OP_HANDLE, 0x401, 7), &(EE_SCREENS_UG_OP_HANDLE, 0x402, 9)]);
-    let camera = h.ops.iter().find(|o| o.0 == EE_SCREENS_UG_OP_CAMERA).unwrap();
+    let camera = h.ops.iter().find(|o| o.0 == UPDATE_CAMERA).unwrap();
     assert_eq!(f32::from_bits(camera.1 as u32), 0.25);
 }
 
@@ -80,11 +122,23 @@ impl UiHost for Replay {
 }
 
 impl UiQueue for Replay {
-    fn receive(&mut self) -> Option<[i64; 3]> {
+    fn update_camera(&mut self, seconds: f32) {
+        self.op(UPDATE_CAMERA, i64::from(seconds.to_bits()), 0, 0);
+    }
+    fn free_camera(&mut self) -> bool {
+        self.op(EE_SCREENS_UG_OP_FREE_CAMERA, 0, 0, 0) != 0
+    }
+    fn update_interface(&mut self) {
+        self.op(EE_SCREENS_UG_OP_UPDATE_INTERFACE, 0, 0, 0);
+    }
+    fn dispatch(&mut self, m: EeTsPosted) {
+        self.op(EE_SCREENS_UG_OP_HANDLE, i64::from(m.message), m.parameter1 as i64, m.parameter2 as i64);
+    }
+    fn receive(&mut self) -> Option<EeTsPosted> {
         let want = &self.ops[self.at];
         assert_eq!(want[..3], [i64::from(EE_SCREENS_UG_OP_RECEIVE), 0, 0], "line {}: op {}", self.line, self.at);
         self.at += 1;
-        (want[3] == 0).then(|| [want[4], want[5], want[6]])
+        (want[3] == 0).then(|| posted([want[4], want[5], want[6]]))
     }
 }
 
@@ -167,16 +221,16 @@ fn golden_ui_members() {
             }
         }
         let mut h = Replay { ops, at: 0, line: k + 1 };
-        let which = match head[0] {
-            "M" => EE_SCREENS_UG_DO_LEAVE_MAP,
-            "C" => EE_SCREENS_UG_DO_CANCEL_GAME,
-            "X" => EE_SCREENS_UG_DO_CLOSE_EDITOR,
-            "E" => EE_SCREENS_UG_DO_ENTER_EDITOR,
-            "L" => EE_SCREENS_UG_DO_LOAD_FROM_EDITOR,
-            "B" => EE_SCREENS_UG_DO_CIV_BUILDER,
-            _ => EE_SCREENS_UG_DO_RESTART,
-        };
-        member(&mut h, which, args[0], args[1], args[2]);
+        match head[0] {
+            "M" => leave_map(&mut h, args[0], args[1] != 0),
+            "C" => cancel_game(&mut h),
+            "X" => close_scenario_editor(&mut h),
+            "E" => enter_scenario_editor(&mut h, args[0] != 0),
+            "L" => start_loading_from_editor(&mut h),
+            "B" => show_civilization_builder(&mut h, args[0], args[1] != 0, args[2] != 0),
+            "R" => restart_game(&mut h),
+            kind => panic!("unknown UI replay member {kind}"),
+        }
         assert_eq!(h.at, h.ops.len(), "line {}: ops missing", k + 1);
         *kinds.entry(head[0].to_string()).or_insert(0) += 1;
     }

@@ -3,6 +3,9 @@
 //! the Rust callers call them directly.
 #![allow(non_snake_case)]
 
+/// File version written by both the game and scenario capture serializers.
+pub const CURRENT: (u32, u32) = (0, 284);
+
 /// port: from 0.254 a save holds the running game's own values where the original wrote others or nothing, so a game
 /// loaded from it plays on as the game that was saved ("load equals continue", docs/RUST_PLAN.md R5a.2). It was 0.253
 /// on the rust branch until the merge of main ce3df9e4, whose 0.253 is the next engine's AI id (EEPPlayerHelper)
@@ -148,6 +151,12 @@ pub fn EESaveHasTileTypes(major: u32, minor: u32) -> bool {
     major > 0 || minor >= 283
 }
 
+/// A loaded goal must exhaust its path retries on the same move as the
+/// original. Through 0.283 the base goal record ended at creation time.
+pub fn EESaveHasGoalPathAttempts(major: u32, minor: u32) -> bool {
+    major > 0 || minor >= 284
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +190,9 @@ mod tests {
         assert!(!EESaveHasActiveGroups(0, 278) && EESaveHasActiveGroups(0, 279) && EESaveHasActiveGroups(1, 0));
         assert!(!EESaveHasUnitsLuaState(0, 279) && EESaveHasUnitsLuaState(0, 280) && EESaveHasUnitsLuaState(1, 0));
         assert!(!EESaveHasTechAllowed(0, 281) && EESaveHasTechAllowed(0, 282) && EESaveHasTechAllowed(1, 0));
+        assert!(!EESaveHasGoalPathAttempts(0, 283));
+        assert!(EESaveHasGoalPathAttempts(0, 284));
+        assert!(EESaveHasGoalPathAttempts(1, 0));
         assert!(!EESaveHasTileTypes(0, 282) && EESaveHasTileTypes(0, 283) && EESaveHasTileTypes(1, 0));
     }
 }

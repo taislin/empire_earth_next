@@ -63,13 +63,15 @@ pub struct EeGfxPickBoxUnit {
 
 /// The picker's questions (the tests' log).
 pub trait PickHost {
-    fn unit(&mut self, index: u32, _id: u32) -> *mut c_void;
-    fn find_unit(&mut self, unit: *mut c_void) -> EeGfxPickFindUnit;
-    fn ask(&mut self, unit: *mut c_void, question: EeGfxPickQuestion) -> bool;
+    type Candidate: Copy;
+    type Picked;
+    /// Resolve this frame's entry and copy its facts together. Deleted units are skipped.
+    fn find_unit(&mut self, index: u32, id: u32) -> Option<(Self::Candidate, EeGfxPickFindUnit)>;
+    fn ask(&mut self, unit: Self::Candidate, question: EeGfxPickQuestion) -> bool;
     fn group_nonempty(&mut self) -> bool;
     fn pixel_size(&mut self, entry: &EeGfxPickEntry) -> f32;
-    fn carrier(&mut self, unit: *mut c_void) -> *mut c_void;
-    fn box_unit(&mut self, unit: *mut c_void) -> EeGfxPickBoxUnit;
+    fn carrier(&mut self, unit: Self::Candidate) -> Option<Self::Picked>;
+    fn box_unit(&mut self, index: u32, id: u32) -> Option<EeGfxPickBoxUnit>;
     fn push(&mut self, id: u32);
 }
 
@@ -219,11 +221,11 @@ pub struct EeGfxPickView {
     pub window_width: u32,
 }
 
-fn priority<H: PickHost>(h: &mut H, unit: *mut c_void, facts: &EeGfxPickUnit, prefer: bool) -> i32 {
+fn priority<H: PickHost>(h: &mut H, unit: H::Candidate, facts: &EeGfxPickUnit, prefer: bool) -> i32 {
     pick::priority(facts, prefer, |q| h.ask(unit, q))
 }
 
-/// `FindUnit`: the unit under `point` (its outermost carrier), or null. The entries walked from the last: a bounding
+/// `FindUnit`: the unit under `point` (its outermost carrier), if any. The entries walked from the last: a bounding
 /// test (LOD 1) at the pick scale, then each hit retested exactly (LOD 2; a tree at its own scale) or measured on the
 /// screen; the ranking and choice are `pick.rs`'s.
 pub fn find_unit<H: PickHost, M: PickModels>(
@@ -233,10 +235,10 @@ pub fn find_unit<H: PickHost, M: PickModels>(
     view: &EeGfxPickView,
     point: Ge2DPoint,
     prefer_resources: bool,
-) -> *mut c_void {
+) -> Option<H::Picked> {
     let tolerances = pick::tolerances(&view.viewport, view.free_camera, view.window_width);
     if entries.is_empty() {
-        return std::ptr::null_mut();
+        return None;
     }
     let ray = pick::screen_ray(&view.viewport, view.orthographic, point);
     let line = Ge3DLine {
@@ -244,14 +246,12 @@ pub fn find_unit<H: PickHost, M: PickModels>(
         direction: GeVector { x: ray.rear.x - ray.front.x, y: ray.rear.y - ray.front.y, z: ray.rear.z - ray.front.z },
     };
     let mut hits: Vec<EeGfxPickHit> = Vec::new();
-    let mut units: Vec<*mut c_void> = Vec::new();
+    let mut units: Vec<H::Candidate> = Vec::new();
     for i in (0..entries.len()).rev() {
-        let unit = h.unit(i as u32, entries[i].unit_id);
-        if unit.is_null() {
+        let Some((unit, facts)) = h.find_unit(i as u32, entries[i].unit_id) else {
             continue;
-        }
+        };
         let saved = entries[i].scale;
-        let facts = h.find_unit(unit);
         let kind = priority(h, unit, &facts.facts, false);
         entries[i].scale = pick::pick_scale(kind, saved);
         let mut distance = 0.0f32;
@@ -288,11 +288,8 @@ pub fn find_unit<H: PickHost, M: PickModels>(
         }
     }
     let (first, second) = pick::rank(&hits, tolerances.tolerance, view.show_hidden);
-    match pick::choose(&hits, first, second, || h.group_nonempty()) {
-        // the hit's unit as the entry's id gives it now (the same object: no call in between frees it)
-        Some(best) => h.carrier(units[best]),
-        None => std::ptr::null_mut(),
-    }
+    let best = pick::choose(&hits, first, second, || h.group_nonempty())?;
+    h.carrier(units[best])
 }
 
 /// The unit categories and types the box selection leaves out or matches (`EEUnitClassIDs.h`).
@@ -327,11 +324,9 @@ pub fn pick_units_of_type<H: PickHost, M: PickModels>(
     let mut others = Vec::new();
     if let Some(planes) = planes {
         for i in (0..entries.len()).rev() {
-            let unit = h.unit(i as u32, entries[i].unit_id);
-            if unit.is_null() {
+            let Some(u) = h.box_unit(i as u32, entries[i].unit_id) else {
                 continue;
-            }
-            let u = h.box_unit(unit);
+            };
             if !u.complex
                 || !u.pickable
                 || !u.alive
@@ -393,11 +388,9 @@ pub fn pick_units_in_rectangle<H: PickHost, M: PickModels>(
 ) {
     let Some(planes) = planes else { return };
     for i in (0..entries.len()).rev() {
-        let unit = h.unit(i as u32, entries[i].unit_id);
-        if unit.is_null() {
+        let Some(u) = h.box_unit(i as u32, entries[i].unit_id) else {
             continue;
-        }
-        let u = h.box_unit(unit);
+        };
         if !u.pickable {
             continue;
         }
@@ -512,8 +505,8 @@ mod tests {
         inserted_models: Vec<CollisionModelId>,
     }
 
-    impl PickHost for Host {
-        fn unit(&mut self, index: u32, id: u32) -> *mut c_void {
+    impl Host {
+        fn visit(&mut self, index: u32, id: u32) {
             self.seen.push((index, id));
             if let Some(store) = &self.insert_into_store {
                 let extra = store.insert(ee_sim::geom::collision::CollisionModel {
@@ -528,16 +521,17 @@ mod tests {
                 });
                 self.inserted_models.push(extra);
             }
-            match self.units.get(index as usize) {
-                Some(Some(_)) => (index as usize + 1) as *mut c_void,
-                _ if (index as usize) < self.facts.len() => (index as usize + 1) as *mut c_void,
-                _ => std::ptr::null_mut(),
-            }
         }
-        fn find_unit(&mut self, unit: *mut c_void) -> EeGfxPickFindUnit {
-            self.facts[unit as usize - 1]
+    }
+
+    impl PickHost for Host {
+        type Candidate = usize;
+        type Picked = usize;
+        fn find_unit(&mut self, index: u32, id: u32) -> Option<(Self::Candidate, EeGfxPickFindUnit)> {
+            self.visit(index, id);
+            Some((index as usize + 1, *self.facts.get(index as usize)?))
         }
-        fn ask(&mut self, _unit: *mut c_void, question: EeGfxPickQuestion) -> bool {
+        fn ask(&mut self, _unit: Self::Candidate, question: EeGfxPickQuestion) -> bool {
             question == EeGfxPickQuestion::Ally
         }
         fn group_nonempty(&mut self) -> bool {
@@ -546,11 +540,12 @@ mod tests {
         fn pixel_size(&mut self, _entry: &EeGfxPickEntry) -> f32 {
             self.pixels
         }
-        fn carrier(&mut self, unit: *mut c_void) -> *mut c_void {
-            ((unit as usize) * 10) as *mut c_void
+        fn carrier(&mut self, unit: Self::Candidate) -> Option<Self::Picked> {
+            Some(unit * 10)
         }
-        fn box_unit(&mut self, unit: *mut c_void) -> EeGfxPickBoxUnit {
-            self.units[unit as usize - 1].expect("a unit")
+        fn box_unit(&mut self, index: u32, id: u32) -> Option<EeGfxPickBoxUnit> {
+            self.visit(index, id);
+            *self.units.get(index as usize)?
         }
         fn push(&mut self, id: u32) {
             self.pushed.push(id);
@@ -621,16 +616,16 @@ mod tests {
         let a = Models { radius: 1.0, hit: vec![(1, true), (2, true)] };
         let got = find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false);
         // entry 1 (model 99) never hits, entry 2 is off the map: entry 0's unit (1), its carrier 10
-        assert_eq!(got as usize, 10);
+        assert_eq!(got, Some(10));
         assert_eq!(h.seen, [(2, 1), (1, 99), (0, 1)]);
         assert!(entries.iter().all(|e| e.scale == 1.0));
         // no exact hit, and the bounding hit large: nothing
         let a = Models { radius: 1.0, hit: vec![(1, true)] };
         h.pixels = 1000.0;
-        assert!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false).is_null());
+        assert!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false).is_none());
         h.pixels = 1.0;
-        assert_eq!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false) as usize, 10);
-        assert!(find_unit(&mut h, &a, &mut [], &view(), Ge2DPoint::default(), false).is_null());
+        assert_eq!(find_unit(&mut h, &a, &mut entries, &view(), Ge2DPoint::default(), false), Some(10));
+        assert!(find_unit(&mut h, &a, &mut [], &view(), Ge2DPoint::default(), false).is_none());
     }
 
     #[test]

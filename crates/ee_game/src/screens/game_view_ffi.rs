@@ -6,32 +6,26 @@
 use ee_audio::sound::conductorobj;
 use ee_audio::sound::managerobj;
 
-use ee_sim::world::{PlayerView, WorldView};
-
-use crate::screens::game_view::{
-    EeScreensGameView, Sound, ViewHost, EE_SCREENS_VIEW_CURRENT, EE_SCREENS_VIEW_PLAYER, EE_SCREENS_VIEW_WORLD,
-};
+use crate::screens::game_view::{EeScreensGameView, Sound, ViewHost, EE_SCREENS_VIEW_PLAYER, EE_SCREENS_VIEW_WORLD};
 use crate::screens::lobby_form::EE_SCREENS_LE_SOURCE_LOBBY;
 use crate::screens::menus_ffi::Form;
 
 impl ViewHost for Form {
+    fn free_camera(&mut self) -> bool {
+        super::ui_objects::manager().is_some_and(|manager| manager.session.camera.free())
+    }
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView {
         // the C++ reads (game_view_calls.rs over EEScreens.cpp's shims)
-        let mut v = crate::screens::game_view_calls::view(&mut crate::screens::game_cpp::Ffi, group, arg);
-        // the world's and a player's members from the world's views (the C++ fill keeps the camera, the game
-        // options, the world table, the main game form and the selected group's airport)
+        let manager = if group == EE_SCREENS_VIEW_WORLD { super::ui_objects::manager() } else { None };
+        let mut v = crate::screens::game_view_calls::view(
+            &mut crate::screens::game_cpp::Ffi,
+            group,
+            arg,
+            manager.as_ref().map(|m| m.session.camera.as_ref()),
+        );
+        // Resolve the player and the selected airport from one published roster.
         if group == EE_SCREENS_VIEW_WORLD || group == EE_SCREENS_VIEW_PLAYER {
-            // SAFETY: the screens read the world on the UI thread with the world's lock held or no game running
-            // (the token takes none: docs/progress/obj-lane-s.md "Threads")
-            let t = crate::gamecpp::records::world_read();
-            if let Some(w) = WorldView::global(&t) {
-                world_view(&w, group, arg, &mut v);
-            }
-            if group == EE_SCREENS_VIEW_PLAYER {
-                // the selected group's airport (hud_views)
-                let index = (arg != EE_SCREENS_VIEW_CURRENT).then_some(arg as usize);
-                v.airport_selected = crate::screens::hud_views::airport_selected(index);
-            }
+            super::hud_views::dispatch(|screen| screen.fill_game_view(group, arg, &mut v));
         }
         v
     }
@@ -75,37 +69,5 @@ impl ViewHost for Form {
     }
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]) {
         crate::iced_ui::with_nav_model(crate::iced_ui::FORM_SPLASH, |m| m.set_bar_colour(control, colour));
-    }
-}
-
-/// The player of a view's argument (an index, or the current player; `EEScreensViewPlayer`): None past the 17
-/// slots, for an empty one, or for no current player.
-fn view_player<'t>(w: &WorldView<'t>, arg: u32) -> Option<PlayerView<'t>> {
-    // (`(unsigned long)gWorld.mCurrentPlayer`: -1 is past the slots)
-    let index = if arg == EE_SCREENS_VIEW_CURRENT { w.current_player_index() as u64 } else { arg as u64 };
-    if index < 17 {
-        w.player(index as usize)
-    } else {
-        None
-    }
-}
-
-/// The world group's and the player group's members the views hold, over the C++ fill's record.
-fn world_view(w: &WorldView<'_>, group: u32, arg: u32, v: &mut EeScreensGameView) {
-    if group == EE_SCREENS_VIEW_WORLD {
-        v.ghosts = w.ghost_units_len() as u32;
-        v.has_player = view_player(w, EE_SCREENS_VIEW_CURRENT).is_some();
-        v.game_speed = w.game_speed();
-        v.cinematic = w.in_cinematic();
-        v.user_paused = w.user_paused();
-        v.players = w.num_players() as u32;
-        v.current = w.current_player_index() as i32;
-        v.teams_locked = w.teams_locked();
-        v.cheats = w.cheats_enabled();
-    } else if let Some(p) = view_player(w, arg) {
-        v.present = true;
-        v.observer = p.observer();
-        v.chat_type = p.player().saved.mChatType;
-        v.colour = p.color();
     }
 }

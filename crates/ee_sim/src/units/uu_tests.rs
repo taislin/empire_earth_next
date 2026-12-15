@@ -141,7 +141,6 @@ struct MockUnit {
 struct Mock {
     tiles: BTreeMap<(i32, i32), (i32, f32, Vec<u64>)>,
     units: Vec<MockUnit>,
-    draws: Vec<i32>,
     lines: Vec<(i32, i32, i32, i32)>,
     regions: Vec<(i32, i32)>,
 }
@@ -194,8 +193,11 @@ fn tile_handle(x: i32, y: i32) -> u64 {
 }
 
 impl UuHost for Mock {
-    fn map(&mut self) -> u64 {
-        MAP
+    fn visit_placement(&mut self, read: &mut dyn FnMut(&mut dyn PlacementReader)) {
+        read(self)
+    }
+    fn published_map(&mut self) -> PublishedMap {
+        PublishedMap { handle: MAP, size: 0 }
     }
     fn map_tile(&mut self, _map: u64, x: i32, y: i32) -> u64 {
         if self.tiles.contains_key(&(x, y)) {
@@ -308,7 +310,14 @@ impl UuHost for Mock {
     fn line_blocked(&mut self, _x1: i32, _y1: i32, _x2: i32, _y2: i32) -> bool {
         false
     }
-    fn tile_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, _ends: bool, _thin: bool) -> Vec<Tile> {
+    fn tile_line(
+        &mut self,
+        _: &crate::units::uu_line::CombatCapture,
+        [x1, y1]: Tile,
+        [x2, y2]: Tile,
+        _ends: bool,
+        _thin: bool,
+    ) -> Vec<Tile> {
         self.lines.push((x1, y1, x2, y2));
         // a straight horizontal line, enough for the tests
         let step = if x2 >= x1 { 1 } else { -1 };
@@ -338,8 +347,8 @@ impl UuHost for Mock {
     fn is_human(&mut self, _player: u64) -> bool {
         false
     }
-    fn unit_set_contains(&mut self, _unit_type: u32, _set: i32) -> bool {
-        false
+    fn inspect_unit(&mut self, obj: u64, _overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool) {
+        (self.unit(obj), false)
     }
     fn player_units(&mut self, index: i32) -> Vec<u64> {
         (0..self.units.len())
@@ -353,14 +362,12 @@ impl UuHost for Mock {
     fn facing_quarter(&mut self, _x: i32, _y: i32) -> i32 {
         0
     }
-    fn resource_users(&mut self, _unit: u64) -> i32 {
-        0
-    }
-    fn random_long(&mut self, min: i32, _max: i32) -> i32 {
-        self.draws.pop().unwrap_or(min)
-    }
-    fn random_float(&mut self, min: f32, _max: f32) -> f32 {
-        min
+    fn farm_candidate(&mut self, unit: u64, player: u64, free_only: bool) -> Option<u64> {
+        let other = UuView(self.unit(unit));
+        if !other.on_map() {
+            return None;
+        }
+        available_farm(UuView(self.unit(other.0.complex)), player, free_only, |_| 0)
     }
     fn location(&mut self, _complex: u64) -> GeTransformation {
         GeTransformation::IDENTITY
@@ -394,11 +401,11 @@ impl UuHost for Mock {
     fn are_connected_by_id(&mut self, a: u16, b: u16, _flags: i32) -> bool {
         a == b
     }
-    fn regions_size(&mut self) -> i32 {
-        4
-    }
-    fn regions_len(&mut self, x: i32, y: i32) -> i32 {
-        i32::from(self.regions.contains(&(x, y)))
+    fn naval_occupied(&mut self, x: i32, y: i32) -> (bool, crate::units::uu_line::CombatCapture) {
+        (
+            crate::units::uu_place::naval_occupied([x, y], 4, |rx, ry| i32::from(self.regions.contains(&(rx, ry)))),
+            Default::default(),
+        )
     }
     fn goal_kind(&mut self, _unit: u64) -> i32 {
         -1
@@ -409,9 +416,13 @@ impl UuHost for Mock {
     fn center_offset(&mut self, _complex: u64, x: f32, y: f32) -> (f32, f32) {
         (x + 0.5, y + 0.5)
     }
-    fn mesh_tile_is(&mut self, _which: i32, x: u32, y: u32) -> bool {
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool {
         self.tiles.contains_key(&(x as i32, y as i32))
     }
+    fn space_tile(&mut self, x: u32, y: u32) -> bool {
+        self.tiles.contains_key(&(x as i32, y as i32))
+    }
+
     fn shore_tile(&mut self, _x: i32, _y: i32) -> bool {
         false
     }
@@ -483,6 +494,9 @@ fn the_corners_close_between_two_walls() {
     assert!(is_corner_blocked(&mut m, 2, 3, 3, 2));
     assert!(!is_corner_blocked(&mut m, 2, 3, 4, 4));
     assert!(!is_corner_blocked(&mut m, 2, 3, 30, 4));
+    m.tiles.get_mut(&(2, 3)).unwrap().2.insert(0, 0);
+    assert!(!is_corner_blocked(&mut m, 2, 3, 3, 2));
+    m.tiles.get_mut(&(2, 3)).unwrap().2.remove(0);
     // the ring around (3, 3): its top-left corner (2, 2) is closed by the walls at (2, 3) and (3, 2); so is the
     // bottom-left one (2, 4): the C++ tests (x - 1, bottom - 1) with (x, height + 1), here the same two tiles
     assert_eq!(ring_corners(&mut m, 0, 3, 3, 1, 1), vec![[4, 2], [4, 4]]);
@@ -527,8 +541,8 @@ fn a_wall_line_extends_along_the_players_walls() {
     let mut out = Vec::new();
     extend_wall_line(&mut m, &[[9, 5]], 1, 9, &mut out);
     assert_eq!(out, vec![[6, 5], [7, 5], [8, 5], [9, 5]]);
-    assert_eq!(wall_line(&mut m, [2, 2], [2, 2]), vec![[2, 2]]);
-    assert_eq!(wall_line(&mut m, [2, 2], [5, 2]), vec![[2, 2], [3, 2], [4, 2], [5, 2]]);
+    assert_eq!(wall_line(&mut m, &Default::default(), [2, 2], [2, 2]), vec![[2, 2]]);
+    assert_eq!(wall_line(&mut m, &Default::default(), [2, 2], [5, 2]), vec![[2, 2], [3, 2], [4, 2], [5, 2]]);
     assert_eq!(m.lines, vec![(2, 2, 5, 2)]);
 }
 
@@ -572,7 +586,10 @@ fn units_stand_aside_or_block_as_their_owners_and_speeds_say() {
     assert_eq!(out, vec![friend]);
     assert!(!tile_units_standing(&mut m, 1, 40, 0, false, 2, &mut out));
     assert!(out.is_empty());
-    assert!(!is_tile_unblocked(&mut m, 1, 40, t));
+    let terrain = m.tile_terrain(t);
+    assert!(!is_tile_unblocked(&mut m, 1, 40, TileOccupancy { terrain, units: vec![0, friend, foe] }));
+    assert!(!is_tile_unblocked(&mut m, 1, 40, TileOccupancy { terrain: UU_TERRAIN_SPACE, units: Vec::new() }));
+    assert!(is_tile_unblocked(&mut m, 1, 40, TileOccupancy { terrain, units: vec![0, foe] }));
     let _ = placed;
 }
 
@@ -601,27 +618,64 @@ fn a_unit_stands_on_free_land_and_finds_a_spot() {
 }
 
 #[test]
+fn placement_uses_a_supplied_class_without_replacing_the_actor() {
+    let mut map = Mock::with_tiles(4, 4);
+    let unit = map.add(1, 1, 70, 1, |_| {});
+    let replacement = map.add(2, 1, 91, 1, |_| {}) + 1;
+    let selected = PlacementActor::read(&mut map, unit, replacement);
+    assert_eq!(selected.class.unit_type(), 91);
+    assert_eq!(selected.unit.unwrap().class().unit_type(), 70);
+    let fallback = PlacementActor::read(&mut map, unit, 0);
+    assert_eq!(fallback.class.unit_type(), 70);
+    let editor = PlacementActor::read(&mut map, 0, replacement);
+    assert!(editor.unit.is_none());
+    assert_eq!(editor.class.unit_type(), 91);
+}
+
+#[test]
 fn the_placement_turns_and_grounds_the_place_found() {
     let mut m = Mock::with_tiles(12, 12);
     let me = m.add(5, 5, 60, 1, |_| {});
     let mut t = GeTransformation::IDENTITY;
-    assert!(find_placement(&mut m, [0.0; 3], me, 0, 5, 5, 1, 2, true, false, false, false, &mut t, 0));
+    let mut request = crate::units::uc_produce::FindPlacement {
+        point: [0.0; 3],
+        unit: me,
+        class: 0,
+        x: 5,
+        y: 5,
+        size: 1,
+        rings: 2,
+        flags: [true, false, false, false],
+        target: 0,
+    };
+    let search = PlacementSearch::read(&mut m, request);
+    assert_eq!(search.class.unit_type(), 60);
+    assert!(find_placement(&mut m, search, &mut t));
     assert_eq!(t.m[2][3], 2.0);
     // south: the yaw pi
     assert!(t.m[0][0] < -0.99);
     // no ring and no centre: nothing
     let mut t = GeTransformation::IDENTITY;
-    assert!(!find_placement(&mut m, [0.0; 3], me, 0, 5, 5, 1, 0, true, false, false, false, &mut t, 0));
+    request.rings = 0;
+    let search = PlacementSearch::read(&mut m, request);
+    assert!(!find_placement(&mut m, search, &mut t));
     assert_eq!(t, GeTransformation::IDENTITY);
 }
 
 #[test]
 fn the_random_turns_draw_as_the_cpp() {
-    // draws popped from the end: the turn 1 (+ 4 - 1 = 4), then the side 1 (clockwise)
-    let mut m = Mock { draws: vec![1, 1], ..Default::default() };
-    assert_eq!(turn_away(&mut m, 0, 1), turn_direction(0, 4, true));
-    assert!(m.draws.is_empty());
-    assert_eq!(jitter(&mut m, 1.0, 5.0, 5.0), jitter_heading(1.0, 5.0));
+    let stream = ee_base::random::RandomStream::default();
+    let expected = ee_base::random::RandomStream::default();
+    stream.set_seed(404);
+    expected.set_seed(404);
+    let turn = expected.generate_int(0, 3) + 3;
+    let side = expected.generate_int(0, 1) != 0;
+    assert_eq!(turn_away(&stream, 0, 1), turn_direction(0, turn, side));
+    assert_eq!(stream.seed(), expected.seed());
+    assert_eq!(jitter(&stream, 1.0, 5.0, 5.0), jitter_heading(1.0, 5.0));
+    assert_eq!(stream.seed(), expected.seed());
+    assert_eq!(jitter(&stream, 1.0, -20.0, 20.0), jitter_heading(1.0, expected.generate() * 40.0 - 20.0));
+    assert_eq!(stream.seed(), expected.seed());
 }
 
 #[test]
@@ -631,16 +685,18 @@ fn a_farm_is_found_on_the_slot_tiles_and_granaries_beside_a_farm() {
     // the granary class (size 1: nine rings)
     m.add(15, 15, UU_TYPE_GRANARY, 3, |_| {});
     let farm = m.add(6, 10, UU_TYPE_FARM, 1, |_| {});
+    let farmer = UuView(m.unit(me));
+    let plot = UuView(m.unit(farm));
     let mut ring = 0;
-    assert_eq!(find_free_farm(&mut m, me, false, &mut ring), farm);
+    assert_eq!(find_free_farm(&mut m, farmer, false, &mut ring), farm);
     assert_eq!(ring, 2);
     let mut ring = 2;
-    assert_eq!(find_free_farm(&mut m, me, false, &mut ring), 0);
+    assert_eq!(find_free_farm(&mut m, farmer, false, &mut ring), 0);
     assert_eq!(ring, 9);
     let mut out = Vec::new();
-    assert!(!farm_drop_sites(&mut m, farm, &mut out));
+    assert!(!farm_drop_sites(&mut m, plot, &mut out));
     let g = m.add(7, 11, UU_TYPE_GRANARY, 1, |_| {});
-    assert!(farm_drop_sites(&mut m, farm, &mut out));
+    assert!(farm_drop_sites(&mut m, plot, &mut out));
     assert_eq!(out, vec![g]);
 }
 
@@ -652,13 +708,17 @@ fn footprints_and_resource_spots() {
     footprint_tiles(&mut m, big, &mut out);
     assert_eq!(out, vec![[4, 4], [4, 5], [5, 4], [5, 5]]);
     let mut spots = Vec::new();
-    resource_spots(&mut m, big, &mut spots);
+    let resource = UuView(m.unit(big));
+    let map = m.map();
+    resource_spots(&mut m, resource, 0, &mut spots);
+    assert!(spots.is_empty());
+    resource_spots(&mut m, resource, map, &mut spots);
     // the ring of a 4-square around (3, 3): the corners first, then the sides
     assert_eq!(spots.len(), 4 + 16);
     assert_eq!(spots[0], [2, 2]);
     m.add(2, 2, 81, 1, |_| {});
     let mut spots = Vec::new();
-    resource_spots(&mut m, big, &mut spots);
+    resource_spots(&mut m, resource, map, &mut spots);
     assert_eq!(spots.len(), 19);
     let (d, at) = nearest_footprint_tile(&mut m, big, [7.0, 7.0, 0.0]);
     assert_eq!((d, at), (2.5 * 2.5 / 2.5 * 0.0 + 1.5 * 1.5 * 2.0, [5, 5]));
@@ -710,7 +770,7 @@ fn a_ship_path_keeps_its_ends_its_first_points_and_the_points_near_units() {
 fn a_fan_of_lines_is_sorted_by_row_and_unique() {
     use crate::units::uu_place::fan_tiles;
     let mut m = Mock::with_tiles(16, 16);
-    let tiles = fan_tiles(&mut m, [4.5, 4.5], 3.0, 0.0, 0.0, 2);
+    let tiles = fan_tiles(&mut m, &Default::default(), [4.5, 4.5], 3.0, 0.0, 0.0, 2);
     // three rays at angle 0: one line (the later rays end where the first did)
     assert_eq!(tiles, vec![[7, 4], [6, 4], [5, 4], [4, 4]]);
     assert_eq!(m.lines.len(), 1);
@@ -727,7 +787,10 @@ fn a_launch_from_a_free_dock_faces_its_first_yaw() {
     });
     let class = ship + 1;
     let mut t = GeTransformation::IDENTITY;
-    assert!(dock_ship_placement(&mut m, [0.0; 3], class, dock, false, true, &mut t));
+    let site = crate::units::uu_place::DockSite::read(&mut m, class, dock);
+    assert_eq!(site.class.unit_type(), 95);
+    assert_eq!(site.actor.obj(), dock);
+    assert!(dock_ship_placement(&mut m, [0.0; 3], site, false, true, &mut t));
     // the step from the class's radius: half 1, inner 1, distance 2.5, step 0.2; the first yaw is the last launch
     // yaw (0) plus the step; the unit's next launch yaw one step on
     assert!((m.u(dock).cx.mLaunchYaw - 0.4).abs() < 1e-6);
@@ -776,13 +839,14 @@ fn a_resource_spot_prefers_the_units_path_area() {
     let me = m.add(9, 5, 101, 1, |_| {});
     let mine = m.add(7, 5, 102, 0, |_| {});
     let mut at = [0.0, 0.0, 0.0];
-    assert!(find_resource_spot(&mut m, me, mine, &mut at));
+    let resource = m.record(mine);
+    assert!(find_resource_spot(&mut m, me, mine, resource, &mut at));
     // the mine's own tile first (a small target), then its ring nearest the unit; the path area (x >= 8) first
     assert_eq!(at[0].floor(), 8.0);
     let mut at2 = [0.0; 3];
     assert!(find_next_free_tile(&mut m, me, mine, &mut at2));
     let mut at3 = [0.0; 3];
-    assert!(wall_spot(&mut m, me, mine, &mut at3));
+    assert!(wall_spot(&mut m, me, mine, resource, &mut at3));
     assert_eq!(at2, at3);
 }
 
@@ -822,6 +886,19 @@ fn unit_snapshots_resolve_links_in_the_caller_world_and_refresh_after_mutation()
     linked.complex.mPreviousPart = Some(id);
 
     let utility = unit_record(&world, obj);
+    let mut placed = UnitClass::new();
+    placed.fields.mOverlapUnitSet = 2;
+    world.unit_classes_mut().insert(ClassId::new(4), placed);
+    assert!(!inspect_unit(&world, obj, Some(Overlap::Class(4))).1);
+    for _ in 0..2 {
+        crate::app::unit_sets::load_record_in(&mut world, &[0; 184]);
+    }
+    let mut row = [0; 184];
+    row[0x68] = 2;
+    crate::app::unit_sets::load_record_in(&mut world, &row);
+    assert!(inspect_unit(&world, obj, Some(Overlap::Class(4))).1);
+    assert!(inspect_unit(&world, obj, Some(Overlap::Set(2))).1);
+    assert!(!inspect_unit(&world, obj, Some(Overlap::Set(-1))).1);
     let bookkeeping = unit_info(&world, obj);
     assert_eq!(utility.player_id, 2);
     assert_eq!(utility.complex, cx);
@@ -837,4 +914,85 @@ fn unit_snapshots_resolve_links_in_the_caller_world_and_refresh_after_mutation()
     assert!(!unit_info(&world, obj).built);
     assert_eq!(unit_record(&crate::World::new(), obj).obj, 0);
     assert_eq!(utility.complex, cx);
+}
+
+#[test]
+fn ship_clearance_distinguishes_missing_center_and_missing_corner() {
+    use crate::units::uu_place::naval_occupied;
+    let mut visits = Vec::new();
+    assert!(!naval_occupied([8, 8], 2, |x, y| {
+        visits.push((x, y));
+        if x == 4 && y == 4 {
+            -1
+        } else {
+            0
+        }
+    }));
+    assert_eq!(visits, [(4, 4), (3, 3), (5, 3), (5, 5), (3, 5)]);
+    assert!(naval_occupied([8, 8], 2, |x, y| if x == 3 && y == 3 { -1 } else { 0 }));
+    assert!(!naval_occupied([0, 0], 4, |x, y| {
+        assert_eq!((x, y), (0, 0));
+        0
+    }));
+}
+
+#[test]
+fn free_farm_resolves_tile_link_and_worker_count_in_one_arena() {
+    use crate::units::step::UnitStep;
+    let mut world = crate::World::new();
+    let id = crate::ids::ClassId::new(4);
+    let mut class = crate::world::UnitClass::new();
+    class.fields.mUnitType = UU_TYPE_FARM;
+    world.unit_classes_mut().insert(id, class);
+    let mut farm = Box::new(crate::world::Unit::new(true));
+    farm.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    farm.unit.mUnitClass = Some(id);
+    farm.unit.mHitPoints = 5;
+    farm.complex.mIsBuilt = true;
+    let (key, f) = world.units_mut().insert(farm, true);
+    let mut piece = Box::new(crate::world::Unit::new(false));
+    piece.rts.mTileNode = crate::ids::TileNodeHandle::from_u64(key.to_raw());
+    piece.unit.mComplexUnit = Some(key);
+    let (_, u) = world.units_mut().insert(piece, false);
+    world.units_mut().get_mut(key).unwrap().unit.mComplexUnit = Some(key);
+    assert_eq!(UnitStep::new(&mut world, u, false).farm_candidate(0, true), Some(f));
+    let mut worker = Box::new(crate::world::Unit::new(true));
+    worker.complex.mGatheredResource = Some(key);
+    let (_, h) = world.units_mut().insert(worker, true);
+    world.units_mut().set_gathering(h, true);
+    assert_eq!(UnitStep::new(&mut world, u, false).farm_candidate(0, true), None);
+    assert_eq!(UnitStep::new(&mut world, u, false).farm_candidate(0, false), Some(f));
+    world.units_mut().remove(key);
+    assert_eq!(UnitStep::new(&mut world, u, false).farm_candidate(0, false), None);
+}
+
+#[test]
+fn placement_walk_retains_stale_slots_and_distinguishes_installed_from_published_maps() {
+    use crate::world::{Map, Unit};
+    let mut w = crate::World::new();
+    let mut live = Box::new(Unit::new(false));
+    live.rts.mUnitID = 92;
+    let (_, first) = w.units_mut().insert(live, false);
+    let mut duplicate = Box::new(Unit::new(false));
+    duplicate.rts.mUnitID = 92;
+    let (_, second) = w.units_mut().insert(duplicate, false);
+    let mut map = Box::new(Map::new(1.0));
+    map.rts.mSize = 8;
+    map.reserve_tiles(1);
+    map.reset_grid(64);
+    let (slot, _) = map.take_next_tile(0.0).unwrap();
+    map.set_grid_slot(4, 5, Some(slot));
+    let tile = map.tile_mut(4, 5).unwrap();
+    for unit in [first, 0, u64::MAX, second] {
+        tile.add_unit_raw(unit);
+    }
+    let map = w.install_map(map);
+    assert_eq!(crate::units::uu_cases::View(&w).map_handle(), 0);
+    assert_eq!(crate::units::uu_cases::View(&w).occupants(map, [4, 5]), [second, 0, 0, first]);
+    assert!(crate::units::uu_cases::View(&w).occupants(map, [-1, 5]).is_empty());
+    let mut units = vec![second, first];
+    sort_unique_by_id_descending(&mut crate::units::uu_cases::View(&w), &mut units);
+    assert_eq!(units, [second]);
+    w.install_map(Box::new(Map::new(2.0)));
+    assert!(crate::units::uu_cases::View(&w).occupants(map, [4, 5]).is_empty());
 }

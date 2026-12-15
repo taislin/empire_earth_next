@@ -92,30 +92,25 @@ pub fn read_unit_in(world: &crate::World, h: u64) -> Option<UnitFacts> {
 /// the host answers.
 #[cfg(not(test))]
 pub fn answer(handle: &mut dyn FnMut(EeCalamityOp) -> u64, call: &EeCalamityCall) -> Option<EeCalamityReply> {
-    use crate::world::WorldView;
     let (target, caster, tile) = needs(call.op)?;
-    let mut f = Facts::default();
-    if target || caster {
-        let target_h = if target { handle(EeCalamityOp::TargetHandle) } else { 0 };
-        let caster_h = if caster { handle(EeCalamityOp::CasterHandle) } else { 0 };
-        crate::scenario::world_views::read_world(|w| {
-            if target {
-                f.target = read_unit_in(w, target_h);
-            }
-            if caster {
-                f.caster = read_unit_in(w, caster_h);
-            }
-        });
-    }
-    if tile {
-        let map_terrain = crate::scenario::world_views::with_read(|t| {
-            let w = WorldView::global(t)?;
-            // the tile (index, index2) as `GetTile` takes them: longs, compared unsigned
-            Some(w.map()?.tile(call.index as i64, call.index2 as i64).map(|t| t.terrain_type()))
-        })?;
-        f.terrain = map_terrain;
-    }
-    reply(call.op, &f)
+    // Resolve host-owned handles before borrowing the World. A missing map delegates to the
+    // host, while a tile outside an existing map is a valid negative answer.
+    let target = target.then(|| handle(EeCalamityOp::TargetHandle));
+    let caster = caster.then(|| handle(EeCalamityOp::CasterHandle));
+    crate::scenario::world_views::read_world(|world| {
+        let terrain = if tile {
+            let map = crate::world::MapView::from_world(world)?;
+            map.tile(i64::from(call.index), i64::from(call.index2)).map(|t| t.terrain_type())
+        } else {
+            None
+        };
+        let facts = Facts {
+            target: target.and_then(|h| read_unit_in(world, h)),
+            caster: caster.and_then(|h| read_unit_in(world, h)),
+            terrain,
+        };
+        reply(call.op, &facts)
+    })
 }
 
 #[cfg(test)]

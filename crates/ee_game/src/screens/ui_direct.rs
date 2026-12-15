@@ -71,12 +71,13 @@ pub(crate) fn ui_message(op: u32, a: i64) -> Option<i64> {
     match op {
         EE_SCREENS_UI_OP_SHOW_EPOCH_NAME => {
             // ShowEpochName (0x2769da): the local player's epoch name in the main game form's title label
-            let _world = crate::gamecpp::WorldReadGuard::acquire();
-            let t = crate::gamecpp::records::world_read();
-            let id = ee_sim::world::WorldView::global(&t).and_then(|w| {
-                let tree = w.player(w.current_player_index() as usize)?.tech_tree()?;
-                Some(tree.with_fields(|f| f.mEpochNameID) as i64)
-            });
+            let id = {
+                let scope = crate::sim_world::WorldScope::read();
+                scope.view().and_then(|world| {
+                    let tree = world.current_player()?.tech_tree()?;
+                    Some(tree.with_fields(|fields| fields.mEpochNameID) as i64)
+                })
+            };
             if let Some(id) = id {
                 crate::iced_ui::hud_model::record_label(
                     EE_SCREENS_MF_CTL_TITLE as u32,

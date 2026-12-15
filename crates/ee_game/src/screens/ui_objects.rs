@@ -7,12 +7,12 @@
 use super::dialog::request::Answer;
 use core::ffi::c_void;
 use ee_base::ts::{EeTsEvent, EeTsThread, PlatHost};
+use ee_sim::world::ui_posts::UiPosts;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// `EEUIManager`'s own members (ee/EEUIManager.h), in the class's order (the original's +0x12c..+0x13d).
 #[repr(C)]
-#[derive(Debug, Default)]
 pub struct EeScreensUiManagerFields {
     /// `EEUIFMainGame*`: `GetFormByID(11)` in the constructor
     mMainGameForm: AtomicPtr<c_void>,
@@ -20,9 +20,13 @@ pub struct EeScreensUiManagerFields {
     mScenarioEditorForm: AtomicPtr<c_void>,
     pub mU134: u32,
     pub mU138: u32,
-    /// set by `StartScenarioEditor`, cleared by the main menu's events
-    mInScenarioEditor: AtomicBool,
+    _reserved_editor: u8,
     mB13D: AtomicBool,
+    /// Set by StartScenarioEditor, cleared by the main menu and shared with the simulation.
+    mInScenarioEditor: Arc<AtomicBool>,
+    pub(crate) owner: &'static crate::sim_world::WorldCell,
+    /// Session that owns this manager's editor flag and the HUD opened during construction.
+    pub(crate) session: Arc<ee_sim::world::game_hooks::SharedWorld>,
 }
 
 impl EeScreensUiManagerFields {
@@ -46,7 +50,6 @@ impl EeScreensUiManagerFields {
 /// Keep the original two pointer slots, seed, player and four flag bytes.
 /// The scheduler owns the platform thread handles. The UI owns its event.
 #[repr(C)]
-#[derive(Default)]
 pub struct EeScreensUserInterfaceFields {
     pub(crate) mThread: Option<Arc<EeTsThread>>,
     pub(crate) mMessageQueueDone: Option<Box<EeTsEvent>>,
@@ -54,11 +57,30 @@ pub struct EeScreensUserInterfaceFields {
     pub(crate) mLocalPlayer: AtomicI32,
     pub mB05C: bool,
     pub(crate) mIsUpdating: AtomicU8,
-    pub(crate) mIconBarUpdatePosted: AtomicBool,
+    // Retain the original byte offset of mIsQuitting. The actual icon flag now
+    // lives with the queue endpoint shared by all producers.
+    _reserved_icon: u8,
     pub(crate) mIsQuitting: AtomicBool,
+    pub(crate) posts: Arc<UiPosts>,
     // The queue carries a scalar key. Abandoned replies drop with the UI.
     answers: Mutex<std::collections::BTreeMap<usize, Answer>>,
     events: Mutex<std::collections::BTreeMap<usize, Arc<super::game_event::Record>>>,
+    /// Script names are immutable for the lifetime of this UI and shared
+    /// by its game setup, editor, and multiplayer screens.
+    pub(crate) generators: ee_sim::rmap::object::GeneratorCatalog,
+    /// Session whose interface was registered at construction. Commands
+    /// already queued on this UI must never use a replacement session.
+    pub(crate) session: Arc<ee_sim::world::game_hooks::SharedWorld>,
+    pub(crate) owner: &'static crate::sim_world::WorldCell,
+}
+
+#[cfg(test)]
+impl Default for EeScreensUserInterfaceFields {
+    fn default() -> Self {
+        let mut ui = construct(crate::sim_world::cell(), None, 0, Default::default(), Default::default());
+        ui.mIsUpdating = 0.into();
+        ui
+    }
 }
 
 impl Drop for EeScreensUserInterfaceFields {
@@ -174,44 +196,37 @@ pub(crate) fn ui() -> Option<Arc<EeScreensUserInterfaceFields>> {
     UI.owner()
 }
 
+/// Before game objects are initialized and after UI teardown there are
+/// no map choices. Holding a catalog does not keep the UI thread alive.
+pub(crate) fn map_generators() -> ee_sim::rmap::object::GeneratorCatalog {
+    ui().map(|owner| owner.generators.clone()).unwrap_or_default()
+}
+
 /// UI notifications with scalar arguments only. The queue retains its original
 /// message IDs and pointer-sized integer encoding.
 #[derive(Clone, Copy)]
 pub(crate) enum UiSignal {
-    BackgroundMedia,
-    SavedGroup(i64),
     PauseInformation(bool),
     HideMessages,
     SaveAndTest,
     CloseEditor,
     TestScenario,
-    RefreshGroup,
 }
 
 impl UiSignal {
     fn words(self) -> (u32, usize) {
         match self {
-            Self::BackgroundMedia => (0x403, 0),
-            Self::SavedGroup(group) => (0x435, group as usize),
             Self::PauseInformation(paused) => (0x427, usize::from(paused)),
             Self::HideMessages => (0x432, 0),
             Self::SaveAndTest => (0x40f, 0),
             Self::CloseEditor => (0x410, 0),
             Self::TestScenario => (0x415, 0),
-            Self::RefreshGroup => (0x416, 0),
         }
     }
 
     pub(crate) fn post(self) {
         let (message, arg) = self.words();
         ui_post(message, core::ptr::without_provenance_mut(arg), core::ptr::null_mut());
-    }
-}
-
-#[cfg(not(test))]
-pub(crate) fn post_icon_bar_once() {
-    if let Some(ui) = ui().filter(|ui| icon_bar_once(ui)) {
-        ui.post(EE_SCREENS_UI_POST_ICON_BAR, core::ptr::null_mut(), core::ptr::null_mut(), true);
     }
 }
 
@@ -279,13 +294,46 @@ pub(crate) fn in_scenario_editor() -> bool {
     manager().is_some_and(|m| m.mInScenarioEditor.load(Ordering::Acquire))
 }
 
-pub fn ee_screens_ui_in_scenario_editor() -> bool {
-    in_scenario_editor()
+impl EeScreensUiManagerFields {
+    fn new(owner: &'static crate::sim_world::WorldCell, session: Arc<ee_sim::world::game_hooks::SharedWorld>) -> Self {
+        Self {
+            mMainGameForm: Default::default(),
+            mScenarioEditorForm: Default::default(),
+            mU134: 0,
+            mU138: 0,
+            _reserved_editor: 0,
+            mB13D: Default::default(),
+            mInScenarioEditor: Default::default(),
+            owner,
+            session,
+        }
+    }
+}
+impl UiRegistry<EeScreensUiManagerFields> {
+    fn install_manager(&self, manager: EeScreensUiManagerFields) -> *mut EeScreensUiManagerFields {
+        let owner = Arc::new(manager);
+        let ptr = Arc::as_ptr(&owner).cast_mut();
+        let old = {
+            let mut manager = self.0.write().unwrap_or_else(|e| e.into_inner());
+            owner.session.editor.mode.register(&owner.mInScenarioEditor);
+            manager.replace(owner)
+        };
+        drop(old);
+        ptr
+    }
+
+    fn detach_manager(&self, rec: &EeScreensUiManagerFields) {
+        rec.session.editor.mode.unregister(&rec.mInScenarioEditor);
+        self.forget(core::ptr::from_ref(rec).cast_mut());
+    }
 }
 
 #[cfg(not(test))]
-pub(super) fn new_manager() -> *mut EeScreensUiManagerFields {
-    MANAGER.register(EeScreensUiManagerFields::default())
+pub(super) fn new_manager(
+    owner: &'static crate::sim_world::WorldCell,
+    session: Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> *mut EeScreensUiManagerFields {
+    MANAGER.install_manager(EeScreensUiManagerFields::new(owner, session))
 }
 
 /// The game keeps its own reference until form teardown returns. Reentrant
@@ -294,7 +342,7 @@ pub(super) fn new_manager() -> *mut EeScreensUiManagerFields {
 pub(super) fn forget_manager(rec: &EeScreensUiManagerFields) {
     rec.mMainGameForm.store(core::ptr::null_mut(), Ordering::Release);
     crate::iced_ui::drop_form_managers();
-    MANAGER.forget(core::ptr::from_ref(rec).cast_mut());
+    MANAGER.detach_manager(rec);
 }
 
 pub(crate) fn set_forms(rec: &EeScreensUiManagerFields, main_game: *mut c_void) {
@@ -307,23 +355,32 @@ pub(crate) fn set_forms(rec: &EeScreensUiManagerFields, main_game: *mut c_void) 
 /// The thread messages' ids the posts use (the UI thread's, `ui_thread.rs`' switch).
 pub const EE_SCREENS_UI_POST_START_LOADING: u32 = 0x407;
 pub const EE_SCREENS_UI_POST_START_LOADING_EDITOR: u32 = 0x413;
-pub const EE_SCREENS_UI_POST_ICON_BAR: u32 = 0x424;
 pub const EE_SCREENS_UI_POST_LOAD_PERCENT: u32 = 0x40a;
 
 /// The constructor's stores (0x276631): the thread, the flags, the seed; the event is the caller's
 /// (`TSScheduler::CreateEvent`).
-pub(crate) fn construct(thread: Option<Arc<EeTsThread>>, time: u32) -> EeScreensUserInterfaceFields {
+pub(crate) fn construct(
+    owner: &'static crate::sim_world::WorldCell,
+    thread: Option<Arc<EeTsThread>>,
+    time: u32,
+    generators: ee_sim::rmap::object::GeneratorCatalog,
+    session: Arc<ee_sim::world::game_hooks::SharedWorld>,
+) -> EeScreensUserInterfaceFields {
     EeScreensUserInterfaceFields {
+        owner,
+        posts: Arc::new(UiPosts::new(thread.clone())),
         mThread: thread,
         mIsUpdating: 1.into(),
         mRandomSeed: time.into(),
         mMessageQueueDone: None,
         mB05C: false,
-        mIconBarUpdatePosted: false.into(),
+        _reserved_icon: 0,
         mLocalPlayer: 0.into(),
         mIsQuitting: false.into(),
         answers: Default::default(),
         events: Default::default(),
+        generators,
+        session,
     }
 }
 
@@ -334,11 +391,6 @@ pub(crate) fn start_loading_message(in_editor: bool) -> u32 {
     } else {
         EE_SCREENS_UI_POST_START_LOADING
     }
-}
-
-/// `PostMessage424Once`: whether to post (the guard set when it does).
-pub(crate) fn icon_bar_once(rec: &EeScreensUserInterfaceFields) -> bool {
-    !rec.mIconBarUpdatePosted.swap(true, Ordering::AcqRel)
 }
 
 /// `SetLoadProgress`'s last percentage (0x565370).
@@ -366,38 +418,74 @@ mod tests {
         let p = core::mem::size_of::<*mut c_void>();
         let l = core::mem::size_of::<i32>();
         assert_eq!(core::mem::offset_of!(EeScreensUiManagerFields, mScenarioEditorForm), p);
-        assert_eq!(core::mem::offset_of!(EeScreensUiManagerFields, mInScenarioEditor), 2 * p + 2 * l);
+        assert_eq!(core::mem::offset_of!(EeScreensUiManagerFields, _reserved_editor), 2 * p + 2 * l);
         assert_eq!(core::mem::offset_of!(EeScreensUiManagerFields, mB13D), 2 * p + 2 * l + 1);
         assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mThread), 0);
         assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mMessageQueueDone), p);
         assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mRandomSeed), 2 * p);
         assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mLocalPlayer), 2 * p + l);
-        assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mIconBarUpdatePosted), 2 * p + 2 * l + 2);
+        assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, _reserved_icon), 2 * p + 2 * l + 2);
         assert_eq!(core::mem::offset_of!(EeScreensUserInterfaceFields, mIsQuitting), 2 * p + 2 * l + 3);
     }
 
     #[test]
     fn construct_sets_the_thread_flags_and_seed() {
-        let r = construct(None, 1234);
+        let r = construct(crate::sim_world::cell(), None, 1234, Default::default(), Default::default());
         assert!(r.mThread.is_none());
         assert_eq!(r.seed(), 1234);
         assert_eq!(r.mIsUpdating.load(Ordering::Relaxed), 1);
-        assert!(!r.mIsQuitting.load(Ordering::Relaxed) && !r.mB05C && !r.mIconBarUpdatePosted.load(Ordering::Relaxed));
+        assert!(!r.mIsQuitting.load(Ordering::Relaxed) && !r.mB05C && r.posts.icon_bar_once());
         assert_eq!(r.mLocalPlayer.load(Ordering::Relaxed), 0);
         assert!(r.mMessageQueueDone.is_none());
     }
 
     #[test]
+    fn a_running_interface_keeps_the_placement_lock_from_its_session() {
+        let registry = UiRegistry(RwLock::new(None));
+        let session = Arc::new(ee_sim::world::game_hooks::SharedWorld::default());
+        let installed =
+            registry.register(construct(crate::sim_world::cell(), None, 42, Default::default(), session.clone()));
+        let running = registry.matching(installed).unwrap();
+        let replacement =
+            registry.register(construct(crate::sim_world::cell(), None, 43, Default::default(), Default::default()));
+        let next = registry.matching(replacement).unwrap();
+        assert!(registry.matching(installed).is_none());
+        assert!(Arc::ptr_eq(&session.ghost_units, &running.session.ghost_units));
+        assert!(!Arc::ptr_eq(&session.ghost_units, &next.session.ghost_units));
+        registry.forget(replacement);
+    }
+
+    #[test]
+    fn a_map_request_retains_the_scripts_without_retaining_a_retired_ui() {
+        use ee_sim::rmap::object::Generator;
+        let registry = UiRegistry(RwLock::new(None));
+        let scripts = vec![Generator::new(b"Continental", b"Continents", b"Default")].into();
+        let installed = registry.register(construct(crate::sim_world::cell(), None, 42, scripts, Default::default()));
+        let ui = registry.owner().unwrap();
+        let snapshot = ui.generators.clone();
+        let old = std::sync::Arc::downgrade(&ui);
+        drop(ui);
+        registry.forget(installed);
+        let replacement =
+            registry.register(construct(crate::sim_world::cell(), None, 43, Default::default(), Default::default()));
+        assert!(old.upgrade().is_none());
+        assert_eq!(registry.owner().unwrap().generators.count(), 0);
+        assert_eq!(snapshot.script_at(0).unwrap().name, b"Continental\0");
+        registry.forget(replacement);
+    }
+
+    #[test]
     fn unregister_keeps_inflight_event_alive_and_ignores_stale_teardown() {
         let registry = UiRegistry(RwLock::new(None));
-        let mut first = construct(None, 42);
+        let mut first = construct(crate::sim_world::cell(), None, 42, Default::default(), Default::default());
         first.mMessageQueueDone = Some(EeTsEvent::create(&PlatHost, true).unwrap());
         let identity = registry.register(first);
         let sender = registry.matching(identity).unwrap();
         let weak = Arc::downgrade(&sender);
         registry.forget(identity);
         assert!(registry.owner().is_none());
-        let next = registry.register(construct(None, 43));
+        let next =
+            registry.register(construct(crate::sim_world::cell(), None, 43, Default::default(), Default::default()));
         registry.forget(identity);
         assert!(registry.matching(identity).is_none());
         assert_eq!(registry.matching(next).unwrap().seed(), 43);
@@ -415,18 +503,11 @@ mod tests {
     #[test]
     fn scalar_ui_signals_preserve_message_ids_and_parameter_width() {
         use UiSignal::*;
-        assert_eq!(SavedGroup(-1).words(), (0x435, usize::MAX));
-        assert_eq!(SavedGroup(7).words(), (0x435, 7));
         assert_eq!(PauseInformation(true).words(), (0x427, 1));
         assert_eq!(PauseInformation(false).words(), (0x427, 0));
-        for (signal, message) in [
-            (BackgroundMedia, 0x403),
-            (HideMessages, 0x432),
-            (SaveAndTest, 0x40f),
-            (CloseEditor, 0x410),
-            (TestScenario, 0x415),
-            (RefreshGroup, 0x416),
-        ] {
+        for (signal, message) in
+            [(HideMessages, 0x432), (SaveAndTest, 0x40f), (CloseEditor, 0x410), (TestScenario, 0x415)]
+        {
             assert_eq!(signal.words(), (message, 0));
         }
     }
@@ -434,8 +515,12 @@ mod tests {
     #[test]
     fn manager_forms_and_registry() {
         let registry = UiRegistry(RwLock::new(None));
-        let first = registry.register(EeScreensUiManagerFields { mU138: 7, ..Default::default() });
+        let first = registry.install_manager(EeScreensUiManagerFields {
+            mU138: 7,
+            ..EeScreensUiManagerFields::new(crate::sim_world::cell(), Default::default())
+        });
         let m = registry.matching(first).unwrap();
+        assert!(std::ptr::eq(m.owner, crate::sim_world::cell()));
         m.set_in_editor(true);
         m.set_editor_form(0x30 as *mut c_void);
         m.mB13D.store(true, Ordering::Release);
@@ -444,8 +529,15 @@ mod tests {
         assert!(!m.mInScenarioEditor.load(Ordering::Acquire));
         assert!(!m.mB13D.load(Ordering::Acquire));
         assert!(m.editor_form().is_null());
-        let next = registry.register(EeScreensUiManagerFields::default());
-        registry.forget(first);
+        m.set_in_editor(true);
+        assert!(m.session.editor.in_editor());
+        let next =
+            registry.install_manager(EeScreensUiManagerFields::new(crate::sim_world::cell(), Default::default()));
+        let replacement = registry.matching(next).unwrap();
+        replacement.set_in_editor(true);
+        registry.detach_manager(&m);
+        assert!(!m.session.editor.in_editor());
+        assert!(replacement.session.editor.in_editor());
         assert!(registry.matching(first).is_none());
         assert!(registry.matching(next).is_some());
         assert_eq!(m.mU138, 7);
@@ -459,8 +551,8 @@ mod tests {
             let a = GameAction::new(crate::screens::game_actions::EE_SCREENS_GA_SAVE_GAME);
             (a.handle(), Answer::Save(PendingSave::Action(a)))
         };
-        let first = construct(None, 1);
-        let second = construct(None, 2);
+        let first = construct(crate::sim_world::cell(), None, 1, Default::default(), Default::default());
+        let second = construct(crate::sim_world::cell(), None, 2, Default::default(), Default::default());
         let (first_handle, first_answer) = answer();
         let (second_handle, second_answer) = answer();
         let id = first.queue_answer(first_answer);
@@ -484,10 +576,10 @@ mod tests {
         assert_eq!(start_loading_message(false), 0x407);
         assert_eq!(start_loading_message(true), 0x413);
         let r = EeScreensUserInterfaceFields::default();
-        assert!(icon_bar_once(&r));
-        assert!(!icon_bar_once(&r));
-        r.mIconBarUpdatePosted.store(false, Ordering::Release);
-        assert!(icon_bar_once(&r));
+        assert!(r.posts.icon_bar_once());
+        assert!(!r.posts.icon_bar_once());
+        r.posts.acknowledge_icon_bar();
+        assert!(r.posts.icon_bar_once());
     }
 
     #[test]
@@ -497,15 +589,15 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    if icon_bar_once(&ui) {
+                    if ui.posts.icon_bar_once() {
                         claims.fetch_add(1, Ordering::Relaxed);
                     }
                 });
             }
         });
         assert_eq!(claims.into_inner(), 1);
-        ui.mIconBarUpdatePosted.store(false, Ordering::Release);
-        assert!(icon_bar_once(&ui));
+        ui.posts.acknowledge_icon_bar();
+        assert!(ui.posts.icon_bar_once());
     }
 
     #[test]

@@ -32,10 +32,8 @@ pub enum EeFixtureOp {
     Post,
     /// EEACenterCamera on tile (i0, i1)
     CenterCamera,
-    /// the world's lock: i0 0 read, 1 read unlock, 2 write, 3 write unlock -> 0 no lock
-    WorldLock = 21,
     /// the physics -> 1 and i0 its game time, i1 its ticks done, i2 game over, 0 none
-    Physics,
+    Physics = 22,
     /// the communications -> 1 and i0 the CTs processed, i1 the last received, i2 paused, i3 multiplayer, 0 none
     Comms,
     /// the camera -> 1 with a map: f0..f2 its focus, f3, f4 its move's end, f5 its zoom, i0 its mode, i1 the map's
@@ -72,16 +70,8 @@ pub enum EeFixtureOp {
     BuildQueue,
     /// message h's value i0 as i32 (i1 0), bool (i1 1) -> the value; as float (i1 2) -> f0
     MessageValue,
-    /// the calamity classes -> their count
-    CalamityCount,
-    /// calamity class row i0 -> 1, i1 its enum, i2 its target kind; 0 none
-    CalamityClass,
-    /// a calamity of row i0 cast by unit i1 of player i2: i3 0 at unit i4, 1 at (i4, i5), 2 global -> 1 cast
-    CalamityCast,
-    /// the time alive of the last living calamity of enum i0 -> it, -1 none
-    CalamityAlive,
     /// the WON lobby's command `s` (seq i0) posted to its loop -> 1, 0 the lobby is not open
-    LobbyPost,
+    LobbyPost = 44,
     /// the WON lobby's last snapshot into the sink (a new one asked for) -> 1, 0 the lobby is not open
     LobbySnapshot,
     // ---- the compound operations' finer ones (compound.rs; one C++ statement each: EETestFixture.cpp names each
@@ -122,18 +112,9 @@ pub enum EeFixtureOp {
     FxGoalGroundAt,
     FxBuildQueueSize,
     FxBuildQueueAt,
-    FxCalamityClassAt,
-    FxCalamityClassEnum,
-    FxCalamityClassTarget,
-    FxCastAtUnit,
-    FxCastAtLocation,
-    FxCastGlobal,
-    FxCalamityCount,
-    FxCalamityEnumAt,
-    FxCalamityTimeAlive,
     // ---- the WON lobby's walk (lobby.rs)
     /// the WON lobby is open (EEIsLobbyOpen)
-    FxLobbyOpen,
+    FxLobbyOpen = 106,
 }
 
 /// One call's arguments and answers (see [`EeFixtureOp`]).
@@ -243,34 +224,17 @@ pub fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
-/// The world's read lock taken for the closure's time (none when the world has no lock: the closure is not run).
-pub fn with_read_lock<T>(f: impl FnOnce() -> T) -> Option<T> {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            Call::new(EeFixtureOp::WorldLock).i(&[1]).go();
-        }
-    }
-    if Call::new(EeFixtureOp::WorldLock).i(&[0]).go() == 0 {
-        return None;
-    }
-    let _guard = Guard;
-    Some(f())
+/// Fixtures are inactive before configuration and between worlds.
+fn world_ready() -> bool {
+    CONFIGURED.load(Ordering::Acquire) && crate::sim_world::is_lock_ready()
 }
 
-/// The world's write lock taken for the closure's time.
-pub fn with_write_lock<T>(f: impl FnOnce() -> T) -> Option<T> {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            Call::new(EeFixtureOp::WorldLock).i(&[3]).go();
-        }
-    }
-    if Call::new(EeFixtureOp::WorldLock).i(&[2]).go() == 0 {
-        return None;
-    }
-    let _guard = Guard;
-    Some(f())
+pub(super) fn with_read_lock<T>(f: impl FnOnce(&crate::sim_world::WorldScope) -> T) -> Option<T> {
+    world_ready().then(|| f(&crate::sim_world::WorldScope::read()))
+}
+
+pub(super) fn with_write_lock<T>(f: impl FnOnce(&crate::sim_world::WorldScope) -> T) -> Option<T> {
+    world_ready().then(|| f(&crate::sim_world::WorldScope::write()))
 }
 
 /// The UI's copy lock taken for the closure's time.

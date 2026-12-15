@@ -102,120 +102,47 @@ pub fn ee_rust_abi_version() -> u32 {
 }
 
 /// Installs the panic hook: a Rust panic gives `log` one line, then the process aborts. Call once at startup.
-pub fn ee_rust_init(log: fn(line: &str)) -> std::sync::Arc<ee_sim::ai::Session> {
+pub fn ee_rust_init(log: impl Fn(&str) + Send + Sync + 'static) -> ee_sim::world::game_hooks::GameSession {
+    let session = init_game(log).1;
+    session.ai.configure_modules(cp_engine::lua_modules());
+    session
+}
+
+/// The game entry keeps the same owner for its startup and shutdown work.
+fn init_game(
+    log: impl Fn(&str) + Send + Sync + 'static,
+) -> (&'static sim_world::WorldCell, ee_sim::world::game_hooks::GameSession) {
     ee_base::panic::install(log);
-    // the game's functions the simulation calls (sim_host.rs; ee_sim host.rs)
-    #[cfg(not(test))]
-    sim_host::register();
-    // the random map's statements on the map and its mesh (gamecpp rmap_host.rs)
-    #[cfg(not(test))]
-    ee_sim::rmap::object::register_game(gamecpp::rmap_host::answer);
-    // the continent manager's host: its map passes, players, randoms and regrown trees (continent_host.rs)
-    ee_sim::astar::cm_io::ee_astar_cm_set_host(continent_host::host);
-    // the random map's loading progress on the loading screen (ee_sim rmap object.rs)
-    #[cfg(not(test))]
-    ee_sim::rmap::object::register_load_progress(screens::ui_objects::ui_set_load_progress);
     // the world's units by id for ee_sim's bodies (ee_sim world game_hooks.rs)
+    let owner = sim_world::cell();
     #[cfg(not(test))]
-    let session = ee_sim::world::game_hooks::register(ee_sim::world::game_hooks::GameHooks {
-        effects: ee_sim::world::effects::Provider::new(&ee_render::gfx::sim_effects::RENDER_EFFECTS),
-        world_unit: world_unit_hook,
-        after_load: physics::after_load_rust,
-        after_load_world: physics::after_load_world_rust,
-        rts_free_node: |unit| {
-            rts::units::ffi::ee_rts_unit_free_node(core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(
-                unit as usize,
-            ))
-        },
-        rts_reset: |unit| {
-            rts::units::ffi::ee_rts_unit_reset(core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(
-                unit as usize,
-            ))
-        },
-        rts_initialize: |unit, linked| {
-            rts::units::ffi::ee_rts_unit_initialize(
-                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(unit as usize),
-                linked as i32,
-            )
-        },
-        msg_group_command: |group, target, player_id, command, queue| {
-            gamecpp::message::ee_gamecpp_msg_group_command(
-                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(group as usize),
-                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(target as usize),
-                player_id,
-                command,
-                queue,
-            )
-        },
-        player_kill_unit: |player, unit| {
-            rts::units::ffi::ee_rts_player_kill_unit(
-                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(player as usize),
-                core::ptr::with_exposed_provenance_mut::<core::ffi::c_void>(unit as usize),
-                false,
-            )
-        },
-        scenario_world: gamecpp::scenario_world::answer,
-        world_read: sim_world::read_request,
-        world_write: |caller, f| sim_world::with_world_mut_at(caller, |w| f(w)),
-        world_address: || gamecpp::records::g_world() as u64,
-        world_rts_fields: |w| {
-            core::ptr::with_exposed_provenance(w as usize + core::mem::offset_of!(gamecpp::global_objects::WorldM, rts))
-        },
-        world_fields: |w| {
-            core::ptr::with_exposed_provenance_mut(
-                w as usize + core::mem::offset_of!(gamecpp::global_objects::WorldM, fields),
-            )
-        },
-        world_game_options: |w| w + core::mem::offset_of!(gamecpp::global_objects::WorldM, mGameOptions) as u64,
-        world_lobby_options: |w| w + core::mem::offset_of!(gamecpp::global_objects::WorldM, mLobbyOptions) as u64,
-        world_units_first: || gamecpp::records::world_units_first() as u64,
-        is_world_units_head: |link| gamecpp::app_direct::dummy_head(link as usize) != 0,
-        tech_host: tech_tree::host::ee_gamecpp_tech_host,
-        physics_ptr: || gamecpp::globals::get!(gPhysics) as usize as u64,
-        physics_saved: || {
-            let p = gamecpp::globals::get!(gPhysics) as usize;
-            if p == 0 {
-                core::ptr::null()
-            } else {
-                core::ptr::with_exposed_provenance(p + core::mem::offset_of!(physics::EePhysicsObject, saved))
-            }
-        },
-        physics_generate: physics::random_generate,
-        effect_detail: || gamecpp::global_objects::with_pref(|p| p.mEffectDetail as u32),
-        graphic_effect_fields: |fx| {
-            core::ptr::with_exposed_provenance(
-                fx as usize + core::mem::offset_of!(preload_media::EeGameGraphicEffect, fields),
-            )
-        },
-        sound_sample_id: |sound| preload_media::sound_sample_id(sound as usize),
-    });
+    let session =
+        ee_sim::world::game_hooks::register(ee_sim::world::game_hooks::GameHooks { world: owner }, owner.publication());
+    #[cfg(not(test))]
+    session.ai.configure(ai_host::inputs());
     #[cfg(not(test))]
     if let Some(driver) = sim_driver::driver::driver() {
-        driver.prepare_recording();
+        session.shared.log.attach_diagnostics(game_log::SimulatorDiagnostics(std::io::stderr()));
+        driver.prepare_recording(&session.shared);
     }
     // Rust-owned global objects (was Empire Earth.cpp's EE_CONSTRUCT_GLOBAL; constructed in original link order)
     #[cfg(not(test))]
     // SAFETY: called once at startup before any game thread reads global objects
     unsafe {
-        gamecpp::global_objects::init_globals();
+        gamecpp::global_objects::init_globals(owner, &session.shared.camera);
     }
-    // gTechTree, the database's tree: constructed here (was Empire Earth.cpp's EE_CONSTRUCT_GLOBAL; its storage is
-    // global_objects.rs'; never freed, as the process ends with it)
-    tech_tree::load::ee_gamecpp_tech_tree_init(tech_tree::objects::global_tree() as *mut core::ffi::c_void);
-    // the players' trees: made, freed, copied from gTechTree and saved here (ee_sim tech tree_objects.rs)
-    ee_sim::tech::tree_objects::register_tree_bodies(ee_sim::tech::tree_objects::TreeBodies {
-        new: tech_tree::objects::player_tree_new,
-        delete: tech_tree::objects::player_tree_delete,
-        copy_global: tech_tree::objects::player_tree_copy_global,
-        file: tech_tree::objects::player_tree_file,
-        save_version: tech_tree::objects::save_version,
+    // The database tree belongs to the active world's technology store.
+    owner.update(std::panic::Location::caller(), |world| {
+        let store = world.tech_mut();
+        let tree = store.global_tree();
+        store.initialize_tree(tree, Some(std::sync::Arc::new(tech_tree::host::Game)));
     });
     // the AI language model HTTP/HTTPS transport on ee_net's Tokio runtime (docs/progress/c2-tokio-plan.md C2.6)
     #[cfg(not(test))]
-    ee_sim::ai::llm::register_transport(&session, std::sync::Arc::new(dispatch_llm_request));
+    ee_sim::ai::llm::register_transport(&session.ai, std::sync::Arc::new(dispatch_llm_request));
     #[cfg(test)]
     let session = Default::default();
-    session
+    (owner, session)
 }
 
 /// Bridges `ee_sim::ai::llm` requests onto `ee_net::llm` (`reqwest` + `rustls`/`ring` on the `ee_net` Tokio runtime).
@@ -234,38 +161,6 @@ fn dispatch_llm_request(req: ee_sim::ai::llm::LlmRequest, on_complete: ee_sim::a
     })
 }
 
-/// `gWorld.GetUnit(id)` for ee_sim (rts/world.rs).
-#[cfg(not(test))]
-fn world_unit_hook(id: u32) -> usize {
-    rts::world::g_world_unit(id)
-}
-
-// ee_combat's mirrors of ee_units' goal host and block, and the operation numbers it copies
-#[cfg(not(test))]
-const _: () = {
-    use std::mem::{align_of, size_of};
-    assert!(
-        size_of::<ee_sim::units::rust_goal::EeUnitsGoalIo>()
-            == size_of::<ee_sim::combat::goal_objects::EeCombatGoalIo>()
-    );
-    assert!(
-        align_of::<ee_sim::units::rust_goal::EeUnitsGoalIo>()
-            == align_of::<ee_sim::combat::goal_objects::EeCombatGoalIo>()
-    );
-    assert!(
-        size_of::<ee_sim::units::rust_goal::EeUnitsGoalHost>()
-            == size_of::<ee_sim::combat::goal_objects::EeCombatGoalTable>()
-    );
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_SET_PATH_ATTEMPTS == 22);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_SUITS == 19);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_DESTROY == 1);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_HOST_NEW_GOAL == 16);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_HOST_APPEND == 20);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_HOST_UNIT_ID == 3);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_HOST_UNIT_TILE == 4);
-    assert!(ee_sim::units::rust_goal::EE_UNITS_GOAL_HOST_HIT_POINTS == 64);
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,68 +168,6 @@ mod tests {
     #[test]
     fn abi_version_is_exported_unchanged() {
         assert_eq!(ee_rust_abi_version(), EE_RUST_ABI_VERSION);
-    }
-}
-
-/// The goal operation tables of ee_units (the generic `EEUGRust`'s bodies, `EE_UNITS_GOAL_*`, and its host's,
-/// `EE_UNITS_GOAL_HOST_*`) and ee_combat (its mirrors of the common bodies, `OP_*`; its own bodies,
-/// `EE_COMBAT_GOAL_*`; its host operations, `EE_COMBAT_G_*`, the host's default case) share one number space each:
-/// a number both crates define for different operations sends one crate's call to the other's body (round 12's
-/// `SetPathAttempts` and core round 18's `AddCreatedUnit` were both 20). Read from the sources.
-#[cfg(test)]
-mod goal_op_tables {
-    use std::collections::BTreeMap;
-
-    fn consts(source: &str, prefix: &str) -> BTreeMap<String, i64> {
-        let mut out = BTreeMap::new();
-        for line in source.lines() {
-            let line = line.trim();
-            let Some(rest) = line.strip_prefix("pub const ").or_else(|| line.strip_prefix("pub(crate) const ")) else {
-                continue;
-            };
-            let Some((name, value)) = rest.split_once(": i32 = ") else { continue };
-            if !name.starts_with(prefix) {
-                continue;
-            }
-            if let Ok(v) = value.trim_end_matches(';').trim().parse::<i64>() {
-                out.insert(name.to_string(), v);
-            }
-        }
-        out
-    }
-
-    const UNITS: &str = include_str!("../../ee_sim/src/units/rust_goal.rs");
-    const DISPATCH: &str = include_str!("../../ee_sim/src/combat/goal_dispatch.rs");
-    const OBJECTS: &str = include_str!("../../ee_sim/src/combat/goal_objects.rs");
-    const ATTACK: &str = include_str!("../../ee_sim/src/combat/goal_attack.rs");
-    const HEAL: &str = include_str!("../../ee_sim/src/combat/goal_heal.rs");
-
-    #[test]
-    fn the_crates_goal_operations_do_not_overlap() {
-        let all = consts(UNITS, "EE_UNITS_GOAL_");
-        let host: BTreeMap<_, _> = all.iter().filter(|(k, _)| k.starts_with("EE_UNITS_GOAL_HOST_")).collect();
-        let bodies: BTreeMap<_, _> = all.iter().filter(|(k, _)| !k.starts_with("EE_UNITS_GOAL_HOST_")).collect();
-        assert!(host.len() > 20 && bodies.len() > 20, "the tables were not read: {} {}", host.len(), bodies.len());
-        // the mirrors: each of combat's OP_* is ee_units' body of the same name, with the same number
-        let mirrors = consts(DISPATCH, "OP_");
-        assert!(mirrors.len() >= 20);
-        for (name, value) in &mirrors {
-            let units = format!("EE_UNITS_GOAL_{}", &name[3..]);
-            let units = if units == "EE_UNITS_GOAL_REPLACE" { "EE_UNITS_GOAL_REPLACE_UNIT".to_string() } else { units };
-            assert_eq!(all.get(&units), Some(value), "{name} mirrors {units}");
-        }
-        // combat's own bodies and host operations are numbers ee_units does not use
-        let mut combat = consts(DISPATCH, "EE_COMBAT_GOAL_");
-        combat.extend(consts(DISPATCH, "EE_COMBAT_G_"));
-        combat.extend(consts(OBJECTS, "EE_COMBAT_G_"));
-        combat.extend(consts(ATTACK, "EE_COMBAT_G_"));
-        combat.extend(consts(HEAL, "EE_COMBAT_G_"));
-        assert!(combat.len() > 10, "the combat tables were not read: {}", combat.len());
-        for (name, value) in &combat {
-            for (other, v) in bodies.iter().chain(host.iter()) {
-                assert_ne!(value, *v, "{name} = {value} is also {other}");
-            }
-        }
     }
 }
 
@@ -353,8 +186,6 @@ pub mod game_log;
 pub mod iced_ui;
 // the computer player's engine per seat and the AI manifest (ee/EECPEngine.h)
 pub mod cp_engine;
-// the capture's tile sight record, TSGT (TEST ONLY; ee/EESightCapture.h)
-pub mod sight_capture;
 // the game's own bodies over one-statement C++ cases (EEGameOps.cpp): the calamity classes' world steps, ...
 pub mod gamecpp;
 // the tech tree classes' bodies (EEPlayer.h's EETechTree, EETechTreeEpoch and EETechTreeNode call them inline:
@@ -381,13 +212,8 @@ pub mod campaign;
 pub(crate) mod campaign_host;
 // the path manager's host (was EEPathManager.cpp; player/tech round 8)
 pub mod path_host;
-// the table of the game's functions the simulation calls (ee_sim host.rs), registered by ee_rust_init
-#[cfg(not(test))]
-mod sim_host;
 // game-side ownership of the simulation World (Phase 3 WP0)
 pub mod sim_world;
-// the continent manager's host (was EEAIContinentSave.cpp; player/tech round 8)
-pub mod continent_host;
 // the next engine's host and the seats' engine (was EECPNext.cpp; player/tech round 8)
 pub mod ai_host;
 // the EE lobby glue's field ops on the game options' records (R6 WON lobby and network round 41)

@@ -126,7 +126,7 @@ mod tests {
             .lines()
             .skip_while(|line| !line.contains(" brushhl "))
             .filter_map(|line| line.split_once(" brush size="));
-        let form = EditorForm::new(0);
+        let form = EditorForm::new(0, Default::default());
         let mut check = || {
             let (_, expected) = rows.next().unwrap();
             assert_eq!(brush_text(form.snapshot().brush), format!("brush size={expected}"));
@@ -148,6 +148,6 @@ mod tests {
         assert_eq!(brush.rect, [4.0, 8.0, 10.0, 12.0]);
         assert!(brush.centered && brush.shown);
         assert_eq!(brush.size, 2);
-        assert_eq!(EditorForm::new(0).snapshot().brush, Default::default());
+        assert_eq!(EditorForm::new(0, Default::default()).snapshot().brush, Default::default());
     }
 }

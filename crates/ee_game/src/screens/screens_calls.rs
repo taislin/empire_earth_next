@@ -5,9 +5,8 @@
 //! in `EEScreens.cpp`). `game_calls_more.rs` asks [`call`] for the ops it does not have.
 
 use crate::screens::camera::{
-    EE_SCREENS_GAME_CAM_CHANGED, EE_SCREENS_GAME_CAM_COS, EE_SCREENS_GAME_CAM_FREEZE,
-    EE_SCREENS_GAME_CAM_MOUSE_PRESENT, EE_SCREENS_GAME_CAM_MOUSE_VALUE, EE_SCREENS_GAME_CAM_RESET_ZOOM,
-    EE_SCREENS_GAME_CAM_REVOLVE, EE_SCREENS_GAME_CAM_ROTATE, EE_SCREENS_GAME_CAM_SCROLL, EE_SCREENS_GAME_CAM_SET_ZOOM,
+    EE_SCREENS_GAME_CAM_COS, EE_SCREENS_GAME_CAM_FREEZE, EE_SCREENS_GAME_CAM_MOUSE_PRESENT,
+    EE_SCREENS_GAME_CAM_MOUSE_VALUE,
 };
 use crate::screens::chat::{EE_SCREENS_GAME_CL_UNPAUSE, EE_SCREENS_OP_CH_MOUSE_INSIDE};
 use crate::screens::civ_choice::EE_SCREENS_GAME_PDCS_PAUSE;
@@ -134,30 +133,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_mouse_entity_clear();
             c.sc_mouse_entity_load(a);
             (if b != 0 { c.sc_mouse_entity_normalized() } else { c.sc_mouse_entity_value() }) as u32
-        }
-        EE_SCREENS_GAME_CAM_REVOLVE => {
-            c.sc_cam_revolve(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_ROTATE => {
-            c.sc_cam_rotate(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_SCROLL => {
-            c.sc_cam_scroll(float(a), float(b));
-            0
-        }
-        EE_SCREENS_GAME_CAM_RESET_ZOOM => {
-            c.sc_cam_reset_zoom();
-            0
-        }
-        EE_SCREENS_GAME_CAM_CHANGED => {
-            c.sc_cam_changed();
-            0
-        }
-        EE_SCREENS_GAME_CAM_SET_ZOOM => {
-            c.sc_cam_set_zoom(float(a));
-            0
         }
         EE_SCREENS_GAME_CAM_COS => c.sc_cam_cos(float(a)).to_bits(),
         // the post-game summary's (post_game.rs)
@@ -430,11 +405,9 @@ mod tests {
         f.answer("sc_mouse_entity_present", &[1]).answer("sc_mouse_entity_normalized", &[-1]);
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_MOUSE_PRESENT, 2, 0, 0), Some(1));
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_MOUSE_VALUE, 3, 1, 0), Some(u32::MAX));
-        run(&mut f, EE_SCREENS_GAME_CAM_SCROLL, 1.5f32.to_bits(), (-2.0f32).to_bits(), 0);
         let calls = f.calls();
         assert!(calls.starts_with("sc_mouse_entity_clear()\nsc_mouse_entity_load(2)\nsc_mouse_entity_present()"));
         assert!(calls.contains("sc_mouse_entity_load(3)\nsc_mouse_entity_normalized()"));
-        assert!(calls.ends_with("sc_cam_scroll(1.5, -2.0)"));
         let mut f = Fake::default();
         f.answer("sc_cam_cos", &[0]);
         assert_eq!(run(&mut f, EE_SCREENS_GAME_CAM_COS, 0, 0, 0), Some(0));
@@ -487,11 +460,6 @@ mod tests {
             EE_SCREENS_GAME_MG_SET_CAMERA_MODE,
             EE_SCREENS_GAME_MG_ZOOM_STYLE,
             EE_SCREENS_GAME_CAM_FREEZE,
-            EE_SCREENS_GAME_CAM_REVOLVE,
-            EE_SCREENS_GAME_CAM_ROTATE,
-            EE_SCREENS_GAME_CAM_RESET_ZOOM,
-            EE_SCREENS_GAME_CAM_CHANGED,
-            EE_SCREENS_GAME_CAM_SET_ZOOM,
             EE_SCREENS_GAME_PGS_SET_PAGE,
             EE_SCREENS_GAME_PGS_PROTOCOL,
             EE_SCREENS_GAME_PGS_SCI_DELETE,

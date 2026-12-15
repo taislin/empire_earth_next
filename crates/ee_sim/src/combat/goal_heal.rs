@@ -15,23 +15,11 @@
 //! `RepairPointers` the target holds the saved id. Determinism: plain copies; the work's arithmetic is shots.rs's
 //! `heal_work` (the original's `Work` already called it).
 
-use crate::combat::goal_objects::{
-    set_goal_kind, with_goal_kind, EeCombatGoalArgs, GoalHost, EE_COMBAT_G_TELL_GROUP, EE_COMBAT_G_UNIT_LOCATION,
-};
+use crate::combat::goal_objects::{set_goal_kind, with_goal_kind, GoalCapture, GoalHost};
+use crate::units::goal_obj::GoalFile;
 use crate::world::goal::GoalKind;
 
 // ---- the host's operations (goal_dispatch.rs's numbering goes on)
-
-/// `gWorld.mInCinematic` into `args[0]`, `gPhysics->mTickTimeMs` into `args[1]`.
-pub const EE_COMBAT_G_HEAL_ENV: i32 = 1060;
-/// the healee's `SetHitPoints(args[0])` (`EEComplexUnit`'s).
-pub const EE_COMBAT_G_SET_HIT_POINTS: i32 = 1061;
-/// the healee's `ReleaseHealEffect()`.
-pub const EE_COMBAT_G_RELEASE_HEAL_EFFECT: i32 = 1062;
-/// `EECanHeal(unit, args[0])`.
-pub const EE_COMBAT_G_CAN_HEAL: i32 = 1063;
-/// TEST ONLY: `EECombatCaptureHealWork(unit, args[0], args[1])` (CBSO).
-pub const EE_COMBAT_G_CAPTURE_HEAL_WORK: i32 = 1064;
 
 /// `kGoalHealUnit`.
 pub const GOAL_HEAL_UNIT: u8 = 15;
@@ -51,6 +39,14 @@ pub struct EeCombatHealGoal {
     pub elapsed: u32,
 }
 
+#[cfg(not(test))]
+pub(crate) fn heal_target_for(owner: Option<&dyn crate::world::game_hooks::GameWorld>, goal: u64) -> u64 {
+    crate::combat::goal_objects::with_goal_kind_for(owner, goal, |k| match k {
+        Some(GoalKind::Heal(x)) => x.target,
+        _ => 0,
+    })
+}
+
 pub fn heal_of(goal: u64) -> EeCombatHealGoal {
     with_goal_kind(goal, |k| match k {
         Some(GoalKind::Heal(x)) => *x,
@@ -67,26 +63,13 @@ fn put(goal: u64, x: EeCombatHealGoal) {
     set_goal_kind(goal, GoalKind::Heal(x));
 }
 
-fn op<H: GoalHost>(h: &mut H, code: i32, unit: u64, a0: i64, a1: i64) -> i64 {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    args[0] = a0;
-    args[1] = a1;
-    h.op(code, unit, &mut args)
-}
-
-fn unit_location<H: GoalHost>(h: &mut H, unit: u64) -> [u32; 3] {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    h.op(EE_COMBAT_G_UNIT_LOCATION, unit, &mut args);
-    [args[0] as u32, args[1] as u32, args[2] as u32]
-}
-
 /// `EEUGHealUnit(inTarget, inArg)`'s body after the base goal: the location goal at the target's position, the target
 /// referenced, no time elapsed. A NULL target (the original faulted) leaves the location 0, 0, 0.
 pub fn create<H: GoalHost>(h: &mut H, goal: u64, target: u64) {
     let mut x = EeCombatHealGoal { target, ..Default::default() };
     if target != 0 {
-        x.location = unit_location(h, target);
-        op(h, crate::combat::goal_attack::EE_COMBAT_G_REFERENCE, target, 0, 0);
+        x.location = h.location(target);
+        h.reference(target);
     }
     put(goal, x);
 }
@@ -100,8 +83,8 @@ pub fn create_empty(goal: u64) {
 pub fn destroy<H: GoalHost>(h: &mut H, goal: u64) {
     let x = heal_of(goal);
     if x.target != 0 {
-        op(h, EE_COMBAT_G_RELEASE_HEAL_EFFECT, x.target, 0, 0);
-        op(h, crate::combat::goal_attack::EE_COMBAT_G_DEREFERENCE, x.target, 0, 0);
+        h.release_heal_effect(x.target);
+        h.dereference(x.target);
         put(goal, EeCombatHealGoal { target: 0, elapsed: 0, ..x });
     }
 }
@@ -110,11 +93,11 @@ pub fn destroy<H: GoalHost>(h: &mut H, goal: u64) {
 pub fn set_target<H: GoalHost>(h: &mut H, goal: u64, target: u64) {
     let x = heal_of(goal);
     if x.target != 0 {
-        op(h, crate::combat::goal_attack::EE_COMBAT_G_DEREFERENCE, x.target, 0, 0);
+        h.dereference(x.target);
     }
     put(goal, EeCombatHealGoal { target, elapsed: 0, ..heal_of(goal) });
     if target != 0 {
-        op(h, crate::combat::goal_attack::EE_COMBAT_G_REFERENCE, target, 0, 0);
+        h.reference(target);
     }
 }
 
@@ -132,31 +115,27 @@ pub fn location<H: GoalHost>(h: &mut H, goal: u64, inout: [u32; 3]) -> [u32; 3] 
     if target == 0 {
         return inout;
     }
-    unit_location(h, target)
+    h.location(target)
 }
 
 /// `EEUnitGoal::GetDestination` (the heal goal kept the base goal's): the goal location, told to the unit's group.
 pub fn destination<H: GoalHost>(h: &mut H, goal: u64, unit: u64, inout: [u32; 3]) -> [u32; 3] {
     let out = location(h, goal, inout);
-    let mut args: EeCombatGoalArgs = [0; 8];
-    for (slot, b) in args.iter_mut().zip(out) {
-        *slot = i64::from(b);
-    }
-    h.op(EE_COMBAT_G_TELL_GROUP, unit, &mut args);
+    h.tell_group(unit, out);
     out
 }
 
 /// `GetOutOfSynchChecksum`'s own part: the target's id (0 without one) plus the elapsed time (`long`s).
 pub fn checksum<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
     let x = heal_of(goal);
-    let id = if x.target != 0 { op(h, crate::combat::goal_attack::EE_COMBAT_G_ID, x.target, 0, 0) as i32 } else { 0 };
+    let id = if x.target != 0 { h.unit_id(x.target) as i32 } else { 0 };
     id.wrapping_add(x.elapsed as i32)
 }
 
 /// `Suits(inUnit)`: whether the unit can heal the target (`EECanHeal`); CBGO records it.
 pub fn suits<H: GoalHost>(h: &mut H, goal: u64, unit: u64) -> bool {
     let target = heal_of(goal).target;
-    op(h, EE_COMBAT_G_CAN_HEAL, unit, target as i64, 0) != 0
+    h.can_heal(unit, target)
 }
 
 /// `Work(inUnit)`: while healing a living target that is not an enemy (not in cinematics), the healer's healing
@@ -165,6 +144,7 @@ pub fn suits<H: GoalHost>(h: &mut H, goal: u64, unit: u64) -> bool {
 pub fn work<H: GoalHost>(h: &mut H, goal: u64, unit: u64) {
     let target = heal_of(goal).target;
     let mut input = crate::combat::store::read_records(
+        h.world_owner(),
         #[cfg(test)]
         h.records_world(),
         |w| {
@@ -173,68 +153,52 @@ pub fn work<H: GoalHost>(h: &mut H, goal: u64, unit: u64) {
             input
         },
     );
-    let mut env: EeCombatGoalArgs = [0; 8];
-    h.op(EE_COMBAT_G_HEAL_ENV, 0, &mut env);
-    input.cinematic = env[0] as i32;
+    let (cinematic, tick_ms) = h.heal_environment();
+    input.cinematic = i32::from(cinematic);
     input.elapsed = heal_of(goal).elapsed;
-    input.tick_ms = env[1] as i32;
+    input.tick_ms = tick_ms;
     let out = crate::combat::shots::heal_work(&input);
     if out.work != 0 {
         put(goal, EeCombatHealGoal { elapsed: out.elapsed, ..heal_of(goal) });
         if out.heal != 0 {
-            op(h, EE_COMBAT_G_SET_HIT_POINTS, target, i64::from(out.hit_points), 0);
+            h.set_hit_points(target, out.hit_points);
         }
     }
     let x = heal_of(goal);
-    op(h, EE_COMBAT_G_CAPTURE_HEAL_WORK, unit, x.target as i64, i64::from(x.elapsed));
-}
-
-fn write<H: GoalHost>(h: &mut H, code: i32, value: i64) -> i32 {
-    op(h, code, 0, value, 0) as i32
-}
-
-fn read<H: GoalHost>(h: &mut H, code: i32, value: &mut i64) -> i32 {
-    let mut args: EeCombatGoalArgs = [0; 8];
-    args[0] = *value;
-    let result = h.op(code, 0, &mut args) as i32;
-    *value = args[0];
-    result
+    h.capture(unit, x.target, GoalCapture::HealWork { elapsed: x.elapsed });
 }
 
 /// `Save` (no base goal data): a has-target flag, then the target's id and the elapsed time; the first error.
 pub fn save<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
-    use crate::combat::goal_attack::{EE_COMBAT_G_ID, EE_COMBAT_G_WRITE_BOOL, EE_COMBAT_G_WRITE_U32};
     let x = heal_of(goal);
     let has = x.target != 0;
-    let r = write(h, EE_COMBAT_G_WRITE_BOOL, i64::from(has));
+    let r = h.file().write_bool(has);
     if r != 0 || !has {
         return r;
     }
-    let id = op(h, EE_COMBAT_G_ID, x.target, 0, 0);
-    let r = write(h, EE_COMBAT_G_WRITE_U32, id);
+    let id = h.unit_id(x.target);
+    let r = h.file().write_u32(id);
     if r != 0 {
         return r;
     }
-    write(h, EE_COMBAT_G_WRITE_U32, i64::from(x.elapsed))
+    h.file().write_u32(x.elapsed)
 }
 
 /// `Load` (no base goal data): the has-target flag, then the target's saved id and the elapsed time; a failed read
 /// keeps what was read before it; the first error.
 pub fn load<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
-    use crate::combat::goal_attack::{EE_COMBAT_G_READ_BOOL, EE_COMBAT_G_READ_U32};
     let mut x = heal_of(goal);
-    let mut has = 0i64;
-    let r = read(h, EE_COMBAT_G_READ_BOOL, &mut has);
-    if r != 0 || has == 0 {
+    let mut file = h.file();
+    let mut has = false;
+    let r = file.read_bool(&mut has);
+    if r != 0 || !has {
         return r;
     }
-    let mut id = i64::from(NO_ID);
-    let mut r = read(h, EE_COMBAT_G_READ_U32, &mut id);
+    let mut id = NO_ID;
+    let mut r = file.read_u32(&mut id);
     if r == 0 {
-        x.target = id as u32 as u64;
-        let mut v = i64::from(x.elapsed);
-        r = read(h, EE_COMBAT_G_READ_U32, &mut v);
-        x.elapsed = v as u32;
+        x.target = u64::from(id);
+        r = file.read_u32(&mut x.elapsed);
     }
     put(goal, x);
     r
@@ -243,17 +207,16 @@ pub fn load<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
 /// `RepairPointers`: the saved id back to the unit's complex unit, referenced; 3 and no target when it is gone (a
 /// unit without a complex unit leaves 3 and no target too).
 pub fn repair<H: GoalHost>(h: &mut H, goal: u64) -> i32 {
-    use crate::combat::goal_attack::{EE_COMBAT_G_COMPLEX, EE_COMBAT_G_FIND_UNIT, EE_COMBAT_G_REFERENCE};
     let mut x = heal_of(goal);
     if x.target == 0 {
         return 0;
     }
     let mut result = 3;
-    let unit = op(h, EE_COMBAT_G_FIND_UNIT, 0, i64::from(x.target as u32), 0) as u64;
+    let unit = h.find_unit(x.target as u32, false);
     if unit != 0 {
-        x.target = op(h, EE_COMBAT_G_COMPLEX, unit, 0, 0) as u64;
+        x.target = h.complex(unit);
         if x.target != 0 {
-            op(h, EE_COMBAT_G_REFERENCE, x.target, 0, 0);
+            h.reference(x.target);
             result = 0;
         }
     } else {

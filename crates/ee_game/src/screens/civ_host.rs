@@ -4,11 +4,41 @@
 //! the civilization tables' queries read from `ee_sim::tech::civ` directly. `civ_whole_ffi.rs`' host calls
 //! [`op`] with the FFI shims; the tests run it on the recording fake.
 
+use ee_sim::tech::capture_rec::CivilizationFiles;
 use ee_sim::tech::civ;
 
 use crate::screens::civ_load::load_civilization;
 use crate::screens::civ_whole::*;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText};
+
+/// One builder operation reads a single snapshot, initialized on the first
+/// database query. A subsequent operation observes any intervening reload.
+#[derive(Default)]
+pub(crate) struct Host {
+    owner: Option<&'static crate::sim_world::WorldCell>,
+    files: std::cell::OnceCell<CivilizationFiles>,
+}
+
+impl Host {
+    #[cfg(not(test))]
+    pub(crate) fn for_owner(owner: &'static crate::sim_world::WorldCell) -> Self {
+        Self { owner: Some(owner), files: std::cell::OnceCell::new() }
+    }
+
+    pub(super) fn files(&self) -> &CivilizationFiles {
+        let caller = std::panic::Location::caller();
+        self.files.get_or_init(|| {
+            let owner = self.owner.unwrap_or_else(|| {
+                crate::sim_world::WorldScope::with_current(|scope| scope.owner.expect("live civilization world"))
+            });
+            owner.inspect(caller, CivilizationFiles::from_world)
+        })
+    }
+
+    pub(super) fn tables(&self) -> &civ::CivTables {
+        self.files().tables()
+    }
+}
 
 /// The text up to its first NUL (the C++ cases' `UWideString(theBytes.c_str())`).
 fn c_str(text: &[u8]) -> &[u8] {
@@ -29,6 +59,7 @@ fn main_button(which: i64) -> u32 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn op<C: Cpp + ?Sized>(
     c: &mut C,
+    host: &Host,
     op: u32,
     p: usize,
     a: i64,
@@ -53,11 +84,9 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         }
         EE_SCREENS_CBW_RESERVED => {
             let name = c_str(text);
-            let reserved = civ::with_tables(|t| {
-                t.civilizations.iter().any(|entry| {
-                    let file: Vec<u8> = entry.mFileName.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
-                    file.eq_ignore_ascii_case(name)
-                })
+            let reserved = host.tables().civilizations.iter().any(|entry| {
+                let file: Vec<u8> = entry.mFileName.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
+                file.eq_ignore_ascii_case(name)
             });
             if !reserved {
                 return 0;
@@ -69,27 +98,27 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         }
         EE_SCREENS_CBW_LOOKUP_LEVEL => {
             let upgrade = a as u32;
-            let level = civ::with_tables(|t| t.category_level(upgrade >> 16, upgrade & 0xffff));
+            let level = host.tables().category_level(upgrade >> 16, upgrade & 0xffff);
             let (value, bonus) = level.as_ref().map_or((0.0f32, 0.0f32), |l| (l.mValue, l.mBonus));
             out.values.push(value.to_bits() as i64);
             out.values.push(bonus.to_bits() as i64);
             level.is_some() as i64
         }
-        EE_SCREENS_CBW_EXTRA_COST => civ::with_tables(|t| t.extra_cost(a as u32)) as i64,
+        EE_SCREENS_CBW_EXTRA_COST | EE_SCREENS_CBW_C_EXTRA_COST => host.tables().extra_cost(a as u32) as i64,
         EE_SCREENS_CBW_CATEGORY_NAME_ID => {
-            let id = civ::with_tables(|t| t.category(a as u32).map(|category| category.mNameID));
+            let id = host.tables().category(a as u32).map(|category| category.mNameID);
             out.values.push(id.unwrap_or(0) as i64);
             id.is_some() as i64
         }
         EE_SCREENS_CBW_LEVEL_NAME_ID => civ::ee_tech_civ_level_name_id(a as u32) as i64,
         EE_SCREENS_CBW_IS_POWER_LEVEL => civ::ee_tech_civ_is_power_level(a as u32) as i64,
         EE_SCREENS_CBW_ALL_UPGRADES => {
-            let upgrades = civ::with_tables(civ::CivTables::upgrades);
+            let upgrades = host.tables().upgrades();
             out.values.extend(upgrades.into_iter().map(|u| u as i64));
             0
         }
         EE_SCREENS_CBW_UPGRADE_KEY => {
-            let key = civ::with_tables(|t| t.upgrade_key(&civ::rules(), a as u32));
+            let key = host.tables().upgrade_key(&civ::rules(), a as u32);
             out.text.extend_from_slice(key.as_deref().unwrap_or_default());
             key.is_some() as i64
         }
@@ -98,8 +127,9 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             0
         }
         // the civilization's cost members (ee/EECivilization.h: the manager's tables, its purchased upgrades)
-        EE_SCREENS_CBW_C_BASE_COST => ee_sim::tech::civilization::ee_tech_civ_base_cost(a as u32) as i32 as i64,
-        EE_SCREENS_CBW_C_EXTRA_COST => civ::ee_tech_civ_extra_cost(a as u32) as i64,
+        EE_SCREENS_CBW_C_BASE_COST => {
+            ee_sim::tech::civilization::ee_tech_civ_base_cost(host.tables(), a as u32) as i32 as i64
+        }
         EE_SCREENS_CBW_C_COMPUTE => (a as i32).wrapping_add((b as i32).wrapping_mul(cc as i32)) as i64,
         EE_SCREENS_CBW_C_COUNT => {
             let list: Vec<u32> = (0..c.cbh_civ_purchased_count(p)).map(|i| c.cbh_civ_purchased(p, i)).collect();
@@ -129,7 +159,7 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             if c.cbh_multiplayer() {
                 c.cbh_send_server(message);
             } else {
-                c.cbh_message_execute(message);
+                c.civ_request_execute(message);
                 c.cbh_message_release(message);
             }
             0
@@ -162,7 +192,6 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             }
             0
         }
-        EE_SCREENS_CBW_FREE_CAMERA => c.cbh_free_camera() as i64,
         EE_SCREENS_CBW_CAN_BUY => c.cbh_can_buy() as i64,
         EE_SCREENS_CBW_CAMPAIGN_NAME => {
             c.cbh_string_clear();
@@ -261,9 +290,9 @@ pub(crate) fn op<C: Cpp + ?Sized>(
             c.cbh_string_clear();
             let mut upgrades = Vec::new();
             let name = c.cbh_string_at();
-            let mut result = load_civilization(c, text, false, name, &mut upgrades);
+            let mut result = load_civilization(c, host.files(), text, false, name, &mut upgrades);
             if result != 0 {
-                result = load_civilization(c, text, true, name, &mut upgrades);
+                result = load_civilization(c, host.files(), text, true, name, &mut upgrades);
             }
             c.cbh_string_out(EeScreensShimOut::of(&mut out.text));
             out.values.extend(upgrades.iter().map(|&u| u as i64));
@@ -280,7 +309,7 @@ mod tests {
 
     fn run(fake: &mut Fake, op_: u32, p: usize, a: i64, b: i64, cc: i64, text: &[u8]) -> (i64, EeScreensCbOut) {
         let mut out = EeScreensCbOut::default();
-        let r = op(fake, op_, p, a, b, cc, text, &mut out);
+        let r = op(fake, &Default::default(), op_, p, a, b, cc, text, &mut out);
         (r, out)
     }
 
@@ -295,7 +324,7 @@ mod tests {
         assert_eq!(
             fake.calls(),
             "cbh_request_new(2, \"Rome\", \"\\u{3}\\0\\u{2}\\0\\u{5}\\0\\0\\0\")\n\
-             cbh_multiplayer()\ncbh_message_execute(77)\ncbh_message_release(77)"
+             cbh_multiplayer()\nciv_request_execute(77)\ncbh_message_release(77)"
         );
         let mut fake = Fake::default();
         fake.answer("cbh_request_new", &[77]).answer("cbh_multiplayer", &[1]);
@@ -331,8 +360,11 @@ mod tests {
             calls.starts_with("cbh_string_clear()\ncbh_string_at()\n") && user.is_some_and(|u| u > game),
             "{calls}"
         );
-        assert!(calls.contains("civl_capture(\"x\", false, 3, 21, \"\")"), "{calls}");
-        assert!(calls.ends_with("civl_capture(\"x\", true, 4, 21, \"\")\ncbh_string_out(out)"), "{calls}");
+        assert!(calls.contains("civl_capture(\"x\", false, 3, 21, [], Recording { opened: false })"), "{calls}");
+        assert!(
+            calls.ends_with("civl_capture(\"x\", true, 4, 21, [], Recording { opened: false })\ncbh_string_out(out)"),
+            "{calls}"
+        );
     }
 
     #[test]

@@ -20,8 +20,18 @@ impl EditorRegistry {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn register(&self, shell: usize) -> Arc<EditorForm> {
-        let editor = Arc::new(EditorForm::new(shell));
+    pub(crate) fn register(
+        &self,
+        shell: usize,
+        #[cfg(not(test))] owner: &'static crate::sim_world::WorldCell,
+        session: Arc<ee_sim::world::game_hooks::SharedWorld>,
+    ) -> Arc<EditorForm> {
+        let editor = Arc::new(EditorForm::new(
+            shell,
+            #[cfg(not(test))]
+            owner,
+            session,
+        ));
         let mut state = self.state();
         state.by_form.insert(shell, editor.clone());
         state.current = Some(editor.clone());
@@ -73,8 +83,8 @@ mod tests {
     fn keyed_commands_never_fall_through_to_another_editors_tab() {
         let registry = EditorRegistry::new();
         let slot = super::super::EE_SCREENS_SEFM_GROUP + 1;
-        registry.register(12).set(slot, 71);
-        registry.register(13).set(slot, 83);
+        registry.register(12, Default::default()).set(slot, 71);
+        registry.register(13, Default::default()).set(slot, 83);
         assert_eq!(registry.tab_group(12, 1), 71);
         assert_eq!(registry.tab_group(0, 1), 83);
         registry.destroy(12, |_| {}).unwrap();
@@ -85,7 +95,8 @@ mod tests {
     #[test]
     fn replacing_an_editor_during_release_preserves_the_replacement_and_running_callback() {
         let registry = EditorRegistry::new();
-        let old = Arc::downgrade(&registry.register(12));
+        let session = Arc::new(ee_sim::world::game_hooks::SharedWorld::default());
+        let old = Arc::downgrade(&registry.register(12, session.clone()));
         registry
             .dispatch(12, |editor| {
                 registry
@@ -93,10 +104,12 @@ mod tests {
                         assert!(core::ptr::eq(editor, released));
                         assert_eq!(registry.read(12, EditorForm::shell), None);
                         assert!(Arc::ptr_eq(&old.upgrade().unwrap(), &registry.current().unwrap()));
-                        registry.register(12);
+                        registry.register(12, Default::default());
                     })
                     .unwrap();
                 assert!(core::ptr::eq(editor, old.upgrade().unwrap().as_ref()));
+                assert!(Arc::ptr_eq(&editor.session, &session));
+                assert!(!Arc::ptr_eq(&registry.current().unwrap().session, &session));
                 assert_eq!(registry.read(12, EditorForm::shell), Some(12));
             })
             .unwrap();

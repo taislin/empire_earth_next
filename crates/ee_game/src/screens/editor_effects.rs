@@ -42,34 +42,17 @@ pub const EE_SCREENS_SEET_OP_SET_EFFECT_TEXT: u32 = 59;
 pub const EE_SCREENS_SEET_OP_OBJECT_COUNT: u32 = 60;
 pub const EE_SCREENS_SEET_OP_OBJECT: u32 = 61;
 pub const EE_SCREENS_SEET_OP_SET_OBJECTS: u32 = 62;
-/// The scenario's names of the kind i2 kept by the host -> their count / the kept name i2 into the output slice.
-pub const EE_SCREENS_SEET_OP_NAMES: u32 = 63;
-pub const EE_SCREENS_SEET_OP_NAME: u32 = 64;
 /// The scenario object / trigger i2's name into the output slice -> its length, -1 when there is none.
 pub const EE_SCREENS_SEET_OP_OBJECT_NAME: u32 = 65;
 pub const EE_SCREENS_SEET_OP_TRIGGER_NAME: u32 = 66;
 /// -> the calamity class count / whether the class i2 exists (its id into i2, its name into i3).
 pub const EE_SCREENS_SEET_OP_CALAMITY_COUNT: u32 = 67;
 pub const EE_SCREENS_SEET_OP_CALAMITY: u32 = 68;
-/// -> the graphic effect count / whether the effect i2 exists and is listed for scenarios (id into i2, name i3).
-pub const EE_SCREENS_SEET_OP_GRAPHIC_COUNT: u32 = 69;
-pub const EE_SCREENS_SEET_OP_GRAPHIC: u32 = 70;
 /// -> the computer player behaviours' count / the behaviour i2's value i3 (`EE_SCREENS_SEET_B_*`).
 pub const EE_SCREENS_SEET_OP_BEHAVIOR_COUNT: u32 = 71;
 pub const EE_SCREENS_SEET_OP_BEHAVIOR: u32 = 72;
-/// -> the unit types' count / the type i2's: -1 not scenario selectable, else its domain (`EE_SCREENS_SEET_D_*`),
-/// its unit type into i2 and its name string into i3.
-pub const EE_SCREENS_SEET_OP_UNIT_TYPE_COUNT: u32 = 73;
-pub const EE_SCREENS_SEET_OP_UNIT_TYPE: u32 = 74;
 /// -> the unit type i2's name string.
 pub const EE_SCREENS_SEET_OP_UNIT_NAME: u32 = 75;
-/// The editor's technologies kept by the host (the tree's nodes shown in the editor and the epochs, sorted by
-/// name; i2 = 1: only those making no unit, the condition types') -> their count / the kept technology i2 / the technology i2's line into the output slice.
-pub const EE_SCREENS_SEET_OP_TECHS: u32 = 76;
-pub const EE_SCREENS_SEET_OP_TECH: u32 = 77;
-pub const EE_SCREENS_SEET_OP_TECH_LINE: u32 = 78;
-/// The technology i2's name (the unit class's for a unit-making node, "" for none) into the output slice.
-pub const EE_SCREENS_SEET_OP_TECH_NAME: u32 = 82;
 /// Look up the scenario condition or effect at i2 and return its packed store id in Statement::object.
 pub const EE_SCREENS_SEET_OP_ENTRY: u32 = 85;
 /// The conditions' / effects' list operation i2 (`EE_SCREENS_SEOB_SM_*`) on the entry i3.
@@ -107,10 +90,25 @@ pub const EE_SCREENS_SEET_B_FLOAT_MIN: i32 = 5;
 pub const EE_SCREENS_SEET_B_FLOAT_MAX: i32 = 6;
 pub const EE_SCREENS_SEET_B_FLOAT_SCALE: i32 = 7;
 
-/// A unit type's domain: air, sea, land.
-pub const EE_SCREENS_SEET_D_AIR: i32 = 0;
-pub const EE_SCREENS_SEET_D_SEA: i32 = 1;
-pub const EE_SCREENS_SEET_D_LAND: i32 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FavoriteDomain {
+    Air,
+    Sea,
+    Land,
+}
+
+impl FavoriteDomain {
+    pub(crate) fn of(domains: u8) -> Self {
+        use ee_sim::unit_ids::EEUnitMovementFlag;
+        if domains & EEUnitMovementFlag::kMovementAir as u8 != 0 {
+            Self::Air
+        } else if domains & EEUnitMovementFlag::kMovementSea as u8 != 0 {
+            Self::Sea
+        } else {
+            Self::Land
+        }
+    }
+}
 
 /// The type slots (`EESETSEffectType`'s virtuals): ChangeAction, Store, VirtualC (hide), Load, Show, UpdateName.
 pub const EE_SCREENS_SEET_CHANGE_ACTION: u32 = 1;
@@ -139,10 +137,7 @@ pub(crate) const MODE_TRIGGER: i32 = 0;
 pub(crate) const MODE_OBJECT: i32 = 3;
 pub(crate) const MODE_AREA: i32 = 4;
 
-/// The scenario's names (`EE_SCENARIO_NAMES_TRIGGERS`, `OBJECTS`, `AREAS`).
-pub(crate) const NAMES_TRIGGERS: i32 = ee_sim::scenario::lists::EE_SCENARIO_NAMES_TRIGGERS as i32;
-pub(crate) const NAMES_OBJECTS: i32 = ee_sim::scenario::lists::EE_SCENARIO_NAMES_OBJECTS as i32;
-pub(crate) const NAMES_AREAS: i32 = ee_sim::scenario::lists::EE_SCENARIO_NAMES_AREAS as i32;
+pub(crate) use ee_sim::scenario::lists::NameList;
 
 /// The screen events (`EE_SCREENS_SE_*`) and the editor events (`kSEE*`) the types make.
 pub(crate) use crate::screens::editor_effects_ids::*;
@@ -441,7 +436,7 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     pub(crate) fn target_rect(&self, k: u32) -> [f32; 4] {
         self.target(k).bounds.unwrap_or_default().map(|v| v as f32)
     }
-    pub(crate) fn show_target(&mut self, k: u32, origin: [f32; 2], width: i32, source: Option<(i32, i32)>) {
+    pub(crate) fn show_target(&mut self, k: u32, origin: [f32; 2], width: i32, source: Option<(i32, NameList)>) {
         let [x, y] = origin.map(|v| v as i32);
         let lines = source.map_or_else(Vec::new, |(_, kind)| self.names(kind));
         let targets = &mut self.model.lock().trigger_draft.effect_targets;
@@ -466,9 +461,9 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     }
     pub(crate) fn fill_scenario(&mut self, label: u32, scen: u32, areas: bool) {
         let (title, mode, kind) = if areas {
-            (IDS_AREA, MODE_AREA, NAMES_AREAS)
+            (IDS_AREA, MODE_AREA, NameList::Areas)
         } else {
-            (IDS_TRIGGER_SCREEN_TAB_OBJECT, MODE_OBJECT, NAMES_OBJECTS)
+            (IDS_TRIGGER_SCREEN_TAB_OBJECT, MODE_OBJECT, NameList::Objects)
         };
         self.text_id(label, title);
         let names = self.names(kind);
@@ -481,7 +476,7 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     /// `FillPlaceComboBox(areas, mLabels[label], mComboBoxes[combo])`.
     pub(crate) fn fill_place(&mut self, label: u32, combo: u32, areas: bool) {
         let (title, kind) =
-            if areas { (IDS_AREA, NAMES_AREAS) } else { (IDS_TRIGGER_SCREEN_TAB_OBJECT, NAMES_OBJECTS) };
+            if areas { (IDS_AREA, NameList::Areas) } else { (IDS_TRIGGER_SCREEN_TAB_OBJECT, NameList::Objects) };
         self.text_id(label, title);
         let names = self.names(kind);
         let field = &mut self.model.lock().trigger_draft.effect_choices[combo as usize];
@@ -529,9 +524,8 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
             &mut [0.0; 4],
         );
     }
-    pub(crate) fn names(&mut self, kind: i32) -> Vec<Vec<u8>> {
-        let n = self.op(EE_SCREENS_SEET_OP_NAMES, 0, 0, kind, 0).max(0);
-        (0..n).map(|k| self.read(EE_SCREENS_SEET_OP_NAME, 0, [0, 0, k, 0], 1).unwrap_or_default()).collect()
+    pub(crate) fn names(&mut self, kind: NameList) -> Vec<Vec<u8>> {
+        self.h.target_names(kind)
     }
     pub(crate) fn object_name(&mut self, k: u32) -> Option<Vec<u8>> {
         self.read(EE_SCREENS_SEET_OP_OBJECT_NAME, 0, [0, 0, k as i32, 0], 1)
@@ -553,40 +547,19 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     }
     /// The graphic effects listed for scenarios: (id, name string).
     pub(crate) fn graphic_effects(&mut self) -> Vec<(u32, u32)> {
-        let n = self.op(EE_SCREENS_SEET_OP_GRAPHIC_COUNT, 0, 0, 0, 0).max(0) as u32;
-        let mut out = Vec::new();
-        for k in 0..n {
-            let (r, i, _) = self.call(EE_SCREENS_SEET_OP_GRAPHIC, 0, [0, 0, k as i32, 0], [0.0; 4]);
-            if r != 0 {
-                out.push((i[2] as u32, i[3] as u32));
-            }
-        }
-        out
+        self.h.scenario_graphics()
     }
     pub(crate) fn behavior(&mut self, k: u32, what: i32) -> i32 {
         self.op(EE_SCREENS_SEET_OP_BEHAVIOR, 0, 0, k as i32, what)
     }
-    /// The unit type list's entry `k`: (its domain or -1 when it is not scenario selectable, its unit type).
-    pub(crate) fn unit_type(&mut self, k: u32) -> (i32, i32) {
-        let (r, i, _) = self.call(EE_SCREENS_SEET_OP_UNIT_TYPE, 0, [0, 0, k as i32, 0], [0.0; 4]);
-        (r, i[2])
-    }
-    /// The editor's technologies (the host's sorted list).
-    pub(crate) fn techs(&mut self) -> Vec<i32> {
-        self.techs_of(false)
-    }
-    /// The editor's technologies; `no_units`: only those making no unit.
-    pub(crate) fn techs_of(&mut self, no_units: bool) -> Vec<i32> {
-        let n = self.op(EE_SCREENS_SEET_OP_TECHS, 0, 0, no_units as i32, 0).max(0);
-        (0..n).map(|k| self.op(EE_SCREENS_SEET_OP_TECH, 0, 0, k, 0)).collect()
-    }
-    /// The technology `t`'s line in the technology combo box.
-    pub(crate) fn tech_line(&mut self, t: i32) -> Vec<u8> {
-        self.read(EE_SCREENS_SEET_OP_TECH_LINE, 0, [0, 0, t, 0], 1).unwrap_or_default()
-    }
-    /// The technology `t`'s name ("" for none).
-    pub(crate) fn tech_name(&mut self, t: i32) -> Vec<u8> {
-        self.read(EE_SCREENS_SEET_OP_TECH_NAME, 0, [0, 0, t, 0], 1).unwrap_or_default()
+    /// The page retains its original IDs and refreshes just the labels on subsequent shows.
+    pub(crate) fn technology_lines(&mut self, ids: &ChoiceIds) -> Vec<Vec<u8>> {
+        let kept = ids.snapshot();
+        let rows = self.h.technologies(&kept);
+        if kept.is_empty() {
+            ids.replace(rows.iter().map(|row| row.0).collect());
+        }
+        rows.into_iter().map(|row| row.1).collect()
     }
 
     // -- the screens (`editor_subscreens.rs`)
@@ -744,7 +717,7 @@ fn trigger<H: SeplHost + ?Sized>(c: &mut Fx<H>, slot: u32) {
         EE_SCREENS_SEET_SHOW => {
             label(c, 2, IDS_TRIGGER_EFFECT, 4.0, 616.0, 206.0, 20.0);
             label(c, 0, IDS_TRIGGER_SCREEN_TAB_TRIGGER, 10.0, 641.0, 200.0, 20.0);
-            c.show_target(0, [10.0, 666.0], 200, Some((MODE_TRIGGER, NAMES_TRIGGERS)));
+            c.show_target(0, [10.0, 666.0], 200, Some((MODE_TRIGGER, NameList::Triggers)));
             let x = c.right(Caption, 0) + 10.0;
             label(c, 1, IDS_STATE, x, 641.0, 200.0, 20.0);
             c.show_choice_ids(5, [x, 666.0], 200, IDS_TRIGGER_SWITCH_STATE_FIRST..=IDS_NOT_FIRED);
@@ -804,9 +777,6 @@ impl ChoiceIds {
     }
     pub(crate) fn push(&self, id: i32) {
         self.ids().push(id);
-    }
-    pub(crate) fn is_empty(&self) -> bool {
-        self.ids().is_empty()
     }
     pub(crate) fn replace(&self, ids: Vec<i32>) {
         *self.ids() = ids;

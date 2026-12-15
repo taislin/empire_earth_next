@@ -1,445 +1,326 @@
-//! The combat goals' trigger tests and steps over their C++ statements (the units' lane, round 8; were
-//! EECombatGoals.cpp `EECombatCondition`, `EECombatStep`, their hosts `EEConditionRead` and `EEStepOp`, the heal
-//! goal's location fallback `EEHealLocationCondition` and the step's CBGS record): the records' fill (store.rs),
-//! the lazy reads' choices (the goal's target, the kind's player and facing, the base condition by kind, the tile
-//! floor), the impact unit kept for the targetable read and the action, the heal facing at yaw 0 (location.rs's
-//! `face_yaw_with`). Each C++ statement is one `EE_UNITS_CG_*` case of `ee_units_cg_host` (EECombatGoals.cpp), asked
-//! in the original's order.
-
-// `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
-#![allow(clippy::unnecessary_cast)]
-
-use crate::combat::goals::*;
+//! Live combat goal triggers and actions. Target resolution is lazy because a
+//! reach test, animation, or impact can run another goal before returning.
 use ee_base::math::types::GeTransformation;
 
-// ---- the statements (`unit` the goal's complex unit, `a` an object, `b`, `c` values or pointers, `f` floats out)
-/// target `a`'s `mComplexUnit` (0 for none)
-pub const EE_UNITS_CG_TARGET_COMPLEX: i32 = 1;
-/// `unit->mPlayer != NULL && unit->mPlayer->IsHuman()`
-pub const EE_UNITS_CG_HUMAN: i32 = 2;
-/// attack goal `a`'s `GetAttackTileX()`
-pub const EE_UNITS_CG_ATTACK_TILE_X: i32 = 3;
-/// attack goal `a`'s `GetAttackTileY()`
-pub const EE_UNITS_CG_ATTACK_TILE_Y: i32 = 4;
-/// attack goal `a`'s `IsConvertAttack()`
-pub const EE_UNITS_CG_CONVERT: i32 = 5;
-/// `unit->SetGoal(EEUGRust::NewAttackUnit(unit, unit a, false, false), 0, 0)`
-pub const EE_UNITS_CG_ATTACK_IMPACT: i32 = 6;
-/// `f[0] = unit->GetLineOfSight()`
-pub const EE_UNITS_CG_LINE_OF_SIGHT: i32 = 7;
-/// heal goal `a`'s `GetHealTarget()`
-pub const EE_UNITS_CG_HEAL_TARGET: i32 = 8;
-/// attack goal `a`'s `GetAttackTarget()`
-pub const EE_UNITS_CG_ATTACK_TARGET: i32 = 9;
-/// `EECombatWorld(EE_COMBAT_WORLD_IN_RANGE_TO_HIT, unit, unit a) != 0`
-pub const EE_UNITS_CG_IN_RANGE_TO_HIT: i32 = 10;
-/// `unit->IsInReach(unit a)`
-pub const EE_UNITS_CG_IN_REACH: i32 = 11;
-/// `EECombatIsSeenBy(unit a, unit->mPlayer, b != 0)`
-pub const EE_UNITS_CG_SEEN: i32 = 12;
-/// `unit->mUnitClass->FacesTarget(unit, unit a, b != 0)`
-pub const EE_UNITS_CG_FACES: i32 = 13;
-/// `f[0] = unit->DistanceSquaredToUnit(unit a)`
-pub const EE_UNITS_CG_DISTANCE_SQUARED: i32 = 14;
-/// `unit->IsOnTileBorderingTarget(unit a)`
-pub const EE_UNITS_CG_BORDERING: i32 = 15;
-/// `EECombatIsGateClosed(unit, attack goal a)`
-pub const EE_UNITS_CG_GATE_CLOSED: i32 = 16;
-/// `EECombatIsStillReachable(unit, attack goal a)`
-pub const EE_UNITS_CG_STILL_REACHABLE: i32 = 17;
-/// `EEIsEnemyWithinRange(unit)`
-pub const EE_UNITS_CG_ENEMY_IN_RANGE: i32 = 18;
-/// class `a`'s `MissileEvaluateCondition(unit, b)`
-pub const EE_UNITS_CG_MISSILE_CONDITION: i32 = 19;
-/// `unit->CanReachTile(b, c)`
-pub const EE_UNITS_CG_CAN_REACH_TILE: i32 = 21;
-/// `unit->GetUnitClass()->FacesPoint(unit, attack-ground goal a's GetGroundTarget(), true)`
-pub const EE_UNITS_CG_FACES_POINT: i32 = 22;
-/// `EECombatHealInRange(unit, unit a)`
-pub const EE_UNITS_CG_HEAL_IN_RANGE: i32 = 23;
-/// unit `a`'s `IsRepairable()`
-pub const EE_UNITS_CG_REPAIRABLE: i32 = 24;
-/// class `a`'s `FindImpactUnit(unit)`
-pub const EE_UNITS_CG_FIND_IMPACT: i32 = 25;
-/// unit `a`'s `GetUnitClass()`
-pub const EE_UNITS_CG_CLASS: i32 = 26;
-/// class `a`'s `CheckGroundImpact(unit)`
-pub const EE_UNITS_CG_GROUND_IMPACT: i32 = 27;
-/// class `a`'s `CheckWaterImpact(unit)`
-pub const EE_UNITS_CG_WATER_IMPACT: i32 = 28;
-/// `unit->SetCurrentPhysicsAction(b)`
-pub const EE_UNITS_CG_PHYSICS_ACTION: i32 = 31;
-/// `unit->mAnimation`
-pub const EE_UNITS_CG_ANIMATION: i32 = 32;
-/// `unit->SetAnimation(b, -1, 0)`
-pub const EE_UNITS_CG_SET_ANIMATION: i32 = 33;
-/// `unit->DropPath()`
-pub const EE_UNITS_CG_DROP_PATH: i32 = 34;
-/// attack goal `a`'s `RetargetGatePart(unit)`
-pub const EE_UNITS_CG_RETARGET_GATE: i32 = 35;
-/// `EEGetAttackFrameSet(unit)`
-pub const EE_UNITS_CG_ATTACK_FRAME_SET: i32 = 36;
-/// `unit->GetModel()->mSound1Frames[b]`
-pub const EE_UNITS_CG_SOUND_FRAME: i32 = 37;
-/// `unit->mPhysicalModel.GetFrame()`
-pub const EE_UNITS_CG_FRAME: i32 = 38;
-/// `unit->mUnitClass->FireShot(unit)`
-pub const EE_UNITS_CG_FIRE_SHOT: i32 = 39;
-/// `unit->SetRandomReloadTimer(b)`
-pub const EE_UNITS_CG_RELOAD_TIMER: i32 = 40;
-/// `unit->SetTargetSearchTimer(b)`
-pub const EE_UNITS_CG_SEARCH_TIMER: i32 = 41;
-/// goal `a`'s `SetPathAttempts(b)`
-pub const EE_UNITS_CG_PATH_ATTEMPTS: i32 = 42;
-/// `unit->mIsFiringHigh`
-pub const EE_UNITS_CG_FIRING_HIGH: i32 = 43;
-
-/// `kTriggerUnitFacingNotRequired`, `kTriggerCompletedUnitFacing` (ee/EEUnitAction.h)
-const TRIGGER_FACING_NOT_REQUIRED: u32 = 9014;
-const TRIGGER_COMPLETED_FACING: u32 = 9015;
-
-/// `EE_COMBAT_TAG('C', 'B', 'G', 'S')`: the first letter in the low byte.
 pub(crate) const TAG_CBGS: u32 = u32::from_le_bytes(*b"CBGS");
 
-/// The goals' C++ statements and the Rust they call.
-pub trait CgHost {
-    /// one statement (`EE_UNITS_CG_*`)
-    fn cg(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64;
-    /// `unit->mPhysicalModel.GetLocation().mMatrix`
-    fn location(&mut self, unit: u64) -> [[f32; 4]; 4];
-    /// `unit->SetTransformation(*m, true)`
-    fn set_transformation(&mut self, unit: u64, m: &GeTransformation);
-    /// attack-ground goal `goal`'s `GetGroundTarget()`
-    fn ground_target(&mut self, goal: u64) -> [f32; 3];
-    /// store.rs `fill_condition`
-    fn fill_condition(&mut self, kind: i32, unit: u64, event: u32, target: u64, complex: u64) -> EeCombatConditionIn;
-    /// store.rs `fill_step`
-    fn fill_step(&mut self, kind: i32, unit: u64, target: u64) -> EeCombatStepIn;
-    /// `ee_units_cls_base_condition(class, unit, event)` (EEUnitClass::BaseEvaluateCondition)
-    fn base_condition(&mut self, class: u64, unit: u64, event: u32) -> i32;
-    /// `ee_units_uu_targetable(unit, class, 0)`
-    fn targetable(&mut self, unit: u64, class: u64) -> bool;
-    /// `EEIsLineToUnitBlocked(unit, target, ...)` (uu_line.rs)
-    fn line_blocked(&mut self, unit: u64, target: u64) -> bool;
-    /// `EECombatCaptureCondition(in, out)` (capture_fold.rs)
-    fn capture_condition(&mut self, i: &EeCombatConditionIn, o: &EeCombatConditionOut);
-    /// the CBGS record of a step, when the capture is on
-    fn capture_step(&mut self, i: &EeCombatStepIn);
-}
-
-fn op<H: CgHost + ?Sized>(h: &mut H, code: i32, unit: u64, a: u64, b: i64) -> i64 {
-    h.cg(code, unit, a, b, 0, &mut [0.0; 4])
-}
-
-fn bits<H: CgHost + ?Sized>(h: &mut H, code: i32, unit: u64, a: u64) -> u32 {
-    let mut f = [0.0; 4];
-    h.cg(code, unit, a, 0, 0, &mut f);
-    f[0].to_bits()
-}
-
-/// `FaceYaw` at a yaw over a transformation (location.rs's arithmetic): whether it faces it within a degree; if so
-/// `set` gets the transformation turned to it exactly.
-fn face_yaw_with(yaw: f32, t: GeTransformation, set: impl FnOnce(&GeTransformation)) -> bool {
-    crate::units::location::face_yaw_with(yaw, t, set)
-}
-
-/// The heal goal's fallback, EEUGLocation::EvaluateCondition of the location goal it derived from (its yaw 0, its
-/// facing flag false): facing done is FaceYaw at yaw 0; facing not required is true; any other event false
-pub fn heal_location_condition<H: CgHost + ?Sized>(h: &mut H, unit: u64, event: u32) -> bool {
-    if event == TRIGGER_FACING_NOT_REQUIRED {
-        return true;
-    }
-    if event != TRIGGER_COMPLETED_FACING {
-        return false;
-    }
-    let t = GeTransformation { m: h.location(unit) };
-    face_yaw_with(0.0, t, |turned| {
-        h.set_transformation(unit, turned);
-    })
-}
-
-/// A trigger test's lazy reads (the C++'s `EEConditionContext` and `EEConditionRead`).
-struct Reads<'h, H: CgHost + ?Sized> {
-    h: &'h mut H,
-    kind: i32,
+fn heal_location_condition(
     event: u32,
-    unit: u64,
-    goal: u64,
-    class: u64,
-    impact: u64,
-}
-
-impl<H: CgHost + ?Sized> Reads<'_, H> {
-    fn op(&mut self, code: i32, a: u64, b: i64) -> i64 {
-        op(self.h, code, self.unit, a, b)
-    }
-    /// the attack goal's target (attack unit), the heal goal's (heal)
-    fn target(&mut self) -> u64 {
-        let code = if self.kind == EE_COMBAT_GOAL_HEAL { EE_UNITS_CG_HEAL_TARGET } else { EE_UNITS_CG_ATTACK_TARGET };
-        self.op(code, self.goal, 0) as u64
-    }
-    fn read_code(&mut self, code: i32) -> u32 {
-        let b = |v: i64| u32::from(v != 0);
-        match code {
-            EE_COMBAT_READ_LINE_OF_SIGHT => bits(self.h, EE_UNITS_CG_LINE_OF_SIGHT, self.unit, 0),
-            EE_COMBAT_READ_IN_RANGE_TO_HIT => {
-                let t = self.target();
-                b(self.op(EE_UNITS_CG_IN_RANGE_TO_HIT, t, 0))
-            }
-            EE_COMBAT_READ_IN_REACH => {
-                let t = self.target();
-                b(self.op(EE_UNITS_CG_IN_REACH, t, 0))
-            }
-            EE_COMBAT_READ_SEEN => {
-                let t = self.target();
-                let explored = self.kind == EE_COMBAT_GOAL_HEAL;
-                b(self.op(EE_UNITS_CG_SEEN, t, i64::from(explored)))
-            }
-            EE_COMBAT_READ_FACES_ARCH => {
-                let t = self.target();
-                b(self.op(EE_UNITS_CG_FACES, t, 1))
-            }
-            EE_COMBAT_READ_FACES => {
-                let t = self.target();
-                b(self.op(EE_UNITS_CG_FACES, t, 0))
-            }
-            EE_COMBAT_READ_FACES_MOVING => {
-                let t = self.target();
-                let complex = self.op(EE_UNITS_CG_TARGET_COMPLEX, t, 0) as u64;
-                b(self.op(EE_UNITS_CG_FACES, complex, 1))
-            }
-            EE_COMBAT_READ_DISTANCE_SQUARED => {
-                let t = self.target();
-                bits(self.h, EE_UNITS_CG_DISTANCE_SQUARED, self.unit, t)
-            }
-            EE_COMBAT_READ_BORDERING => {
-                let t = self.target();
-                b(self.op(EE_UNITS_CG_BORDERING, t, 0))
-            }
-            EE_COMBAT_READ_LINE_BLOCKED => {
-                let t = self.target();
-                u32::from(self.h.line_blocked(self.unit, t))
-            }
-            EE_COMBAT_READ_GATE_CLOSED => b(self.op(EE_UNITS_CG_GATE_CLOSED, self.goal, 0)),
-            EE_COMBAT_READ_STILL_REACHABLE => b(self.op(EE_UNITS_CG_STILL_REACHABLE, self.goal, 0)),
-            EE_COMBAT_READ_ENEMY_IN_RANGE => b(self.op(EE_UNITS_CG_ENEMY_IN_RANGE, 0, 0)),
-            EE_COMBAT_READ_BASE => match self.kind {
-                EE_COMBAT_GOAL_HEAL => u32::from(heal_location_condition(self.h, self.unit, self.event)),
-                EE_COMBAT_GOAL_TORPEDO => {
-                    self.op(EE_UNITS_CG_MISSILE_CONDITION, self.class, i64::from(self.event)) as u32
-                }
-                _ => self.h.base_condition(self.class, self.unit, self.event) as u32,
-            },
-            EE_COMBAT_READ_CAN_REACH_TILE => {
-                let p = self.h.ground_target(self.goal);
-                let (x, y) = (ee_base::math::um::floor(p[0]), ee_base::math::um::floor(p[1]));
-                b(self.h.cg(EE_UNITS_CG_CAN_REACH_TILE, self.unit, 0, x as i32 as i64, y as i32 as i64, &mut [0.0; 4]))
-            }
-            EE_COMBAT_READ_FACES_POINT => b(self.op(EE_UNITS_CG_FACES_POINT, self.goal, 0)),
-            EE_COMBAT_READ_HEAL_IN_RANGE => {
-                let t = self.op(EE_UNITS_CG_HEAL_TARGET, self.goal, 0) as u64;
-                b(self.op(EE_UNITS_CG_HEAL_IN_RANGE, t, 0))
-            }
-            EE_COMBAT_READ_REPAIRABLE => {
-                let t = self.op(EE_UNITS_CG_HEAL_TARGET, self.goal, 0) as u64;
-                b(self.op(EE_UNITS_CG_REPAIRABLE, t, 0))
-            }
-            EE_COMBAT_READ_IMPACT_UNIT => {
-                self.impact = self.op(EE_UNITS_CG_FIND_IMPACT, self.class, 0) as u64;
-                u32::from(self.impact != 0)
-            }
-            EE_COMBAT_READ_TARGETABLE => {
-                let class = self.op(EE_UNITS_CG_CLASS, self.impact, 0) as u64;
-                u32::from(self.h.targetable(self.unit, class))
-            }
-            EE_COMBAT_READ_GROUND_IMPACT => b(self.op(EE_UNITS_CG_GROUND_IMPACT, self.class, 0)),
-            EE_COMBAT_READ_WATER_IMPACT => b(self.op(EE_UNITS_CG_WATER_IMPACT, self.class, 0)),
-            _ => 0,
-        }
+    location: impl FnOnce() -> GeTransformation,
+    set: impl FnOnce(&GeTransformation),
+) -> bool {
+    match event {
+        9014 => true, // facing not required
+        9015 => crate::units::location::face_yaw_with(0., location(), set),
+        _ => false,
     }
 }
 
-impl<H: CgHost + ?Sized> ConditionHost for &mut Reads<'_, H> {
-    fn read(&mut self, code: i32) -> u32 {
-        self.read_code(code)
-    }
+fn ground_tile(x: f32, y: f32) -> (i64, i64) {
+    use ee_base::math::um::floor;
+    (i64::from(floor(x) as i32), i64::from(floor(y) as i32))
 }
-
-/// `EECombatCondition(kind, unit, event, target, goal, class)`: the trigger test (goals.rs `condition`) over the
-/// record and the lazy reads; the impact unit's attack goal set before the record; CBTC.. folded (capture_fold.rs).
-pub fn condition<H: CgHost + ?Sized>(
-    h: &mut H,
-    kind: i32,
-    unit: u64,
-    event: u32,
-    target: u64,
-    goal: u64,
-    class: u64,
-) -> i32 {
-    // the record: the store's part (store.rs); here the unit's player's IsHuman (a virtual) and the attack goal's
-    // own fields
-    let complex = if target != 0 { op(h, EE_UNITS_CG_TARGET_COMPLEX, unit, target, 0) as u64 } else { 0 };
-    let mut i = h.fill_condition(kind, unit, event, target, complex);
-    i.human = i32::from(op(h, EE_UNITS_CG_HUMAN, unit, 0, 0) != 0);
-    if kind == EE_COMBAT_GOAL_ATTACK_UNIT {
-        i.goal_tile[0] = op(h, EE_UNITS_CG_ATTACK_TILE_X, unit, goal, 0) as i32 as i32;
-        i.goal_tile[1] = op(h, EE_UNITS_CG_ATTACK_TILE_Y, unit, goal, 0) as i32 as i32;
-        i.convert = i32::from(op(h, EE_UNITS_CG_CONVERT, unit, goal, 0) != 0);
-    }
-    let mut reads = Reads { kind: i.kind, event: i.event, unit, goal, class, impact: 0, h };
-    let out = crate::combat::goals::condition(&mut i, &mut reads);
-    let impact = reads.impact;
-    // the action before the record, as the original's body set the goal before its end
-    if out.action == EE_COMBAT_CONDITION_ATTACK_IMPACT_UNIT {
-        op(h, EE_UNITS_CG_ATTACK_IMPACT, unit, impact, 0);
-    }
-    h.capture_condition(&i, &out);
-    out.result
-}
-
-/// A goal step's operations (the C++'s `EEStepOp`).
-struct Steps<'h, H: CgHost + ?Sized> {
-    h: &'h mut H,
-    kind: i32,
-    unit: u64,
-    goal: u64,
-}
-
-impl<H: CgHost + ?Sized> StepHost for &mut Steps<'_, H> {
-    fn op(&mut self, code: i32, arg: i32) -> i32 {
-        let (unit, goal, arg) = (self.unit, self.goal, i64::from(arg));
-        let h = &mut *self.h;
-        match code {
-            EE_COMBAT_STEP_PHYSICS_ACTION => {
-                op(h, EE_UNITS_CG_PHYSICS_ACTION, unit, 0, arg);
-                0
-            }
-            EE_COMBAT_STEP_FACES => {
-                let target = if self.kind == EE_COMBAT_GOAL_HEAL {
-                    op(h, EE_UNITS_CG_HEAL_TARGET, unit, goal, 0)
-                } else {
-                    op(h, EE_UNITS_CG_ATTACK_TARGET, unit, goal, 0)
-                } as u64;
-                i32::from(op(h, EE_UNITS_CG_FACES, unit, target, 0) != 0)
-            }
-            EE_COMBAT_STEP_ANIMATION => op(h, EE_UNITS_CG_ANIMATION, unit, 0, 0) as i32,
-            EE_COMBAT_STEP_SET_ANIMATION => {
-                op(h, EE_UNITS_CG_SET_ANIMATION, unit, 0, arg);
-                0
-            }
-            EE_COMBAT_STEP_DROP_PATH => {
-                op(h, EE_UNITS_CG_DROP_PATH, unit, 0, 0);
-                0
-            }
-            EE_COMBAT_STEP_RETARGET_GATE => {
-                op(h, EE_UNITS_CG_RETARGET_GATE, unit, goal, 0);
-                0
-            }
-            EE_COMBAT_STEP_ATTACK_FRAME_SET => op(h, EE_UNITS_CG_ATTACK_FRAME_SET, unit, 0, 0) as i32,
-            EE_COMBAT_STEP_SOUND_FRAME => op(h, EE_UNITS_CG_SOUND_FRAME, unit, 0, arg) as i32,
-            EE_COMBAT_STEP_FRAME => op(h, EE_UNITS_CG_FRAME, unit, 0, 0) as i32,
-            EE_COMBAT_STEP_FIRE_SHOT => {
-                op(h, EE_UNITS_CG_FIRE_SHOT, unit, 0, 0);
-                0
-            }
-            EE_COMBAT_STEP_RELOAD_TIMER => {
-                op(h, EE_UNITS_CG_RELOAD_TIMER, unit, 0, arg);
-                0
-            }
-            EE_COMBAT_STEP_SEARCH_TIMER => {
-                op(h, EE_UNITS_CG_SEARCH_TIMER, unit, 0, arg);
-                0
-            }
-            EE_COMBAT_STEP_PATH_ATTEMPTS => {
-                op(h, EE_UNITS_CG_PATH_ATTEMPTS, unit, goal, arg);
-                0
-            }
-            EE_COMBAT_STEP_FIRING_HIGH => i32::from(op(h, EE_UNITS_CG_FIRING_HIGH, unit, 0, 0) != 0),
-            _ => 0,
-        }
-    }
-}
-
-/// `EECombatStep(kind, unit, goal, target)`: the goal's step (goals.rs `step`) over the record and the operations;
-/// its CBGS record.
-pub fn step<H: CgHost + ?Sized>(h: &mut H, kind: i32, unit: u64, goal: u64, target: u64) {
-    let mut i = h.fill_step(kind, unit, target);
-    crate::combat::goals::step(&mut i, &mut Steps { h, kind, unit, goal });
-    h.capture_step(&i);
-}
-
-#[cfg(not(test))]
-pub use game::ee_units_cg_condition;
 
 #[cfg(not(test))]
 pub(crate) mod game {
     use super::*;
+    use crate::combat::{
+        cg_query::*,
+        cg_view,
+        goals::{self, Actions, CombatGoal, Triggers},
+        store,
+        world_views::{inspect_or_global, stats_in, write_unit_for},
+    };
+    use crate::units::{cu_body::game::Game, ucn_noted};
+    use crate::world::game_hooks::GameWorld;
+    use crate::world::view::UnitView;
 
-    struct Game;
+    #[derive(Clone, Copy)]
+    pub(crate) struct GoalConditionCall {
+        pub kind: CombatGoal,
+        pub unit: u64,
+        pub event: u32,
+        pub target: u64,
+        pub goal: u64,
+        pub class: u64,
+    }
 
-    impl CgHost for Game {
-        fn cg(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
-            crate::combat::cg_view::cg_plain(op, unit, a, b, c, f).unwrap_or(0)
+    #[derive(Clone, Copy)]
+    pub(crate) struct GoalStepCall {
+        pub kind: CombatGoal,
+        pub unit: u64,
+        pub goal: u64,
+        pub target: u64,
+    }
+
+    struct Context<'a> {
+        owner: Option<&'a dyn GameWorld>,
+        kind: CombatGoal,
+        unit: u64,
+        goal: u64,
+        class: u64,
+        event: u32,
+        impact: u64,
+    }
+
+    fn class_of(owner: Option<&dyn GameWorld>, unit: u64) -> Option<u64> {
+        inspect_or_global(owner, |w| UnitView::from_world_handle(w, unit)?.class_in(w).map(|k| k.handle()))
+    }
+    fn complex_of(owner: Option<&dyn GameWorld>, target: u64) -> u64 {
+        inspect_or_global(owner, |w| UnitView::from_world_handle(w, target).map_or(0, |t| t.complex_unit_handle_in(w)))
+    }
+
+    impl Context<'_> {
+        fn inspect<R>(&self, f: impl FnOnce(&crate::World) -> R) -> R {
+            inspect_or_global(self.owner, f)
         }
-        fn location(&mut self, unit: u64) -> [[f32; 4]; 4] {
-            crate::combat::cg_view::cg_location(unit)
-        }
-        fn set_transformation(&mut self, unit: u64, m: &GeTransformation) {
-            crate::combat::cg_view::cg_set_transformation(unit, m);
-        }
-        fn ground_target(&mut self, goal: u64) -> [f32; 3] {
-            let p = crate::combat::goal_objects::ee_combat_ground_target_point(goal);
-            [p.x, p.y, p.z]
-        }
-        fn fill_condition(
-            &mut self,
-            kind: i32,
-            unit: u64,
-            event: u32,
-            target: u64,
-            complex: u64,
-        ) -> EeCombatConditionIn {
-            let mut i = EeCombatConditionIn::default();
-            crate::combat::world_views::read_world(|w| {
-                crate::combat::store::fill_condition(w, &mut i, kind, unit, event, target, complex);
-            });
-            i
-        }
-        fn fill_step(&mut self, kind: i32, unit: u64, target: u64) -> EeCombatStepIn {
-            let mut i = EeCombatStepIn::default();
-            crate::combat::world_views::read_world(|w| {
-                crate::combat::store::fill_step(w, &mut i, kind, unit, target);
-            });
-            i
-        }
-        fn base_condition(&mut self, class: u64, unit: u64, event: u32) -> i32 {
-            crate::units::cls_host::ee_units_cls_base_condition(class, unit, event)
-        }
-        fn targetable(&mut self, unit: u64, class: u64) -> bool {
-            crate::units::uu_ffi::ee_units_uu_targetable(unit, class, 0) != 0
-        }
-        fn line_blocked(&mut self, unit: u64, target: u64) -> bool {
-            crate::units::uu_line::line_blocked_in_game(unit, target)
-        }
-        fn capture_condition(&mut self, i: &EeCombatConditionIn, o: &EeCombatConditionOut) {
-            crate::combat::capture_fold::ee_combat_capture_condition(i, o);
-        }
-        fn capture_step(&mut self, i: &EeCombatStepIn) {
-            if !crate::app::capture_record::active() {
-                return;
+        fn target(&self) -> u64 {
+            if self.kind == CombatGoal::Heal {
+                crate::combat::goal_heal::heal_target_for(self.owner, self.goal)
+            } else {
+                crate::combat::goal_attack::attack_of_for(self.owner, self.goal).target
             }
-            crate::app::capture_record::commit(TAG_CBGS, &crate::combat::captured::bytes_of(i));
+        }
+        fn faces_target(&self, target: u64, tolerance: bool) -> bool {
+            class_of(self.owner, self.unit)
+                .is_some_and(|class| ucn_noted::ee_units_ucn_faces_target(class, self.unit, target, tolerance))
         }
     }
 
-    /// `EECombatCondition`
-    pub fn ee_units_cg_condition(kind: i32, unit: u64, event: u32, target: u64, goal: u64, class: u64) -> i32 {
-        condition(&mut Game, kind, unit, event, target, goal, class)
+    impl Triggers for Context<'_> {
+        fn line_of_sight(&mut self) -> f32 {
+            self.inspect(|w| {
+                let u = UnitView::from_world_handle(w, self.unit)?;
+                Some(stats_in(w, &u)?.upgrade().fields.mLineOfSight + u.sight())
+            })
+            .unwrap_or_default()
+        }
+        fn in_range_to_hit(&mut self) -> bool {
+            let unit = self.unit;
+            let target = self.target();
+            crate::combat::cg_context::with_stored_query_for(self.owner, unit, 0, |h| {
+                crate::combat::leaves::in_range_to_hit(h, unit, target)
+            })
+        }
+        fn in_reach(&mut self) -> bool {
+            crate::units::u12a_small::is_in_reach(Default::default(), &mut Game::default(), self.unit, self.target())
+        }
+        fn seen(&mut self) -> bool {
+            let player = self
+                .inspect(|w| UnitView::from_world_handle(w, self.unit)?.player_in(w).map(|p| p.handle()))
+                .unwrap_or(0);
+            is_seen_by_for(self.owner, self.target(), player, self.kind == CombatGoal::Heal)
+        }
+        fn faces_arch(&mut self) -> bool {
+            self.faces_target(self.target(), true)
+        }
+        fn faces(&mut self) -> bool {
+            self.faces_target(self.target(), false)
+        }
+        fn faces_moving(&mut self) -> bool {
+            self.faces_target(complex_of(self.owner, self.target()), true)
+        }
+        fn distance_squared(&mut self) -> f32 {
+            use crate::units::unit_geom::{distance_squared_y_first, physical_xy, target_xy};
+            use crate::world::goal::GoalKind;
+            self.inspect(|w| {
+                let target =
+                    match (self.kind == CombatGoal::Heal, crate::combat::goal_objects::goal_kind_in(w, self.goal)) {
+                        (true, Some(GoalKind::Heal(heal))) => heal.target,
+                        (false, Some(GoalKind::AttackUnit(attack))) => attack.target,
+                        _ => 0,
+                    };
+                let from = physical_xy(w.units().get_by_handle(self.unit));
+                distance_squared_y_first(from, target_xy(w, w.units().get_by_handle(target)))
+            })
+        }
+        fn bordering(&mut self) -> bool {
+            crate::units::cu_small::reach(&mut Game::default(), self.unit, self.target(), true)
+        }
+        fn line_blocked(&mut self) -> bool {
+            crate::units::uu_line::line_blocked_for(self.owner, self.unit, self.target())
+        }
+        fn gate_closed(&mut self) -> bool {
+            gate_closed_for(self.owner, self.unit, self.goal)
+        }
+        fn still_reachable(&mut self) -> bool {
+            still_reachable_for(self.owner, self.unit, self.goal)
+        }
+        fn enemy_in_range(&mut self) -> bool {
+            enemy_within_range_for(self.owner, self.unit)
+        }
+        fn base(&mut self) -> i32 {
+            match self.kind {
+                CombatGoal::Heal => i32::from(heal_location_condition(
+                    self.event,
+                    || GeTransformation { m: cg_view::cg_location_for(self.owner, self.unit) },
+                    |m| cg_view::cg_set_transformation(self.unit, m),
+                )),
+                CombatGoal::Torpedo => condition_for_owner(
+                    self.owner,
+                    GoalConditionCall {
+                        kind: CombatGoal::Missile,
+                        unit: self.unit,
+                        event: self.event,
+                        target: shot_target_for(self.owner, self.unit),
+                        goal: 0,
+                        class: self.class,
+                    },
+                ),
+                _ => crate::units::cls_host::ee_units_cls_base_condition(self.class, self.unit, self.event),
+            }
+        }
+        fn can_reach_tile(&mut self) -> bool {
+            let p = crate::combat::goal_objects::ground_target_point_for(self.owner, self.goal);
+            let (x, y) = ground_tile(p.x, p.y);
+            crate::units::cu_world::can_reach_tile(&mut Game::default(), self.unit, x, y)
+        }
+        fn faces_point(&mut self) -> bool {
+            class_of(self.owner, self.unit).is_some_and(|class| {
+                let p = crate::combat::goal_objects::ground_target_point_for(self.owner, self.goal);
+                ucn_noted::ee_units_ucn_faces_point(class, self.unit, p.x, p.y, true)
+            })
+        }
+        fn heal_in_range(&mut self) -> bool {
+            heal_in_range_for(self.owner, self.unit, self.target())
+        }
+        fn repairable(&mut self) -> bool {
+            let target = self.target();
+            self.inspect(|w| {
+                let u = UnitView::from_world_handle(w, target)?;
+                let hp = u.hit_points();
+                Some(hp > 0 && hp < stats_in(w, &u)?.max_hit_points() && u.is_built())
+            })
+            .unwrap_or(false)
+        }
+        fn impact_unit(&mut self) -> bool {
+            self.impact = ucn_noted::ee_units_ucn_impact_unit(self.unit);
+            self.impact != 0
+        }
+        fn targetable(&mut self) -> bool {
+            crate::units::uu_ffi::ee_units_uu_targetable(
+                self.unit,
+                class_of(self.owner, self.impact).unwrap_or_default(),
+                0,
+            ) != 0
+        }
+        fn ground_impact(&mut self) -> bool {
+            crate::units::uck_dispatch::game::check_impact(self.class, self.unit, false)
+        }
+        fn water_impact(&mut self) -> bool {
+            crate::units::uck_dispatch::game::check_impact(self.class, self.unit, true)
+        }
+    }
+    impl Actions for Context<'_> {
+        fn physics_action(&mut self, action: i32) {
+            write_unit_for(self.owner, self.unit, |u| u.complex.mCurrentPhysicsAction = action as u32);
+        }
+        fn faces(&mut self) -> bool {
+            self.faces_target(self.target(), false)
+        }
+        fn animation(&mut self) -> i32 {
+            self.inspect(|w| {
+                UnitView::from_world_handle(w, self.unit).map_or(0, |u| u.complex_fields().mAnimation as i32)
+            })
+        }
+        fn set_animation(&mut self, index: i32) {
+            crate::units::cu_body::set_animation(&mut Game::default(), self.unit, i64::from(index), -1, false);
+        }
+        fn drop_path(&mut self) {
+            crate::units::waypoints::ee_units_waypoints_drop(self.unit);
+        }
+        fn retarget_gate(&mut self) {
+            crate::units::goal_obj::invoke(self.goal, crate::units::rust_goal::GoalAction::RetargetGate, (0, 0));
+        }
+        fn shot_frames(&mut self, source: goals::ShotSource) -> (i32, i32) {
+            let (set, model) = self.inspect(|w| {
+                let u = w.units().get_by_handle(self.unit);
+                let set = match source {
+                    goals::ShotSource::Unit => crate::units::uc_anim::UnitGraphic::attack_set(w, u) as i32,
+                    goals::ShotSource::Ground { over_walls: true } if u.is_some_and(|u| u.complex.mIsFiringHigh) => {
+                        goals::HIGH_FIRING_ANIMATION
+                    }
+                    goals::ShotSource::Ground { .. } => 0,
+                };
+                (set, crate::units::host_fwd::UnitModel::linked(w, u))
+            });
+            let sound = model.assets.graphics.fields(model.handle).map_or(0, |g| g.mSound1Frames[set as usize] as i32);
+            (set, sound)
+        }
+        fn frame(&mut self) -> i32 {
+            self.inspect(|w| UnitView::from_world_handle(w, self.unit).map_or(0, |u| u.model_frame_in(w) as i32))
+        }
+        fn fire_shot(&mut self) {
+            if let Some(class) = class_of(self.owner, self.unit) {
+                ucn_noted::ee_units_ucn_fire_shot(class, self.unit);
+            }
+        }
+        fn reload_timer(&mut self, time: i32) {
+            crate::units::cu_world::refresh_reload_timer(self.unit, crate::combat::world::ReloadSource::Goal(time));
+        }
+        fn search_timer(&mut self, time: i32) {
+            write_unit_for(self.owner, self.unit, |u| {
+                if u.complex.mTargetSearchTimer != time {
+                    u.complex.mTargetSearchTimer = time;
+                }
+            });
+        }
+        fn path_attempts(&mut self, count: i32) {
+            crate::units::goal_calls::ee_units_goal_set_path_attempts(self.goal, count);
+        }
     }
 
-    /// `EECombatStep`
-    pub fn ee_units_cg_step(kind: i32, unit: u64, goal: u64, target: u64) {
-        step(&mut Game, kind, unit, goal, target)
+    pub(crate) fn condition_for_owner(owner: Option<&dyn GameWorld>, call: GoalConditionCall) -> i32 {
+        let GoalConditionCall { kind, unit, event, target, goal, class } = call;
+        let mut record = goals::EeCombatConditionIn::default();
+        let recording = inspect_or_global(owner, |w| {
+            let complex = if target == 0 {
+                0
+            } else {
+                UnitView::from_world_handle(w, target).map_or(0, |u| u.complex_unit_handle_in(w))
+            };
+            store::fill_condition(w, &mut record, kind as i32, unit, event, target, complex);
+            record.human = i32::from(
+                w.units()
+                    .get_by_handle(unit)
+                    .and_then(|u| u.rts.mPlayer)
+                    .and_then(|id| crate::world::PlayerView::from_slot_in(w, id))
+                    .is_some_and(|p| p.player().is_human()),
+            );
+            w.shared.recording.active().then(|| w.shared.recording.clone())
+        });
+        if kind == CombatGoal::AttackUnit {
+            let attack = crate::combat::goal_attack::attack_of_for(owner, goal);
+            record.goal_tile = attack.tile;
+            record.convert = i32::from(attack.convert != 0);
+        }
+        let mut ctx = Context { owner, kind, unit, goal, class, event, impact: 0 };
+        let out = goals::condition(kind, &mut record, &mut ctx);
+        if out.action == goals::EE_COMBAT_CONDITION_ATTACK_IMPACT_UNIT {
+            let new = crate::units::goal_calls::attack(false, unit, ctx.impact, false);
+            crate::units::goals::ee_units_unit_set_goal(unit, new, false, 0);
+        }
+        if let Some(recording) = recording {
+            crate::combat::capture_fold::capture_condition(&recording, &record, &out);
+        }
+        out.result
+    }
+
+    pub(crate) fn condition(kind: CombatGoal, unit: u64, event: u32, target: u64, goal: u64, class: u64) -> i32 {
+        condition_for_owner(None, GoalConditionCall { kind, unit, event, target, goal, class })
+    }
+
+    pub(crate) fn step_for_owner(owner: Option<&dyn GameWorld>, call: GoalStepCall) {
+        let GoalStepCall { kind, unit, goal, target } = call;
+        let mut record = goals::EeCombatStepIn::default();
+        let recording = inspect_or_global(owner, |w| {
+            store::fill_step(w, &mut record, kind as i32, unit, target);
+            w.shared.recording.active().then(|| w.shared.recording.clone())
+        });
+        goals::step(kind, &mut record, &mut Context { owner, kind, unit, goal, class: 0, event: 0, impact: 0 });
+        if let Some(recording) = recording {
+            recording.commit(TAG_CBGS, &crate::combat::captured::bytes_of(&record));
+        }
     }
 }
 

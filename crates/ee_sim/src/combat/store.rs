@@ -9,12 +9,16 @@ use crate::combat::walks::EeCombatHandle;
 
 /// Keep related record lookups on one world borrow. Host tests can provide their own
 /// isolated world without installing a simulation or changing another test's reads.
-pub(super) fn read_records<R>(#[cfg(test)] fixture: Option<&crate::World>, read: impl FnOnce(&crate::World) -> R) -> R {
+pub(super) fn read_records<R>(
+    owner: Option<&dyn crate::world::game_hooks::GameWorld>,
+    #[cfg(test)] fixture: Option<&crate::World>,
+    read: impl FnOnce(&crate::World) -> R,
+) -> R {
     #[cfg(test)]
     if let Some(world) = fixture {
         return read(world);
     }
-    crate::combat::world_views::read_world(read)
+    crate::combat::world_views::inspect_or_global(owner, read)
 }
 
 /// Fields used by combat queries and goal evaluation.
@@ -46,30 +50,30 @@ pub struct EeCombatStoredUnit {
     pub land_building: u8,
     /// `mGoalState->mKind`, -1 for none
     pub goal_kind: i32,
-    pub tile_x: i64,
-    pub tile_y: i64,
-    pub hit_points: i64,
-    /// -1: no class
-    pub unit_type: i64,
-    pub category: i64,
+    pub tile_x: i32,
+    pub tile_y: i32,
+    pub hit_points: i32,
+    /// No class is distinct from a class with a full-width type ID.
+    pub unit_type: Option<u32>,
+    pub category: u32,
     /// `mCommand ? mCommand->mType : 0`
-    pub command: i64,
+    pub command: u32,
     /// the location's x, y, z as float bits
     pub location: [u32; 3],
     /// `mVelocity`, the class's `GetHealThreshold()` (0: no class) as float bits
     pub velocity: u32,
     pub heal_threshold: u32,
-    pub target_search_timer: i64,
-    pub reload_timer: i64,
-    pub rotting_away_time: i64,
-    pub flight_time: i64,
+    pub target_search_timer: i32,
+    pub reload_timer: i32,
+    pub rotting_away_time: i32,
+    pub flight_time: i32,
     /// `mCloaked` (the cloak's timer, an `unsigned long`)
-    pub cloak_timer: i64,
+    pub cloak_timer: u32,
     /// the class's `mFamily`, `mCloakRadius` (0: no class)
-    pub family: i64,
-    pub cloak_radius: i64,
+    pub family: u32,
+    pub cloak_radius: i32,
     /// `EEUnit::mResourceAmount`
-    pub resource_amount: i64,
+    pub resource_amount: i32,
     /// `mStats` (the `EEUnitClassUpgrade*`'s address, 0: none): the stats table's key ([`stats_of_in`])
     pub stats: u64,
 }
@@ -84,10 +88,10 @@ pub struct EeCombatStoredStats {
     pub max_velocity: u32,
     pub attack: u32,
     /// `mFlightTime`, `mReloadTime`, `mMaxHitPoints`, `mHealingPoints`
-    pub flight_time: i64,
-    pub reload_time: i64,
-    pub max_hit_points: i64,
-    pub healing_points: i64,
+    pub flight_time: i32,
+    pub reload_time: i32,
+    pub max_hit_points: i32,
+    pub healing_points: i32,
     /// `mArmor[6]` (float bits)
     pub armor: [u32; 6],
     /// `mCanFireOverWalls`
@@ -109,8 +113,8 @@ pub struct EeCombatStoredPlayer {
 }
 
 /// `EEUnitClass::IsCrusader()`'s unit types (`kUnitTypeInf04ShortSwordCrusader` .. `kUnitTypeCav06KnightCrusader`).
-const CRUSADER_FIRST: u64 = 0x2e6;
-const CRUSADER_LAST: u64 = 0x2e9;
+const CRUSADER_FIRST: u32 = 0x2e6;
+const CRUSADER_LAST: u32 = 0x2e9;
 
 /// The record of a unit object in `w` (`None` for 0 or unknown; in unit tests checks the fixture's overrides first).
 pub fn unit_of_in(w: &crate::World, object: EeCombatHandle) -> Option<EeCombatStoredUnit> {
@@ -129,27 +133,27 @@ pub fn unit_of_in(w: &crate::World, object: EeCombatHandle) -> Option<EeCombatSt
         id: u.rts.mUnitID,
         object_kind,
         goal_kind: -1,
-        unit_type: -1,
-        category: -1,
-        tile_x: i64::from(u.rts.mTileX),
-        tile_y: i64::from(u.rts.mTileY),
+        unit_type: None,
+        category: u32::MAX,
+        tile_x: u.rts.mTileX,
+        tile_y: u.rts.mTileY,
         ..Default::default()
     };
     if object_kind >= crate::units::kinds::EE_OBJECT_UNIT {
         out.complex =
             if u.unit.mComplexUnit.is_some() { EE_COMBAT_STORED_COMPLEX_SELF } else { EE_COMBAT_STORED_COMPLEX_NONE };
-        out.hit_points = i64::from(u.unit.mHitPoints);
-        out.resource_amount = i64::from(u.unit.mResourceAmount);
+        out.hit_points = u.unit.mHitPoints;
+        out.resource_amount = u.unit.mResourceAmount;
         out.stats = crate::ids::StatsHandle::opt_u64(u.unit.mStats);
         if let Some(cls) = u.unit.mUnitClass.and_then(|cid| w.class(cid)) {
             let cf = &cls.fields;
-            out.category = i64::from(cf.mCategory);
-            out.unit_type = i64::from(cf.mUnitType);
+            out.category = cf.mCategory;
+            out.unit_type = Some(cf.mUnitType);
             out.domains = cf.mDomains;
             out.land_building = u8::from(cf.mIsLandBuildingClass);
-            out.family = i64::from(cf.mFamily);
-            out.cloak_radius = i64::from(cf.mCloakRadius);
-            out.crusader = u8::from((CRUSADER_FIRST..=CRUSADER_LAST).contains(&(cf.mUnitType as u64)));
+            out.family = cf.mFamily;
+            out.cloak_radius = cf.mCloakRadius;
+            out.crusader = u8::from((CRUSADER_FIRST..=CRUSADER_LAST).contains(&cf.mUnitType));
             out.paratrooper_bomber = u8::from(cf.mIsParatrooperBomber);
             out.heal_threshold = cf.mHealThreshold.to_bits();
             out.class_flags = (if cf.mIsWall { crate::units::store::EE_UNIT_CLASS_WALL } else { 0 })
@@ -169,16 +173,15 @@ pub fn unit_of_in(w: &crate::World, object: EeCombatHandle) -> Option<EeCombatSt
             Some(gid) => i32::from(w.goals().get(gid).map_or(0, |g| g.kind)),
         };
         let cmd = crate::ids::ActionHandle::opt_raw(u.complex.mCommand) as u64;
-        out.command =
-            if cmd == 0 { 0 } else { i64::from(crate::units::script::action_kind_in(&w.scripts, cmd).unwrap_or(0)) };
+        out.command = if cmd == 0 { 0 } else { crate::units::script::action_kind_in(&w.scripts, cmd).unwrap_or(0) };
         let m = u.physical_model.location.m;
         out.location = [m[0][3].to_bits(), m[1][3].to_bits(), m[2][3].to_bits()];
         out.velocity = u.complex.mVelocity.to_bits();
-        out.target_search_timer = i64::from(u.complex.mTargetSearchTimer);
-        out.reload_timer = i64::from(u.complex.mReloadTimer);
-        out.rotting_away_time = i64::from(u.complex.mRottingAwayTime);
-        out.flight_time = i64::from(u.complex.mFlightTime);
-        out.cloak_timer = i64::from(u.complex.mCloaked);
+        out.target_search_timer = u.complex.mTargetSearchTimer;
+        out.reload_timer = u.complex.mReloadTimer;
+        out.rotting_away_time = u.complex.mRottingAwayTime;
+        out.flight_time = u.complex.mFlightTime;
+        out.cloak_timer = u.complex.mCloaked;
     }
     Some(out)
 }
@@ -208,18 +211,18 @@ pub fn stats_of_in(w: &crate::World, object: u64) -> Option<EeCombatStoredStats>
     if let Some(s) = w.combat_records.stats.get(&object).copied() {
         return Some(s);
     }
-    let s = crate::units::stats::stats_from_fields(&w.upgrade(object)?.fields);
+    let s = &w.upgrade(object)?.fields;
     Some(EeCombatStoredStats {
-        scale: s.scale,
-        range: s.range,
-        max_velocity: s.max_velocity,
-        attack: s.attack,
-        flight_time: s.flight_time,
-        reload_time: s.reload_time,
-        max_hit_points: s.max_hit_points,
-        healing_points: s.healing_points,
-        armor: s.armor,
-        can_fire_over_walls: s.can_fire_over_walls,
+        scale: s.mScale.to_bits(),
+        range: s.mRange.to_bits(),
+        max_velocity: s.mMaxVelocity.to_bits(),
+        attack: s.mAttack.to_bits(),
+        flight_time: s.mFlightTime,
+        reload_time: s.mReloadTime,
+        max_hit_points: s.mMaxHitPoints,
+        healing_points: s.mHealingPoints,
+        armor: s.mArmor.map(f32::to_bits),
+        can_fire_over_walls: u8::from(s.mCanFireOverWalls),
     })
 }
 
@@ -249,28 +252,28 @@ pub fn fill_condition(
     let u = unit_of_in(w, unit).unwrap_or_default();
     i.unit_id = u.id;
     i.goal_kind = u.goal_kind;
-    i.reload_timer = u.reload_timer as i32;
+    i.reload_timer = u.reload_timer;
     i.herd = i32::from(u.herd);
     i.crusader = i32::from(u.crusader);
     i.paratrooper_bomber = i32::from(u.paratrooper_bomber);
     i.heal_threshold = f32::from_bits(u.heal_threshold);
-    i.cloaked = u.cloak_timer as u32;
-    i.flight_time = u.flight_time as i32;
+    i.cloaked = u.cloak_timer;
+    i.flight_time = u.flight_time;
     if let Some(s) = stats_of_in(w, u.stats) {
         i.range = f32::from_bits(s.range);
-        i.reload_time = s.reload_time as i32;
+        i.reload_time = s.reload_time;
         i.fire_over_walls = i32::from(s.can_fire_over_walls);
-        i.flight_time_max = s.flight_time as i32;
+        i.flight_time_max = s.flight_time;
     }
     let Some(t) = unit_of_in(w, target) else { return };
     i.has_target = 1;
     if let Some(s) = stats_of_in(w, t.stats) {
         i.target_attack = f32::from_bits(s.attack);
-        i.target_max_hp = s.max_hit_points as i32;
+        i.target_max_hp = s.max_hit_points;
     }
     i.target_id = t.id;
-    i.target_hp = t.hit_points as i32;
-    i.target_tile = [t.tile_x as i32, t.tile_y as i32];
+    i.target_hp = t.hit_points;
+    i.target_tile = [t.tile_x, t.tile_y];
     if let Some(c) = unit_of_in(w, complex) {
         i.target_complex = 1;
         i.target_velocity = f32::from_bits(c.velocity);
@@ -286,10 +289,10 @@ pub fn fill_condition(
         i.target_enemy = i32::from(at_war_in(w, u.player, other.id));
         i.target_enemy_of = i32::from(at_war_in(w, t.player, own.id));
     }
-    if t.unit_type != -1 {
-        i.target_cloak_radius = t.cloak_radius as i32;
-        i.target_family = t.family as u32;
-        i.target_category = t.category as u32;
+    if t.unit_type.is_some() {
+        i.target_cloak_radius = t.cloak_radius;
+        i.target_family = t.family;
+        i.target_category = t.category;
         i.target_land_building = i32::from(t.land_building);
     }
 }
@@ -299,11 +302,11 @@ pub fn fill_condition(
 pub fn fill_step(w: &crate::World, i: &mut EeCombatStepIn, kind: i32, unit: EeCombatHandle, target: EeCombatHandle) {
     *i = EeCombatStepIn { kind, ..Default::default() };
     let u = unit_of_in(w, unit).unwrap_or_default();
-    i.command = u.command as u32;
+    i.command = u.command;
     i.unit_id = u.id;
     i.target_id = unit_of_in(w, target).map_or(0, |t| t.id);
     if let Some(s) = stats_of_in(w, u.stats) {
-        i.reload_time = s.reload_time as i32;
+        i.reload_time = s.reload_time;
         i.fire_over_walls = i32::from(s.can_fire_over_walls);
     }
 }
@@ -314,12 +317,12 @@ pub fn fill_step(w: &crate::World, i: &mut EeCombatStepIn, kind: i32, unit: EeCo
 pub fn fill_heal_work(w: &crate::World, i: &mut EeCombatHealWorkIn, unit: EeCombatHandle, target: EeCombatHandle) {
     *i = EeCombatHealWorkIn::default();
     let u = unit_of_in(w, unit).unwrap_or_default();
-    i.command = u.command as u32;
-    i.healing = stats_of_in(w, u.stats).map_or(0, |s| s.healing_points as i32);
+    i.command = u.command;
+    i.healing = stats_of_in(w, u.stats).map_or(0, |s| s.healing_points);
     let Some(t) = unit_of_in(w, target) else { return };
     i.has_target = 1;
-    i.target_hp = t.hit_points as i32;
-    i.max_hp = stats_of_in(w, t.stats).map_or(0, |s| s.max_hit_points as i32);
+    i.target_hp = t.hit_points;
+    i.max_hp = stats_of_in(w, t.stats).map_or(0, |s| s.max_hit_points);
     i.same_player = i32::from(u.player == t.player);
     if i.same_player == 0 && t.player != 0 && u.player != 0 {
         let own = player_of_in(w, u.player).unwrap_or_default();

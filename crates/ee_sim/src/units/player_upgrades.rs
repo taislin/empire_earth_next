@@ -1,9 +1,6 @@
 //! Player-owned upgrades and class queries. The world owns the backing
 //! classes and upgrades, including staged players during a reload.
 
-use crate::units::player::EeUnitsPlayerIo;
-use crate::units::player_save::EeUnitsPlayerSaveIo;
-
 /// The number of slots (the vector's `size()`).
 pub fn slots(player: u64) -> usize {
     crate::units::player::with_player(player, |p| p.objects.upgrades.len()).unwrap_or(0)
@@ -30,273 +27,356 @@ pub fn upgrade(player: u64, class: i64) -> u64 {
     usize::try_from(class).map_or(0, |c| at(player, c))
 }
 
-/// `EEUnitClassCount()`: number of slots in `World`'s unit-class table.
-fn class_count() -> usize {
-    crate::world::unit_class::class_table_len()
+/// A save can refer to a hole in the class table. Bounds alone gate the
+/// player's upgrade, while class presence gates media and definition reads.
+pub(super) struct ClassSlot {
+    pub count: usize,
+    pub handle: u64,
+    pub details: Option<(u32, i32)>,
+    pub(super) upgrade: u64,
 }
 
-/// The body host's statement `op` of player `p` (EEPlayer.cpp `ee_units_player_body_host`).
-pub fn body(op: i32, p: u64, b: i64) -> Option<i64> {
-    if !crate::world::game_hooks::is_installed() {
-        return None;
+pub(super) struct SlotAt(pub usize);
+
+impl PlayerQuery for SlotAt {
+    type Output = ClassSlot;
+    fn read(self, world: &crate::World, player: u64) -> ClassSlot {
+        let index = self.0;
+        let table = world.unit_classes();
+        let count = table.len();
+        let class = u16::try_from(index).ok().and_then(|id| table.get(crate::ids::ClassId::new(id)));
+        let upgrade = if player != 0 && index < count {
+            world.player_by_handle(player).and_then(|p| p.objects.upgrades.get(index)).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        ClassSlot {
+            count,
+            handle: class.map_or(0, crate::world::UnitClass::as_handle),
+            details: class.map(|c| (c.fields.mUnitType, c.fields.mIsComplex)),
+            upgrade,
+        }
     }
-    use crate::units::player_body::{
-        EE_UNITS_PLAYER_BODY_CLASS_STATS, EE_UNITS_PLAYER_BODY_UPGRADES_CLEAR, EE_UNITS_PLAYER_BODY_UPGRADES_RESIZE,
-    };
-    use crate::units::player_rest::{EE_UNITS_PLAYER_BODY_UPGRADE_AT, EE_UNITS_PLAYER_BODY_UPGRADE_SLOTS};
-    Some(match op {
-        EE_UNITS_PLAYER_BODY_UPGRADE_SLOTS => slots(p) as i64,
-        EE_UNITS_PLAYER_BODY_UPGRADE_AT => at(p, b as usize) as i64,
-        EE_UNITS_PLAYER_BODY_UPGRADES_RESIZE => {
-            resize(p, b as usize);
-            0
-        }
-        EE_UNITS_PLAYER_BODY_UPGRADES_CLEAR => {
-            clear(p);
-            0
-        }
-        // the class's upgrade, none past the classes (EEPlayer.cpp's EEPlayerClassStats)
-        EE_UNITS_PLAYER_BODY_CLASS_STATS => {
-            let class = b as u32 as usize;
-            if class < class_count() {
-                at(p, class) as i64
-            } else {
-                0
-            }
-        }
-        _ => return None,
-    })
 }
 
-/// One class or upgrade read. The class slot and an upgrade's linked class may
-/// differ during reload, so each query follows the same link as its caller.
+use super::player::{Class, Improvement, PlayerQuery};
+
+/// ResearchAll skips empty class slots, but still drops queued improvements
+/// for classes without a player upgrade. Resolve both from the same world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Query {
-    Class,
-    Level,
-    Improvement,
-    Cost,
-    Values,
-    UpgradeType,
-    Pay,
-    Produce,
-    UnitNode,
+pub struct ResearchClass {
+    pub index: usize,
+    pub class: u64,
+    pub upgrade: u64,
 }
 
-/// Only copied values leave the world. Payment, production and table reads can
-/// then run without lending a player or unit to external code.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Reply {
-    Answer(i64),
-    Node { tree: Option<crate::ids::TechTreeId>, technology: i32 },
-    Factors { table: usize, index: usize, found: bool },
-    Payment { class: u64, improvement: i32 },
-    Production { class: u64, complex: u64, made: u64 },
+struct NextResearch(usize);
+impl PlayerQuery for NextResearch {
+    type Output = Option<ResearchClass>;
+
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        let table = world.unit_classes();
+        let (index, class) = (self.0..table.len()).find_map(|i| Some((i, table.handle_at(i)?)))?;
+        let upgrade = world.player_by_handle(player).and_then(|p| p.objects.upgrades.get(index)).copied().unwrap_or(0);
+        Some(ResearchClass { index, class, upgrade })
+    }
 }
 
-impl Query {
-    pub(crate) fn decode(code: i32) -> Option<Self> {
-        use crate::units::player::*;
-        use crate::units::player_units::{
-            EE_UNITS_PLAYER_PRODUCE, EE_UNITS_PLAYER_UNIT_NODE, EE_UNITS_PLAYER_UPGRADE_TYPE,
-            EE_UNITS_PLAYER_UPGRADE_VALUES,
-        };
-        Some(match code {
-            EE_UNITS_PLAYER_CLASS => Self::Class,
-            EE_UNITS_PLAYER_LEVEL => Self::Level,
-            EE_UNITS_PLAYER_IMPROVEMENT => Self::Improvement,
-            EE_UNITS_PLAYER_IMPROVEMENT_COST => Self::Cost,
-            EE_UNITS_PLAYER_UPGRADE_VALUES => Self::Values,
-            EE_UNITS_PLAYER_UPGRADE_TYPE => Self::UpgradeType,
-            EE_UNITS_PLAYER_PAY_IMPROVEMENT => Self::Pay,
-            EE_UNITS_PLAYER_PRODUCE => Self::Produce,
-            EE_UNITS_PLAYER_UNIT_NODE => Self::UnitNode,
-            _ => return None,
+pub fn next_research_class(player: u64, start: usize) -> Option<ResearchClass> {
+    NextResearch(start).query(player)
+}
+
+/// Resume a player's upgrade walk after a health change. Player slots and
+/// the class table can change while the game applies the previous factor.
+#[derive(Debug, Clone, Copy)]
+pub struct HealthUpgrade {
+    pub index: usize,
+    pub upgrade: u64,
+    pub unit_type: u32,
+    pub factor: f32,
+}
+
+struct NextUpgrade(usize);
+impl NextUpgrade {
+    fn find(self, world: &crate::World, player: u64) -> Option<(usize, u64, Option<crate::ids::ClassId>)> {
+        let upgrades = &world.player_by_handle(player)?.objects.upgrades;
+        upgrades
+            .iter()
+            .take(world.class_count())
+            .enumerate()
+            .skip(self.0)
+            .find_map(|(index, &handle)| Some((index, handle, world.upgrade(handle)?.class_id())))
+    }
+}
+
+impl PlayerQuery for NextUpgrade {
+    type Output = Option<HealthUpgrade>;
+    fn read(self, world: &crate::World, player: u64) -> Self::Output {
+        let (index, upgrade, class) = self.find(world, player)?;
+        let unit_type = class.map_or(0, |id| u32::from(id.raw()));
+        let factor = super::player_civ::variant_factor(world, unit_type);
+        Some(HealthUpgrade { index, upgrade, unit_type, factor })
+    }
+}
+
+pub fn next_upgrade(player: u64, start: usize) -> Option<HealthUpgrade> {
+    NextUpgrade(start).query(player)
+}
+
+/// Keep only identifiers across a loader callback. The unit type for
+/// unloading is read afterwards from the original upgrade, as in LoadAllClassMedia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadedClass {
+    pub index: usize,
+    pub stats: u64,
+    pub class: u64,
+}
+
+pub(super) struct RecordLoadedClass {
+    pub player: u64,
+    pub media: LoadedClass,
+}
+impl RecordLoadedClass {
+    pub fn record(self, world: &mut crate::World) {
+        let kind = world
+            .upgrade(self.media.stats)
+            .and_then(|u| world.class(u.class_id()?))
+            .map_or(0, |class| class.fields.mUnitType as u64);
+        let lists = world
+            .player_by_handle_mut(self.player)
+            .and_then(|p| p.lists.as_deref_mut())
+            .expect("live player for mLists");
+        // SoundClasses holds plain type ids, with no retain or deduplication.
+        lists[super::player_lists::PlayerList::SoundClasses].push(kind);
+    }
+}
+#[cfg(not(test))]
+impl super::player_native::PlayerMutation for RecordLoadedClass {
+    type Output = ();
+    fn apply_in(self, w: &mut crate::World) {
+        self.record(w)
+    }
+}
+
+/// Returns the next slot with live media. Re-enter at the following index
+/// after a media callback since the callback can change the table.
+pub(super) struct LoadedMedia(pub usize);
+impl PlayerQuery for LoadedMedia {
+    type Output = Option<LoadedClass>;
+    fn read(self, w: &crate::World, player: u64) -> Self::Output {
+        let upgrades = &w.player_by_handle(player)?.objects.upgrades;
+        let end = w.unit_classes().len().min(upgrades.len());
+        upgrades.get(self.0..end)?.iter().enumerate().find_map(|(i, &stats)| {
+            let upgrade = w.upgrade(stats)?;
+            if upgrade.fields.mMediaCount == 0 {
+                return None;
+            }
+            let class = upgrade.class_id().and_then(|id| w.class(id)).map_or(0, crate::world::UnitClass::as_handle);
+            Some(LoadedClass { index: self.0 + i, stats, class })
         })
     }
+}
 
-    pub(crate) fn read(self, world: &crate::World, player: u64, io: &mut EeUnitsPlayerIo) -> Option<Reply> {
-        use Reply::Answer;
-        let slot = io.i[0] as usize;
-        let index = io.i[1] as usize;
-        if self == Self::UnitNode {
-            let unit = crate::units::rec::unit_in(world, io.i[0] as u64)?;
-            let owner = world.player_handle(unit.rts.mPlayer?);
-            return Some(Reply::Node {
-                tree: world.player_by_handle(owner)?.objects.mTechnologies,
-                technology: world.class(unit.unit.mUnitClass?)?.fields.mTechnology,
-            });
+pub(super) struct MissingMedia {
+    pub class: i32,
+    pub buttons: bool,
+}
+impl PlayerQuery for MissingMedia {
+    type Output = Option<Vec<u8>>;
+    fn read(self, w: &crate::World, player: u64) -> Self::Output {
+        let index = self.class as u32 as usize;
+        let slot = SlotAt(index).read(w, player);
+        if slot.upgrade == 0 {
+            return None;
         }
-        if self == Self::Produce {
-            let unit = crate::units::rec::unit_in(world, io.i[0] as u64)?;
-            return Some(Reply::Production {
-                class: world.class(unit.unit.mUnitClass?)?.as_handle(),
-                complex: world.units().handle_of_opt(unit.unit.mComplexUnit),
-                made: world.unit_classes().handle_at(index).unwrap_or(0),
-            });
-        }
-        let upgrades = || world.player_by_handle(player)?.objects.upgrades.get(slot).copied();
-        if self == Self::UpgradeType {
-            let Some(handle) = upgrades() else { return Some(Answer(-2)) };
-            let class = world.upgrade(handle).and_then(|up| up.class_id()).and_then(|id| world.class(id));
-            return Some(Answer(class.map_or(-1, |c| c.fields.mUnitType as i64)));
-        }
-        let class = u16::try_from(slot).ok().and_then(|id| world.class(crate::ids::ClassId::new(id)));
-        if self == Self::Pay {
-            return Some(Reply::Payment { class: class.map_or(0, |c| c.as_handle()), improvement: index as i32 });
-        }
-        let Some(class) = class else {
-            if self == Self::Improvement {
-                io.f = [0.0; 2];
-            }
-            return Some(Answer(0));
-        };
-        let table = class.links.mImprovements.raw();
-        if self == Self::Class {
-            const TYPE_TELEPORTER: u32 = 0x313;
-            const AI_KIND_HERO: u32 = 0x1b;
-            let f = &class.fields;
-            io.i = [
-                f.mTechnology as i64,
-                f.mWeight as i64,
-                f.mWeight as i64,
-                i64::from(f.mUnitType == TYPE_TELEPORTER),
-                i64::from(f.mAIKind == AI_KIND_HERO),
-                i64::from(table != 0),
-                0,
-                0,
-            ];
-            return Some(Answer(1));
-        }
-        let upgrade = upgrades().and_then(|h| world.upgrade(h));
-        let Some(up) = upgrade else {
-            return Some(if self == Self::Improvement {
-                Reply::Factors { table, index, found: false }
+        let count = w.upgrade(slot.upgrade).map_or(0, |up| {
+            if self.buttons {
+                up.fields.mButtonLoadCount
             } else {
-                Answer(0)
-            });
-        };
-        let level = up.levels.get(index).copied().unwrap_or(0) as i64;
-        let cost = || crate::units::improve::cost(index as i32) as i64;
-        Some(match self {
-            Self::Values => {
-                io.i[..4].copy_from_slice(&[
-                    class.fields.mFlightTime as i64,
-                    up.fields.mFlightTime as i64,
-                    up.fields.mPower as i64,
-                    up.fields.mMaxHitPoints as i64,
-                ]);
-                Answer(1)
+                up.fields.mMediaCount
             }
-            Self::Level => {
-                io.i[0] = level;
-                Answer(1)
-            }
-            Self::Cost => Answer(cost()),
-            Self::Improvement => {
-                let can = up.class_id().and_then(|id| world.class(id)).is_some_and(|linked| {
-                    crate::units::improve::ee_units_improve_can_upgrade_class(&linked.fields, index as i32)
-                });
-                io.i[..4].copy_from_slice(&[i64::from(can), cost(), up.total_cost as i64, level]);
-                Reply::Factors { table, index, found: true }
-            }
-            _ => unreachable!(),
+        });
+        if count != 0 {
+            return None;
+        }
+        let name = w.unit_classes().by_handle(slot.handle).map_or(&[][..], |c| c.name_str().as_bytes());
+        let id = w.player_by_handle(player)?.raw_id();
+        Some(super::player_rest::media_warning(name, self.buttons, id))
+    }
+}
+
+/// Lookup by class table position. The linked class of an upgrade may differ
+/// from this class during reload, so the two are resolved independently.
+pub(crate) struct ClassAt(pub usize);
+impl PlayerQuery for ClassAt {
+    type Output = Option<Class>;
+    fn read(self, w: &crate::World, _: u64) -> Self::Output {
+        let class = w.class(crate::ids::ClassId::new(self.0.try_into().ok()?))?;
+        let f = &class.fields;
+        Some(Class {
+            handle: class.as_handle(),
+            tech: f.mTechnology,
+            weight: f.mWeight as i64,
+            population: f.mWeight,
+            teleporter: f.mUnitType == 0x313,
+            hero: f.mAIKind == 0x1b,
+            improvements: class.links.mImprovements.raw() != 0,
         })
     }
 }
 
-/// Repair (12) has no step. A class without a player upgrade still supplies
-/// its table factors but does not return a level or point limit.
-pub(crate) fn factors(
-    io: &mut EeUnitsPlayerIo,
-    index: usize,
-    table: Option<&ee_data::tables::EeDataUpgradeFields>,
-    points: Option<i64>,
-) -> i64 {
-    io.f = table
-        .and_then(|t| t.mFactors.get(index))
-        .map_or([0.0; 2], |f| [if index == 12 { 0.0 } else { f.mOffset }, f.mScale]);
-    if let Some(limit) = points {
-        io.i[4] = table.map_or(0, |t| t.mMaxLevel as i64);
-        io.i[5] = limit;
-        1
-    } else {
-        0
+/// End of upgrades and an empty slot are distinct during a wonder scan.
+pub(crate) struct UpgradeAt(pub usize);
+impl PlayerQuery for UpgradeAt {
+    type Output = Option<Option<u32>>;
+    fn read(self, w: &crate::World, p: u64) -> Self::Output {
+        let up = *w.player_by_handle(p)?.objects.upgrades.get(self.0)?;
+        Some(w.upgrade(up).and_then(|u| w.class(u.class_id()?)).map(|c| c.fields.mUnitType))
     }
 }
 
-/// The save host's statement `op` (EEPlayer.cpp `EEPlayerSaveOperation`; `index` its index).
-pub fn save(op: i32, p: u64, index: u32, io: &mut EeUnitsPlayerSaveIo) -> Option<i32> {
-    if !crate::world::game_hooks::is_installed() {
-        return None;
+pub(crate) struct UpgradeStats(pub usize);
+impl PlayerQuery for UpgradeStats {
+    type Output = Option<[i32; 4]>;
+    fn read(self, w: &crate::World, p: u64) -> Self::Output {
+        let class = w.class(crate::ids::ClassId::new(self.0.try_into().ok()?))?;
+        let u = w.upgrade(*w.player_by_handle(p)?.objects.upgrades.get(self.0)?)?;
+        Some([class.fields.mFlightTime, u.fields.mFlightTime, u.fields.mPower, u.fields.mMaxHitPoints])
     }
-    use crate::units::player_save::{EE_UNITS_PLAYER_SAVE_UPGRADE_PRESENT, EE_UNITS_PLAYER_SAVE_UPGRADE_SLOTS};
-    use crate::units::player_save_split::EE_UNITS_PLAYER_SAVE_X_UPGRADE_PRESENT;
-    if p == 0 {
-        return None;
+}
+
+pub(crate) struct UpgradeLevel(pub u32, pub i32);
+impl PlayerQuery for UpgradeLevel {
+    type Output = Option<i32>;
+    fn read(self, w: &crate::World, p: u64) -> Self::Output {
+        w.class(crate::ids::ClassId::new(self.0.try_into().ok()?))?;
+        let up = w.upgrade(*w.player_by_handle(p)?.objects.upgrades.get(self.0 as usize)?)?;
+        Some(up.levels.get(self.1 as usize).copied().unwrap_or(0))
     }
-    Some(match op {
-        EE_UNITS_PLAYER_SAVE_UPGRADE_SLOTS => {
-            io.i = slots(p) as i64;
-            0
+}
+
+/// Table data is read after releasing the world. Only the linked class
+/// determines upgrade eligibility.
+pub(crate) struct Quote(pub u32, pub i32);
+impl PlayerQuery for Quote {
+    type Output = Option<(usize, Improvement)>;
+    fn read(self, w: &crate::World, p: u64) -> Self::Output {
+        let class = w.class(crate::ids::ClassId::new(self.0.try_into().ok()?))?;
+        let up = w.upgrade(*w.player_by_handle(p)?.objects.upgrades.get(self.0 as usize)?)?;
+        let can = up
+            .class_id()
+            .and_then(|id| w.class(id))
+            .is_some_and(|linked| super::improve::ee_units_improve_can_upgrade_class(&linked.fields, self.1));
+        Some((
+            class.links.mImprovements.raw(),
+            Improvement {
+                can_upgrade: can,
+                cost: super::improve::cost(self.1),
+                total: up.total_cost,
+                level: up.levels.get(self.1 as usize).copied().unwrap_or(0),
+                ..Default::default()
+            },
+        ))
+    }
+}
+
+impl Improvement {
+    pub(crate) fn priced(
+        mut self,
+        index: usize,
+        table: Option<&ee_data::tables::EeDataUpgradeFields>,
+        limit: i32,
+    ) -> Self {
+        self.points_max = limit;
+        self.max_level = table.map_or(0, |t| t.mMaxLevel);
+        if let Some(f) = table.and_then(|t| t.mFactors.get(index)) {
+            self.step = if index == 12 { 0. } else { f.mOffset };
+            self.factor = f.mScale;
         }
-        EE_UNITS_PLAYER_SAVE_UPGRADE_PRESENT => i32::from(at(p, index as usize) != 0),
-        EE_UNITS_PLAYER_SAVE_X_UPGRADE_PRESENT => {
-            let i = io.i as u32 as usize;
-            i32::from(i < class_count() && at(p, i) != 0)
-        }
-        _ => return None,
-    })
+        self
+    }
+}
+
+pub(crate) struct Production {
+    pub source: u64,
+    pub made: usize,
+}
+impl PlayerQuery for Production {
+    type Output = Option<(u64, u64, u64)>;
+    fn read(self, w: &crate::World, _: u64) -> Self::Output {
+        let unit = super::rec::unit_in(w, self.source)?;
+        Some((
+            w.class(unit.unit.mUnitClass?)?.as_handle(),
+            w.units().handle_of_opt(unit.unit.mComplexUnit),
+            w.unit_classes().handle_at(self.made).unwrap_or(0),
+        ))
+    }
+}
+
+pub(crate) struct UnitTechnology(pub u64);
+impl PlayerQuery for UnitTechnology {
+    type Output = Option<(Option<crate::ids::TechTreeId>, i32)>;
+    fn read(self, w: &crate::World, _: u64) -> Self::Output {
+        let unit = super::rec::unit_in(w, self.0)?;
+        let owner = w.player_handle(unit.rts.mPlayer?);
+        Some((w.player_by_handle(owner)?.objects.mTechnologies, w.class(unit.unit.mUnitClass?)?.fields.mTechnology))
+    }
+}
+
+pub(crate) struct UpgradeLink(pub usize);
+impl PlayerQuery for UpgradeLink {
+    type Output = (u64, Option<crate::ids::ClassId>);
+    fn read(self, w: &crate::World, p: u64) -> Self::Output {
+        let handle = w.player_by_handle(p).and_then(|p| p.objects.upgrades.get(self.0)).copied().unwrap_or(0);
+        let kind = w.upgrade(handle).and_then(|u| u.links.mUnitClass);
+        (handle, kind)
+    }
 }
 
 /// Resolve a unit, class and player together. The reload's explicit player
 /// can be staged alongside a different player occupying its numbered slot.
-fn class_upgrade_in(world: &crate::World, unit: u64, player: u64, launcher: bool) -> Option<u64> {
+pub(super) fn class_upgrade_in(world: &crate::World, unit: u64, player: u64) -> Option<u64> {
     let u = crate::units::rec::unit_in(world, unit)?;
-    let class = if launcher { u.complex.mLauncherClass } else { u.unit.mUnitClass }?;
+    let class = u.unit.mUnitClass?;
     let ty = world.class(class)?.fields.mUnitType as usize;
     let owner = if player == 0 { crate::units::rec::player_handle_in(world, u.rts.mPlayer) } else { player };
     Some(world.player_by_handle(owner).and_then(|p| p.objects.upgrades.get(ty)).copied().unwrap_or(0))
 }
 
-fn unit_upgrade(unit: u64, launcher: bool) -> Option<u64> {
-    crate::world::game_hooks::with_world(|world| class_upgrade_in(world, unit, 0, launcher))
+/// Health scales with the owning player's upgrade, including a staged
+/// player whose world slot still contains the previous game.
+pub(super) fn max_hit_points_in(world: &crate::World, unit: u64) -> Option<i32> {
+    let handle = class_upgrade_in(world, unit, 0)?;
+    Some(world.upgrade(handle)?.fields.mMaxHitPoints)
 }
 
-/// The unit host's statement `op` on unit `unit` (EEUnit.cpp `ee_units_eum_host`): the upgrade's maximum hit points
-/// (`a` the other unit), the unit's stats set to its player's upgrade (`a` the player `Init` just gave it).
-pub fn eum(op: i32, unit: u64, a: u64) -> Option<i64> {
-    use crate::units::eu_more::{EE_UNITS_EUM_SET_STATS, EE_UNITS_EUM_UPGRADE_MAX_HIT_POINTS};
-    match op {
-        EE_UNITS_EUM_UPGRADE_MAX_HIT_POINTS => {
-            let upgrade = unit_upgrade(a, false)?;
-            crate::units::rec::with_stats(upgrade, |s| s.upgrade().fields.mMaxHitPoints as i64)
-        }
-        EE_UNITS_EUM_SET_STATS => {
-            // the upgrade of the player object `Init` was given (the original's `mPlayer`, a pointer), not of the
-            // unit's player id: while a reload loads its game state (`ReloadSavedGame`: the save loaded, then the
-            // old world cleared), the id's world slot still holds the old world's player, whose upgrades the clear
-            // frees (the scenario editor's Return to Editor read a freed upgrade's model)
-            crate::world::game_hooks::with_world_mut(|world| {
-                let upgrade = class_upgrade_in(world, unit, a, false)?;
-                crate::units::rec::unit_mut_in(world, unit)?.unit.mStats = crate::ids::StatsHandle::from_u64(upgrade);
-                Some(0)
-            })
-        }
-        _ => None,
-    }
+/// During reload use the owner supplied to Init, before it replaces the
+/// previous player in the world's slot.
+pub(super) fn assign_stats_in(world: &mut crate::World, unit: u64, owner: u64) -> Option<()> {
+    let upgrade = class_upgrade_in(world, unit, owner)?;
+    crate::units::rec::unit_mut_in(world, unit)?.unit.mStats = crate::ids::StatsHandle::from_u64(upgrade);
+    Some(())
 }
 
-/// The shots' host statement `op` on complex unit `unit` (EEUnitClassShots.cpp `ee_units_ucs_host`): f0 = its
-/// player's upgrade of its launcher class's `mLaunchSpeed`.
-pub fn ucs(op: i32, unit: u64, f: &mut [f32; 4]) -> Option<i64> {
-    use crate::units::ucs_shots::{EE_UNITS_UCS_LAUNCH_SPEED, EE_UNITS_UCS_UPGRADE_LAUNCH_SPEED};
-    if op != EE_UNITS_UCS_LAUNCH_SPEED && op != EE_UNITS_UCS_UPGRADE_LAUNCH_SPEED {
-        return None;
-    }
-    let upgrade = unit_upgrade(unit, true)?;
-    f[0] = crate::units::rec::with_stats(upgrade, |s| s.upgrade().fields.mLaunchSpeed)?;
-    Some(0)
+/// The class remains usable before its player upgrade is installed.
+#[derive(Default)]
+pub(crate) struct Launcher {
+    pub unit_type: u64,
+    pub pitch: f32,
+    pub speed: Option<f32>,
+}
+
+pub(crate) fn launcher_in(world: &crate::World, unit: u64) -> Option<Launcher> {
+    let u = crate::units::rec::unit_in(world, unit)?;
+    let class = world.class(u.complex.mLauncherClass?)?;
+    let kind = class.fields.mUnitType;
+    let owner = crate::units::rec::player_handle_in(world, u.rts.mPlayer);
+    let speed = world
+        .player_by_handle(owner)
+        .and_then(|player| player.objects.upgrades.get(kind as usize))
+        .and_then(|handle| world.upgrade(*handle))
+        .map(|upgrade| upgrade.fields.mLaunchSpeed);
+    Some(Launcher { unit_type: u64::from(kind), pitch: class.fields.mLaunchPitch, speed })
 }
 
 #[cfg(test)]

@@ -4,12 +4,11 @@
 //!
 //! The eight C++ subclasses (healing, morale, calamity and conversion immunity, morale from buildings, morale from
 //! military heroes, economy from units, cloaking) differed only in their slots' bodies; every slot is here, by kind:
-//! [`strength`], [`level`], [`modify`], [`is_immunity`], [`covers`], [`applied_to`], [`removed_from`],
-//! [`mark_dirty`], [`recount`], [`tick`]; the template's player and area tests ([`affects_player`],
+//! [`strength`], [`level`], [`modify`], [`is_immunity`], [`covers`], `affects_cloak`,
+//! [`mark_dirty`], `recount`, [`tick`]; the template's player and area tests ([`affects_player`],
 //! [`affects_player_reversed`], [`is_within`]), its constructor and `Init` ([`template_reset`], [`template_init`]).
-//! Every read or write of the world (units, players, the continents, the tech trees, hit points, cloaking, the
-//! buildings around an effect) is a call to the host ([`AreaEffectHost`]), which the C++ (`EEAreaEffect.cpp`)
-//! answers in one switch, in the original's order.
+//! The area records own the live effects and evaluate map searches and building counts.
+//! The screen host still supplies unit queries for coverage and tick operations.
 
 // the records keep the C++ member names; c_long is 32 bits on Windows
 #![allow(non_snake_case, clippy::unnecessary_cast)]
@@ -213,7 +212,7 @@ pub struct EeAreaEffectFields {
 }
 
 /// The reference count of an area effect or a template, their first base (player/tech round 8: both are
-/// Rust-owned objects, made and freed by ee_game's area_effect_store.rs; no vtable).
+/// Rust-owned objects held by the world's area records; no vtable).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectCount {
     pub mReferenceCount: u32,
@@ -317,10 +316,6 @@ pub enum EeAreaEffectOp {
     InCinematic = 10,
     /// The target's `SetHitPoints(a)`.
     TargetSetHitPoints = 11,
-    /// The target's `SetCloakableChain(true)` (the cloaking's `AppliedTo`).
-    TargetCloak = 12,
-    /// The cloaking's `RemovedFrom` on the target (the camouflage power's test, the uncloak, the mini map).
-    TargetUncloak = 13,
     /// ok when the effect has an owner unit: x its area-effect scale.
     OwnerScale = 14,
     /// The owner's hit points: value.
@@ -329,10 +324,6 @@ pub enum EeAreaEffectOp {
     OwnerLeadership = 16,
     /// The owner class's garrison bonus: x.
     OwnerGarrisonBonus = 17,
-    /// The owner player's living, built morale buildings in rectangle (`a` left, `b` top, `c` right, `d` bottom):
-    /// shape `e` 1 those whose footprint meets it, else those whose tile is within `x` (squared) of tile (`f`, `g`):
-    /// value their count.
-    CountBuildings = 18,
 }
 
 /// One host call.
@@ -341,17 +332,11 @@ pub struct EeAreaEffectCall {
     pub op: EeAreaEffectOp,
     pub a: i32,
     pub b: i32,
-    pub c: i32,
-    pub d: i32,
-    pub e: i32,
-    pub f: i32,
-    pub g: i32,
-    pub x: f32,
 }
 
 impl EeAreaEffectCall {
     pub fn new(op: EeAreaEffectOp) -> Self {
-        EeAreaEffectCall { op, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, x: 0.0 }
+        EeAreaEffectCall { op, a: 0, b: 0 }
     }
     fn ab(op: EeAreaEffectOp, a: i32, b: i32) -> Self {
         EeAreaEffectCall { a, b, ..Self::new(op) }
@@ -705,18 +690,15 @@ pub fn covers<H: AreaEffectHost>(
     }
 }
 
-/// `AppliedTo` (slot +0x04): the cloaking makes the target cloakable.
-pub fn applied_to<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields) {
-    if e.mKind == EE_AREA_EFFECT_CLOAKING {
-        ask(h, EeAreaEffectOp::TargetCloak);
-    }
+/// Cloaking grants cloakability on application and restores the unit's own
+/// setting on removal.
+pub(crate) fn affects_cloak(e: &EeAreaEffectFields) -> bool {
+    e.mKind == EE_AREA_EFFECT_CLOAKING
 }
 
-/// `RemovedFrom` (slot +0x38): the cloaking gives the target back its own cloakability.
-pub fn removed_from<H: AreaEffectHost>(h: &mut H, e: &EeAreaEffectFields) {
-    if e.mKind == EE_AREA_EFFECT_CLOAKING {
-        ask(h, EeAreaEffectOp::TargetUncloak);
-    }
+/// An idle unit's camouflage timer uses the high bit as a flag.
+pub(crate) fn camouflage_active(idle: bool, timer: u32, hidden: bool) -> bool {
+    hidden || idle && timer & 0x7fff_ffff == 0
 }
 
 /// `MarkDirty` (slot +0x3c): the morale from buildings recounts at its next `Recount`.
@@ -726,13 +708,33 @@ pub fn mark_dirty(e: &mut EeAreaEffectFields) {
     }
 }
 
+pub(crate) struct BuildingSearch {
+    pub rect: (i32, i32, i32, i32),
+    circle: Option<(i32, i32, f32)>,
+}
+
+impl BuildingSearch {
+    pub fn includes(&self, tile: (i64, i64), size: i64) -> bool {
+        let (x, y) = tile;
+        if let Some((cx, cy, range)) = self.circle {
+            let dx = cx.wrapping_sub(x as i32);
+            let dy = cy.wrapping_sub(y as i32);
+            dx.wrapping_mul(dx) as f32 + dy.wrapping_mul(dy) as f32 <= range
+        } else {
+            let (l, t, r, b) = self.rect;
+            i64::from(l) < x + size && i64::from(r) >= x && i64::from(t) < y + size && i64::from(b) >= y
+        }
+    }
+}
+
 /// `Recount` 0x27b95b (slot +0x44; the morale from buildings): when flagged, the owner's buildings in the square or
 /// circle around `location`, up to the cap.
-pub fn recount<H: AreaEffectHost>(
+pub(crate) fn recount<H: AreaEffectHost>(
     h: &mut H,
     e: &mut EeAreaEffectFields,
     t: &EeAreaEffectTemplateFields,
     location: Ge2DPoint,
+    count_buildings: impl FnOnce(BuildingSearch) -> i32,
 ) {
     if e.mKind != EE_AREA_EFFECT_MORALE_FROM_BUILDINGS {
         return;
@@ -756,21 +758,11 @@ pub fn recount<H: AreaEffectHost>(
             tile_y.wrapping_add(r).wrapping_sub(1),
         )
     };
-    let mut call = EeAreaEffectCall {
-        a: left,
-        b: top,
-        c: right,
-        d: bottom,
-        e: shape as i32,
-        ..EeAreaEffectCall::new(EeAreaEffectOp::CountBuildings)
-    };
-    if shape != 1 {
+    let circle = (shape != 1).then(|| {
         let range = radius(h, t);
-        call.f = tile_x;
-        call.g = tile_y;
-        call.x = range * range;
-    }
-    let mut count = h.call(&call).value as i32;
+        (tile_x, tile_y, range * range)
+    });
+    let mut count = count_buildings(BuildingSearch { rect: (left, top, right, bottom), circle });
     let limited = if e.mMax < count { e.mMax } else { count };
     if limited < 0 {
         count = 0;

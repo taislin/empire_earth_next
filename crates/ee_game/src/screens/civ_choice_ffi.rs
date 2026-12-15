@@ -17,9 +17,8 @@ const FORM_CIV_CHOICE: u32 = 35;
 
 impl CivChoiceGame for Host {
     fn civilizations(&mut self) -> (Vec<i32>, Vec<(i32, i32)>) {
-        ee_sim::tech::civ::with_tables(|tables| {
-            (tables.eras.clone(), tables.civilizations.iter().map(|e| (e.mEraNameID, e.mNameID)).collect())
-        })
+        let tables = self.tables();
+        (tables.eras.clone(), tables.civilizations.iter().map(|e| (e.mEraNameID, e.mNameID)).collect())
     }
     fn loaded_upgrades(&mut self) -> Vec<u32> {
         crate::screens::civ_direct2::pdcs_loaded_upgrades()
@@ -32,7 +31,7 @@ pub(crate) fn dispatch(event: u32) -> Option<i32> {
         return None;
     }
     crate::iced_ui::with_civ_choice(|state| {
-        let mut form = FormHost { game: &mut Ffi, cb: &mut Host, form: &mut state.form };
+        let mut form = FormHost { game: &mut Ffi, cb: &mut Host::default(), form: &mut state.form };
         civ_choice::dispatch(&mut form, &mut state.loads, event)
     })
 }
@@ -50,7 +49,8 @@ pub(crate) fn event(event: u32) {
 
 /// A click on the civilization list's line `line`: its selection and button-down events.
 pub(crate) fn click_line(line: u32) {
-    let events = crate::iced_ui::with_civ_choice(|state| civ_choice::click_line(&mut Host, &mut state.form, line));
+    let events =
+        crate::iced_ui::with_civ_choice(|state| civ_choice::click_line(&mut Host::default(), &mut state.form, line));
     for event in events {
         dispatch(event);
     }

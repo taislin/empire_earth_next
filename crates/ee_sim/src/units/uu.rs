@@ -140,19 +140,11 @@ impl Default for EeUnitsUuUnit {
 
 /// A class's `IsLandBuilding()` and `FliesOver()` (the dispatch table's bodies, EEUnitClassKinds.cpp).
 pub(crate) fn class_flags(c: &ClassView<'_>) -> (u8, u8) {
-    use crate::units::cls_dispatch::{EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING, EE_UNIT_CLASS_BODIES};
-    let category = c.category();
-    if category >= 256 {
-        return (0, 0);
-    }
-    let land = matches!(EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_IS_LAND_BUILDING][category as usize], 1 | 3);
-    let domains: u8 = c.unit_class().fields.mDomains;
-    let flies = match EE_UNIT_CLASS_BODIES[EE_UNITS_BODY_FLIES_OVER][category as usize] {
-        1 => true,
-        2 => domains & UU_MOVEMENT_AIR != 0,
-        _ => false,
-    };
-    (u8::from(land), u8::from(flies))
+    let category = c.category() as usize;
+    (
+        u8::from(crate::units::cls_dispatch::is_land_building(category)),
+        u8::from(crate::units::cls_dispatch::flies_over(category, c.domains())),
+    )
 }
 
 /// A unit's record (`ee_units_uu_host_unit` was): its records, pointers and the class's two virtuals' answers.
@@ -189,6 +181,29 @@ pub(crate) fn unit_record(world: &crate::World, obj: u64) -> EeUnitsUuUnit {
     }
     out.command = c.command_type() as i32;
     out
+}
+
+/// Editor spacing already has the placed class. Tile checks start with its slot.
+#[derive(Clone, Copy)]
+pub enum Overlap {
+    Class(i32),
+    Set(i32),
+}
+
+/// Read the placed class, occupant and set membership from the same world.
+/// No set lookup is needed outside placement.
+pub(super) fn inspect_unit(world: &crate::World, obj: u64, overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool) {
+    let unit = unit_record(world, obj);
+    let allowed = overlap.is_some_and(|source| {
+        let set = match source {
+            Overlap::Class(slot) => crate::units::rec::ClassRef::at(slot as usize)
+                .and_then(|id| id.resolve(world))
+                .map_or_else(|| EeUnitsUuClass::default().fields.mOverlapUnitSet, |class| class.fields.mOverlapUnitSet),
+            Overlap::Set(set) => set,
+        };
+        crate::app::unit_sets::contains_in(world, set as u32 as usize, UuView(unit).class().unit_type())
+    });
+    (unit, allowed)
 }
 
 /// A unit class as the utilities read it: its owned record snapshot and its two virtuals' answers.
@@ -336,10 +351,152 @@ impl UuView {
     }
 }
 
+/// Identity and extent of the same published RTS map (both zero before publication).
+#[derive(Clone, Copy, Default)]
+pub struct PublishedMap {
+    pub handle: u64,
+    pub size: i32,
+}
+
+/// A class's record (`ee_units_uu_host_class` was).
+pub(super) fn class_record(c: &ClassView<'_>) -> EeUnitsUuClass {
+    let (land_building, flies_over) = class_flags(c);
+    EeUnitsUuClass { obj: c.handle(), fields: c.unit_class().fields, land_building, flies_over }
+}
+
+/// Only immutable data needed during a placement walk. The virtual movement,
+/// pathing and graphics calls stay on UuHost, outside the walk.
+pub trait PlacementReader {
+    fn capture(&self) -> crate::units::uu_line::CombatCapture;
+    fn class_record_for(&mut self, handle: u64) -> EeUnitsUuClass;
+    fn map_handle(&mut self) -> u64;
+    fn tile_handle(&mut self, map: u64, at: Tile) -> u64;
+    fn class_at(&mut self, slot: usize) -> Option<EeUnitsUuClass>;
+    fn occupants(&mut self, map: u64, at: Tile) -> Vec<u64>;
+    fn placed(&mut self, obj: u64, overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool);
+    fn reservation(&mut self, group: u64, point: [f32; 3]) -> bool;
+    fn gate_points(&mut self, gate: u64) -> [[f32; 3]; 2];
+    fn transform(&mut self, complex: u64) -> GeTransformation;
+    fn record(&mut self, obj: u64) -> UuView {
+        UuView(self.placed(obj, None).0)
+    }
+    fn id(&mut self, obj: u64) -> u32 {
+        self.record(obj).id()
+    }
+}
+
+impl PlacementReader for super::uu_cases::View<'_> {
+    fn capture(&self) -> crate::units::uu_line::CombatCapture {
+        crate::units::uu_line::CombatCapture::new(&self.0.shared.recording)
+    }
+    fn class_record_for(&mut self, handle: u64) -> EeUnitsUuClass {
+        super::rec::ClassRef::Handle(handle)
+            .resolve(self.0)
+            .map(|c| class_record(&ClassView::from_class(c)))
+            .unwrap_or_default()
+    }
+    fn map_handle(&mut self) -> u64 {
+        crate::units::rec::MapSource::Published.select(self.0).map_or(0, |map| map.as_handle())
+    }
+    fn tile_handle(&mut self, map: u64, [x, y]: Tile) -> u64 {
+        crate::units::rec::MapSource::Active(map)
+            .select(self.0)
+            .and_then(|m| m.tile(x.into(), y.into()))
+            .map_or(0, |t| t.as_handle())
+    }
+    fn class_at(&mut self, slot: usize) -> Option<EeUnitsUuClass> {
+        let class = crate::units::rec::ClassRef::at(slot)?.resolve(self.0)?;
+        Some(class_record(&ClassView::from_class(class)))
+    }
+    fn occupants(&mut self, map: u64, [x, y]: Tile) -> Vec<u64> {
+        // A published map can differ from the active editor map. Match
+        // the original GetTile handle check before walking the tile.
+        let Some(tile) =
+            crate::units::rec::MapSource::Active(map).select(self.0).and_then(|m| m.tile(x.into(), y.into()))
+        else {
+            return Vec::new();
+        };
+        crate::world::TileView::from_tile(tile).units_in(self.0).map(|u| u.map_or(0, |u| u.handle())).collect()
+    }
+    fn placed(&mut self, obj: u64, overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool) {
+        inspect_unit(self.0, obj, overlap)
+    }
+    fn id(&mut self, obj: u64) -> u32 {
+        UnitView::from_world_handle(self.0, obj)
+            .map_or_else(|| UuView(EeUnitsUuUnit::default()).id(), |u| u.rts_fields().mUnitID as u32)
+    }
+    fn reservation(&mut self, group: u64, point: [f32; 3]) -> bool {
+        let group = self.0.groups().get_raw(group).expect("live group handle");
+        crate::units::ag::is_reserved(self.0, group, point)
+    }
+    fn gate_points(&mut self, gate: u64) -> [[f32; 3]; 2] {
+        super::uu_world_ops::Records::gate_positions(self, gate)
+    }
+    fn transform(&mut self, complex: u64) -> GeTransformation {
+        GeTransformation {
+            m: UnitView::from_world_handle(self.0, complex).map(|u| u.transform_in(self.0)).unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<H: UuHost> PlacementReader for H {
+    fn capture(&self) -> crate::units::uu_line::CombatCapture {
+        Default::default()
+    }
+    fn class_record_for(&mut self, handle: u64) -> EeUnitsUuClass {
+        self.class(handle)
+    }
+    fn map_handle(&mut self) -> u64 {
+        self.map()
+    }
+    fn tile_handle(&mut self, map: u64, [x, y]: Tile) -> u64 {
+        self.map_tile(map, x, y)
+    }
+    fn class_at(&mut self, slot: usize) -> Option<EeUnitsUuClass> {
+        Some(self.class_of_type(slot as i32))
+    }
+    fn occupants(&mut self, map: u64, [x, y]: Tile) -> Vec<u64> {
+        let tile = self.map_tile(map, x, y);
+        if tile == 0 {
+            Vec::new()
+        } else {
+            units_of(self, tile)
+        }
+    }
+    fn placed(&mut self, obj: u64, overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool) {
+        self.inspect_unit(obj, overlap)
+    }
+    fn reservation(&mut self, group: u64, point: [f32; 3]) -> bool {
+        self.reserved(group, point)
+    }
+    fn gate_points(&mut self, gate: u64) -> [[f32; 3]; 2] {
+        self.gate_ends(gate)
+    }
+    fn transform(&mut self, complex: u64) -> GeTransformation {
+        self.location(complex)
+    }
+}
+
+/// Allow callers including the dynamically dispatched goal hosts to return
+/// an owned result from one synchronous placement walk.
+pub(super) trait PlacementRead: UuHost {
+    fn read_placement<R>(&mut self, mut read: impl FnMut(&mut dyn PlacementReader) -> R) -> R {
+        let mut result = None;
+        self.visit_placement(&mut |view| result = Some(read(view)));
+        result.expect("the placement reader runs synchronously")
+    }
+}
+impl<H: UuHost + ?Sized> PlacementRead for H {}
+
 /// The world the utilities ask (the C++ in the game: `ee_units_uu_host_*`, EEFOFindNewTargetNearOldTarget.cpp).
 pub trait UuHost {
+    fn visit_placement(&mut self, read: &mut dyn FnMut(&mut dyn PlacementReader));
     /// `gWorld.mMap` (0: none)
-    fn map(&mut self) -> u64;
+    fn map(&mut self) -> u64 {
+        self.published_map().handle
+    }
+    fn published_map(&mut self) -> PublishedMap;
     /// `RTSMap::GetTile(x, y)` of `map` (its `unsigned long` bounds test; 0: off the map)
     fn map_tile(&mut self, map: u64, x: i32, y: i32) -> u64;
     /// the tile's `mTerrainType`, `GetHeight()`
@@ -354,9 +511,16 @@ pub trait UuHost {
     fn mesh_z(&mut self, map: u64, x: i32, y: i32) -> f32;
     fn mesh_ground(&mut self, x: f32, y: f32) -> f32;
     /// a unit's records and pointer members (`obj` an `EEUnit*`)
-    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit;
+    fn unit(&mut self, obj: u64) -> EeUnitsUuUnit {
+        self.inspect_unit(obj, None).0
+    }
+    fn inspect_unit(&mut self, obj: u64, overlap: Option<Overlap>) -> (EeUnitsUuUnit, bool) {
+        self.read_placement(|r| r.placed(obj, overlap))
+    }
     /// `gUnitClassTable[unit_type]`'s record
-    fn class_of_type(&mut self, unit_type: i32) -> EeUnitsUuClass;
+    fn class_of_type(&mut self, unit_type: i32) -> EeUnitsUuClass {
+        self.read_placement(|reader| reader.class_at(unit_type as usize).unwrap_or_default())
+    }
     /// a class object's record
     fn class(&mut self, class: u64) -> EeUnitsUuClass;
     /// `obj->GetPosition(out)` (virtual)
@@ -386,28 +550,32 @@ pub trait UuHost {
     /// `EEIsLineBlocked(x1, y1, x2, y2, ...)` (its outputs dropped)
     fn line_blocked(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> bool;
     /// `EEGetTileLine(x1, y1, x2, y2, &out, ends, thin)` (the C++ leaf with its CBTL record)
-    fn tile_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, ends: bool, thin: bool) -> Vec<Tile>;
+    fn tile_line(
+        &mut self,
+        capture: &crate::units::uu_line::CombatCapture,
+        from: Tile,
+        to: Tile,
+        ends: bool,
+        thin: bool,
+    ) -> Vec<Tile>;
     /// `group->IsReserved(point)`
-    fn reserved(&mut self, group: u64, point: [f32; 3]) -> bool;
+    fn reserved(&mut self, group: u64, point: [f32; 3]) -> bool {
+        self.read_placement(|r| r.reservation(group, point))
+    }
     /// `gWorld.mMap->GetGroundPoint(point, out)`, `GetTerrainPitch` / `GetTerrainRoll(transformation)`
     fn ground_point(&mut self, point: [f32; 3]) -> [f32; 3];
     fn terrain_tilt(&mut self, m: &GeTransformation, roll: bool) -> f32;
     /// the player's `mEnemies[id] != 0`, `IsHuman()`
     fn enemy(&mut self, player: u64, other_id: i32) -> bool;
     fn is_human(&mut self, player: u64) -> bool;
-    /// `gUnitSetManager.Contains(unit_type, set)`
-    fn unit_set_contains(&mut self, unit_type: u32, set: i32) -> bool;
     /// `gWorld.mPlayers[index]`'s unit list (`mFirstUnit`, `mNext`)
     fn player_units(&mut self, index: i32) -> Vec<u64>;
     /// a complex unit's `mPreviousPart` (`next` false) or `mNextPart`
     fn part(&mut self, complex: u64, next: bool) -> u64;
     /// `EEGetFacingQuarter(x, y)`
     fn facing_quarter(&mut self, x: i32, y: i32) -> i32;
-    /// `gWorld.GetResourceUsers(unit)`
-    fn resource_users(&mut self, unit: u64) -> i32;
-    /// `gPhysics->GetRandom(min, max)` (the `long` and the `float` forms)
-    fn random_long(&mut self, min: i32, max: i32) -> i32;
-    fn random_float(&mut self, min: f32, max: f32) -> f32;
+    /// Inspect a tile occupant and the farm it links to under the same owner.
+    fn farm_candidate(&mut self, unit: u64, player: u64, free_only: bool) -> Option<u64>;
     /// a complex unit's `mPhysicalModel.GetLocation()`; `SetAnimation(animation, -1, 0)`; `SetTransformation(m,
     /// true)`
     fn location(&mut self, complex: u64) -> GeTransformation;
@@ -425,16 +593,15 @@ pub trait UuHost {
     /// a continent's `GetCategory()`; `gContinentManager.AreConnectedByID(a, b, flags)`
     fn continent_category(&mut self, continent: u64) -> u8;
     fn are_connected_by_id(&mut self, a: u16, b: u16, flags: i32) -> bool;
-    /// the map's unit regions (ee_combat's table): its region size, the units in region (x, y) (0 off the table)
-    fn regions_size(&mut self) -> i32;
-    fn regions_len(&mut self, x: i32, y: i32) -> i32;
+    /// The center and four corners of the ship's clearance square.
+    fn naval_occupied(&mut self, x: i32, y: i32) -> (bool, crate::units::uu_line::CombatCapture);
     /// a complex unit's goal's `mKind` (-1: none), `mStats->GetRange()`
     fn goal_kind(&mut self, unit: u64) -> i32;
     fn stats_range(&mut self, unit: u64) -> f32;
     /// `complex->AddCenterOffset(x, y)`
     fn center_offset(&mut self, complex: u64, x: f32, y: f32) -> (f32, f32);
-    /// the terrain mesh's `GetIsValidTile` (`which` 0) / `GetIsSpaceTile` (1) at an unsigned tile
-    fn mesh_tile_is(&mut self, which: i32, x: u32, y: u32) -> bool;
+    fn valid_tile(&mut self, x: u32, y: u32) -> bool;
+    fn space_tile(&mut self, x: u32, y: u32) -> bool;
     /// `gContinentManager.IsShoreTile(x, y)`, `GetContinent(U2DPoint(x, y), kind)`, the complex unit's
     /// `GetFootprintContinent(kind)`, `InSameArea(tiles, kind)`, `HasShoreTile(tiles)`
     fn shore_tile(&mut self, x: i32, y: i32) -> bool;
@@ -450,15 +617,10 @@ pub trait UuHost {
     /// `gContinentManager.GetPathAreaAt(U2DPoint(x, y))`'s id (0: none)
     fn path_area_id(&mut self, x: i32, y: i32) -> u16;
     /// a gate's two ends: the positions of its outermost carrier's last linked carrier and last linked piece
+    #[cfg(test)]
     fn gate_ends(&mut self, gate: u64) -> [[f32; 3]; 2];
     /// sets `mLaunchYaw` on a complex unit
     fn set_launch_yaw(&mut self, _unit: u64, _yaw: f32) {}
-}
-
-/// `RTSMap::GetTile` of the world's map.
-fn tile<H: UuHost + ?Sized>(h: &mut H, x: i32, y: i32) -> u64 {
-    let map = h.map();
-    h.map_tile(map, x, y)
 }
 
 fn units_of(h: &mut (impl UuHost + ?Sized), tile: u64) -> Vec<u64> {
@@ -472,24 +634,24 @@ fn units_of(h: &mut (impl UuHost + ?Sized), tile: u64) -> Vec<u64> {
 /// `EEIsCornerBlocked` (0x246edc): whether both tiles hold a wall piece (each list read until its first wall, or a
 /// node without a unit).
 pub fn is_corner_blocked<H: UuHost + ?Sized>(h: &mut H, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-    let first_tile = tile(h, x1, y1);
-    let second_tile = tile(h, x2, y2);
-    if first_tile == 0 || second_tile == 0 {
+    h.read_placement(|reader| corner_blocked_in(reader, [x1, y1], [x2, y2]))
+}
+
+pub(super) fn corner_blocked_in(reader: &mut dyn PlacementReader, first: Tile, second: Tile) -> bool {
+    let map = reader.map_handle();
+    if reader.tile_handle(map, first) == 0 || reader.tile_handle(map, second) == 0 {
         return false;
     }
-    let scan = |h: &mut H, t: u64| {
-        let mut wall = false;
-        for u in units_of(h, t) {
-            if u == 0 || wall {
-                break;
-            }
-            wall = UuView(h.unit(u)).class().is_wall();
-        }
-        wall
+    let mut wall = |at| {
+        reader
+            .occupants(map, at)
+            .into_iter()
+            .take_while(|&unit| unit != 0)
+            .any(|unit| reader.record(unit).class().is_wall())
     };
-    let first = scan(h, first_tile);
-    let second = scan(h, second_tile);
-    first && second
+    let a = wall(first);
+    let b = wall(second);
+    a && b
 }
 
 /// The four corners of the `EEGetBlockRing` / `EEGetRingCorners` families: each unless closed by two wall pieces
@@ -641,15 +803,15 @@ pub fn sorted_ring_tiles<H: UuHost + ?Sized>(
 
 /// `EEGetUnitsOn` (0x24c433): appends the units of the tiles' lists (in tile order, node order); their number.
 pub fn units_on<H: UuHost + ?Sized>(h: &mut H, tiles: &[Tile], out: &mut Vec<u64>) -> i32 {
-    let map = h.map();
+    h.read_placement(|reader| units_on_in(reader, tiles, out))
+}
+
+pub(super) fn units_on_in(reader: &mut dyn PlacementReader, tiles: &[Tile], out: &mut Vec<u64>) -> i32 {
+    let map = reader.map_handle();
     let mut count = 0;
     if map != 0 {
         for &[x, y] in tiles {
-            let t = h.map_tile(map, x, y);
-            if t == 0 {
-                continue;
-            }
-            for u in units_of(h, t) {
+            for u in reader.occupants(map, [x, y]) {
                 if u != 0 {
                     out.push(u);
                     count += 1;
@@ -663,32 +825,30 @@ pub fn units_on<H: UuHost + ?Sized>(h: &mut H, tiles: &[Tile], out: &mut Vec<u64
 /// `EEGetUnitsOnTiles` (0x24b7e9): appends the units of the tiles' lists, the tiles from the last; when a unit
 /// bigger than a tile was among them, the whole list sorted by descending id and its repeats dropped. Its length.
 pub fn units_on_tiles<H: UuHost + ?Sized>(h: &mut H, tiles: &[Tile], out: &mut Vec<u64>) -> i32 {
-    let map = h.map();
-    if map != 0 {
-        let mut large = false;
-        for &[x, y] in tiles.iter().rev() {
-            let t = h.map_tile(map, x, y);
-            if t == 0 {
-                continue;
-            }
-            for u in units_of(h, t) {
-                if large || UuView(h.unit(u)).class().tile_size() > 1 {
-                    large = true;
+    h.read_placement(|reader| {
+        let map = reader.map_handle();
+        if map != 0 {
+            let mut large = false;
+            for &[x, y] in tiles.iter().rev() {
+                for u in reader.occupants(map, [x, y]) {
+                    if large || reader.record(u).class().tile_size() > 1 {
+                        large = true;
+                    }
+                    out.push(u);
                 }
-                out.push(u);
+            }
+            if large {
+                sort_unique_by_id_descending(reader, out);
             }
         }
-        if large {
-            sort_unique_by_id_descending(h, out);
-        }
-    }
-    out.len() as i32
+        out.len() as i32
+    })
 }
 
 /// `EESortUnique(units, EEUUUnitIDGreater, EEUUUnitIDSame)`: by descending id, one unit per id (equal ids are one
 /// unit, so the sort's order of ties does not show).
-fn sort_unique_by_id_descending<H: UuHost + ?Sized>(h: &mut H, units: &mut Vec<u64>) {
-    let mut keyed: Vec<(u32, u64)> = units.iter().map(|&u| (UuView(h.unit(u)).id(), u)).collect();
+pub(super) fn sort_unique_by_id_descending(reader: &mut dyn PlacementReader, units: &mut Vec<u64>) {
+    let mut keyed: Vec<(u32, u64)> = units.iter().map(|&u| (reader.id(u), u)).collect();
     crate::units::msvc_sort::sort_by(&mut keyed, |a, b| a.0 > b.0);
     keyed.dedup_by(|b, a| a.0 == b.0);
     *units = keyed.into_iter().map(|(_, u)| u).collect();
@@ -703,19 +863,25 @@ pub fn units_of_type_on_tiles<H: UuHost + ?Sized>(
     unit_type: i32,
     out: &mut Vec<u64>,
 ) -> i32 {
-    let map = h.map();
+    h.read_placement(|reader| units_of_type_on_tiles_in(reader, tiles, player, unit_type, out))
+}
+
+pub(super) fn units_of_type_on_tiles_in(
+    reader: &mut dyn PlacementReader,
+    tiles: &[Tile],
+    player: Option<u64>,
+    unit_type: i32,
+    out: &mut Vec<u64>,
+) -> i32 {
+    let map = reader.map_handle();
     let mut count = 0;
     if map != 0 {
         for &[x, y] in tiles {
-            let t = h.map_tile(map, x, y);
-            if t == 0 {
-                continue;
-            }
-            for u in units_of(h, t) {
+            for u in reader.occupants(map, [x, y]) {
                 if u == 0 {
                     continue;
                 }
-                let unit = UuView(h.unit(u));
+                let unit = reader.record(u);
                 if unit.class().unit_type() == unit_type as u32 && player.is_none_or(|p| unit.0.player == p) {
                     out.push(u);
                     count += 1;
@@ -729,19 +895,24 @@ pub fn units_of_type_on_tiles<H: UuHost + ?Sized>(
 /// `EEGetTileUnitOfType` (0x24c312; `player` none) and `EEGetWallAt` (0x24c4be): the tile's first unit of the type
 /// (and player) that is alive or a tree, else 0.
 pub fn tile_unit_of_type<H: UuHost + ?Sized>(h: &mut H, at: Tile, unit_type: u32, player: Option<u64>) -> u64 {
-    let map = h.map();
+    h.read_placement(|reader| tile_unit_of_type_in(reader, at, unit_type, player))
+}
+
+pub(super) fn tile_unit_of_type_in(
+    reader: &mut dyn PlacementReader,
+    at: Tile,
+    unit_type: u32,
+    player: Option<u64>,
+) -> u64 {
+    let map = reader.map_handle();
     if map == 0 {
         return 0;
     }
-    let t = h.map_tile(map, at[0], at[1]);
-    if t == 0 {
-        return 0;
-    }
-    for u in units_of(h, t) {
+    for u in reader.occupants(map, at) {
         if u == 0 {
             continue;
         }
-        let unit = UuView(h.unit(u));
+        let unit = reader.record(u);
         let cls = unit.class();
         if (unit.hit_points() <= 0 && !cls.is_tree())
             || player.is_some_and(|p| unit.0.player != p)
@@ -756,9 +927,19 @@ pub fn tile_unit_of_type<H: UuHost + ?Sized>(h: &mut H, at: Tile, unit_type: u32
 
 /// `EEGetPlayerUnitsOfType` (0x24c395): appends player `index`'s units of the type (its list's order); their number.
 pub fn player_units_of_type<H: UuHost + ?Sized>(h: &mut H, unit_type: i32, index: i32, out: &mut Vec<u64>) -> i32 {
+    let units = h.player_units(index);
+    h.read_placement(|reader| player_units_of_type_in(reader, units.iter().copied(), unit_type, out))
+}
+
+pub(super) fn player_units_of_type_in(
+    reader: &mut dyn PlacementReader,
+    units: impl Iterator<Item = u64>,
+    unit_type: i32,
+    out: &mut Vec<u64>,
+) -> i32 {
     let mut count = 0;
-    for u in h.player_units(index) {
-        if UuView(h.unit(u)).class().unit_type() == unit_type as u32 {
+    for u in units {
+        if reader.record(u).class().unit_type() == unit_type as u32 {
             out.push(u);
             count += 1;
         }
@@ -771,6 +952,10 @@ pub fn player_units_of_type<H: UuHost + ?Sized>(h: &mut H, unit_type: i32, index
 /// `unsigned long`s.
 pub fn footprint_tiles<H: UuHost + ?Sized>(h: &mut H, obj: u64, out: &mut Vec<Tile>) {
     let unit = UuView(h.unit(obj));
+    footprint_from(h, unit, out);
+}
+
+pub(super) fn footprint_from<H: UuHost + ?Sized>(h: &mut H, unit: UuView, out: &mut Vec<Tile>) {
     let cls = unit.class();
     let y = unit.tile_y() as u32;
     let mut size = cls.tile_size() as u32;
@@ -820,12 +1005,10 @@ pub fn footprint_tiles<H: UuHost + ?Sized>(h: &mut H, obj: u64, out: &mut Vec<Ti
 
 /// `EEGetResourceSpots` (0x24c6fc): appends the tiles around the unit (the ring's corners first, then its sides) that
 /// are empty or hold only citizens and units the unit's complex unit may pass that are not foundations.
-pub fn resource_spots<H: UuHost + ?Sized>(h: &mut H, obj: u64, out: &mut Vec<Tile>) {
-    let map = h.map();
+pub fn resource_spots<H: UuHost + ?Sized>(h: &mut H, unit: UuView, map: u64, out: &mut Vec<Tile>) {
     if map == 0 {
         return;
     }
-    let unit = UuView(h.unit(obj));
     let size = unit.class().tile_size() + 2;
     let (x, y) = (unit.tile_x() - 1, unit.tile_y() - 1);
     let mut tiles = ring_corners(h, 0, x, y, size, size);
@@ -861,8 +1044,7 @@ pub fn resource_spots<H: UuHost + ?Sized>(h: &mut H, obj: u64, out: &mut Vec<Til
 
 /// `EEGetFarmDropSites` (0x245903): appends the unit's player's granaries on the corners and sides of its footprint
 /// (and on it, for a granary); whether `out` holds any.
-pub fn farm_drop_sites<H: UuHost + ?Sized>(h: &mut H, obj: u64, out: &mut Vec<u64>) -> bool {
-    let unit = UuView(h.unit(obj));
+pub fn farm_drop_sites<H: UuHost + ?Sized>(h: &mut H, unit: UuView, out: &mut Vec<u64>) -> bool {
     let cls = unit.class();
     let size = cls.tile_size();
     let (x, y) = (unit.tile_x(), unit.tile_y());
@@ -898,11 +1080,38 @@ fn town_center_last_ring<H: UuHost + ?Sized>(h: &mut H) -> i32 {
     m * m - 1
 }
 
+/// Reading the users map creates an entry. Only a built ordinary farm
+/// needs this query, and only in a free-farm search.
+pub(super) fn available_farm(
+    complex: UuView,
+    player: u64,
+    free_only: bool,
+    users: impl FnOnce(u64) -> u32,
+) -> Option<u64> {
+    let ty = complex.class().unit_type();
+    if !matches!(ty, UU_TYPE_FARM | UU_TYPE_ROBOTIC_FARM) || complex.hit_points() <= 0 || complex.0.player != player {
+        return None;
+    }
+    (!free_only
+        || (ty == UU_TYPE_FARM && complex.is_built() && users(complex.obj()) == 0)
+        || (!complex.is_built() && complex.num_builders() == 0))
+        .then_some(complex.obj())
+}
+
+impl super::step::UnitStep<'_> {
+    pub(super) fn farm_candidate(self, player: u64, free_only: bool) -> Option<u64> {
+        let unit = self.world.units().get(self.key?)?;
+        unit.rts.mTileNode?;
+        let farm = self.world.units().handle_of_opt(unit.unit.mComplexUnit);
+        let candidate = UuView(unit_record(self.world, farm));
+        available_farm(candidate, player, free_only, |handle| self.world.units_mut().resource_users(handle))
+    }
+}
+
 /// `EEFindFreeFarm` (0x245a19): the unit's player's first farm (or robotic farm) on the slot tiles ring by ring from
 /// `ring` (free: a built farm nobody works or an unbuilt one nobody builds, with `free_only`); the units of every
 /// ring so far are read again each ring, as the C++'s list grows. The ring reached goes back.
-pub fn find_free_farm<H: UuHost + ?Sized>(h: &mut H, obj: u64, free_only: bool, ring: &mut i32) -> u64 {
-    let unit = UuView(h.unit(obj));
+pub fn find_free_farm<H: UuHost + ?Sized>(h: &mut H, unit: UuView, free_only: bool, ring: &mut i32) -> u64 {
     let mut r = *ring;
     let last = town_center_last_ring(h);
     let from = [unit.tile_x(), unit.tile_y()];
@@ -917,25 +1126,11 @@ pub fn find_free_farm<H: UuHost + ?Sized>(h: &mut H, obj: u64, free_only: bool, 
         units_on(h, &tiles, &mut units);
         let mut i = 0;
         while !found && !units.is_empty() && i < units.len() {
-            let other = UuView(h.unit(units[i]));
+            let other = units[i];
             i += 1;
-            if !other.on_map() {
-                continue;
-            }
-            let complex = UuView(h.unit(other.0.complex));
-            let t = complex.class().unit_type();
-            if (t != UU_TYPE_FARM && t != UU_TYPE_ROBOTIC_FARM)
-                || complex.hit_points() <= 0
-                || complex.0.player != unit.0.player
-            {
-                continue;
-            }
-            if !free_only
-                || (t == UU_TYPE_FARM && complex.is_built() && h.resource_users(complex.obj()) == 0)
-                || (!complex.is_built() && complex.num_builders() == 0)
-            {
+            if let Some(farm) = h.farm_candidate(other, unit.0.player, free_only) {
                 found = true;
-                result = complex.obj();
+                result = farm;
             }
         }
         r += 1;
@@ -970,11 +1165,16 @@ pub fn extend_wall<H: UuHost + ?Sized>(
 
 /// `EEGetWallLine` (0x24b794): the tile line between two tiles (ends included, thin), its diagonal corners and
 /// repeats dropped; the tile itself when both are one.
-pub fn wall_line<H: UuHost + ?Sized>(h: &mut H, from: Tile, to: Tile) -> Vec<Tile> {
+pub fn wall_line<H: UuHost + ?Sized>(
+    h: &mut H,
+    capture: &crate::units::uu_line::CombatCapture,
+    from: Tile,
+    to: Tile,
+) -> Vec<Tile> {
     if from == to {
         return vec![from];
     }
-    let mut out = h.tile_line(from[0], from[1], to[0], to[1], true, true);
+    let mut out = h.tile_line(capture, from, to, true, true);
     crate::units::uu_tiles::drop_diagonal_corners(&mut out);
     crate::units::uu_tiles::drop_repeated_tiles(&mut out);
     out
@@ -1270,8 +1470,17 @@ pub fn tile_unit_standing<H: UuHost + ?Sized>(
     unit_type: i32,
     ignore_owner: bool,
 ) -> i32 {
-    let placed = UuClassView(h.class_of_type(unit_type).fields, 0);
-    let unit = UuView(h.unit(obj));
+    let (record, overlap) = h.inspect_unit(obj, Some(Overlap::Class(unit_type)));
+    standing_of(h, UuView(record), overlap, player, ignore_owner)
+}
+
+pub(super) fn standing_of<H: UuHost + ?Sized>(
+    h: &mut H,
+    unit: UuView,
+    overlap: bool,
+    player: u64,
+    ignore_owner: bool,
+) -> i32 {
     let owner = unit.0.player;
     let cls = unit.class();
     let t = cls.unit_type();
@@ -1294,7 +1503,7 @@ pub fn tile_unit_standing<H: UuHost + ?Sized>(
     {
         return 0;
     }
-    if h.unit_set_contains(t, placed.overlap_unit_set()) {
+    if overlap {
         return 0;
     }
     if player == 0 {
@@ -1324,11 +1533,23 @@ pub fn tile_units_standing<H: UuHost + ?Sized>(
     standing: i32,
     out: &mut Vec<u64>,
 ) -> bool {
+    let occupants = if tile == 0 { Vec::new() } else { units_of(h, tile) };
+    collect_standing(h, player, unit_type, occupants, ignore_owner, standing, out)
+}
+
+/// Keep the original traversal order, but inspect each unit only when its
+/// standing is needed. Foundation and diplomacy checks can call the host.
+pub(super) fn collect_standing<H: UuHost + ?Sized>(
+    h: &mut H,
+    player: u64,
+    unit_type: i32,
+    occupants: Vec<u64>,
+    ignore_owner: bool,
+    standing: i32,
+    out: &mut Vec<u64>,
+) -> bool {
     out.clear();
-    if tile == 0 {
-        return false;
-    }
-    for u in units_of(h, tile) {
+    for u in occupants {
         if u != 0 && tile_unit_standing(h, u, player, unit_type, ignore_owner) == standing {
             out.push(u);
         }
@@ -1336,13 +1557,25 @@ pub fn tile_units_standing<H: UuHost + ?Sized>(
     !out.is_empty()
 }
 
+/// Terrain and ordered occupants from the same tile, including null nodes.
+#[derive(Default)]
+pub(super) struct TileOccupancy {
+    pub terrain: i32,
+    pub units: Vec<u64>,
+}
+
 /// `EEIsTileUnblocked` (0x24f86d): not space, and no unit but trees blocks the class there.
-pub fn is_tile_unblocked<H: UuHost + ?Sized>(h: &mut H, player: u64, unit_class: i32, tile: u64) -> bool {
-    if h.tile_terrain(tile) == UU_TERRAIN_SPACE {
+pub(super) fn is_tile_unblocked<H: UuHost + ?Sized>(
+    h: &mut H,
+    player: u64,
+    unit_class: i32,
+    tile: TileOccupancy,
+) -> bool {
+    if tile.terrain == UU_TERRAIN_SPACE {
         return false;
     }
     let mut count = 0;
-    for u in units_of(h, tile) {
+    for u in tile.units {
         if u != 0 && !UuView(h.unit(u)).class().is_tree() && tile_unit_standing(h, u, player, unit_class, true) == 2 {
             count += 1;
         }
@@ -1356,9 +1589,37 @@ pub fn is_tile_unblocked<H: UuHost + ?Sized>(h: &mut H, player: u64, unit_class:
 /// may anywhere; else the tile on the map, off its edge, of a terrain its class moves on; then a flyer or a space
 /// unit may; a sea unit needs the tile's water side; and no unit on the tile may block it.
 pub fn can_stand_on<H: UuHost + ?Sized>(h: &mut H, at: Tile, obj: u64) -> bool {
-    let unit = UuView(h.unit(obj));
+    stand_with_reservation(h, at, obj, None)
+}
+
+/// The moving-target search asks about the group's reservation but discards
+/// the result. Sample the actor in the same read, before any terrain virtuals.
+pub(super) fn stand_with_reservation<H: UuHost + ?Sized>(
+    h: &mut H,
+    at: Tile,
+    obj: u64,
+    reservation: Option<(u64, [f32; 3])>,
+) -> bool {
+    let (unit, t) = h.read_placement(|reader| standing_input(reader, at, obj, reservation));
+    stand_on_tile(h, at, obj, unit, t)
+}
+
+pub(super) fn standing_input(
+    reader: &mut dyn PlacementReader,
+    at: Tile,
+    obj: u64,
+    reservation: Option<(u64, [f32; 3])>,
+) -> (UuView, u64) {
+    if let Some((group, point)) = reservation {
+        reader.reservation(group, point);
+    }
+    let unit = reader.record(obj);
+    let map = reader.map_handle();
+    (unit, reader.tile_handle(map, at))
+}
+
+pub(super) fn stand_on_tile<H: UuHost + ?Sized>(h: &mut H, at: Tile, obj: u64, unit: UuView, t: u64) -> bool {
     let cls = unit.class();
-    let t = tile(h, at[0], at[1]);
     if cls.domains() & UU_MOVEMENT_AIR != 0 && unit.0.flies_over == 0 {
         return true;
     }
@@ -1389,6 +1650,25 @@ pub fn can_stand_on<H: UuHost + ?Sized>(h: &mut H, at: Tile, obj: u64) -> bool {
     true
 }
 
+/// The actor can be absent when a class is placed by the editor. A supplied
+/// class takes precedence over the actor's default class for collision checks.
+pub(super) struct PlacementActor {
+    handle: u64,
+    pub unit: Option<UuView>,
+    pub class: UuClassView,
+}
+impl PlacementActor {
+    pub(super) fn read(reader: &mut dyn PlacementReader, handle: u64, class: u64) -> Self {
+        let unit = (handle != 0).then(|| reader.record(handle));
+        let class = if class != 0 {
+            UuClassView(reader.class_record_for(class).fields, class)
+        } else {
+            unit.map_or_else(|| UuClassView(Default::default(), 0), |u| u.class())
+        };
+        Self { handle, unit, class }
+    }
+}
+
 /// `EEFindPlaceOnTile` (0x240ddb): a free spot for a unit (`obj`, or one of `class`) on tile (`to_x`, `to_y`), the
 /// spots of [`sub_tile_steps`] tried in turn (entering from (`x`, `y`)); a spot is free of the tile's living units
 /// (but farms and buildings) by the two collision spheres, of the units that do not let it pass, and of the unit's
@@ -1406,9 +1686,21 @@ pub fn find_place_on_tile<H: UuHost + ?Sized>(
     square: i32,
     out: &mut [f32; 3],
 ) -> bool {
-    let me = if obj != 0 { Some(UuView(h.unit(obj))) } else { None };
-    let class_obj = if class != 0 { class } else { me.map_or(0, |m| m.0.class_obj) };
-    let cls = UuClassView(h.class(class_obj).fields, class_obj);
+    let actor = h.read_placement(|reader| PlacementActor::read(reader, obj, class));
+    place_on_tile(h, actor, [x, y], size, [to_x, to_y], square, out)
+}
+
+pub(super) fn place_on_tile<H: UuHost + ?Sized>(
+    h: &mut H,
+    actor: PlacementActor,
+    [x, y]: Tile,
+    size: i32,
+    [to_x, to_y]: Tile,
+    square: i32,
+    out: &mut [f32; 3],
+) -> bool {
+    let PlacementActor { handle: obj, unit: me, class: cls } = actor;
+    let class_obj = cls.1;
     let own_size = cls.inner();
     let mut clamped = own_size;
     if 1.0 < clamped {
@@ -1562,8 +1854,19 @@ pub fn pick_tile_near<H: UuHost + ?Sized>(
     ignore_blocked_line: bool,
     out: &mut [f32; 3],
 ) -> bool {
-    let me = UuView(h.unit(obj));
-    let box_ = UuView(h.unit(container));
+    let actors = h.read_placement(|reader| (reader.record(obj), reader.record(container)));
+    pick_near(h, tiles, obj, container, actors, ignore_blocked_line, out)
+}
+
+pub(super) fn pick_near<H: UuHost + ?Sized>(
+    h: &mut H,
+    tiles: &[Tile],
+    obj: u64,
+    container: u64,
+    (me, box_): (UuView, UuView),
+    ignore_blocked_line: bool,
+    out: &mut [f32; 3],
+) -> bool {
     let mut continent = 0;
     if box_.on_map() {
         continent = h.container_continent(container, me.0.complex);
@@ -1634,38 +1937,45 @@ pub fn nearest_footprint_tile<H: UuHost + ?Sized>(h: &mut H, obj: u64, point: [f
     (best, at)
 }
 
+pub(super) struct PlacementSearch {
+    request: crate::units::uc_produce::FindPlacement,
+    pub class: UuClassView,
+    map: u64,
+}
+impl PlacementSearch {
+    pub(super) fn read(reader: &mut dyn PlacementReader, request: crate::units::uc_produce::FindPlacement) -> Self {
+        let map = reader.map_handle();
+        let class = if request.class != 0 {
+            UuClassView(reader.class_record_for(request.class).fields, request.class)
+        } else if request.unit != 0 {
+            reader.record(request.unit).class()
+        } else {
+            UuClassView(Default::default(), 0)
+        };
+        Self { request, class, map }
+    }
+}
+
 /// `EEFindPlacement` (0x243561): a free place for a unit (`obj`, or one of `class`) around (`x`, `y`), ring by ring
 /// up to `rings` (from the centre with `include_center`), on a terrain its class moves on, off the edge, reachable from
 /// the start's continent (or linked for a sea unit or `linked`), with a clear line back to the target (or the centre)
 /// when the rings have no corners, and a free spot ([`find_place_on_tile`]). `m` faces it from `point` (`face_point`)
 /// or south, on the ground, pitched and rolled with the terrain as the class does. Whether a place was found.
-#[allow(clippy::too_many_arguments)]
-pub fn find_placement<H: UuHost + ?Sized>(
-    h: &mut H,
-    point: [f32; 3],
-    obj: u64,
-    class: u64,
-    x: u32,
-    y: u32,
-    size: i32,
-    rings: i32,
-    corners: bool,
-    include_center: bool,
-    face_point: bool,
-    linked: bool,
-    m: &mut GeTransformation,
-    target: u64,
-) -> bool {
-    let map = h.map();
+pub(super) fn find_placement<H: UuHost + ?Sized>(h: &mut H, search: PlacementSearch, m: &mut GeTransformation) -> bool {
+    let PlacementSearch { request, class: cls, map } = search;
+    let crate::units::uc_produce::FindPlacement {
+        point,
+        unit: obj,
+        x,
+        y,
+        size,
+        rings,
+        flags: [corners, include_center, face_point, linked],
+        target,
+        ..
+    } = request;
+    let class_obj = cls.1;
     let mut kind = 0;
-    let class_obj = if class != 0 {
-        class
-    } else if obj != 0 {
-        UuView(h.unit(obj)).0.class_obj
-    } else {
-        0
-    };
-    let cls = UuClassView(h.class(class_obj).fields, class_obj);
     if class_obj != 0 {
         kind = h.passable_flags(class_obj, obj);
     }
@@ -1766,10 +2076,10 @@ pub fn find_placement<H: UuHost + ?Sized>(
 
 /// `EETurnAway` (0x248f86): the direction turned by a random amount within the spread (two draws: the turn, then the
 /// side).
-pub fn turn_away<H: UuHost + ?Sized>(h: &mut H, direction: i32, spread: i32) -> i32 {
-    let turn = h.random_long(0, spread * 2 + 1) + (4 - spread);
+pub fn turn_away(random: &ee_base::random::RandomStream, direction: i32, spread: i32) -> i32 {
+    let turn = random.generate_int(0, spread * 2 + 1) + (4 - spread);
     let mut result = direction;
-    let side = h.random_long(0, 1) != 0;
+    let side = random.generate_int(0, 1) != 0;
     if turn != 0 {
         result = turn_direction(result, turn % 8, side);
     }
@@ -1777,8 +2087,8 @@ pub fn turn_away<H: UuHost + ?Sized>(h: &mut H, direction: i32, spread: i32) -> 
 }
 
 /// `EEJitterHeading` (0x24db3f): the angle turned by a random share of a full turn (no draw when the bounds meet).
-pub fn jitter<H: UuHost + ?Sized>(h: &mut H, angle: f32, min: f32, max: f32) -> f32 {
-    let turn = if min == max { min } else { h.random_float(min, max) };
+pub fn jitter(random: &ee_base::random::RandomStream, angle: f32, min: f32, max: f32) -> f32 {
+    let turn = if min == max { min } else { random.generate() * (max - min) + min };
     jitter_heading(angle, turn)
 }
 

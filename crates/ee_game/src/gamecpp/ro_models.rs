@@ -244,7 +244,7 @@ mod live {
 
     pub(super) fn scene_shadows(on: bool) {
         if on {
-            let viewport = *rast::frame_viewport_mut();
+            let viewport = rast::frame_viewport();
             let orthographic = render_object::orthographic();
             let sampler = current_sampler();
             with_renderer(|r| {
@@ -269,7 +269,7 @@ mod live {
 
     pub(super) fn scene_models(on: bool) {
         if on {
-            let viewport = *rast::frame_viewport_mut();
+            let viewport = rast::frame_viewport();
             let orthographic = render_object::orthographic();
             let sampler = current_sampler();
             with_renderer(|r| {
@@ -293,7 +293,7 @@ mod live {
 
     pub(super) fn scene_effects(on: bool) {
         if on {
-            let viewport = *rast::frame_viewport_mut();
+            let viewport = rast::frame_viewport();
             let orthographic = render_object::orthographic();
             let sampler = current_sampler();
             with_renderer(|r| {
@@ -414,7 +414,7 @@ mod live {
         if model.is_null() || target == RecordTarget::None {
             return false;
         }
-        let viewport = *rast::frame_viewport_mut();
+        let viewport = rast::frame_viewport();
         let view = ModelView::from_viewport(&viewport, orthographic);
         let state = with_renderer(|r| r.model_state());
         let handle = match model {
@@ -473,7 +473,7 @@ mod live {
         orthographic: bool,
     ) {
         let EeGfxModel::Built(id) = model else { return };
-        let viewport = *rast::frame_viewport_mut();
+        let viewport = rast::frame_viewport();
         let view = ModelView::from_viewport(&viewport, orthographic);
         let sampler = current_sampler();
 
@@ -510,7 +510,7 @@ mod live {
         if model.is_null() {
             return;
         }
-        let viewport = *rast::frame_viewport_mut();
+        let viewport = rast::frame_viewport();
         let sampler = current_sampler();
         with_renderer(|r| {
             let r_ = viewport.view_rectangle;
@@ -539,7 +539,7 @@ mod live {
     }
 
     pub(super) fn bar_draw(slot: ee_render::renderer::world2d::BarSlot) {
-        let r_ = rast::frame_viewport_mut().view_rectangle;
+        let r_ = rast::frame_viewport().view_rectangle;
         let pixels = ee_render::renderer::sky::viewport_pixels([r_.left, r_.top, r_.right, r_.bottom]);
         with_renderer(|r| {
             if let Some(frame) = r.frame_mut() {
@@ -550,7 +550,7 @@ mod live {
     }
 
     pub(super) fn record_placement_lines(lines: &[ee_render::gfx::raster::EeGfxScreenLine], start_u: f32, end_u: f32) {
-        let r_ = rast::frame_viewport_mut().view_rectangle;
+        let r_ = rast::frame_viewport().view_rectangle;
         let pixels = ee_render::renderer::sky::viewport_pixels([r_.left, r_.top, r_.right, r_.bottom]);
         let load = ee_render::renderer::textures::TextureLoad { drop_levels: 0, mip_maps: false, opaque: true };
         with_renderer(|r| {

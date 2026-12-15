@@ -10,27 +10,31 @@
 use std::collections::HashSet;
 use std::thread::{self, ThreadId};
 
-use crate::units::player::{Player, PlayerHost};
+use crate::units::player::{Player, PlayerHost, Rejection};
 
-/// The decisions (the record's kind): the C++ member each stands for.
-pub const EE_UNITS_ECON_CAN_PRODUCE: u32 = 1;
-pub const EE_UNITS_ECON_CAN_AFFORD: u32 = 2;
-pub const EE_UNITS_ECON_CAN_AFFORD_SCALED: u32 = 3;
-pub const EE_UNITS_ECON_PAY: u32 = 6;
-pub const EE_UNITS_ECON_PAY_IMPROVEMENT: u32 = 7;
-pub const EE_UNITS_ECON_REFUND_TECHNOLOGY: u32 = 8;
-pub const EE_UNITS_ECON_CAN_BUY: u32 = 10;
-pub const EE_UNITS_ECON_CAN_IMPROVE: u32 = 11;
-pub const EE_UNITS_ECON_IS_IMPROVEMENT_MAXED: u32 = 12;
-pub const EE_UNITS_ECON_IMPROVEMENT_LEVEL: u32 = 13;
-pub const EE_UNITS_ECON_COUNT_QUEUED: u32 = 14;
-pub const EE_UNITS_ECON_ADVANCE_IMPROVEMENT: u32 = 15;
-pub const EE_UNITS_ECON_QUEUE_IMPROVEMENT: u32 = 16;
-pub const EE_UNITS_ECON_REMOVE_QUEUED: u32 = 17;
-pub const EE_UNITS_ECON_CAN_AFFORD_REPAIR: u32 = 18;
-pub const EE_UNITS_ECON_TOTAL_POPULATION: u32 = 19;
-pub const EE_UNITS_ECON_NUM_HEROES: u32 = 21;
-pub const EE_UNITS_ECON_APPLY_IMPROVEMENT: u32 = 22;
+use ee_base::ustring::EeUWideStringObj;
+
+/// Stable PLEC trace identifiers. They never select the operation to run.
+#[derive(Clone, Copy)]
+enum Trace {
+    Produce = 1,
+    Afford = 2,
+    Pay = 6,
+    PayImprovement = 7,
+    Refund = 8,
+    Buy = 10,
+    Improve = 11,
+    Maxed = 12,
+    Level = 13,
+    CountQueued = 14,
+    Advance = 15,
+    Queue = 16,
+    Remove = 17,
+    Repair = 18,
+    Population = 19,
+    Heroes = 21,
+    Apply = 22,
+}
 
 /// Scope shared by all player hosts writing one recording. A virtual call can
 /// re-enter through a new host, including before the first tick is captured.
@@ -58,22 +62,6 @@ impl EconCapture {
     }
 }
 
-/// One decision's arguments (the members' own, in their order) and what the record reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EconArgs {
-    /// a tech node, a unit class, or the repaired unit (the operation's object)
-    pub object: u64,
-    pub a: i64,
-    pub b: i64,
-    pub c: i64,
-    pub d: i64,
-    pub e: i64,
-    pub f: f32,
-    /// the reason text (a `UWideString*`, 0 none)
-    pub text: u64,
-}
-
-/// The C++ the decisions read beyond the player's host.
 pub trait EconHost {
     /// Claim the outer scope for this thread. Only its owner must leave.
     fn enter_decision(&mut self) -> bool;
@@ -84,113 +72,127 @@ pub trait EconHost {
     /// the node's id (-1: none or no data)
     fn node_id(&mut self, node: u64) -> i32;
     /// a unit class's `mUnitType`
-    fn class_type(&mut self, class: u64) -> i64;
+    fn class_type(&mut self, class: u64) -> u32;
     /// a unit's `mStats->mMaxHitPoints`, `mUnitClass->GetTechnology()`, `mUnitClass->GetUnitType()`
     fn unit_max_hit_points(&mut self, unit: u64) -> u32;
     fn unit_technology(&mut self, unit: u64) -> i32;
-    fn unit_type(&mut self, unit: u64) -> i64;
+    fn unit_type(&mut self, unit: u64) -> u32;
     /// a `UWideString`'s `GetLength()`
-    fn text_length(&mut self, text: u64) -> i32;
+    fn reason_text(&mut self, text: &mut EeUWideStringObj, reason: Option<Rejection>) -> i32;
     /// the player's id, resources 2..6 and population
     fn player_record(&mut self) -> (i32, [i32; 5], i32);
-    /// player_units.rs's `ee_units_player_units(what, 0, a, b)` and `ee_units_player_apply_improvement`
-    fn units(&mut self, what: u32, a: bool, b: bool) -> i32;
-    fn apply_improvement(&mut self, unit_type: i32, improvement: i32, lower: bool);
 }
 
-fn bits(f: f32) -> i64 {
-    f.to_bits() as i32 as i64
+/// Each decision borrows the same player and capture owner. Only the outermost
+/// call on the tick thread appends to the trace.
+pub struct Economy<'a, 'p, H: PlayerHost + ?Sized, E: EconHost + ?Sized> {
+    p: &'a mut Player<'p, H>,
+    e: &'a mut E,
 }
-
-/// The decision `kind` over the player `p` (player.rs's), its record's arguments and its result.
-pub fn decide<H: PlayerHost + ?Sized, E: EconHost + ?Sized>(
-    p: &mut Player<H>,
-    e: &mut E,
-    kind: u32,
-    x: &EconArgs,
-) -> (i64, Vec<i64>) {
-    let node = x.object as i64;
-    let flag = |v: i64| v != 0;
-    let r = |v: bool| i64::from(v);
-    let ut = x.a as u32;
-    let imp = x.b as i32;
-    match kind {
-        EE_UNITS_ECON_CAN_PRODUCE => (
-            r(p.can_produce(x.a as i32, x.b as i32, x.c as i32, flag(x.d), x.e as i32, x.text as i64)),
-            vec![x.a, x.b, x.c, x.d, x.e, r(x.text != 0)],
-        ),
-        EE_UNITS_ECON_CAN_AFFORD => {
-            let id = e.node_id(x.object) as i64;
-            (r(p.can_afford(node, x.a as i32, x.b as i32)), vec![id, x.a, x.b])
-        }
-        EE_UNITS_ECON_CAN_AFFORD_SCALED => {
-            let id = e.node_id(x.object) as i64;
-            (r(p.can_afford_scaled(node, x.a as i32, x.f, x.b as i32)), vec![id, x.a, bits(x.f), x.b])
-        }
-        EE_UNITS_ECON_PAY => {
-            p.pay(node, x.a as i32, x.f);
-            (0, vec![e.node_id(x.object) as i64, x.a, bits(x.f)])
-        }
-        EE_UNITS_ECON_PAY_IMPROVEMENT => {
-            let class_type = if x.object != 0 { e.class_type(x.object) } else { -1 };
-            if x.object != 0 {
-                p.pay_improvement(class_type as u32, x.a as i32);
-            }
-            (0, vec![class_type as i32 as i64, x.a])
-        }
-        EE_UNITS_ECON_REFUND_TECHNOLOGY => {
-            p.refund_technology(node, x.a as i32, x.f);
-            (0, vec![e.node_id(x.object) as i64, x.a, bits(x.f)])
-        }
-        EE_UNITS_ECON_CAN_BUY => (r(p.can_buy(ut, imp, x.text as i64)), vec![x.a, x.b, r(x.text != 0)]),
-        // (the reason is recorded, never written: the original passed none on)
-        EE_UNITS_ECON_CAN_IMPROVE => (r(p.can_improve(ut, imp)), vec![x.a, x.b, r(x.text != 0)]),
-        EE_UNITS_ECON_IS_IMPROVEMENT_MAXED => (r(p.is_improvement_maxed(ut, imp)), vec![x.a, x.b]),
-        EE_UNITS_ECON_IMPROVEMENT_LEVEL => (p.level(ut, imp) as i64, vec![x.a, x.b]),
-        EE_UNITS_ECON_COUNT_QUEUED => (p.count_queued(ut, imp) as i64, vec![x.a, x.b]),
-        EE_UNITS_ECON_ADVANCE_IMPROVEMENT => (r(p.advance(ut)), vec![x.a]),
-        EE_UNITS_ECON_QUEUE_IMPROVEMENT => {
-            p.queue_improvement(ut, x.b as u32, flag(x.c), flag(x.d));
-            (0, vec![x.a, x.b, x.c, x.d])
-        }
-        EE_UNITS_ECON_REMOVE_QUEUED => {
-            p.remove_queued(ut, imp, flag(x.c));
-            (0, vec![x.a, x.b, x.c])
-        }
-        EE_UNITS_ECON_CAN_AFFORD_REPAIR => {
-            let (unit, other) = (x.object, x.a as u64);
-            let maximum = e.unit_max_hit_points(unit);
-            let tech = e.unit_technology(unit);
-            let node = p.node(tech);
-            let other_type = e.unit_type(other);
-            let scale = (x.b as u32) as f32 / maximum as f32;
-            let result = p.can_afford_scaled(node, other_type as i32, scale, 1);
-            (r(result), vec![e.unit_type(unit), other_type, x.b])
-        }
-        EE_UNITS_ECON_TOTAL_POPULATION => (e.units(6, flag(x.a), flag(x.b)) as i64, vec![x.a, x.b]),
-        EE_UNITS_ECON_NUM_HEROES => (e.units(11, flag(x.a), flag(x.b)) as i64, vec![x.a, x.b]),
-        EE_UNITS_ECON_APPLY_IMPROVEMENT => {
-            e.apply_improvement(x.a as i32, x.b as i32, flag(x.c));
-            (0, vec![x.a, x.b, x.c])
-        }
-        _ => (0, Vec::new()),
+impl<H: PlayerHost + ?Sized, E: EconHost + ?Sized> Economy<'_, '_, H, E> {
+    pub fn can_produce(
+        self,
+        (tech, class, count): (i32, i32, i32),
+        check: bool,
+        wonder: i32,
+        text: Option<&mut EeUWideStringObj>,
+    ) -> bool {
+        let s = Decision::new(self.e);
+        let mut why = None;
+        let ok = self.p.can_produce(tech, class, count, check, wonder, &mut why);
+        s.explain(Trace::Produce, &[tech, class, count, check as i32, wonder, text.is_some() as i32], ok, text, why)
     }
-}
-
-/// The record's fields after the decision (PLEC: kind, the player's id, the arguments, the result, the text's
-/// length, the resources 2..6, the population), when it is the outermost one on the ticks' thread.
-pub fn record<E: EconHost + ?Sized>(e: &mut E, outer: bool, kind: u32, args: &[i64], result: i64, text: u64) {
-    if !outer || !e.capturing() {
-        return;
+    pub fn can_afford(self, node: u64, order: (i32, i32)) -> bool {
+        let s = Decision::new(self.e);
+        let id = s.host.node_id(node);
+        let (ty, count) = order;
+        let ok = self.p.can_afford(node, ty, count);
+        s.finish(Trace::Afford, &[id, ty, count], ok)
     }
-    let (id, caps, population) = e.player_record();
-    let mut out = vec![kind as i32, id];
-    out.extend(args.iter().map(|&a| a as i32));
-    out.push(result as i32);
-    out.push(if text != 0 { e.text_length(text) } else { -1 });
-    out.extend_from_slice(&caps);
-    out.push(population);
-    e.commit(&out);
+    pub fn pay(self, node: u64, ty: i32, fraction: f32) {
+        let s = Decision::new(self.e);
+        self.p.pay(node, ty, fraction);
+        let id = s.host.node_id(node);
+        s.finish(Trace::Pay, &[id, ty, fraction.to_bits() as i32], 0);
+    }
+    pub fn pay_improvement(self, class: u64, index: i32) {
+        let s = Decision::new(self.e);
+        let ty = if class != 0 {
+            let ty = s.host.class_type(class);
+            self.p.pay_improvement(ty, index);
+            ty as i32
+        } else {
+            -1
+        };
+        s.finish(Trace::PayImprovement, &[ty, index], 0);
+    }
+    pub fn refund(self, node: u64, ty: i32, fraction: f32) {
+        let s = Decision::new(self.e);
+        self.p.refund_technology(node, ty, fraction);
+        let id = s.host.node_id(node);
+        s.finish(Trace::Refund, &[id, ty, fraction.to_bits() as i32], 0);
+    }
+    pub fn can_buy(self, ty: u32, index: i32, text: Option<&mut EeUWideStringObj>) -> bool {
+        let s = Decision::new(self.e);
+        let mut why = None;
+        let ok = self.p.can_buy(ty, index, &mut why);
+        s.explain(Trace::Buy, &[ty as i32, index, text.is_some() as i32], ok, text, why)
+    }
+    pub fn can_improve(self, ty: u32, index: i32, text: Option<&mut EeUWideStringObj>) -> bool {
+        let s = Decision::new(self.e);
+        let ok = self.p.can_improve(ty, index);
+        s.explain(Trace::Improve, &[ty as i32, index, text.is_some() as i32], ok, text, None)
+    }
+    pub fn maxed(self, ty: u32, index: i32) -> bool {
+        let s = Decision::new(self.e);
+        s.finish(Trace::Maxed, &[ty as i32, index], self.p.is_improvement_maxed(ty, index))
+    }
+    pub fn level(self, ty: u32, index: i32) -> i32 {
+        let s = Decision::new(self.e);
+        s.finish(Trace::Level, &[ty as i32, index], self.p.level(ty, index))
+    }
+    pub fn queued(self, ty: u32, index: i32) -> i32 {
+        let s = Decision::new(self.e);
+        s.finish(Trace::CountQueued, &[ty as i32, index], self.p.count_queued(ty, index))
+    }
+    pub fn advance(self, ty: u32) -> bool {
+        let s = Decision::new(self.e);
+        s.finish(Trace::Advance, &[ty as i32], self.p.advance(ty))
+    }
+    pub fn queue(self, ty: u32, index: u32, front: bool, paid: bool) {
+        let s = Decision::new(self.e);
+        self.p.queue_improvement(ty, index, front, paid);
+        s.finish(Trace::Queue, &[ty as i32, index as i32, front as i32, paid as i32], 0);
+    }
+    pub fn remove_queued(self, ty: u32, index: i32, not_running: bool) {
+        let s = Decision::new(self.e);
+        self.p.remove_queued(ty, index, not_running);
+        s.finish(Trace::Remove, &[ty as i32, index, not_running as i32], 0);
+    }
+    pub fn can_repair(self, (unit, other): (u64, u64), amount: u32) -> bool {
+        let s = Decision::new(self.e);
+        let maximum = s.host.unit_max_hit_points(unit);
+        let tech = s.host.unit_technology(unit);
+        let node = self.p.h.node(tech);
+        let other_type = s.host.unit_type(other) as i32;
+        let scale = amount as f32 / maximum as f32;
+        let ok = self.p.can_afford_scaled(node, other_type, scale, 1);
+        let ty = s.host.unit_type(unit) as i32;
+        s.finish(Trace::Repair, &[ty, other_type, amount as i32], ok)
+    }
+    pub fn total_population(self, pending: bool, garrisoned: bool) -> i32 {
+        let s = Decision::new(self.e);
+        s.finish(Trace::Population, &[pending as i32, garrisoned as i32], self.p.total_population(pending, garrisoned))
+    }
+    pub fn heroes(self, living: bool, requests: bool) -> i32 {
+        let s = Decision::new(self.e);
+        s.finish(Trace::Heroes, &[living as i32, requests as i32], self.p.num_heroes(living, requests))
+    }
+    pub fn apply(self, ty: i32, index: i32, lower: bool) {
+        let s = Decision::new(self.e);
+        self.p.apply_improvement(ty, index, lower);
+        s.finish(Trace::Apply, &[ty, index, lower as i32], 0);
+    }
 }
 
 /// Never hold the writer lock across player calls or the record commit.
@@ -214,17 +216,39 @@ impl<E: EconHost + ?Sized> Drop for Decision<'_, E> {
     }
 }
 
-/// Runs decision `kind` and records it when it owns the outer scope.
-pub fn run<H: PlayerHost + ?Sized, E: EconHost + ?Sized>(p: &mut Player<H>, e: &mut E, kind: u32, x: &EconArgs) -> i64 {
-    let scope = Decision::new(e);
-    let (result, args) = decide(p, scope.host, kind, x);
-    // (the text the record measures: CanBuy's, CanProduce's and CanImprove's)
-    let text = match kind {
-        EE_UNITS_ECON_CAN_BUY | EE_UNITS_ECON_CAN_PRODUCE | EE_UNITS_ECON_CAN_IMPROVE => x.text,
-        _ => 0,
-    };
-    record(scope.host, scope.outer, kind, &args, result, text);
-    result
+impl<E: EconHost + ?Sized> Decision<'_, E> {
+    fn explain(
+        self,
+        trace: Trace,
+        args: &[i32],
+        ok: bool,
+        mut text: Option<&mut EeUWideStringObj>,
+        why: Option<Rejection>,
+    ) -> bool {
+        if let (Some(slot), Some(reason)) = (text.as_deref_mut(), why) {
+            self.host.reason_text(slot, Some(reason));
+        }
+        self.record(trace, args, ok.into(), text);
+        ok
+    }
+    fn finish<R: Copy + Into<i32>>(self, trace: Trace, args: &[i32], result: R) -> R {
+        self.record(trace, args, result.into(), None);
+        result
+    }
+    fn record(self, trace: Trace, args: &[i32], result: i32, text: Option<&mut EeUWideStringObj>) {
+        if !self.outer || !self.host.capturing() {
+            return;
+        }
+        let (id, caps, population) = self.host.player_record();
+        let mut out = Vec::with_capacity(args.len() + 10);
+        out.extend([trace as i32, id]);
+        out.extend_from_slice(args);
+        out.push(result);
+        out.push(text.map_or(-1, |slot| self.host.reason_text(slot, None)));
+        out.extend_from_slice(&caps);
+        out.push(population);
+        self.host.commit(&out);
+    }
 }
 
 #[cfg(not(test))]
@@ -232,9 +256,20 @@ pub mod game {
     use super::*;
     use crate::app::{capture, capture_record};
     use crate::units::player::{with_ref, EeUnitsPlayerRefs};
-    use std::ffi::c_void;
 
-    struct GameEcon {
+    struct PopulationLimit;
+
+    impl crate::units::player::PlayerQuery for PopulationLimit {
+        type Output = i32;
+        fn read(self, world: &crate::World, player: u64) -> i32 {
+            let fields = &world.player_by_handle(player).expect("live player").fields;
+            let bonus = fields.mPopulationLimitBonus.wrapping_add(fields.mShareBonus);
+            let limit = crate::world::WorldView::from_world(world).map_or(0, |view| view.player_population_limit());
+            bonus.wrapping_add(limit as i32)
+        }
+    }
+
+    pub struct GameEcon {
         refs: EeUnitsPlayerRefs,
         owner: Option<std::sync::Arc<capture::Recording>>,
     }
@@ -262,115 +297,91 @@ pub mod game {
         fn node_id(&mut self, node: u64) -> i32 {
             crate::units::rec::with_node(node, |n| n.data().map(|_| n.id() as i32)).flatten().unwrap_or(-1)
         }
-        fn class_type(&mut self, class: u64) -> i64 {
-            crate::units::rec::with_class(class, |c| c.unit_class().fields.mUnitType as u32 as i64).unwrap_or(0)
+        fn class_type(&mut self, class: u64) -> u32 {
+            crate::units::rec::with_class(class, |c| c.unit_class().fields.mUnitType as u32).unwrap_or(0)
         }
         fn unit_max_hit_points(&mut self, unit: u64) -> u32 {
-            crate::units::rec::with_read(|t| {
+            crate::world::RecordRead::scope(|t| {
                 crate::units::rec::unit_view(t, unit).and_then(|u| u.stats()).map_or(0, |s| s.max_hit_points() as u32)
             })
         }
         fn unit_technology(&mut self, unit: u64) -> i32 {
             crate::units::rec::with_unit_class(unit, |_, c| c.fields.mTechnology as i32).unwrap_or(0)
         }
-        fn unit_type(&mut self, unit: u64) -> i64 {
-            crate::units::rec::with_unit_class(unit, |_, c| c.fields.mUnitType as u32 as i64).unwrap_or(0)
+        fn unit_type(&mut self, unit: u64) -> u32 {
+            crate::units::rec::with_unit_class(unit, |_, c| c.fields.mUnitType as u32).unwrap_or(0)
         }
-        fn text_length(&mut self, text: u64) -> i32 {
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::view::Record::<ee_base::ustring::EeUWideStringObj>::at_offset(text as usize, 0) }
-                .get()
-                .length() as i32
+        fn reason_text(&mut self, text: &mut EeUWideStringObj, reason: Option<Rejection>) -> i32 {
+            let label = if let Some(rejection) = reason {
+                let Some(bytes) = ee_base::util::strings::resource_string_for_get(rejection as u16) else {
+                    ee_base::error::ee_error_record_native(1814);
+                    return -1;
+                };
+                Some(bytes)
+            } else {
+                None
+            };
+            if let Some(bytes) = label {
+                text.assign_bytes(&bytes[..bytes.len() - 1]);
+            }
+            text.length() as i32
         }
         fn player_record(&mut self) -> (i32, [i32; 5], i32) {
-            crate::units::rec::with_player_ref(self.refs.player as usize as u64, |pl| {
-                let mut caps = [0i32; 5];
-                for (i, c) in caps.iter_mut().enumerate() {
-                    *c = pl.saved.mResourceCaps[i + 2] as i32;
-                }
-                (pl.raw_id() as i32, caps, pl.saved.mPopulationCount as i32)
-            })
+            crate::units::player::with_player(
+                crate::units::player::PlayerLookup::SlotOf(self.refs.player as usize as u64),
+                |pl| {
+                    let mut caps = [0i32; 5];
+                    for (i, c) in caps.iter_mut().enumerate() {
+                        *c = pl.saved.mResourceCaps[i + 2] as i32;
+                    }
+                    (pl.raw_id() as i32, caps, pl.saved.mPopulationCount as i32)
+                },
+            )
             .unwrap_or((0, [0; 5], 0))
         }
-        fn units(&mut self, what: u32, a: bool, b: bool) -> i32 {
-            crate::units::player_units::run_units(&self.refs, what, 0, (a, b))
-        }
-        fn apply_improvement(&mut self, unit_type: i32, improvement: i32, lower: bool) {
-            crate::units::player_units::apply_improvement(&self.refs, unit_type, improvement, lower);
-        }
     }
-
-    /// Safe internal entry for `ee_units_player_econ`.
-    pub(crate) fn run_econ(r: &EeUnitsPlayerRefs, action: u32, x: &EconArgs) -> i64 {
-        let mut host = GameEcon { refs: *r, owner: capture::active_recording() };
-        with_ref(r, |p| run(p, &mut host, action, x))
-    }
-
-    /// The member `kind` (`EE_UNITS_ECON_*`) of the player of `refs` with its arguments (see [`decide`]).
-    #[allow(clippy::too_many_arguments)]
-    pub fn ee_units_player_econ(
-        refs: &EeUnitsPlayerRefs,
-        kind: u32,
-        object: *mut c_void,
-        a: i64,
-        b: i64,
-        c: i64,
-        d: i64,
-        e: i64,
-        f: f32,
-        text: *mut c_void,
-    ) -> i64 {
-        let x = EconArgs { object: object as u64, a, b, c, d, e, f, text: text as u64 };
-        run_econ(refs, kind, &x)
-    }
-
-    /// EEPlayer's virtuals GetHeroCount, GetPopulationLimit, CanAfford and ScaleCost (`op` the player host's
-    /// operation: HERO_COUNT `a`, `b` the two flags; POPULATION_LIMIT `a` the argument; CAN_AFFORD `object` the node,
-    /// `a` the unit type, `b` the count; SCALE_COST `a` the cost): EEComputerPlayer's overrides (cp player_game.rs)
-    /// when the player is a computer player (`mComputerPlayer` set), else, or with `base` (`EEPlayer::CanAfford`'s
-    /// qualified calls), EEPlayer's own.
-    pub fn ee_units_player_virtual(
-        refs: &EeUnitsPlayerRefs,
-        op: i32,
-        object: *mut c_void,
-        a: i64,
-        b: i64,
-        base: bool,
-    ) -> i64 {
-        use crate::cp::player_game as cp;
-        use crate::units::player::{
-            EE_UNITS_PLAYER_CAN_AFFORD, EE_UNITS_PLAYER_HERO_COUNT, EE_UNITS_PLAYER_POPULATION_LIMIT,
-        };
-        let p = refs.player as u64;
-        let computer = !base && crate::units::player_kind::is_computer(p);
-        let econ = |kind: u32| ee_units_player_econ(refs, kind, object, a, b, 0, 0, 0, 0.0, std::ptr::null_mut());
-        match op {
-            EE_UNITS_PLAYER_HERO_COUNT if computer => cp::ee_cp_pl_hero_count(p, a != 0, b != 0) as i64,
-            EE_UNITS_PLAYER_HERO_COUNT => econ(EE_UNITS_ECON_NUM_HEROES) as i32 as i64,
-            EE_UNITS_PLAYER_POPULATION_LIMIT if computer => cp::ee_cp_pl_population_limit(p, a as i32) as i64,
-            EE_UNITS_PLAYER_POPULATION_LIMIT => {
-                // mPopulationLimitBonus + mShareBonus + gWorld.mPlayerPopulationLimit
-                let bonus = with_ref(refs, |pl| pl.fields_ref(|f| f.mPopulationLimitBonus.wrapping_add(f.mShareBonus)));
-                let t = crate::units::rec::read_token();
-                let world = crate::world::WorldView::global(&t).map_or(0, |w| w.player_population_limit());
-                bonus.wrapping_add(world as i32) as i64
-            }
-            EE_UNITS_PLAYER_CAN_AFFORD if computer => {
-                i64::from(cp::ee_cp_pl_can_afford(p, object as u64, a as i32, b as i32))
-            }
-            EE_UNITS_PLAYER_CAN_AFFORD => i64::from(econ(EE_UNITS_ECON_CAN_AFFORD) != 0),
-            // SCALE_COST
-            _ if computer => crate::units::host_fwd::with_player(p, |pl| {
-                pl.computer.as_deref().map_or(a, |cp| cp.fields.scale_cost(a as i32) as i64)
+    impl EeUnitsPlayerRefs {
+        pub fn economy<R>(&self, body: impl FnOnce(Economy<'_, '_, Self, GameEcon>) -> R) -> R {
+            // The player can reenter economy code through a virtual call.
+            // Retain only this session's writer across the decision, never
+            // the player view or a lock on the recording.
+            let owner = crate::units::rec::with_player(self.player as u64, |view| {
+                view.player().recording().filter(|owner| owner.active()).cloned()
             })
-            .unwrap_or(a),
-            _ => a,
+            .flatten();
+            let mut host = GameEcon { refs: *self, owner };
+            with_ref(self, |p| body(Economy { p, e: &mut host }))
+        }
+        pub fn hero_count(&self, living: bool, requests: bool) -> i32 {
+            let p = self.player as u64;
+            if super::super::player_kind::is_computer(p) {
+                return crate::cp::player_game::ee_cp_pl_hero_count(p, living, requests);
+            }
+            self.economy(|e| e.heroes(living, requests))
+        }
+        /// The computer player's cap may override the base limit.
+        pub fn population_limit(&self, argument: i32) -> i32 {
+            let p = self.player as u64;
+            if super::super::player_kind::is_computer(p) {
+                return crate::cp::player_game::ee_cp_pl_population_limit(p, argument);
+            }
+            self.base_population_limit()
+        }
+        pub(crate) fn base_population_limit(&self) -> i32 {
+            self.read(PopulationLimit)
+        }
+        pub fn can_afford(&self, node: u64, unit_type: i32, count: i32) -> bool {
+            let p = self.player as u64;
+            if super::super::player_kind::is_computer(p) {
+                return crate::cp::player_game::ee_cp_pl_can_afford(p, node, unit_type, count);
+            }
+            self.base_can_afford(node, unit_type, count)
+        }
+        pub fn base_can_afford(&self, node: u64, unit_type: i32, count: i32) -> bool {
+            self.economy(|e| e.can_afford(node, (unit_type, count)))
         }
     }
 }
-
-#[cfg(not(test))]
-pub use game::ee_units_player_virtual;
 
 #[cfg(test)]
 #[path = "player_econ_tests.rs"]

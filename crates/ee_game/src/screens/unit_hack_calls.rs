@@ -1,8 +1,8 @@
 //! The developer unit tool keeps the hidden lists' selections beside the class table.
 //! The game still supplies the class data, key state, map queries and messages.
 
-use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out};
-use crate::screens::unit_hack::{ClassFlags, HackKey, HackList, UnitHack, UnitHackHost};
+use crate::screens::game_cpp::Cpp;
+use crate::screens::unit_hack::{HackKey, HackList, UnitHack, UnitHackHost};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UnitHackState {
@@ -25,27 +25,6 @@ pub(crate) struct FormHost<'a, C: Cpp + ?Sized> {
 }
 
 impl<C: Cpp + ?Sized> UnitHackHost for FormHost<'_, C> {
-    fn class_count(&mut self) -> i32 {
-        self.c.uh_class_count()
-    }
-    fn class(&mut self, id: i32) -> Option<ClassFlags> {
-        if !self.c.uh_class_exists(id) {
-            return None;
-        }
-        let enabled = self.c.uh_class_enabled(id);
-        Some(ClassFlags { enabled, placeable: self.c.uh_class_placeable(id) })
-    }
-    fn class_category(&mut self, id: i32) -> i32 {
-        self.c.uh_class_category(id)
-    }
-    fn class_type(&mut self, id: i32) -> i32 {
-        self.c.uh_class_type(id)
-    }
-    fn class_name(&mut self, id: i32) -> Vec<u8> {
-        let mut name = Vec::new();
-        self.c.uh_class_name(id, Out::of(&mut name));
-        name
-    }
     fn combo_clear(&mut self) {
         self.lists.object_count = 0;
         self.lists.object = None;
@@ -117,13 +96,18 @@ mod tests {
 
     #[test]
     fn class_flags_and_name() {
-        let mut fake = Fake::default();
-        fake.answer("uh_class_exists", &[0, 1]).answer("uh_class_placeable", &[1]);
-        fake.text("uh_class_name", b"Archer");
-        let mut h = FormHost { c: &mut fake, lists: &mut UnitLists::default() };
-        assert_eq!(h.class(3), None);
-        assert_eq!(h.class(3), Some(ClassFlags { enabled: false, placeable: true }));
-        assert_eq!(h.class_name(3), b"Archer");
+        let mut table = ee_sim::world::UnitClassTable::new();
+        let mut class = ee_sim::world::UnitClass::new();
+        class.fields.mIsPlayerPlaceable = true;
+        class.fields.mIsEnabled = false;
+        class.set_name_bytes(b"Arch\xffr\0extra");
+        let id = ee_sim::ids::ClassId::new(3);
+        table.insert(id, class);
+        assert!(UnitHack::new(&table).names.is_empty());
+        table.get_mut(id).unwrap().fields.mIsEnabled = true;
+        let hack = UnitHack::new(&table);
+        assert_eq!(hack.class_ids, [3]);
+        assert_eq!(hack.names, [b"Arch\xffr".to_vec()]);
     }
 
     #[test]
@@ -180,12 +164,11 @@ mod tests {
     #[test]
     fn the_one_call_ops() {
         let mut fake = Fake::default();
-        fake.answer("uh_class_count", &[40]).answer("uh_tile", &[1]).answer("mouse_left_just_unpressed", &[1]);
+        fake.answer("uh_tile", &[1]).answer("mouse_left_just_unpressed", &[1]);
         let mut h = FormHost { c: &mut fake, lists: &mut UnitLists::default() };
-        assert_eq!(h.class_count(), 40);
         assert!(h.has_tile([3.5, 4.5]));
         h.send_load(7);
         assert!(h.left_just_released());
-        assert_eq!(fake.calls(), "uh_class_count()\nuh_tile(3.5, 4.5)\nuh_send_load(7)\nmouse_left_just_unpressed()");
+        assert_eq!(fake.calls(), "uh_tile(3.5, 4.5)\nuh_send_load(7)\nmouse_left_just_unpressed()");
     }
 }

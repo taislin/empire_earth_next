@@ -16,8 +16,9 @@ struct Mock {
     colors: BTreeMap<(u32, u32), u32>,
     references: BTreeMap<(u32, u32), i32>,
     log: Vec<String>,
-    near: Vec<(i32, i32)>,
+    near: Vec<[i32; 2]>,
     sees: bool,
+    disabled: bool,
 }
 
 impl Mock {
@@ -35,6 +36,7 @@ impl Mock {
             log: Vec::new(),
             near: Vec::new(),
             sees: true,
+            disabled: false,
         }
     }
     fn p(x: u32, y: u32) -> usize {
@@ -91,9 +93,6 @@ impl MapHost for Mock {
     fn valid_point(&mut self, x: u32, y: u32) -> bool {
         x <= N as u32 && y <= N as u32
     }
-    fn water_tile(&mut self, x: u32, y: u32) -> bool {
-        self.water[Self::t(x as i32, y as i32)]
-    }
     fn space_tile(&mut self, _x: u32, _y: u32) -> bool {
         false
     }
@@ -103,16 +102,21 @@ impl MapHost for Mock {
     fn set_water_color_set(&mut self, x: u32, y: u32) {
         self.colors.insert((x, y), 999);
     }
+}
+impl map::SightMap for Mock {
+    fn valid_water_tile(&mut self, x: u32, y: u32) -> bool {
+        self.valid_tile(x, y) && self.water[Self::t(x as i32, y as i32)]
+    }
     fn reference_tile(&mut self, x: u32, y: u32, on: bool) {
         *self.references.entry((x, y)).or_default() += if on { 1 } else { -1 };
     }
     fn sight_enabled(&mut self) -> bool {
-        true
+        !self.disabled
     }
     fn local_sees(&mut self, _shared: bool) -> bool {
         self.sees
     }
-    fn tiles_near(&mut self, _x: f32, _y: f32, _radius: f32, out: &mut Vec<(i32, i32)>) {
+    fn tiles_near(&mut self, _x: f32, _y: f32, _radius: f32, out: &mut Vec<[i32; 2]>) {
         out.extend(self.near.iter().copied());
     }
     fn sight_at(&mut self, x: i32, y: i32, add: bool, shared: bool) {
@@ -267,7 +271,7 @@ fn checksum_sums_a_window_and_advances_the_cursor() {
 #[test]
 fn sight_reaches_only_flagged_tiles_and_counts_the_local_players() {
     let mut m = Mock::new();
-    m.near = vec![(1, 1), (2, 2), (9, 9)];
+    m.near = vec![[1, 1], [2, 2], [9, 9]];
     m.water[Mock::t(2, 2)] = false;
     map::sight(&mut m, 1.0, 1.0, 2.0, true, true);
     assert_eq!(m.log, vec!["sight 1 1 true true", "cell 1 1 true"]);
@@ -277,4 +281,20 @@ fn sight_reaches_only_flagged_tiles_and_counts_the_local_players() {
     map::sight(&mut m, 1.0, 1.0, 2.0, false, false);
     assert_eq!(m.log, vec!["sight 1 1 false false"]);
     assert_eq!(m.references[&(1, 1)], 1);
+}
+
+#[test]
+fn disabled_sight_skips_changes_and_visible_removal_balances_references() {
+    let mut m = Mock::new();
+    m.near = vec![[2, 1]];
+    m.disabled = true;
+    map::sight(&mut m, 2.0, 1.0, 1.0, false, true);
+    assert!(m.log.is_empty());
+    assert!(m.references.is_empty());
+    m.disabled = false;
+    for add in [true, false] {
+        map::sight(&mut m, 2.0, 1.0, 1.0, false, add);
+    }
+    assert_eq!(m.log, ["sight 2 1 true false", "cell 2 1 true", "sight 2 1 false false", "cell 2 1 false"]);
+    assert_eq!(m.references[&(2, 1)], 0);
 }

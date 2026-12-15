@@ -32,7 +32,6 @@ pub const EE_GAME_SIZE_gTechTree: usize = 88;
 pub const EE_GAME_SIZE_gPathManager: usize = 16;
 pub const EE_GAME_SIZE_gContinentManager: usize = 136;
 pub const EE_GAME_SIZE_gGameState: usize = 1680;
-pub const EE_GAME_SIZE_gAEManager: usize = 64;
 pub const EE_GAME_SIZE_gAmbientSoundManager: usize = 128;
 pub const EE_GAME_SIZE_gCampaignAOCRoman: usize = 8;
 pub const EE_GAME_SIZE_gCampaignAOCPacific: usize = 8;
@@ -92,7 +91,6 @@ ee_objects! {
     gPathManager: EE_GAME_SIZE_gPathManager;
     gContinentManager: EE_GAME_SIZE_gContinentManager;
     gGameState: EE_GAME_SIZE_gGameState;
-    gAEManager: EE_GAME_SIZE_gAEManager;
     gAmbientSoundManager: EE_GAME_SIZE_gAmbientSoundManager;
     gCampaignAOCRoman: EE_GAME_SIZE_gCampaignAOCRoman;
     gCampaignAOCPacific: EE_GAME_SIZE_gCampaignAOCPacific;
@@ -153,10 +151,10 @@ pub fn set_minimap_transformation(t: ee_base::math::types::GeTransformation) {
 /// (ee/EECPNextUnits.h, EESaveHasUnitsLuaState); 281 the computer players without the C++ managers' timers and
 /// intelligence files, main's next engine state block (EESaveHasLuaOnlyComputers); 282 the players' tech nodes that
 /// are not allowed (EESaveHasTechAllowed), the location goals' group path state; 283 every map tile's terrain type
-/// (EESaveHasTileTypes).
-pub static kSaveGameMajorVersion: u32 = 0;
+/// (EESaveHasTileTypes); 284 the base goal's path attempt count (EESaveHasGoalPathAttempts).
+pub static kSaveGameMajorVersion: u32 = ee_sim::save_versions::CURRENT.0;
 /// See [`kSaveGameMajorVersion`].
-pub static kSaveGameMinorVersion: u32 = 283;
+pub static kSaveGameMinorVersion: u32 = ee_sim::save_versions::CURRENT.1;
 
 // ---- the members' paths: C-layout mirrors of the C++ classes, for the offsets only (never instantiated)
 
@@ -188,6 +186,17 @@ pub(crate) struct GameOptionsM {
 }
 
 impl GameOptionsM {
+    /// Entering the editor always selects its default file. The load flag
+    /// previously changed only when a simulation world was published.
+    pub(crate) fn select_default_scenario(&mut self, published: bool, name: &[u8]) {
+        if published {
+            self.base.mLoadType = 1;
+        }
+        if let Some(map_type) = self.mMapType.as_record_mut() {
+            map_type.assign_from(&ee_base::ustring::EeUWideString::from_bytes(name));
+        }
+    }
+
     /// Session registers refer to a zero-based lobby slot.
     pub(super) fn lobby_slot_mut(&mut self, index: usize) -> (&mut EeAppOptionsPlayerFields, &mut UWideStringM) {
         let slot = &mut self.mPlayers[index];
@@ -209,10 +218,6 @@ impl GameOptionsM {
 /// Limit each access to a single local operation on the requested member.
 fn with_world_record<R>(apply: impl FnOnce(&mut WorldM) -> R) -> R {
     apply(super::records::at_head_mut::<WorldM>(super::records::g_world(), 0))
-}
-
-pub fn world_units_first() -> usize {
-    with_world_record(|world| world.mUnits as usize)
 }
 
 /// Access one options record while its owner is live. The callback must
@@ -275,12 +280,13 @@ struct GameStateM {
     mChecksum: *mut ee_base::error::checksum::EeErrorChecksum,
 }
 
-/// `EEWorld` (ee/EEWorld.h): its two records, the dummy unit head, the two options, the camera control and voting.
+/// `EEWorld` (ee/EEWorld.h): its two records, the reserved chain slot, the two options, the camera control and voting.
 #[repr(C)]
 pub(crate) struct WorldM {
     pub(crate) rts: ee_sim::records::EeRtsWorldFields,
     pub(crate) fields: ee_sim::records::EeWorldFields,
-    pub(crate) mUnits: *mut c_void,
+    // Preserve following record offsets; the chain head is now owned by Units.
+    reserved_chain_head: usize,
     pub(crate) mGameOptions: GameOptionsM,
     pub(crate) mLobbyOptions: GameOptionsM,
     pub(crate) mCameraControl: crate::app::camera::EeAppCameraFields,
@@ -548,7 +554,10 @@ fn init_game_settings(s: &mut GameSettingsM) {
 /// Constructs all Rust-owned global objects in original link order (was `EE_CONSTRUCT_GLOBAL` in Empire Earth.cpp).
 /// Called once at startup from `ee_rust_init`.
 #[cfg(not(test))]
-pub(crate) unsafe fn init_globals() {
+pub(crate) unsafe fn init_globals(
+    owner: &'static crate::sim_world::WorldCell,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+) {
     use core::mem::{align_of, size_of};
     // Every slot starts zeroed, is constructed once, and outlives all game threads.
     // Check capacity and alignment before projecting the concrete startup records.
@@ -578,27 +587,28 @@ pub(crate) unsafe fn init_globals() {
     init_game_settings(&mut (*gGamePreferences.as_mut_ptr().cast::<GamePreferencesM>()).mSettings);
 
     let w = gWorld.as_mut_ptr().cast::<WorldM>();
-    (*w).mUnits = core::ptr::null_mut();
+    (*w).reserved_chain_head = 0;
     init_game_options(&mut (*w).mGameOptions);
     init_game_options(&mut (*w).mLobbyOptions);
-    let cam = addr_of_mut!((*w).mCameraControl);
-    crate::gamecpp::camera_io::ee_gamecpp_camera_new(cam.cast(), cam);
+    crate::gamecpp::camera_io::initialize(&mut (*w).mCameraControl, camera);
     crate::rts::world::ffi::construct_direct(w as usize);
-    crate::gamecpp::world::ee_gamecpp_world_init(w.cast());
+    crate::gamecpp::world::ee_gamecpp_world_init(owner, w.cast());
 
-    ee_sim::astar::pm::install(crate::path_host::services());
-
-    let cm = gContinentManager.as_mut_ptr().cast::<ContinentManagerM>();
-    addr_of_mut!((*cm).mRecord).write(EeAStarCmRecord::new());
-    ee_sim::astar::world_view::ee_astar_world_view_set_manager(addr_of_mut!((*cm).mRecord));
+    owner.update(std::panic::Location::caller(), |world| {
+        ee_sim::astar::pm::install(world, crate::path_host::services());
+        let cm = gContinentManager.as_mut_ptr().cast::<ContinentManagerM>();
+        ee_sim::astar::world_view::install_manager(world, |record| {
+            let destination = addr_of_mut!((*cm).mRecord);
+            destination.write(record);
+            destination
+        });
+    });
 
     let st = gGameState.as_mut_ptr().cast::<GameStateM>();
     init_game_options(&mut (*st).mGameOptions);
     (*st).mChecksum = Box::into_raw(Box::new(ee_base::error::checksum::EeErrorChecksum::new(true)));
     crate::gamecpp::state::ee_gamecpp_state_init(st.cast());
 
-    // The global symbol supplies the legacy manager identity only.
-    crate::screens::ae_direct::reset_manager();
     crate::gamecpp::ambient_io::init_game();
 
     for (slot, text) in [
@@ -631,7 +641,6 @@ fn class_of(object: &str) -> &'static str {
         "gViewport" => "GEViewport",
         "gWorld" => "EEWorld",
         "gTechTree" => "EETechTree",
-        "gAEManager" => "EEAEManager",
         "gAmbientSoundManager" => "EEAmbientSoundManager",
         _ => "",
     }
@@ -639,6 +648,19 @@ fn class_of(object: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_scenario_defaults_keep_the_load_flag_until_world_publication() {
+        let mut options = GameOptionsM { mMapType: UWideStringM::new(), ..GameOptionsM::default() };
+        options.base.mLoadType = 3;
+        options.select_default_scenario(false, b"ScenDefault.scn");
+        assert_eq!(options.base.mLoadType, 3);
+        assert_eq!(options.mMapType.bytes(), b"ScenDefault.scn");
+        options.select_default_scenario(true, b"ScenDefault.scx\0ignored");
+        assert_eq!(options.base.mLoadType, 1);
+        assert_eq!(options.mMapType.bytes(), b"ScenDefault.scx");
+        crate::gamecpp::wstr::free_wide(&mut options.mMapType);
+    }
+
     #[test]
     fn editor_options_reject_invalid_one_based_player_slots() {
         let mut options = super::GameOptionsM::default();
@@ -655,7 +677,7 @@ mod tests {
 
     #[test]
     fn symbols_and_counts() {
-        assert_eq!(OBJECTS.len(), 24);
+        assert_eq!(OBJECTS.len(), 23);
         assert!(!OBJECTS.iter().any(|o| o.0 == "gMultiplayerString"));
         assert_eq!(REFS.len(), 20);
         assert!(REFS.iter().all(|r| r.0 != "gGameStateIsMultiplayer"));
@@ -678,7 +700,7 @@ mod tests {
             assert!(*offset < *size * EE_GAME_STORAGE_FACTOR, "{name} exceeds {object}");
         }
         assert_eq!(core::mem::align_of::<Storage<8>>(), 16);
-        assert_eq!(kSaveGameMinorVersion, 283);
+        assert_eq!(kSaveGameMinorVersion, 284);
     }
 
     type Layout = std::collections::HashMap<String, (u64, std::collections::HashMap<String, u64>)>;

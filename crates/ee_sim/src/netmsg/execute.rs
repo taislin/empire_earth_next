@@ -94,7 +94,7 @@ pub fn add_remove(add: bool, amount: u32, have: i64) -> AddRemove {
 /// `EEGetTradePrice`: a resource's market price (1..1000) from the world table's rate and the player's trade balance
 /// in it; 1 lower when `buy` is set, else 1 higher.
 #[allow(clippy::manual_clamp)] // the original's two tests, in its order
-pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i64 {
+pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i32 {
     let limit = if trade >= 0 { TRADE_LIMIT_LOW } else { TRADE_LIMIT_HIGH };
     let numerator = (rate - limit) * (TRADE_CURVE * rate - limit) * TRADE_SCALE;
     let denominator = (TRADE_CURVE * rate - limit) * TRADE_SCALE + (rate - TRADE_CURVE * rate) * trade as f32;
@@ -110,7 +110,7 @@ pub fn trade_price(rate: f32, trade: i64, buy: bool) -> i64 {
     if price > 1000.0 {
         price = 1000.0;
     }
-    lrintf(price) as i64
+    lrintf(price)
 }
 
 /// One step of `EEMExchangeResources` (ee/EEMessageExecute.h): whether it applies, the traded resource's amount
@@ -203,10 +203,6 @@ pub mod ffi {
         add_remove(add != 0, amount, have) as u8
     }
 
-    pub fn ee_netmsg_trade_price(rate: f32, trade: i64, buy: u8) -> i64 {
-        trade_price(rate, trade, buy != 0)
-    }
-
     /// Price at the world table rate, adjusted by the player trade balance.
     pub fn player_trade_price_in(w: &crate::World, player: usize, resource: i32, buy: bool) -> i32 {
         use ee_data::world_constants::EEWorldConstant as W;
@@ -227,7 +223,7 @@ pub mod ffi {
                     .and_then(|p| p.saved.mResourceTrade.get(idx).copied())
             })
             .unwrap_or(0);
-        trade_price(rate, trade as i64, buy) as i32
+        trade_price(rate, trade as i64, buy)
     }
 
     pub fn ee_netmsg_exchange_step(is_sell: u8, price: i64, have: i64) -> EeNetMsgExchangeStep {

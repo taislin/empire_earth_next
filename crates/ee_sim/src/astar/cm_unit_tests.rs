@@ -167,6 +167,7 @@ fn reach_inputs_use_the_part_and_its_owner_in_the_supplied_world() {
     let mut owner = Box::new(Unit::new(true));
     owner.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
     owner.rts.mTileX = 9;
+    owner.complex.mPlanetID = 37;
     owner.unit.mUnitClass = Some(ClassId::new(1));
     let (owner_id, owner_handle) = w.units_mut().insert(owner, false);
     let mut part = Box::new(Unit::new(false));
@@ -181,6 +182,8 @@ fn reach_inputs_use_the_part_and_its_owner_in_the_supplied_world() {
     assert_eq!(input.tile, (0, 7));
     assert_eq!(input.complex, owner_handle);
     assert_eq!(input.complex_tile, (9, 0));
+    assert_eq!(input.planet, 37);
+    assert!(!input.space_map);
     assert_eq!(input.reach, Reach { domains: MOVEMENT_AIR, can_space: true, complex: Some((7, MOVEMENT_SEA, 43)) });
     assert_eq!(connection_flags(&w, handle), (41, 8));
     let other = crate::World::new();

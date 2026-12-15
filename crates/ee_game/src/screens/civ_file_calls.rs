@@ -1,9 +1,5 @@
-//! `EECBCivilizationFiles.cpp`'s host whole in Rust over one-statement shims (UI lane round 11): the old
-//! `EECivFileCall`, the C++ side of a civilization file's application to a player and of the server's grant of an
-//! upgrade request (`ee_sim::tech::civ_file`): the file's load, the name and upgrades read, the player's
-//! civilization reset and free buys. `ctx` is the [`CivFileContext`] (the file, the player, the name, the
-//! upgrades; was the C++ `EECivFileContext` until player/tech round 13). The request's ops (the checks, the grant's
-//! message, the refusal's chat lines) are gamecpp message.rs' own host's since game core round 26.
+//! Apply a civilization file and its free upgrades to the selected player.
+//! Network purchase requests are handled separately in gamecpp/message.rs.
 
 use crate::gamecpp::wstr::WStr;
 use ee_sim::tech::civ_file::*;
@@ -13,6 +9,7 @@ use crate::screens::game_cpp::Cpp;
 /// One application of a civilization file. The load owns the name and upgrades,
 /// and lends them to each synchronous host call.
 pub(crate) struct CivFileContext {
+    pub files: ee_sim::tech::capture_rec::CivilizationFiles,
     pub player: usize,
     pub name: WStr,
     pub upgrades: Vec<u32>,
@@ -20,8 +17,8 @@ pub(crate) struct CivFileContext {
 }
 
 impl CivFileContext {
-    pub(crate) fn new(player: usize, file: &[u8]) -> Self {
-        Self { player, name: WStr::new(), upgrades: Vec::new(), file: file.to_vec() }
+    pub(crate) fn new(player: usize, file: &[u8], files: ee_sim::tech::capture_rec::CivilizationFiles) -> Self {
+        Self { files, player, name: WStr::new(), upgrades: Vec::new(), file: file.to_vec() }
     }
 }
 
@@ -33,36 +30,39 @@ impl core::fmt::Debug for CivFileContext {
 
 impl crate::screens::game_cpp::ShimArg for &mut CivFileContext {}
 
-/// One call of the civilization file host on the context `ctx`: its reply in `r`.
-pub(crate) fn host<C: Cpp + ?Sized>(
-    c: &mut C,
-    ctx: &mut CivFileContext,
-    call: &EeTechCivFileCall,
-    r: &mut EeTechCivFileReply,
-) {
-    match call.op {
-        EE_TECH_CIVF_OP_STATE => {
-            r.text = crate::gamecpp::wstr::bytes(ctx.name.0);
-            r.characters = crate::gamecpp::wstr::len(ctx.name.0) as u32;
-            r.upgrades.clone_from(&ctx.upgrades);
+pub(crate) struct Application<'a, C: Cpp + ?Sized> {
+    pub c: &'a mut C,
+    pub ctx: &'a mut CivFileContext,
+}
+
+impl<C: Cpp + ?Sized> CivFileHost for Application<'_, C> {
+    fn load(&mut self, user: bool) -> i32 {
+        self.c.civf_load(self.ctx, user) as i32
+    }
+    fn state(&mut self) -> CivFileState {
+        CivFileState {
+            text: crate::gamecpp::wstr::bytes(self.ctx.name.0),
+            characters: crate::gamecpp::wstr::len(self.ctx.name.0) as u32,
+            upgrades: self.ctx.upgrades.clone(),
         }
-        EE_TECH_CIVF_OP_LOAD => r.value = c.civf_load(ctx, call.a != 0),
-        EE_TECH_CIVF_OP_NAME_STRING => c.civf_name_string(ctx, call.a),
-        EE_TECH_CIVF_OP_CIV_RESET => {
-            c.civf_civ_clear(ctx);
-            c.civf_civ_points_to_max(ctx);
-            c.civf_civ_set_points_and_max(ctx, 0);
-            c.civf_civ_set_name(ctx);
-        }
-        EE_TECH_CIVF_OP_CIV_BUY_FREE => {
-            let cost = c.civf_civ_cost(ctx, call.a as u32);
-            let max = c.civf_civ_max_points(ctx) as u32;
-            c.civf_civ_set_points_and_max(ctx, max.wrapping_add(cost) as u64);
-            c.civf_civ_buy(ctx, call.a as u32);
-        }
-        EE_TECH_CIVF_OP_CIV_DONE => c.civf_civ_set_points(ctx),
-        // (the request's ops: gamecpp message.rs CivRequest)
-        _ => {}
+    }
+    fn localize_name(&mut self, id: i32) {
+        self.c.civf_name_string(self.ctx, i64::from(id));
+    }
+    fn reset(&mut self) {
+        self.c.civf_civ_clear(self.ctx);
+        self.c.civf_civ_points_to_max(self.ctx);
+        self.c.civf_civ_set_points_and_max(self.ctx, 0);
+        self.c.civf_civ_set_name(self.ctx);
+    }
+    fn buy_free(&mut self, upgrade: u32) {
+        let cost = self.c.civf_civ_cost(self.ctx, upgrade);
+        let max = self.c.civf_civ_max_points(self.ctx) as u32;
+        self.c.civf_civ_set_points_and_max(self.ctx, u64::from(max.wrapping_add(cost)));
+        self.c.civf_civ_buy(self.ctx, upgrade);
+    }
+    fn finish(&mut self) {
+        self.c.civf_civ_set_points(self.ctx);
     }
 }
 
@@ -71,18 +71,17 @@ mod tests {
     use super::*;
     use crate::screens::game_cpp::Fake;
 
-    fn call(op: u32, a: i64) -> EeTechCivFileCall {
-        EeTechCivFileCall { op, a }
-    }
-
     #[test]
     fn state_owns_the_loaded_name_and_upgrades_after_the_context_drops() {
-        let mut ctx = CivFileContext::new(7, b"Rome.civ");
+        let mut ctx = CivFileContext::new(
+            7,
+            b"Rome.civ",
+            ee_sim::tech::capture_rec::CivilizationFiles::from_world(&ee_sim::World::new()),
+        );
         assert_eq!(ctx.file, b"Rome.civ");
         crate::gamecpp::wstr::assign(ctx.name.0, b"Rome");
         ctx.upgrades = vec![0x20003, 0x30001];
-        let mut reply = EeTechCivFileReply::default();
-        host(&mut Fake::default(), &mut ctx, &call(EE_TECH_CIVF_OP_STATE, 0), &mut reply);
+        let reply = Application { c: &mut Fake::default(), ctx: &mut ctx }.state();
         drop(ctx);
         assert_eq!((reply.text.as_slice(), reply.characters), (&b"Rome"[..], 4));
         assert_eq!(reply.upgrades, [0x20003, 0x30001]);
@@ -91,9 +90,13 @@ mod tests {
     #[test]
     fn a_free_buy_raises_the_maximum_by_the_cost() {
         let mut fake = Fake::default();
-        let mut ctx = CivFileContext::new(7, b"Rome.civ");
+        let mut ctx = CivFileContext::new(
+            7,
+            b"Rome.civ",
+            ee_sim::tech::capture_rec::CivilizationFiles::from_world(&ee_sim::World::new()),
+        );
         fake.answer("civf_civ_cost", &[30]).answer("civf_civ_max_points", &[100]);
-        host(&mut fake, &mut ctx, &call(EE_TECH_CIVF_OP_CIV_BUY_FREE, 0x20003), &mut EeTechCivFileReply::default());
+        Application { c: &mut fake, ctx: &mut ctx }.buy_free(0x20003);
         assert_eq!(
             fake.calls(),
             "civf_civ_cost(CivFile(player=7), 131075)\ncivf_civ_max_points(CivFile(player=7))\ncivf_civ_set_points_and_max(CivFile(player=7), 130)\n\
@@ -104,13 +107,14 @@ mod tests {
     #[test]
     fn the_load_and_the_reset_are_the_contexts() {
         let mut fake = Fake::default();
-        let mut ctx = CivFileContext::new(7, b"Rome.civ");
+        let world = ee_sim::World::new();
+        let mut ctx =
+            CivFileContext::new(7, b"Rome.civ", ee_sim::tech::capture_rec::CivilizationFiles::from_world(&world));
         fake.answer("civf_load", &[3]);
-        let mut r = EeTechCivFileReply::default();
-        host(&mut fake, &mut ctx, &call(EE_TECH_CIVF_OP_LOAD, 1), &mut r);
-        assert_eq!(r.value, 3);
-        host(&mut fake, &mut ctx, &call(EE_TECH_CIVF_OP_CIV_RESET, 0), &mut r);
-        host(&mut fake, &mut ctx, &call(EE_TECH_CIVF_OP_GRANT, 9), &mut r);
+        let mut app = Application { c: &mut fake, ctx: &mut ctx };
+        assert_eq!(app.load(true), 3);
+        app.reset();
+        assert!(std::ptr::eq(ctx.files.recording(), world.shared.recording.as_ref()));
         assert_eq!(
             fake.calls(),
             "civf_load(CivFile(player=7), true)\ncivf_civ_clear(CivFile(player=7))\ncivf_civ_points_to_max(CivFile(player=7))\ncivf_civ_set_points_and_max(CivFile(player=7), 0)\n\

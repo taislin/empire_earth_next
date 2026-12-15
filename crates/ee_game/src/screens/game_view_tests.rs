@@ -10,6 +10,9 @@ struct Fake {
 }
 
 impl ViewHost for Fake {
+    fn free_camera(&mut self) -> bool {
+        self.view.free_camera
+    }
     fn view(&mut self, group: u32, arg: u32) -> EeScreensGameView {
         self.calls.push(format!("view {group} {arg:#x}"));
         let mut v = self.view;
@@ -68,6 +71,16 @@ fn reads_fill_their_group_once() {
     assert_eq!(h.calls, ["view 4 0xffffffff"]);
     // an op of the C++ host's
     assert_eq!(op(&mut h, EE_SCREENS_GAME_PAUSE, 0, 0), None);
+}
+
+#[test]
+fn save_and_camera_controls_read_the_live_flag_without_querying_display_settings() {
+    let mut h = Fake::default();
+    h.view.free_camera = true;
+    assert_eq!(op(&mut h, EE_SCREENS_GAME_FREE_CAMERA, 0, 0), Some(1));
+    h.view.free_camera = false;
+    assert_eq!(op(&mut h, EE_SCREENS_GAME_CAM_FREE, 0, 0), Some(0));
+    assert!(h.calls.is_empty());
 }
 
 /// The wheel's and the keys' zoom flags, the float bits, the signed values.

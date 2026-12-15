@@ -375,6 +375,12 @@ fn alloc_client(c: Arc<Client<ClFfiHost>>) -> EeNetClient {
     h
 }
 
+/// Bind to this exact transport. A reused numeric slot must never receive
+/// local input intended for a previous communications session.
+pub fn downgrade(handle: EeNetClient) -> std::sync::Weak<Client<ClFfiHost>> {
+    cl(handle).as_ref().map(Arc::downgrade).unwrap_or_default()
+}
+
 fn cl(c: EeNetClient) -> Option<Arc<Client<ClFfiHost>>> {
     let idx = c.checked_sub(1)?;
     CLIENT_TABLE.lock().unwrap_or_else(|e| e.into_inner()).get(idx).and_then(|slot| slot.clone())
@@ -385,7 +391,7 @@ pub fn ee_net_cl_new(
     ctx: usize,
     host: EeNetClHostFn,
     qhost: EeNetQHostFn,
-    io: &'static MessageIo,
+    io: MessageIo,
     comms: EeNetComms,
     tcp: bool,
 ) -> EeNetClient {

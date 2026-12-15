@@ -1,10 +1,15 @@
 """Census of ee_sim static storage. Run with python -I tools/port/sim_globals.py.
 
 --list gives source evidence, --files groups by file, --json OUT writes both
-summaries and evidence. --ratchet REV rejects production mutable or ambiguous
-growth against a Git tree, using today's classifier for both trees.
+summaries and evidence. --ratchet REV rejects growth in production mutable, service,
+ambiguous or one-time storage against a Git tree, using today's classifier for both trees.
 
-One site per declaration, including function-local statics. Mechanism counts
+The input columns count explicit Rust environment and game registration probes,
+process shutdown checks, exit calls and wall-clock reads. They are input sites,
+separate from static declarations. Aliases and macro expansions can evade
+these patterns. Each category is compared separately.
+
+One storage site per declaration, including function-local statics. Mechanism counts
 overlap (e.g. OnceLock<Mutex<T>> is one mutable site). All thread_local! slots
 count as state, even if a thread only initializes its slot once. Other Once
 registrations and immutable tables are reported apart. Unknown wrappers need
@@ -27,7 +32,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = 'crates/ee_sim'
-KINDS = ('mutable', 'ambiguous', 'once', 'immutable')
+INPUTS = {
+    'environment': re.compile(r'\benv\s*::\s*(?:var|vars)(?:_os)?\s*\('),
+    'shutdown': re.compile(r'\bee_util_shutdown_in_progress\s*\('),
+    'wall_clock': re.compile(r'\b(?:ee_time_get|(?:Instant|SystemTime)\s*::\s*now)\b'),
+    'process_exit': re.compile(r'\bprocess\s*::\s*exit\b'),
+    'registration': re.compile(r'\bgame_hooks\s*::\s*is_installed\s*\('),
+}
+KINDS = ('mutable', 'ambiguous', 'service', 'once', 'immutable', *INPUTS)
 SCOPES = ('production', 'test')
 
 # Preserve offsets, including in nested block comments, lifetimes and raw strings.
@@ -185,7 +197,6 @@ TABLES = {
     'src/netmsg/codec.rs': {'MsgClass'},
     'src/netmsg/ne_records.rs': {'TypeInfo'},
     'src/netmsg/records.rs': {'Field', 'RecordType'},
-    'src/tech/tree_objects.rs': {'TreeBodies'},
     'src/world/game_hooks.rs': {'GameHooks'},
     'src/world/effects.rs': {'NoEffects'},
 }
@@ -234,6 +245,10 @@ def aliases_in(code):
         body = code[start + 1:end_of(code, start, '') - 1]
         fields[m[1]].update(storage_words(re.sub(r'\b\w+\s*:(?!:)', '', body)))
     for name in fields:
+        # A table of function pointers stores no data from their signatures.
+        # Keep mixed tables unresolved and continue checking nested storage.
+        if fields[name] - {'pub'} == {'callback'}:
+            aliases[name].add('callback')
         seen = set()
         pending = fields[name].copy()
         while pending:
@@ -249,7 +264,13 @@ def aliases_in(code):
     return aliases
 
 
-def classify(path, ty, mutable, local, aliases):
+# Kind is the fieldless physics model enum. Keep checking nested storage.
+REVIEWED_DECLARATIONS = {
+    ('src/units/pm.rs', 'MODELS', '[Kind; 12]'): {'Kind'},
+}
+
+
+def classify(path, ty, mutable, local, aliases, declaration=None):
     tags = []
     if mutable:
         tags.append('static_mut')
@@ -273,11 +294,21 @@ def classify(path, ty, mutable, local, aliases):
         if words & {'Once', 'OnceLock', 'OnceCell', 'LazyLock'}:
             tags.append('wrapped')
         return 'mutable', list(dict.fromkeys(tags))
-    known = TABLES.get(path.removeprefix(CRATE + '/'), set())
+    relative = path.removeprefix(CRATE + '/')
+    # Count historical callback registrations when comparing older trees.
+    # A new trait-object registration must never be treated as an immutable cache.
+    if 'dyn' in words and 'OnceLock' in words and '&' in ty:
+        return 'service', []
+    known = TABLES.get(relative, set()) | REVIEWED_DECLARATIONS.get((relative, declaration, ty), set())
     unknown = sorted(w for w in words - PLAIN - known - {'callback', 'unsafe', 'extern'}
                      if not re.fullmatch(r'[iuf](?:size|8|16|32|64|128)|[A-Z][A-Z0-9_]*_COUNT', w))
     if unknown or not words:
         return 'ambiguous', unknown or ['unknown']
+    # A write-once callback or trait object can still resolve the active
+    # game's mutable resources. Count these separately from immutable caches.
+    if (words & {'callback', 'GameHooks'}
+            and words & {'OnceLock', 'OnceCell', 'LazyLock', 'Once'}):
+        return 'service', []
     return ('once' if any(ONCE.fullmatch(w) for w in words) else 'immutable'), []
 
 
@@ -288,7 +319,7 @@ def census(files):
     for path, text in files:
         if test_file(path):
             tests.add(path)
-        if 'static' not in text and 'mod' not in text:
+        if not any(key in text for key in ('static', 'mod', 'env', 'is_installed')):
             continue
         code = clean(text)
         spans = list(test_ranges(code, text))
@@ -296,12 +327,17 @@ def census(files):
             # A shared module remains production if any normal build can reach it.
             parents[child].add(None if guarded else path)
         tls = [(m.start(), end_of(code, m.end() - 1, '')) for m in TLS.finditer(code)]
+        for kind, pattern in INPUTS.items():
+            for m in pattern.finditer(code):
+                scope = 'test' if test_file(path) or inside(m.start(), spans) else 'production'
+                rows.append(dict(path=path, line=text.count('\n', 0, m.start()) + 1,
+                                 name=m.group().removesuffix('(').rstrip(), type='call', scope=scope, category=kind, tags=[]))
         if not STATIC.search(code):
             continue
         aliases = aliases_in(code)
         for m in STATIC.finditer(code):
             ty = ' '.join(code[m.end():end_of(code, m.end(), '=;')].split())
-            category, tags = classify(path, ty, m[1], inside(m.start(), tls), aliases)
+            category, tags = classify(path, ty, m[1], inside(m.start(), tls), aliases, m[2])
             scope = 'test' if test_file(path) or inside(m.start(), spans) else 'production'
             rows.append(dict(path=path, line=text.count('\n', 0, m.start()) + 1,
                              name=m[2], type=ty, scope=scope, category=category, tags=tags))
@@ -359,7 +395,7 @@ def summarize(rows):
 
 def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--list', '--sites', action='store_true', help='show every declaration')
+    parser.add_argument('--list', '--sites', action='store_true', help='show every declaration and tracked input call')
     parser.add_argument('--files', action='store_true', help='show counts per source file')
     parser.add_argument('--json', type=Path, metavar='OUT')
     parser.add_argument('--ratchet', metavar='REV')
@@ -392,7 +428,7 @@ def main(argv=None, root=ROOT):
         except (subprocess.CalledProcessError, ValueError) as exc:
             parser.error(str(exc))
         failed = False
-        for k in ('mutable', 'ambiguous'):
+        for k in ('mutable', 'ambiguous', 'service', 'once', *INPUTS):
             current = counts['production'][k]
             print(f'{k} {args.ratchet}={base[k]} working={current} delta={current-base[k]:+d}')
             if current > base[k]:

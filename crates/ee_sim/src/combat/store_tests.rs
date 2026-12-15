@@ -39,7 +39,7 @@ fn complex(object: u64, id: u32, player: u64) -> EeCombatStoredUnit {
         object_kind: EE_COMBAT_STORED_COMPLEX_UNIT,
         complex: EE_COMBAT_STORED_COMPLEX_SELF,
         goal_kind: -1,
-        unit_type: 0x10,
+        unit_type: Some(0x10),
         category: 3,
         ..Default::default()
     }
@@ -116,8 +116,8 @@ fn the_condition_record_without_target_complex_class_or_players() {
     let mut w = crate::World::new();
     w.combat_records.put_unit(complex(0x110, 51, 0));
     let mut t = complex(0x210, 52, 0);
-    t.unit_type = -1;
-    t.category = -1;
+    t.unit_type = None;
+    t.category = u32::MAX;
     t.family = 9;
     w.combat_records.put_unit(t);
     let mut i = EeCombatConditionIn::default();
@@ -195,7 +195,7 @@ fn some_stats() -> EeCombatStoredStats {
         attack: 12.5f32.to_bits(),
         flight_time: 900,
         reload_time: 2400,
-        max_hit_points: 0x1_0000_0050,
+        max_hit_points: 0x50,
         healing_points: 6,
         armor: [0; 6],
         can_fire_over_walls: 1,
@@ -227,7 +227,7 @@ fn the_records_take_the_stats_tables_fields() {
     let mut h = EeCombatHealWorkIn::default();
     fill_heal_work(&w, &mut h, 0x140, 0x240);
     assert_eq!((h.healing, h.max_hp), (6, 250));
-    // the target's own stats are the unit's here: max hit points 0x1_0000_0050 -> 0x50
+    // the target's own stats are the unit's here: max hit points 0x50
     t.stats = 0x7000;
     w.combat_records.put_unit(t);
     fill_condition(&w, &mut i, 1, 0x140, 3, 0x240, 0);
@@ -329,7 +329,7 @@ fn world_store_reads_unit_class_stats_and_players_directly() {
 
     let r1 = unit_of_in(&w, u1_handle).expect("u1 record");
     assert_eq!((r1.id, r1.player, r1.goal_kind, r1.crusader), (101, p1_handle, 2, 1));
-    assert_eq!((r1.category, r1.unit_type, r1.family, r1.cloak_radius), (7, 0x2e6, 11, 4));
+    assert_eq!((r1.category, r1.unit_type, r1.family, r1.cloak_radius), (7, Some(0x2e6), 11, 4));
     assert_eq!(r1.location, [3.25f32.to_bits(), (-1.5f32).to_bits(), 0.75f32.to_bits()]);
     assert_eq!(player_of_in(&w, p2_handle).unwrap().id, 2);
     assert!(at_war_in(&w, p1_handle, 2));

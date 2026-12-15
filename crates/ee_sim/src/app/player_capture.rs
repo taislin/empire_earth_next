@@ -102,13 +102,12 @@ fn fields_digest(p: &Player) -> u64 {
 
 /// Record the player, statistics and events from a single world snapshot.
 /// The economy records (PLEC) come from this same tick thread.
-pub fn capture_player_state_in(w: &crate::World, player: u64, game_time: u32) {
-    let owner = &w.recording;
+pub(crate) fn capture_player_state(owner: &super::capture::Recording, player: Option<&Player>, game_time: u32) {
     if !owner.active() {
         return;
     }
     owner.with_economy(crate::units::player_econ::EconCapture::note_tick);
-    let Some(pl) = w.player_by_handle(player) else { return };
+    let Some(pl) = player else { return };
     let Some(events) = pl.events.events.as_deref() else { return };
     let mut r = Vec::new();
     put(&mut r, pl.rts.mPlayerID as u32);
@@ -126,12 +125,6 @@ pub fn capture_player_state_in(w: &crate::World, player: u64, game_time: u32) {
         put(&mut r, v as u32);
     }
     owner.commit(u32::from_le_bytes(*b"PLST"), &r);
-}
-
-/// Physics calls this before updating the player. All input data stays
-/// borrowed from its owning world until the record is complete.
-pub fn capture_player_state(player: u64, game_time: u32) {
-    crate::world::game_hooks::with_world(|w| capture_player_state_in(w, player, game_time));
 }
 
 #[cfg(test)]

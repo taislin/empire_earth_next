@@ -58,14 +58,18 @@ fn pin(time: i64) {
 fn pin(_: i64) {}
 
 impl Act {
-    pub(crate) fn run(self) {
+    pub(crate) fn run(
+        self,
+        owner: &'static crate::sim_world::WorldCell,
+        session: &ee_sim::world::game_hooks::SharedWorld,
+    ) {
         match self {
             Self::Step { words, reply, waiting } => {
                 if waiting.upgrade().is_none() {
                     return;
                 }
                 pin(CLOCK.load(Ordering::SeqCst));
-                let result = super::sed_steps::execute(&words);
+                let result = super::sed_steps::execute(&words, owner, session);
                 post(Self::Marker { left: 3, rounds: 1, reply, result });
             }
             Self::Marker { mut left, rounds, reply, result } => {
@@ -131,7 +135,7 @@ mod tests {
         let mut pending = None;
         assert_eq!(run_with(&[], Duration::ZERO, |a| pending = Some(a)), Step::Unfinished);
         // Executing the empty command would index a missing first word.
-        pending.unwrap().run();
+        pending.unwrap().run(crate::sim_world::cell(), &Default::default());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use ee_sim::world::effects::{EffectPlace, EffectRequest};
 const G: u64 = 0x1234_5678;
 
 fn args(place: EffectPlace) -> EeGfxEffectArgs {
-    args_of(&EffectRequest { graphic_effect: G, place })
+    args_of(&EffectRequest { graphic_effect: G, place }).unwrap()
 }
 
 fn base(entry: EeGfxEffectEntry) -> EeGfxEffectArgs {
@@ -76,4 +76,18 @@ fn weather_tiles_as_x_y_pairs() {
     let flat = unsafe { std::slice::from_raw_parts(a.tiles, 6) };
     assert_eq!(flat, &[3, 4, 5, 6, 7, 8]);
     same(&a, &EeGfxEffectArgs { tiles: a.tiles, tile_count: 3, ..base(EeGfxEffectEntry::Weather) });
+}
+
+#[test]
+fn decals_use_the_ambient_placement_path_and_specific_animal_offsets() {
+    use super::effect_placement::{EE_GFX_TRACK_GIRAFFE, EE_GFX_TRACK_HORSE};
+    use super::sim_effects::track_kind;
+    let at = Ge3DPoint::default();
+    for place in [EffectPlace::ImpactDecal { at }, EffectPlace::TrackDecal { at, unit_type: 0x124, heading: [1., 0.] }]
+    {
+        assert!(args_of(&EffectRequest { graphic_effect: G, place }).is_none());
+    }
+    assert_eq!(track_kind(0x124), EE_GFX_TRACK_GIRAFFE);
+    assert_eq!(track_kind(0x175), EE_GFX_TRACK_HORSE);
+    assert_eq!(track_kind(0x23), 0);
 }

@@ -2,7 +2,6 @@
 //! to the model, effect and world overlay recorders.
 
 use ee_base::math::types::{GeRectangle, GeTransformation};
-use ee_render::geval::viewport_ffi::ee_ge_viewport_set_depth_range;
 use ee_render::gfx::effects::EeGfxColor;
 use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster};
 
@@ -21,13 +20,12 @@ fn camera_yaw() -> f32 {
 }
 /// The main viewport as the frame set it and the orthographic view (what `GetScreenPoint` projects through).
 fn frame_view() -> (ee_render::geval::viewport::GeViewport, bool) {
-    (*rast::frame_viewport_mut(), super::orthographic())
+    (rast::frame_viewport(), super::orthographic())
 }
 fn depth_range(near: f32, far: f32) {
-    let viewport = rast::frame_viewport_mut();
-    ee_ge_viewport_set_depth_range(viewport, near, far);
-    rast::rast().set_viewport(viewport);
-    rast::scene_viewport(viewport);
+    let viewport = crate::sim_world::shared().camera.frame.set_depth_range(near, far);
+    rast::rast().set_viewport(&viewport);
+    rast::scene_viewport(&viewport);
 }
 
 /// Goal text uses Tahoma 10 and the scene viewport.
@@ -50,7 +48,7 @@ fn label(
     strip: &GeRectangle,
     bottom: f32,
 ) {
-    let free_camera = crate::gamecpp::globals::get!(gFreeCamera);
+    let free_camera = crate::sim_world::shared().camera.free();
     let est_height = match font {
         1 => 12.0,
         2 => 16.0,
@@ -76,7 +74,7 @@ fn texture_32bit() -> bool {
     super::screen_supports_32(super::ColorTarget::Texture, screen)
 }
 fn camera_inverse() -> GeTransformation {
-    rast::frame_viewport_mut().camera_inverse
+    rast::frame_viewport().camera_inverse
 }
 fn camera_pitch() -> f32 {
     super::ro_views::snapshot().camera_pitch

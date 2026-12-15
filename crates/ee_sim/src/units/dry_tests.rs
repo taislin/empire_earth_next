@@ -2,7 +2,30 @@
 
 use super::*;
 use crate::units::host::tests::{Call, MockHost};
-use crate::units::host::{EE_GOAL_CTOR_EXPLORE, EE_GOAL_CTOR_HEAL_UNIT};
+use crate::units::host::ConstructionHost;
+
+#[test]
+fn mobile_filter_respects_reload_shadowing_and_preserves_duplicate_airports() {
+    let mut world = crate::World::new();
+    let class_id = crate::ids::ClassId::new(1);
+    let mut class = crate::world::UnitClass::new();
+    class.fields.mUnitType = crate::unit_ids::EEUnitTypeID::kUnitTypeAirport as u32;
+    world.unit_classes_mut().insert(class_id, class);
+    let mut add = |hp| {
+        let mut u = Box::new(crate::world::Unit::new(true));
+        u.unit.mHitPoints = hp;
+        u.unit.mUnitClass = Some(class_id);
+        u.complex.mIsCommandable = true;
+        world.units_mut().insert(u, false).1
+    };
+    let generations = [(7, add(1)), (7, add(0))];
+    for (clearing, expected) in [(false, vec![]), (true, vec![7, 7])] {
+        world.unit_ids = crate::units::ffi::UnitIds::reload_fixture(&generations, clearing);
+        let mut group = vec![7, 9, EE_UNIT_ID_NONE, 7];
+        retain_mobile(&world, &mut group);
+        assert_eq!(group, expected);
+    }
+}
 
 fn dry(units: &[u32]) -> DryHost<MockHost> {
     DryHost::new(MockHost::default(), units)
@@ -69,29 +92,28 @@ fn groups_get_tags_and_their_calls_log_them() {
 #[test]
 fn goals_are_records_of_their_arguments() {
     let mut h = dry(&[]);
-    let mut spec = EeGoalSpec::new(EE_GOAL_CTOR_EXPLORE);
-    spec.flag_a = 1;
+    let spec = EeGoalSpec::Explore { b1c: true };
     let goal = h.goal_new(&spec).expect("an explore goal is made");
     assert_eq!(h.goal_kind(&goal), 10);
     let clone = h.goal_clone(&goal).unwrap();
     assert_ne!(clone, goal);
     h.goal_release(clone);
     // a heal goal of a unit no id resolves is not made
-    let heal = EeGoalSpec::new(EE_GOAL_CTOR_HEAL_UNIT);
+    let heal = EeGoalSpec::Heal { target: EE_UNIT_ID_NONE, b1c: false };
     assert!(h.goal_new(&heal).is_none());
     let (log, _) = h.finish();
     let none = EE_UNIT_ID_NONE;
-    let mut expected = vec![LOG_GOAL_NEW, EE_GOAL_CTOR_EXPLORE, none, none, 0, 0, 0, 1, 0, 0, none, 1];
-    expected.extend([CLONE, EE_GOAL_CTOR_EXPLORE, LOG_GOAL_RELEASE, EE_GOAL_CTOR_EXPLORE]);
-    expected.extend([LOG_GOAL_NEW, EE_GOAL_CTOR_HEAL_UNIT, none, none, 0, 0, 0, 0, 0, 0, none, 0]);
+    let mut expected = vec![LOG_GOAL_NEW, 1, none, none, 0, 0, 0, 1, 0, 0, none, 1];
+    expected.extend([CLONE, 1, LOG_GOAL_RELEASE, 1]);
+    expected.extend([LOG_GOAL_NEW, 5, none, none, 0, 0, 0, 0, 0, 0, none, 0]);
     assert_eq!(log, expected);
 }
 
 #[test]
 fn the_draws_walk_the_range_without_drawing() {
     let mut h = dry(&[]);
-    assert_eq!([h.random(2, 4), h.random(2, 4), h.random(2, 4), h.random(2, 4)], [2, 3, 4, 2]);
-    assert_eq!(h.random(5, 1), 5);
+    assert_eq!([h.random((), 2, 4), h.random((), 2, 4), h.random((), 2, 4), h.random((), 2, 4)], [2, 3, 4, 2]);
+    assert_eq!(h.random((), 5, 1), 5);
     assert!(h.game.calls.is_empty());
     let (log, _) = h.finish();
     assert_eq!(&log[..4], &[RANDOM, 2, 4, 2]);
@@ -154,9 +176,9 @@ fn a_keep_counts_the_disagreements_of_the_two_tests() {
 fn interleaved_cases_keep_their_draws_and_logs_separate() {
     let mut a = dry(&[5]);
     let mut b = dry(&[6]);
-    assert_eq!(a.random(10, 12), 10);
-    assert_eq!(b.random(10, 12), 10);
-    assert_eq!(a.random(10, 12), 11);
+    assert_eq!(a.random((), 10, 12), 10);
+    assert_eq!(b.random((), 10, 12), 10);
+    assert_eq!(a.random((), 10, 12), 11);
     let mut ids = Vec::new();
     a.group_ids(a.selection(), &mut ids);
     assert_eq!(ids, vec![5]);

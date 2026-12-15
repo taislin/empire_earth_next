@@ -322,33 +322,42 @@ pub fn unit_ref(word: &str) -> u32 {
     id
 }
 
-/// The ghost `g`'s record (`g` its id's `to_raw`; under the ghosts' lock), by value.
-fn ghost_at(g: usize) -> ee_sim::units::obj_fields::EeUnitsGhostFields {
-    gc::records::ghost(g as u64).map(|o| o.fields).unwrap_or_default()
-}
-
-/// The ghost `g`'s record changed by `f` (`g` its id's `to_raw`).
-fn ghost_set(g: usize, f: impl FnOnce(&mut ee_sim::units::obj_fields::EeUnitsGhostFields)) {
-    ee_sim::units::obj_fields::with_ghost_mut(g as u64, |o| f(&mut o.fields));
-}
-
 /// The ghosts put on the tile (X, Y) as EEPreviewPlacement puts them under the mouse over the map: each on the tile
 /// (a farm ghost on its slot), at the tile's centre (an even size: its corner) at the mesh's height, FillSquare
 /// deciding whether it can be placed, its tile from its class.
-fn put_ghosts(tx: i32, ty: i32) {
-    gc::ghost_lock(true);
-    h(O::GhostsChanged, 0, &[]);
-    let n = h(O::GhostCount, 0, &[]) as u32;
+fn put_ghosts(
+    owner: &'static crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+    tx: i32,
+    ty: i32,
+) {
+    let guard = session.ghost_units.section.lock();
+    session.ghost_units.set_visible(true);
+    use ee_sim::{app::ghosts, units::obj_fields::GhostKey};
+    let n = owner.inspect(std::panic::Location::caller(), ghosts::count_in);
     for i in 0..n {
-        let ghost = h(O::GhostAt, 0, &[i as i64]) as usize;
-        ghost_set(ghost, |g| (g.mTileX, g.mTileY) = (tx, ty));
-        let kind = h(O::GhostUnitType, ghost, &[]) as i32;
-        // kUnitTypeFarm, kUnitTypeRoboticFarm
-        if (kind == 0x2a || kind == 0x33a) && h(O::GhostCount, 0, &[]) != 1 {
-            h(O::GhostSetFarmSlot, ghost, &[i as i64]);
-        }
-        let half = if (h(O::GhostTileSize, ghost, &[]) & 1) == 0 { 0.0f32 } else { 0.5f32 };
-        let (gx, gy) = (ghost_at(ghost).mTileX, ghost_at(ghost).mTileY);
+        let Some((id, class, multiple)) = owner.update(std::panic::Location::caller(), |world| {
+            let id = ghosts::at_in(world, i)?;
+            let fields = &mut world.ghost_mut(id)?.fields;
+            (fields.mTileX, fields.mTileY) = (tx, ty);
+            let class = GhostKey::Handle(id.to_raw()).snapshot_in(world)?.class;
+            Some((id, class, ghosts::count_in(world) != 1))
+        }) else {
+            continue;
+        };
+        // Keep the recorded farm-slot calculation outside the arena borrow.
+        let [gx, gy] = if matches!(class.kind, 0x2a | 0x33a) && multiple {
+            let slot = ee_sim::units::uu_ffi::slot_tile(tx, ty, i as i32);
+            owner.update(std::panic::Location::caller(), |world| {
+                if let Some(ghost) = world.ghost_mut(id) {
+                    (ghost.fields.mTileX, ghost.fields.mTileY) = (slot[0], slot[1]);
+                }
+            });
+            slot
+        } else {
+            [tx, ty]
+        };
+        let half = if class.size & 1 == 0 { 0.0f32 } else { 0.5f32 };
         let px = gx as f32 + half;
         let py = gy as f32 + half;
         let mut pz = 0.0f32;
@@ -360,41 +369,59 @@ fn put_ghosts(tx: i32, ty: i32) {
                 pz = 0.0;
             }
         }
-        hf(O::GhostSetPosition, ghost, &[], &[px, py, pz]);
-        h(O::GhostFillSquare, ghost, &[]);
-        hf(O::GhostLocationToTile, ghost, &[], &[px, py, pz]);
-        let (gx, gy) = (ghost_at(ghost).mTileX as i64, ghost_at(ghost).mTileY as i64);
-        if h(O::MapGetTile, 0, &[gx, gy]) == 0 {
-            ghost_set(ghost, |g| g.mCanPlace = false);
+        owner.update(std::panic::Location::caller(), |world| {
+            if let Some(ghost) = world.ghost_mut(id) {
+                let m = &mut ghost.transformation.m;
+                (m[0][3], m[1][3], m[2][3]) = (px, py, pz);
+            }
+        });
+        gc::ghost_preview::fill_ghost_square(owner, session, id.to_raw());
+        let Some([gx, gy]) =
+            owner.update(std::panic::Location::caller(), |world| ghosts::locate(world, id, [px, py, pz]))
+        else {
+            continue;
+        };
+        if h(O::MapGetTile, 0, &[gx as i64, gy as i64]) == 0 {
+            owner.update(std::panic::Location::caller(), |world| {
+                if let Some(ghost) = world.ghost_mut(id) {
+                    ghost.fields.mCanPlace = false;
+                }
+            });
         }
     }
-    gc::ghost_lock(false);
+    drop(guard);
 }
 
-/// The ghosts' tiles and whether each can be placed (the step's output).
-fn ghost_text() -> String {
-    let mut s = "  ghosts".to_string();
-    gc::ghost_lock(true);
-    for i in 0..h(O::GhostCount, 0, &[]) {
-        let ghost = h(O::GhostAt, 0, &[i]) as usize;
-        s += &format!(
-            " {}@{},{}{}",
-            h(O::GhostUnitType, ghost, &[]) as i32,
-            ghost_at(ghost).mTileX,
-            ghost_at(ghost).mTileY,
-            if (ghost_at(ghost).mCanPlace as i64) != 0 { "+" } else { "-" }
-        );
-    }
-    gc::ghost_lock(false);
-    s
+/// Copy each tile and its placement result from the same world, in list order.
+fn ghost_text(owner: &crate::sim_world::WorldCell, session: &ee_sim::world::game_hooks::SharedWorld) -> String {
+    let _guard = session.ghost_units.section.lock();
+    owner.inspect(std::panic::Location::caller(), |world| {
+        use ee_sim::units::obj_fields::GhostKey;
+        let mut s = "  ghosts".to_string();
+        for i in 0..ee_sim::app::ghosts::count_in(world) {
+            let Some(g) = GhostKey::Index(i).snapshot_in(world) else {
+                s.push_str(" 0@0,0-");
+                continue;
+            };
+            s += &format!(
+                " {}@{},{}{}",
+                g.class.kind as i32,
+                g.fields.mTileX,
+                g.fields.mTileY,
+                if g.fields.mCanPlace { "+" } else { "-" }
+            );
+        }
+        s
+    })
 }
 
-/// The ghosts cleared (the move's and the placement's end).
-fn clear_ghosts() {
-    gc::ghost_lock(true);
+fn clear_ghosts(owner: &'static crate::sim_world::WorldCell, session: &ee_sim::world::game_hooks::SharedWorld) {
+    #[cfg(test)]
+    let _ = owner;
+    let guard = session.ghost_units.section.lock();
     #[cfg(not(test))]
-    crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(crate::gamecpp::global_objects::gWorld.as_mut_ptr().cast());
-    gc::ghost_lock(false);
+    crate::gamecpp::world::clear_ghosts(owner);
+    drop(guard);
 }
 
 /// An elevation file's heights: a ridge of land rising to 300 across the middle, water down to -200 at the two
@@ -455,7 +482,7 @@ pub fn step(w: &[String]) -> Step {
     let Some(c) = w.first().map(String::as_str) else { return Step::Unknown };
     // Reject unknown commands before waiting on the UI. The closure only borrows
     // these words, so rebuild it on the UI thread from its owned copy.
-    with_command(w, |_| {
+    with_command(w, None, |_| {
         // Drain load text actions before queuing a form read. Synchronizing from
         // inside the step would leave those actions behind the read.
         if matches!(c, "form" | "players" | "unittab" | "formstate") {
@@ -465,19 +492,32 @@ pub fn step(w: &[String]) -> Step {
     })
 }
 
-pub(super) fn execute(w: &[String]) -> Step {
-    with_command(w, |mut code| {
+pub(super) fn execute(
+    w: &[String],
+    owner: &'static crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+) -> Step {
+    with_command(w, Some((owner, session)), |mut code| {
         let mut out = Vec::new();
         code(&mut out);
         Step::Done(out)
     })
 }
 
-fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
+fn with_command(
+    w: &[String],
+    session: Option<(&'static crate::sim_world::WorldCell, &ee_sim::world::game_hooks::SharedWorld)>,
+    run: impl FnOnce(Code<'_>) -> Step,
+) -> Step {
     let l = |i: usize| if i < w.len() { c_atol(&w[i]) } else { 0 };
     let f = |i: usize| if i < w.len() { atof(&w[i]) as f32 } else { 0.0 };
     let c = w[0].as_str();
     let w1 = w.get(1).map_or("", |s| s.as_str());
+    // Command probing constructs a closure but never executes it. Only the
+    // thread that actually runs the command supplies a placement session.
+    let target = || session.expect("editor commands execute on their UI session");
+    let owner = || target().1;
+    let placement = || crate::gamecpp::ghost_preview::PlacementOwner::new(target().0, owner());
     let code: Code = match c {
         "tab" => Box::new(|_: &mut Vec<String>| {
             #[cfg(not(test))]
@@ -564,7 +604,7 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
         }),
         "units" => Box::new(|out: &mut Vec<String>| {
             // every unit's id, type, player and tile (no hit points: they follow the epochs)
-            crate::physics::ee_physics_flush_world(crate::gamecpp::globals::get!(gPhysics));
+            crate::physics::flush_with_camera(&owner().camera);
             for i in 0..gc::map::num_players() {
                 let p = crate::gamecpp::records::g_player(i as usize);
                 if p == 0 {
@@ -601,7 +641,7 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
             // pickup UNIT: the move's first half (lifted off the map, a ghost at the mouse)
             let a = kept(&MOVE, SEA_MOVE_UNIT);
             // SAFETY: the action's Rust record
-            x::ee_screens_sew_pick_up(x::sea_action(a), unit_ref(w1) as u32);
+            x::ee_screens_sew_pick_up(x::sea_action(a), unit_ref(w1) as u32, placement());
         }),
         "putdown" => Box::new(|_: &mut Vec<String>| {
             // putdown X Y YAW: the picked-up unit's ghosts on the tile, turned, then PutDown
@@ -609,19 +649,23 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
             if a == 0 {
                 return;
             }
-            gc::ghost_lock(true);
-            for k in 0..h(O::GhostCount, 0, &[]) {
-                let ghost = h(O::GhostAt, 0, &[k]) as usize;
+            let guard = owner().ghost_units.section.lock();
+            let world = target().0;
+            let count = world.inspect(std::panic::Location::caller(), ee_sim::app::ghosts::count_in);
+            for k in 0..count {
+                let id = world.inspect(std::panic::Location::caller(), |w| ee_sim::app::ghosts::at_in(w, k));
                 let t = placed(f(3), l(1) as f32 + 0.5, l(2) as f32 + 0.5, tile_height(l(1), l(2)));
-                ee_sim::units::obj_fields::with_ghost_mut(ghost as u64, |g| g.transformation = t);
-                ghost_set(ghost, |g| {
-                    (g.mTileX, g.mTileY) = (l(1) as i32, l(2) as i32);
-                    g.mCanPlace = true;
+                world.update(std::panic::Location::caller(), |w| {
+                    if let Some(ghost) = id.and_then(|id| w.ghost_mut(id)) {
+                        ghost.transformation = t;
+                        (ghost.fields.mTileX, ghost.fields.mTileY) = (l(1) as i32, l(2) as i32);
+                        ghost.fields.mCanPlace = true;
+                    }
                 });
             }
-            gc::ghost_lock(false);
+            drop(guard);
             x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
-            x::ee_screens_sew_put_down(x::sea_action(a));
+            x::ee_screens_sew_put_down(x::sea_action(a), placement());
         }),
         "wall" => Box::new(|_: &mut Vec<String>| {
             // wall PLAYER TECHNOLOGY X0 Y0 X1 Y1
@@ -634,7 +678,15 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
             // gate PLAYER TECHNOLOGY X Y DIRECTION
             let a = x::sea_new(SEA_PLACE_GATE, 0, &[]);
             // SAFETY: the action's Rust record
-            x::ee_screens_sew_gate(x::sea_action(a), l(3) as i32, l(4) as i32, l(1) as i32, l(2) as i32, l(5) as i32);
+            x::ee_screens_sew_gate(
+                x::sea_action(a),
+                l(3) as i32,
+                l(4) as i32,
+                l(1) as i32,
+                l(2) as i32,
+                l(5) as i32,
+                placement(),
+            );
             x::deref(a);
         }),
         "quicksave" => Box::new(|_: &mut Vec<String>| {
@@ -666,17 +718,27 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
         }),
         "ghost" => Box::new(|out: &mut Vec<String>| {
             // ghost PLAYER TYPE X Y YAW
-            hf(O::GhostCreate, 0, &[l(2) as i64, l(1) as i64], &[l(3) as f32 + 0.5, l(4) as f32 + 0.5, f(5)]);
-            put_ghosts(l(3), l(4));
-            out.push(ghost_text());
+            let slot = l(1);
+            if (0..17).contains(&slot) {
+                let player = gc::records::g_player(slot as usize);
+                ee_sim::units::ghost_make::create(
+                    &mut gc::ghost_preview::footprint(target().0, &owner().ghost_units),
+                    i64::from(l(2) as i32),
+                    player as u64,
+                    f(5),
+                    false,
+                );
+            }
+            put_ghosts(target().0, owner(), l(3), l(4));
+            out.push(ghost_text(target().0, owner()));
         }),
         "ghostat" => Box::new(|out: &mut Vec<String>| {
-            put_ghosts(l(1), l(2));
-            out.push(ghost_text());
+            put_ghosts(target().0, owner(), l(1), l(2));
+            out.push(ghost_text(target().0, owner()));
         }),
         "placeghost" | "drop" => Box::new(|out: &mut Vec<String>| {
             // placeghost PLAYER [UNIT] | drop [UNIT]
-            crate::physics::ee_physics_flush_world(crate::gamecpp::globals::get!(gPhysics)); // the units placed before are in the world, as a person finds them
+            crate::physics::flush_with_camera(&owner().camera); // the units placed before are in the world, as a person finds them
             let screen = x::unit_tab();
             let word = if c == "drop" { 1 } else { 2 };
             let under = if w.len() > word { unit_ref(&w[word]) as i32 } else { -1 };
@@ -685,14 +747,14 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
             if c == "drop" {
                 let a = MOVE.load(Ordering::Relaxed);
                 if a != 0 {
-                    x::ee_screens_sew_put_down(x::sea_action(a));
+                    x::ee_screens_sew_put_down(x::sea_action(a), placement());
                 }
             } else {
                 let a = kept(&PLACE, SEA_PLACE_UNIT);
-                placed = x::ee_screens_sew_place_unit(x::sea_action(a), l(1) as i32) != 0;
+                placed = x::ee_screens_sew_place_unit(x::sea_action(a), l(1) as i32, placement()) != 0;
             }
             x::ee_screens_seun_set_under_mouse(screen, -1);
-            clear_ghosts();
+            clear_ghosts(target().0, owner());
             out.push(format!("  placed {}", if placed { "1" } else { "0" }));
         }),
         "cancelmove" => Box::new(|_: &mut Vec<String>| {
@@ -701,7 +763,7 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
                 // SAFETY: the action's Rust record
                 x::ee_screens_sew_cancel(x::sea_action(a));
             }
-            clear_ghosts();
+            clear_ghosts(target().0, owner());
         }),
         // check ID 0|1: SetChecked, which fires the box's checked or unchecked event. The hide-UI box (0x12) shows
         // the UI while checked: EESEEHideUI posts the check state as EESEEChangeViewport's flag, which calls
@@ -1425,7 +1487,7 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
                 get(SEUN_GET_LISTED_SORT),
                 get(SEUN_GET_LISTED_LAYER),
                 angle as f64,
-                h(O::GhostCount, 0, &[]) as u32
+                target().0.inspect(std::panic::Location::caller(), ee_sim::app::ghosts::count_in) as u32
             );
             let cargo = x::editor_snapshot().cargo;
             line += &format!(" cargo {}:", cargo.ids.len());
@@ -1839,8 +1901,10 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
                     x::form_call(EE_SCREENS_SEFM_CLEAR_SELECTION, 0, 0, None);
                 }
                 _ => {
-                    let u = crate::rts::units::ee_rts_unit_resolve(unit_ref(w.get(2).map_or("", |s| s.as_str())) as u32)
-                        as usize;
+                    let id = unit_ref(w.get(2).map_or("", |s| s.as_str())) as u32;
+                    let u = target().0.inspect(std::panic::Location::caller(), |world| {
+                        ee_sim::units::ffi::UnitLookup::Live.resolve_in(world, id)
+                    });
                     if u != 0 && w1 == "add" {
                         x::form_call(EE_SCREENS_SEFM_SELECT_UNIT, 0, u, None);
                     } else if u != 0 {
@@ -1913,7 +1977,7 @@ fn with_command(w: &[String], run: impl FnOnce(Code<'_>) -> Step) -> Step {
         "techstate" => Box::new(|out: &mut Vec<String>| d::tech_digest(out)),
         "digest" => Box::new(|out: &mut Vec<String>| {
             // the world flushed first: the physics thread flushes it on its own clock otherwise
-            crate::physics::ee_physics_flush_world(crate::gamecpp::globals::get!(gPhysics));
+            crate::physics::flush_with_camera(&owner().camera);
             d::digest(w1, out);
         }),
         _ => return Step::Unknown,

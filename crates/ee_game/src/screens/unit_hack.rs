@@ -21,13 +21,6 @@ const TYPE_FOUNDATION_6X6: i32 = 0x168;
 const LIST_OK: i32 = 0;
 const LIST_ERROR_D: i32 = 0xd;
 
-/// A unit class's flags as the hack reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClassFlags {
-    pub enabled: bool,
-    pub placeable: bool,
-}
-
 /// The form's two list boxes the hack reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HackList {
@@ -44,13 +37,6 @@ pub enum HackKey {
 
 /// What the hack needs from the game and the main game form.
 pub trait UnitHackHost {
-    /// `EEUnitClassCount()`.
-    fn class_count(&mut self) -> i32;
-    /// Class `id`'s flags, `None` when there is no such class.
-    fn class(&mut self, id: i32) -> Option<ClassFlags>;
-    fn class_category(&mut self, id: i32) -> i32;
-    fn class_type(&mut self, id: i32) -> i32;
-    fn class_name(&mut self, id: i32) -> Vec<u8>;
     /// The object combo box: `DeleteAllEntries`, `AppendLine`, `SetCurrentSelection(0)`, `GetCurrentSelection`
     /// (`None` for no selection).
     fn combo_clear(&mut self);
@@ -91,21 +77,18 @@ pub struct UnitHack {
 impl UnitHack {
     /// 0x2628e5: the player-placeable unit classes, enabled, not projectiles, bombs, missiles or torpedoes, not
     /// waypoints, path points or foundations, by name in byte order (a name equal to an earlier one goes after it).
-    pub fn new(h: &mut (impl UnitHackHost + ?Sized)) -> Self {
+    pub fn new(classes: &ee_sim::world::UnitClassTable) -> Self {
         let mut hack = UnitHack { l28: -1, ..Self::default() };
-        for id in 0..h.class_count() {
-            let Some(flags) = h.class(id) else { continue };
-            if !flags.enabled {
+        for (id, class) in classes.iter() {
+            let fields = &class.fields;
+            if !fields.mIsEnabled || !fields.mIsPlayerPlaceable {
                 continue;
             }
-            let category = h.class_category(id);
+            let category = fields.mCategory as i32;
             if matches!(category, CATEGORY_PROJECTILE | CATEGORY_BOMB | CATEGORY_MISSILE | CATEGORY_TORPEDO) {
                 continue;
             }
-            if !flags.placeable {
-                continue;
-            }
-            let unit_type = h.class_type(id);
+            let unit_type = fields.mUnitType as i32;
             if matches!(
                 unit_type,
                 TYPE_WAYPOINT
@@ -117,10 +100,10 @@ impl UnitHack {
             ) {
                 continue;
             }
-            let name = h.class_name(id);
+            let name = class.name_ustring().as_bytes().to_vec();
             let at = hack.names.iter().position(|n| name < *n).unwrap_or(hack.names.len());
             hack.names.insert(at, name);
-            hack.class_ids.insert(at, id);
+            hack.class_ids.insert(at, id.index() as i32);
         }
         hack
     }

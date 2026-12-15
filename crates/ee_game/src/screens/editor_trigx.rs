@@ -21,7 +21,6 @@ use crate::screens::editor_area::*;
 use crate::screens::editor_effects::*;
 use crate::screens::editor_object::*;
 use crate::screens::editor_trigger::*;
-use crate::screens::editor_tscreen::EE_SCREENS_SETS_OP_VIEW;
 
 /// One synchronous trigger statement. The input and output cannot outlive the caller.
 #[derive(Default)]
@@ -30,7 +29,6 @@ pub struct Statement<'a> {
     pub input: &'a [u8],
     pub output: &'a mut [u8],
     pub ids: &'a [u32],
-    pub types: &'a mut [u32],
     pub object: usize,
 }
 
@@ -51,8 +49,6 @@ impl Statement<'_> {
 pub type Trgx<'a> = dyn FnMut(u32, &mut Statement<'_>, &mut [i32; 4], &mut [f32; 4]) -> i32 + 'a;
 
 // ---------------------------------------------------------------- the statements: ee_screenscpp_seetx (0..199)
-/// Names used by the selected effect type.
-pub const EE_SCREENS_SEETX_NAMES_GET: u32 = 13;
 /// The scenario's object i0 (found), its `mName`; trigger i0, its `mName`.
 pub const EE_SCREENS_SEETX_OBJECT: u32 = 29;
 pub const EE_SCREENS_SEETX_OBJECT_NAME: u32 = 30;
@@ -63,39 +59,8 @@ pub const EE_SCREENS_SEETX_TRIGGER_NAME: u32 = 32;
 pub const EE_SCREENS_SEETX_CALAMITY: u32 = 33;
 pub const EE_SCREENS_SEETX_CALAMITY_ID: u32 = 34;
 pub const EE_SCREENS_SEETX_CALAMITY_NAME: u32 = 35;
-pub const EE_SCREENS_SEETX_GRAPHIC: u32 = 36;
-pub const EE_SCREENS_SEETX_GRAPHIC_LISTED: u32 = 37;
-pub const EE_SCREENS_SEETX_GRAPHIC_ID: u32 = 38;
-pub const EE_SCREENS_SEETX_GRAPHIC_NAME: u32 = 39;
 /// `gCPBehaviors[i0]`'s field `EE_SCREENS_SEETX_BEHAVIOR + EE_SCREENS_SEET_B_*`.
 pub const EE_SCREENS_SEETX_BEHAVIOR: u32 = 40;
-/// `gUnitClassTable[GetUnitTypes()[i0]]` (found); a class p0's `mIsScenarioSelectable == true`, `mUnitType`,
-/// `mDomains`.
-pub const EE_SCREENS_SEETX_UNIT_TYPE_CLASS: u32 = 48;
-pub const EE_SCREENS_SEETX_CLASS_SELECTABLE: u32 = 49;
-pub const EE_SCREENS_SEETX_CLASS_TYPE: u32 = 50;
-pub const EE_SCREENS_SEETX_CLASS_DOMAINS: u32 = 51;
-/// The kept technologies (`sSeetTechs`): cleared, `gTechTree.GetNodeIDs` into them, `EEEpochCount()`, i0 pushed,
-/// their count, technology i0, node i0's `mShowInEditor == true`, its `mMakesUnit == false`, entry i0 erased,
-/// sorted by name (`SeetTechNameLess`).
-pub const EE_SCREENS_SEETX_TECHS_CLEAR: u32 = 52;
-pub const EE_SCREENS_SEETX_TECHS_NODE_IDS: u32 = 53;
-pub const EE_SCREENS_SEETX_EPOCH_COUNT: u32 = 54;
-pub const EE_SCREENS_SEETX_TECHS_PUSH: u32 = 55;
-pub const EE_SCREENS_SEETX_TECHS_COUNT: u32 = 56;
-pub const EE_SCREENS_SEETX_TECHS_AT: u32 = 57;
-pub const EE_SCREENS_SEETX_TECH_SHOWN: u32 = 58;
-pub const EE_SCREENS_SEETX_TECH_NO_UNIT: u32 = 59;
-pub const EE_SCREENS_SEETX_TECHS_ERASE: u32 = 60;
-pub const EE_SCREENS_SEETX_TECHS_SORT: u32 = 61;
-/// `gTechTree.Get(i0)` (found); a node p0's `mData->mUnitClass`, `mNameID`, `mID`; `gUnitClassTable[i0] != NULL`,
-/// its `mNameStringID`.
-pub const EE_SCREENS_SEETX_TECH_NODE: u32 = 62;
-pub const EE_SCREENS_SEETX_NODE_UNIT_CLASS: u32 = 63;
-pub const EE_SCREENS_SEETX_NODE_NAME_ID: u32 = 64;
-pub const EE_SCREENS_SEETX_NODE_ID: u32 = 65;
-pub const EE_SCREENS_SEETX_CLASS_EXISTS: u32 = 66;
-pub const EE_SCREENS_SEETX_CLASS_NAME_ID: u32 = 67;
 /// The editor form's `TriggerCall(i0)`.
 pub const EE_SCREENS_SEETX_TRIGGER_CALL: u32 = 68;
 /// The scenario's effect i0 (found, its packed store id); the condition's. (71 and 73, an entry's record, went: the
@@ -117,18 +82,8 @@ pub const EE_SCREENS_SEETX_SM_MOVE: u32 = 94;
 pub const EE_SCREENS_SEETX_SM_DELETE: u32 = 95;
 pub const EE_SCREENS_SEETX_SM_DUPLICATE: u32 = 96;
 pub const EE_SCREENS_SEETX_SM_NEW: u32 = 97;
-/// `gUnitClassTable[i0]`'s `mCategory`, its `mIsScenarioSelectable == true`; `EEUnitClassCount()`.
-pub const EE_SCREENS_SEETX_CLASS_CATEGORY: u32 = 99;
-pub const EE_SCREENS_SEETX_CLASS_SELECTABLE_AT: u32 = 100;
-pub const EE_SCREENS_SEETX_CLASS_COUNT: u32 = 101;
 
 // ---------------------------------------------------------------- the statements: ee_screenscpp_seobx (200..)
-/// The kept unit types: cleared, i0 pushed, sorted (`EESETSOUnitTypeNameLess`), their count, type i0.
-pub const EE_SCREENS_SEOBX_TYPES_CLEAR: u32 = 206;
-pub const EE_SCREENS_SEOBX_TYPES_PUSH: u32 = 207;
-pub const EE_SCREENS_SEOBX_TYPES_SORT: u32 = 208;
-pub const EE_SCREENS_SEOBX_TYPES_COUNT: u32 = 209;
-pub const EE_SCREENS_SEOBX_TYPES_AT: u32 = 210;
 // (211, the object p0's record, went: the editor reads and writes it in the scenario store by id)
 /// The object p0's `SetParent(i1)`.
 pub const EE_SCREENS_SEOBX_SET_PARENT: u32 = 214;
@@ -178,7 +133,6 @@ pub const EE_SCREENS_SETSX_SET_GAME_VIEW: u32 = 429;
 pub const EE_SCREENS_SETSX_GAME_VIEW_RECT: u32 = 430;
 /// Reset camera tracking, refresh the minimap and request a frame.
 pub const EE_SCREENS_SETSX_CLEAR_529066: u32 = 434;
-pub const EE_SCREENS_SETSX_CLEAR_FOLLOWING: u32 = 435;
 pub const EE_SCREENS_SETSX_CLEAR_529068: u32 = 436;
 pub const EE_SCREENS_SETSX_MINIMAP: u32 = 437;
 pub const EE_SCREENS_SETSX_MINIMAP_REFRESH: u32 = 438;
@@ -247,12 +201,6 @@ pub const EE_SCREENS_TRGX_R_SETS_SUB_SELECT: u32 = 916;
 pub const EE_SCREENS_TRGX_R_SETS_CALL: u32 = 917;
 
 // ---- numbers of the C++
-/// `kMovementAir`, `kMovementSea`.
-const MOVEMENT_AIR: i32 = 1;
-const MOVEMENT_SEA: i32 = 4;
-/// `kUnitCategoryProjectile`, `kUnitCategoryMissile`.
-const CATEGORY_PROJECTILE: i32 = 9;
-const CATEGORY_MISSILE: i32 = 0xc;
 /// `kSETriggerTabTrigger` (the first sub-tab radio's id).
 const TAB_TRIGGER: i32 = 0x7d0;
 /// The trigger tab's calls (`EE_SCREENS_SETS_*` of editor_tscreen_ffi.rs): the
@@ -345,7 +293,7 @@ fn c_str(t: &[u8]) -> &[u8] {
 }
 
 /// The scenario's list `list`'s entry operation (`EE_SCREENS_SEOB_SM_*`; the screens' list buttons).
-fn entry_list(x: &mut Trgx, list: u32, op: i32, entry: i32) {
+fn entry_list(x: &mut Trgx, list: ScenarioElementKind, op: i32, entry: i32) {
     let l = list as i32;
     match op {
         EE_SCREENS_SEOB_SM_SORT => st(x, EE_SCREENS_SEETX_SM_SORT, [0; 3], [l, 0, 0, 0]),
@@ -357,49 +305,9 @@ fn entry_list(x: &mut Trgx, list: u32, op: i32, entry: i32) {
     };
 }
 
-// -------------------------------------------------------------------------------------------- the tech names
-
-/// `SeetTechName`: a technology's name in the editor (its unit class's name when it makes one).
-pub fn tech_name(x: &mut Trgx, id: i32) -> Vec<u8> {
-    let node = find(x, EE_SCREENS_SEETX_TECH_NODE, 0, 0, [id as i32, 0, 0, 0]);
-    if node == 0 {
-        return Vec::new();
-    }
-    let class = st(x, EE_SCREENS_SEETX_NODE_UNIT_CLASS, [node, 0, 0], [0; 4]);
-    let name = if class >= 0 && st(x, EE_SCREENS_SEETX_CLASS_EXISTS, [0; 3], [class, 0, 0, 0]) != 0 {
-        st(x, EE_SCREENS_SEETX_CLASS_NAME_ID, [0; 3], [class, 0, 0, 0])
-    } else {
-        st(x, EE_SCREENS_SEETX_NODE_NAME_ID, [node, 0, 0], [0; 4])
-    };
-    string_new(x, name)
-}
-
-/// `SeetTechNameLess`: the names' multibyte order (`UWCompare < 0`).
-pub fn tech_less(x: &mut Trgx, a: i32, b: i32) -> bool {
-    let (a, b) = (tech_name(x, a), tech_name(x, b));
-    mbs_less(&a, &b)
-}
-
 /// `UWCompare(a, b) < 0` (`PlatMbsCmp`).
 pub fn mbs_less(a: &[u8], b: &[u8]) -> bool {
     ee_base::plat_core::utf8::compare(c_str(a), c_str(b)) < 0
-}
-
-/// `EESETSOUnitTypeNameLess`: type 0 first, then the classes by name (a missing class's name empty).
-pub fn unit_type_less(x: &mut Trgx, a: u32, b: u32) -> bool {
-    if a == 0 {
-        return true;
-    }
-    let name = |x: &mut Trgx, t: u32| {
-        if st(x, EE_SCREENS_SEETX_CLASS_EXISTS, [0; 3], [t as i32, 0, 0, 0]) != 0 {
-            let id = st(x, EE_SCREENS_SEETX_CLASS_NAME_ID, [0; 3], [t as i32, 0, 0, 0]);
-            string_new(x, id)
-        } else {
-            Vec::new()
-        }
-    };
-    let (a, b) = (name(x, a), name(x, b));
-    mbs_less(&a, &b)
 }
 
 // ----------------------------------------------------------------- the effect and condition screens' generic host
@@ -422,7 +330,6 @@ pub fn seet(
             text.truncate(511); // The editor's 512-byte label buffer included its terminator.
             call.write(&text)
         }
-        EE_SCREENS_SEET_OP_NAMES => st(x, EE_SCREENS_SEETX_NAMES_GET, [0; 3], [i[2], 0, 0, 0]),
         EE_SCREENS_SEET_OP_OBJECT_NAME | EE_SCREENS_SEET_OP_TRIGGER_NAME => {
             let (get, name) = if op == EE_SCREENS_SEET_OP_OBJECT_NAME {
                 (EE_SCREENS_SEETX_OBJECT, EE_SCREENS_SEETX_OBJECT_NAME)
@@ -446,15 +353,6 @@ pub fn seet(
             i[3] = st(x, EE_SCREENS_SEETX_CALAMITY_NAME, [c, 0, 0], [0; 4]);
             1
         }
-        EE_SCREENS_SEET_OP_GRAPHIC => {
-            let g = find(x, EE_SCREENS_SEETX_GRAPHIC, 0, 0, [i[2], 0, 0, 0]);
-            if g == 0 || st(x, EE_SCREENS_SEETX_GRAPHIC_LISTED, [g, 0, 0], [0; 4]) == 0 {
-                return Some(0);
-            }
-            i[2] = st(x, EE_SCREENS_SEETX_GRAPHIC_ID, [g, 0, 0], [0; 4]);
-            i[3] = st(x, EE_SCREENS_SEETX_GRAPHIC_NAME, [g, 0, 0], [0; 4]);
-            1
-        }
         EE_SCREENS_SEET_OP_BEHAVIOR => {
             // (an unknown field: the scale, the C++'s default)
             let field = if (EE_SCREENS_SEET_B_SETTABLE..=EE_SCREENS_SEET_B_FLOAT_SCALE).contains(&i[3]) {
@@ -463,58 +361,6 @@ pub fn seet(
                 EE_SCREENS_SEET_B_FLOAT_SCALE
             };
             st(x, EE_SCREENS_SEETX_BEHAVIOR + field as u32, [0; 3], [i[2], 0, 0, 0])
-        }
-        EE_SCREENS_SEET_OP_UNIT_TYPE => {
-            let class = find(x, EE_SCREENS_SEETX_UNIT_TYPE_CLASS, 0, 0, [i[2], 0, 0, 0]);
-            if st(x, EE_SCREENS_SEETX_CLASS_SELECTABLE, [class, 0, 0], [0; 4]) == 0 {
-                return Some(-1);
-            }
-            i[2] = st(x, EE_SCREENS_SEETX_CLASS_TYPE, [class, 0, 0], [0; 4]);
-            let domains = st(x, EE_SCREENS_SEETX_CLASS_DOMAINS, [class, 0, 0], [0; 4]);
-            if domains & MOVEMENT_AIR == MOVEMENT_AIR {
-                EE_SCREENS_SEET_D_AIR
-            } else if domains & MOVEMENT_SEA == MOVEMENT_SEA {
-                EE_SCREENS_SEET_D_SEA
-            } else {
-                EE_SCREENS_SEET_D_LAND
-            }
-        }
-        EE_SCREENS_SEET_OP_TECHS => {
-            // the tree's nodes and the epochs, those shown in the editor (i2: and making no unit, the condition
-            // types'), sorted by name (the originals' first Show)
-            st(x, EE_SCREENS_SEETX_TECHS_CLEAR, [0; 3], [0; 4]);
-            st(x, EE_SCREENS_SEETX_TECHS_NODE_IDS, [0; 3], [0; 4]);
-            let mut epoch = 0;
-            while epoch < st(x, EE_SCREENS_SEETX_EPOCH_COUNT, [0; 3], [0; 4]) as u32 {
-                st(x, EE_SCREENS_SEETX_TECHS_PUSH, [0; 3], [epoch as i32, 0, 0, 0]);
-                epoch += 1;
-            }
-            let mut index = 0;
-            while index < st(x, EE_SCREENS_SEETX_TECHS_COUNT, [0; 3], [0; 4]) {
-                let id = st(x, EE_SCREENS_SEETX_TECHS_AT, [0; 3], [index, 0, 0, 0]);
-                if st(x, EE_SCREENS_SEETX_TECH_SHOWN, [0; 3], [id, 0, 0, 0]) != 0
-                    && (i[2] == 0 || st(x, EE_SCREENS_SEETX_TECH_NO_UNIT, [0; 3], [id, 0, 0, 0]) != 0)
-                {
-                    index += 1;
-                } else {
-                    st(x, EE_SCREENS_SEETX_TECHS_ERASE, [0; 3], [index, 0, 0, 0]);
-                }
-            }
-            st(x, EE_SCREENS_SEETX_TECHS_SORT, [0; 3], [0; 4]);
-            st(x, EE_SCREENS_SEETX_TECHS_COUNT, [0; 3], [0; 4])
-        }
-        EE_SCREENS_SEET_OP_TECH_LINE => {
-            let node = find(x, EE_SCREENS_SEETX_TECH_NODE, 0, 0, [i[2], 0, 0, 0]);
-            let mut t = tech_name(x, i[2] as i32);
-            if node != 0 && c_str(&t) == b"FONTS" {
-                let id = st(x, EE_SCREENS_SEETX_NODE_ID, [node, 0, 0], [0; 4]) as i32;
-                t = format!("BAD Node {id} - (name not available in release)").into_bytes();
-            }
-            call.write(&t)
-        }
-        EE_SCREENS_SEET_OP_TECH_NAME => {
-            let t = tech_name(x, i[2] as i32);
-            call.write(&t)
         }
         EE_SCREENS_SEET_OP_TSCREEN => {
             let what = match i[2] {
@@ -536,7 +382,7 @@ pub fn seet(
             call.found(e)
         }
         EE_SCREENS_SEET_OP_LIST => {
-            let list = if condition { EE_SCENARIO_LIST_CONDITIONS } else { EE_SCENARIO_LIST_EFFECTS };
+            let list = if condition { ScenarioElementKind::Conditions } else { ScenarioElementKind::Effects };
             entry_list(x, list, i[2], i[3]);
             0
         }
@@ -598,30 +444,8 @@ pub fn seob(x: &mut Trgx, op: u32, call: &mut Statement<'_>, i: &mut [i32; 4], _
         return Some(0);
     }
     Some(match op {
-        EE_SCREENS_SEOB_OP_UNIT_TYPES => {
-            st(x, EE_SCREENS_SEOBX_TYPES_CLEAR, [0; 3], [0; 4]);
-            st(x, EE_SCREENS_SEOBX_TYPES_PUSH, [0; 3], [0; 4]);
-            let mut t = 1;
-            while t < st(x, EE_SCREENS_SEETX_CLASS_COUNT, [0; 3], [0; 4]) as u32 {
-                let n = t as i32;
-                if st(x, EE_SCREENS_SEETX_CLASS_EXISTS, [0; 3], [n, 0, 0, 0]) != 0
-                    && st(x, EE_SCREENS_SEETX_CLASS_CATEGORY, [0; 3], [n, 0, 0, 0]) != CATEGORY_PROJECTILE
-                    && st(x, EE_SCREENS_SEETX_CLASS_CATEGORY, [0; 3], [n, 0, 0, 0]) != CATEGORY_MISSILE
-                    && st(x, EE_SCREENS_SEETX_CLASS_SELECTABLE_AT, [0; 3], [n, 0, 0, 0]) != 0
-                {
-                    st(x, EE_SCREENS_SEOBX_TYPES_PUSH, [0; 3], [n, 0, 0, 0]);
-                }
-                t += 1;
-            }
-            st(x, EE_SCREENS_SEOBX_TYPES_SORT, [0; 3], [0; 4]);
-            let n = st(x, EE_SCREENS_SEOBX_TYPES_COUNT, [0; 3], [0; 4]);
-            for (k, slot) in call.types.iter_mut().take(n.min(i[0]).max(0) as usize).enumerate() {
-                *slot = st(x, EE_SCREENS_SEOBX_TYPES_AT, [0; 3], [k as i32, 0, 0, 0]) as u32;
-            }
-            n
-        }
         EE_SCREENS_SEOB_OP_SM => {
-            entry_list(x, EE_SCENARIO_LIST_OBJECTS, i[0], i[1]);
+            entry_list(x, ScenarioElementKind::Objects, i[0], i[1]);
             0
         }
         EE_SCREENS_SEOB_OP_TRIGGER_TEXT => {
@@ -741,7 +565,7 @@ pub fn setr(x: &mut Trgx, op: u32, _p: [usize; 3], i: &mut [i32; 4]) -> Option<i
     }
     Some(match op {
         EE_SCREENS_SETR_OP_SM => {
-            entry_list(x, EE_SCENARIO_LIST_TRIGGERS, i[0], i[1]);
+            entry_list(x, ScenarioElementKind::Triggers, i[0], i[1]);
             0
         }
         EE_SCREENS_SETR_OP_EXISTS => 1,
@@ -856,20 +680,14 @@ pub fn trigger_jump(x: &mut Trgx, kind: u32, selection: u32) {
 
 // ---------------------------------------------------------------------------------------- the trigger tab's host
 
-/// The trigger tab's host op composed (`ee_screenscpp_sets`), or `None` for the C++ host's.
-pub fn sets(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], _f: &mut [f32; 4]) -> Option<i32> {
-    Some(match op {
-        EE_SCREENS_SETS_OP_VIEW => {
-            sets_view(x, p[0], i[0] != 0);
-            0
-        }
-        _ => return None,
-    })
-}
-
 /// `SetsView`: Leave's and Enter's views (the game view, the camera flags, the mini map, the
 /// redraw).
-fn sets_view(x: &mut Trgx, editor: usize, enter: bool) {
+pub(crate) fn sets_view(
+    x: &mut Trgx,
+    editor: usize,
+    enter: bool,
+    camera: &ee_sim::world::camera_targets::CameraTargets,
+) {
     let width = crate::screens::editor_form::editor_width();
     if !enter {
         stf(x, EE_SCREENS_SETSX_SET_GAME_VIEW, [editor, 0, 0], [0; 4], [0.0, 0.0, width, 606.0]);
@@ -879,7 +697,7 @@ fn sets_view(x: &mut Trgx, editor: usize, enter: bool) {
         stf(x, EE_SCREENS_SETSX_SET_GAME_VIEW, [editor, 0, 0], [0; 4], view);
     }
     st(x, EE_SCREENS_SETSX_CLEAR_529066, [0; 3], [0; 4]);
-    st(x, EE_SCREENS_SETSX_CLEAR_FOLLOWING, [0; 3], [0; 4]);
+    camera.set_following(false);
     st(x, EE_SCREENS_SETSX_CLEAR_529068, [0; 3], [0; 4]);
     if st(x, EE_SCREENS_SETSX_MINIMAP, [0; 3], [0; 4]) != 0 {
         st(x, EE_SCREENS_SETSX_MINIMAP_REFRESH, [0; 3], [0; 4]);
@@ -893,7 +711,7 @@ fn sets_view(x: &mut Trgx, editor: usize, enter: bool) {
 pub fn sear(x: &mut Trgx, op: u32, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
     Some(match op {
         EE_SCREENS_SEAR_OP_LIST => {
-            entry_list(x, EE_SCENARIO_LIST_AREAS, i[0], i[1]);
+            entry_list(x, ScenarioElementKind::Areas, i[0], i[1]);
             0
         }
         EE_SCREENS_SEAR_OP_ACTIVATE => {

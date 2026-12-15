@@ -79,8 +79,8 @@ mod tests {
 
     #[test]
     fn mouse_pick_and_disabled() {
-        let null = core::ptr::null_mut();
-        let mut ctx = CursorRead::new(null, null, null);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cursor_on_map", &[1, 1, 0]).answer("cur_has_target", &[1]);
         fake.answer("cur_t_on_tile", &[1]).answer("cur_t_disabled", &[1]);
@@ -99,15 +99,15 @@ mod tests {
 
     #[test]
     fn aim_is_the_tile_centre_without_a_model() {
-        let null = core::ptr::null_mut();
-        let mut ctx = CursorRead::new(null, null, null);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_t_tile_x", &[4]).answer("cur_t_tile_y", &[6]).answer("cur_t_tile_height", &[2]);
         let mut f = [9.0; 3];
         call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
         assert_eq!(f, [4.5, 6.5, 2.0]);
-        let null = core::ptr::null_mut();
-        let mut ctx = CursorRead::new(null, null, null);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_t_has_complex", &[1]).answer("cur_t_has_model", &[1]).answer("cur_t_scale", &[2]);
         call(&mut fake, &mut ctx, EE_SCREENS_CURSOR_OP_AIM, 0, 0, &mut f);
@@ -120,8 +120,8 @@ mod tests {
 
     #[test]
     fn gather_and_convert() {
-        let null = core::ptr::null_mut();
-        let mut ctx = CursorRead::new(null, null, null);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_convert", &[1]).answer("cur_shielded", &[1]);
         let mut f = [0.0; 3];
@@ -136,8 +136,8 @@ mod tests {
 
     #[test]
     fn the_one_call_ops() {
-        let null = core::ptr::null_mut();
-        let mut ctx = CursorRead::new(null, null, null);
+        let token = ee_sim::world::WorldRead::unpublished();
+        let mut ctx = CursorRead::empty(&token);
         let mut fake = Fake::default();
         fake.answer("cur_flags", &[6]).answer("cur_sel_priest", &[1]);
         let mut f = [0.0; 3];

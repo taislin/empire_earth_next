@@ -34,17 +34,15 @@ fn verify(line: u32, expression: &std::ffi::CStr) {
     ee_base::error::verify_bytes(b"C:\\EEX\\Empire Earth\\Communications\\EEMessage.cpp", line, expression.to_bytes());
 }
 
-/// Build a game message and capture the original bytes during replay tracing.
+/// Build a game message. Its caller owns any tracing of the received packet.
 pub fn ee_gamecpp_msg_build(memory: &[u8]) -> P {
     let Some(&kind) = memory.get(1) else { return 0 };
-    let message = if builds_record(ee_netmsg_record_class(kind), ee_netmsg_class_of_type(kind)) {
+    if builds_record(ee_netmsg_record_class(kind), ee_netmsg_class_of_type(kind)) {
         super::mrecord::new_record_from(memory)
     } else {
         verify(1275, c"\"Undefined message type\" == NULL");
         0
-    };
-    super::msg_capture::ee_gamecpp_msgcap_import(message, memory);
-    message
+    }
 }
 
 /// EENewSelectUnits: the local player's units of a type in the rectangle picked and stored compressed (the count,

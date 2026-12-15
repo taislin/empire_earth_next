@@ -1,7 +1,6 @@
 //! More of the civilization builder's and the civilization manager's host calls Rust answers itself (player/tech
 //! lane, round 8): the calls of [`Cpp`](crate::screens::game_cpp::Cpp) marked `= civ_direct2::x` in game_cpp.rs,
-//! which were one-statement C++ shims of EECivilizationBuilder.cpp: the class upgrades' range and speed (ee_sim's
-//! own exports on their records), the game variant's factor, a player's selection areas, a unit's sight, and the
+//! which were one-statement C++ shims of EECivilizationBuilder.cpp: the game variant's factor, a player's selection areas, a unit's sight, and the
 //! civilization manager's reads of its db file (any C++ file through ee_base's cppfile.rs).
 
 use core::ffi::c_void;
@@ -11,66 +10,13 @@ use std::sync::{Mutex, OnceLock};
 use ee_base::fs::cppfile::CppFile;
 use ee_base::fs::spec::EeFsSpec;
 use ee_base::ustring::startup_path;
-use ee_sim::app::unit_sets::ee_unit_sets_contains;
-use ee_sim::world::{ClassView, PlayerView, StatsView, WorldRead};
 
 use crate::screens::game_cpp::{
     Cpp as _, EeScreensShimOut, EeScreensShimPtrOut, EeScreensShimText, EeScreensShimULongOut, Ffi,
 };
 
-fn token() -> WorldRead {
-    // SAFETY: these calls come from hosts that hold the world (the module's threads)
-    crate::gamecpp::records::world_read()
-}
-
-fn player_view(t: &WorldRead, index: i64) -> Option<PlayerView<'_>> {
-    PlayerView::of(t, player_handle(index))
-}
-
 fn player_handle(index: i64) -> u64 {
-    crate::gamecpp::records::PlayerRoster::capture().at(index) as u64
-}
-
-/// Take copies of class data before acquiring mutable access to the upgrade.
-pub(crate) fn civh_put_range(up: usize, v: f32) {
-    let (class, projectile) = {
-        let t = token();
-        let Some(class) = StatsView::of(&t, up as u64).and_then(|stats| stats.class()) else {
-            return;
-        };
-        let projectile = ClassView::of(&t, class.projectile_class_handle()).map(|p| p.unit_class().fields);
-        (class.unit_class().fields, projectile)
-    };
-    ee_sim::world::unit_class_upgrade::with_upgrade_mut(up as u64, |upgrade| {
-        ee_sim::units::improve::ee_units_upgrade_set_range(&mut upgrade.fields, &class, projectile.as_ref(), v);
-    });
-}
-
-pub(crate) fn civh_put_max_velocity(up: usize, v: f32) {
-    use ee_sim::world::unit_class_upgrade::{with_upgrade_class, with_upgrade_mut};
-    let Some(class) = with_upgrade_class(up as u64, |_, c| c.map(|c| c.fields)).flatten() else {
-        return;
-    };
-    with_upgrade_mut(up as u64, |upgrade| {
-        ee_sim::units::stats::ee_units_upgrade_set_max_velocity(&mut upgrade.fields, &class, v);
-    });
-}
-
-/// `gWorld.GetGameVariant()->GetFactor(kind)`: the factor of the first (set, factor) pair whose unit set holds the
-/// type, else 0.
-pub(crate) fn civh_variant_factor(kind: i64) -> f32 {
-    let v = crate::tech_tree::host::world_variant();
-    for i in 0..10 {
-        if v.mSets[i] > 0 && ee_unit_sets_contains(v.mSets[i] as usize, kind as i32 as u32) {
-            return v.mFactors[i];
-        }
-    }
-    0.0
-}
-
-/// `civh_variant_factor` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub fn ee_screenscpp_civh_variant_factor(kind: i64) -> f32 {
-    civh_variant_factor(kind)
+    crate::gamecpp::records::PublishedWorld::capture().at(index) as u64
 }
 
 /// `unit->SightOnHere()`.
@@ -86,10 +32,18 @@ pub(crate) fn civh_sight_off(unit: usize) {
 
 /// `gWorld.mPlayers[player]->mSelectedGroup->ShowSelectionAreas()` (the group's op 7).
 pub(crate) fn civh_show_selection_areas(player: i32) {
-    let Some(group) = player_view(&token(), player as i64).map(|p| p.selected_group_handle()) else {
+    let Some(group) =
+        ee_sim::units::player::with_player(player_handle(player as i64), |p| p.objects.mSelectedGroup.raw())
+    else {
         return;
     };
-    ee_sim::units::group_host::ee_units_group_do(group as *mut _, 7, core::ptr::null_mut());
+    super::hud_views::dispatch(|screen| {
+        let Some(owner) = screen.owner else { return };
+        ee_sim::units::group_obj::show_selection_areas(
+            &mut ee_sim::units::group_host::GameGroups::for_owner(owner),
+            group as *mut _,
+        );
+    });
 }
 
 // ---- the civilization manager's db file (civ_manager_obj.rs)
@@ -278,28 +232,12 @@ pub(crate) fn civl_delete(s: usize) {
     Ffi.spec_delete(s);
 }
 
-/// `civl_open` for ee_sim's scenario events (event_native.rs: was EECivilizationBuilder.cpp's shim).
-pub fn ee_screenscpp_civl_open(s: usize) -> i32 {
-    civl_open(s)
-}
-
-/// Scenario effects use the caller's fallback if obtaining the file length fails.
-pub fn ee_screenscpp_civl_length(s: usize, fallback: u32) -> u32 {
-    let mut length = fallback;
-    civl_length(s, EeScreensShimULongOut::of(&mut length));
-    length
-}
-
 // ---- the builder's file list's search path (civ_host.rs): a C++ path and spec of the builder's
 
 // ---- the builder's calls other hosts already make (EEScreens.cpp's shims)
 
 pub(crate) fn cbh_send_server(message: usize) {
     Ffi.send_to_server(message);
-}
-
-pub(crate) fn cbh_message_execute(message: usize) {
-    Ffi.message_execute(message);
 }
 
 pub(crate) fn cbh_message_release(message: usize) {
@@ -317,10 +255,6 @@ pub(crate) fn cbh_post_action(action: usize) {
 
 pub(crate) fn cbh_action_release(action: usize) {
     Ffi.action_dereference(action);
-}
-
-pub(crate) fn civf_execute(message: usize) {
-    Ffi.message_execute(message);
 }
 
 pub(crate) fn civf_release(message: usize) {
@@ -344,18 +278,13 @@ pub(crate) fn cbh_civ_name(civ: usize, o: EeScreensShimOut) {
     shim_out(o, &civ_name(civ));
 }
 
-/// `EEShimOutC(out, (const char*)civ->mName)`.
-pub(crate) fn civc_civ_name(civ: usize, o: EeScreensShimOut) {
-    shim_out(o, &civ_name(civ));
-}
-
 /// `gWorld.mPlayers[player]->mCivilizationFile + ".civ" == file`.
 pub(crate) fn cbh_player_civ_file_is(player: u32, file: EeScreensShimText) -> bool {
-    let t = token();
-    let Some(p) = player_view(&t, player as i64) else {
+    let Some(mut name) =
+        ee_sim::units::player::with_player(player_handle(player as i64), |p| p.names.mCivilizationFile.bytes_vec())
+    else {
         return false;
     };
-    let mut name = p.player().names.mCivilizationFile.bytes_vec();
     name.extend_from_slice(b".civ");
     name == text_bytes(file)
 }
@@ -380,20 +309,17 @@ pub(crate) fn civl_directory(user: bool, o: EeScreensShimOut) {
 pub(crate) fn civl_capture(
     name: EeScreensShimText,
     user: bool,
-    result: i64,
+    result: i32,
     out_name: usize,
-    upgrades: EeScreensShimText,
+    upgrades: &[u32],
+    owner: &ee_sim::app::capture::Recording,
 ) {
+    if !owner.active() {
+        return;
+    }
     let civ_name = if out_name == 0 { Vec::new() } else { crate::gamecpp::wstr::bytes(out_name) };
-    crate::screens::civ_capture::load(
-        &mut Ffi,
-        raw_bytes(&name),
-        user,
-        result as i32,
-        &civ_name,
-        &upgrades_of(raw_bytes(&upgrades)),
-        &mut ee_sim::app::capture::commit,
-    )
+    let payload = super::civ_capture::load(&mut Ffi, raw_bytes(&name), user, result, &civ_name, upgrades);
+    owner.commit(u32::from_le_bytes(*b"CVLD"), &payload);
 }
 
 /// A shim text's bytes.
@@ -431,7 +357,8 @@ pub(crate) fn pdcs_upgrades_clear() {
 pub(crate) fn pdcs_load(file: EeScreensShimText) -> u32 {
     let mut list = std::mem::take(&mut *pdcs_upgrades());
     let name = crate::screens::str_direct::pdcs_name_at();
-    let result = load_civilization(&mut Ffi, raw_bytes(&file), false, name, &mut list);
+    let result =
+        load_civilization(&mut Ffi, super::civ_host::Host::default().files(), raw_bytes(&file), false, name, &mut list);
     *pdcs_upgrades() = list;
     result as u32
 }
@@ -452,7 +379,7 @@ pub(crate) fn pdcs_loaded_upgrades() -> Vec<u32> {
 
 /// `EELoadCivilization(*ctx->mFile, EEGetCivilizationDirectory(user), ctx->mName, ctx->mUpgrades)`.
 pub(crate) fn civf_load(ctx: &mut crate::screens::civ_file_calls::CivFileContext, user: bool) -> i64 {
-    load_civilization(&mut Ffi, &ctx.file, user, ctx.name.0, &mut ctx.upgrades) as i64
+    load_civilization(&mut Ffi, &ctx.files, &ctx.file, user, ctx.name.0, &mut ctx.upgrades) as i64
 }
 
 // ---- the list's line rectangle (`EEScratch<GERectangle>(kScratchCBRect)`: the record is Rust's) and the campaign's
@@ -465,12 +392,6 @@ pub(crate) fn cbh_campaign_name() -> bool {
 }
 
 // ---- the remaining shims of EECivilizationBuilder.cpp (deleted in sim round 2)
-
-/// cbindgen:ignore
-mod cb_sys {
-
-    pub(crate) use ee_sim::units::player_econ::game::ee_units_player_virtual;
-}
 
 static CB_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
@@ -554,16 +475,12 @@ pub(crate) fn civf_chat() {
     crate::screens::es_direct::send_local(m);
 }
 
-pub(crate) fn civf_random() {
-    let _ = crate::gamecpp::app_direct::random_long(0, 1);
-}
-
 pub(crate) fn civh_hit_points(player: i32, kind: i64, factor: f32) {
     let p = player_handle(player as i64) as usize;
     if p == 0 {
         return;
     }
-    let up = crate::screens::civ_direct::civh_upgrade(player, kind);
+    let up = ee_sim::units::player_upgrades::at(p as u64, kind as i32 as usize) as usize;
     crate::gamecpp::app_direct::upgrade_hit_points(up, kind, factor, p);
 }
 
@@ -573,14 +490,7 @@ pub(crate) fn civh_population_limit(player: i32) -> i64 {
         return 0;
     }
     let refs = ee_sim::units::player::ee_units_player_refs(p as *const c_void);
-    cb_sys::ee_units_player_virtual(
-        &refs,
-        ee_sim::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
-        core::ptr::null_mut(),
-        0,
-        0,
-        false,
-    ) as i32 as i64
+    i64::from(refs.population_limit(0))
 }
 
 pub(crate) fn civh_sound(kind: i64) -> usize {
@@ -593,18 +503,8 @@ pub(crate) fn civh_sound_load(sound: usize) {
     }
 }
 
-pub(crate) fn civh_effect(kind: i64) -> usize {
-    ee_render::gfx::geffect_table::ee_gfx_geffect_get(kind as i32 as u32) as usize
-}
-
-fn effect_to_media(effect: usize) -> usize {
-    effect + core::mem::offset_of!(crate::preload_media::EeGameGraphicEffect, media_kind)
-}
-
-pub(crate) fn civh_effect_load(effect: usize) {
-    if effect != 0 {
-        crate::preload_media::effect_load(effect, false);
-    }
+pub(crate) fn civh_load_effect(kind: i64) -> usize {
+    crate::preload_media::load_graphic_effect(kind as u32).map_or(0, |(effect, _)| effect)
 }
 
 pub(crate) fn civh_add_effect(player: i32, effect: usize) {
@@ -614,8 +514,8 @@ pub(crate) fn civh_add_effect(player: i32, effect: usize) {
     }
     ee_sim::units::player_lists::player_op(
         p,
-        ee_sim::units::player_lists::EE_UNITS_LISTS_MEDIA,
-        ee_sim::units::player_lists::ListOp::Add(effect_to_media(effect) as u64),
+        ee_sim::units::player_lists::PlayerList::Media,
+        ee_sim::units::player_lists::ListOp::Add(effect as u64),
     );
 }
 

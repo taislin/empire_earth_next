@@ -46,6 +46,7 @@ pub mod random;
 pub mod record_head;
 /// The records C++ classes derive from or embed (include/rust/base/records.h, declaring no function).
 pub mod records;
+pub mod render_ids;
 pub mod shim;
 /// The sparse point set (`U2DSparseArrayPointContainer`; was ee_sim::astar's sparse.rs).
 pub mod sparse;

@@ -1,31 +1,37 @@
-//! The next engine's host (ee_sim::ai next_game.rs `EE_AI_NEXT_HOST_*`; was EECPNext.cpp's `ee_ai_next_host`,
-//! player/tech round 8): what the world views do not hold, answered over the Rust records and exports: a unit's
-//! attack and move orders, the game log, the AI manifest, the computer player's own objects, the continent of a
-//! unit, the per-player state, and the units' sim hash. The C++'s free functions of the
-//! next engine went with it (the seats' engine, sees_all and fills_garrison, the AI set from a lobby choice, the
-//! save's bytes).
-
-#![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
+//! Game-side AI catalog and command execution. Simulation decisions
+//! and unit orders remain in ee_sim.
 
 use std::ffi::c_void;
 
-use ee_sim::ai::next_game::next_host::{
-    EE_AI_NEXT_HOST_NEAREST_AREA, EE_AI_NEXT_HOST_SET_ATTACK, EE_AI_NEXT_HOST_SET_LOCATION,
-    EE_AI_NEXT_HOST_SIM_CHECKSUM, EE_AI_NEXT_HOST_SIM_FIRST_UNIT, EE_AI_NEXT_HOST_SIM_INPUTS,
-    EE_AI_NEXT_HOST_SIM_NEXT_UNIT, EE_AI_NEXT_HOST_SIM_SEED,
-};
-use ee_sim::ai::next_game::schedule::EE_AI_NEXT_HOST_GAME_LOG_TICK;
-use ee_sim::ai::next_game::*;
+use ee_sim::ai::next_game::next_state_set_ai;
+#[cfg(not(test))]
+use ee_sim::ai::units_command::{Message, Value};
 
-use crate::cp_engine::{classic_entry, entry_by_choice, entry_by_id};
+use crate::cp_engine::{classic_entry, entry_by_choice};
+
+/// The driver has already applied command-line overrides. Snapshot the
+/// environment once so a player never consults it during a decision or save.
+#[cfg(not(test))]
+pub(crate) fn inputs() -> ee_sim::ai::Inputs {
+    let read = |name: &str| std::env::var(name).ok();
+    let flag = |name: &str| read(name).is_some_and(|v| v.starts_with('1'));
+    ee_sim::ai::Inputs {
+        scripts: read("EE_AI_NEXT_SCRIPT")
+            .filter(|v| !v.is_empty())
+            .map_or_else(Vec::new, |v| v.split([',', '/']).map(str::to_owned).collect()),
+        test_spawn: flag("EE_AI_TEST_SPAWN"),
+        save_check: flag("EE_AI_SAVE_CHECK"),
+        trace: read("EE_AI_TRACE").is_some_and(|v| !v.is_empty() && v != "0"),
+        binding_trace: read("EE_AI_BINDING_TRACE"),
+        personalities: read("EE_AI_PERSONALITY"),
+        demand: read("EE_AI_DEMAND"),
+        cheats: read("EE_AI_CHEATS"),
+        experiments: read("EE_AI_EXP"),
+    }
+}
 
 /// `kEECPEngineNext`: the computer player's engine kind of a seat with an AI (EeCpObjects::mEngine)
 const ENGINE_NEXT: u8 = 1;
-/// `kAIPathLandMass`
-const PATH_LAND_MASS: i32 = 2;
-/// `kGoalAttackUnit`
-const GOAL_ATTACK_UNIT: u8 = 2;
-
 /// The computer player's objects (`mEngine`, `mNextState`, `mUnitsState`).
 fn cp_objects(cp: *mut c_void) -> *mut ee_sim::cp::objects::EeCpObjects {
     ee_sim::cp::objects::objects_of(cp as u64)
@@ -34,22 +40,6 @@ fn cp_objects(cp: *mut c_void) -> *mut ee_sim::cp::objects::EeCpObjects {
 /// `EECPNextSetAI`: the computer player's AI id (its state made when missing).
 pub fn set_ai(cp: *mut c_void, ai: &[u8]) {
     next_state_set_ai(ee_sim::ai::CpHandle::from_ptr(cp), ai);
-}
-
-/// The manifest entry of the seat's AI.
-fn engine_entry(cp: *mut c_void) -> Option<&'static ee_sim::ai::manifest::Entry> {
-    let ai = engine_ai(cp);
-    entry_by_id(&ai)
-}
-
-/// `EECPEngineSeesAll`: whether the seat's AI declares "sees_all" in the manifest.
-pub fn ee_cp_engine_sees_all(cp: *mut c_void) -> bool {
-    engine_entry(cp).is_some_and(|e| e.sees_all)
-}
-
-/// `EECPEngineFillsGarrison`: whether the seat's AI declares "fills_garrison" in the manifest.
-pub fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
-    engine_entry(cp).is_some_and(|e| e.fills_garrison)
 }
 
 /// `EECPEngineSet`: a computer player's AI from a resolved lobby choice (classic or 2 + k; none: the seat stands
@@ -79,218 +69,45 @@ pub fn engine_log(line: &str) {
     crate::cp_engine::log(line.as_bytes());
 }
 
-/// `gPhysics` (0 without one).
-fn physics() -> usize {
-    crate::gamecpp::globals::get!(gPhysics) as usize
-}
-
-/// Typed lookup into the AI catalog: `None` -> classic AI id, `Some(id)` -> script path for `id`.
-pub fn next_catalog(id: Option<&[u8]>) -> Option<Vec<u8>> {
-    match id {
-        None => classic_entry().map(|e| e.id.clone()),
-        Some(id) => entry_by_id(id).map(|e| e.script.clone()),
-    }
-}
-
-/// The host of the next engine: one operation of next_game.rs's `EE_AI_NEXT_HOST_*` (0 for an unknown one).
-pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], _out: u64) -> i64 {
-    let [a, b, c] = args;
-    let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
-    match op {
-        EE_AI_NEXT_HOST_SET_ATTACK => {
-            let goal = ee_sim::units::goal_calls::ee_units_goal_new_call(
-                GOAL_ATTACK_UNIT,
-                false,
-                ee_sim::combat::goal_dispatch::EE_COMBAT_GOAL_NEW_ATTACK,
-                a as u64,
-                b as u64,
-                0,
-                0,
-                0,
-            );
-            ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal, false, 0);
-            0
-        }
-        EE_AI_NEXT_HOST_SET_LOCATION => {
-            let goal = ee_sim::units::goal_calls::ee_units_goal_new_location(
-                true, b as f32, c as f32, 0.0, true, false, 0.0, false, 0,
-            );
-            ee_sim::units::goals::ee_units_unit_set_goal(a as u64, goal, false, 0);
-            0
-        }
-        EE_AI_NEXT_HOST_GAME_LOG_ON => i64::from(crate::game_log::ee_game_log_on()),
-        EE_AI_NEXT_HOST_SIM_MODE => i64::from(ee_base::plat_core::sim::gPlatSimMode.get() != 0),
-        EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().seed() as i64,
-        EE_AI_NEXT_HOST_PENDING_EPOCH => ee_sim::cp::player_game::ee_cp_pl_pending_epoch(me as u64) as i64,
-        EE_AI_NEXT_HOST_RC_COUNT => crate::gamecpp::records::cp_fields_mut(me as usize).lists().centers.len() as i64,
-        EE_AI_NEXT_HOST_RESOURCE_USERS => crate::gamecpp::world::ee_gamecpp_world_resource_users(
-            std::ptr::null_mut(),
-            core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-            0,
-        ) as i64,
-        EE_AI_NEXT_HOST_CONTINENT_OF => {
-            ee_sim::astar::world_view::cm().map_or(0, |r| i64::from(r.unit_region_id(a as u64, PATH_LAND_MASS)))
-        }
-        EE_AI_NEXT_HOST_NEAREST_AREA => ee_sim::units::player_rest::game::ee_units_player_rest(
-            core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-            ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_NEAREST_AREA,
-            1,
-            b as i32 as i64,
-            c as i32 as i64,
-        ),
-        EE_AI_NEXT_HOST_UNIT => crate::rts::world::g_world_unit(a as u32) as i64,
-        EE_AI_NEXT_HOST_STATE => next_state_get(me) as usize as i64,
-        EE_AI_NEXT_HOST_CITIZEN_QUEUE => ee_sim::units::cu_body::game::citizen_queue_len(a as u64),
-        EE_AI_NEXT_HOST_IS_HUMAN => i64::from(!crate::gamecpp::pobj(a as usize).mHumanPlayer.is_null()),
-        EE_AI_NEXT_HOST_GAME_LOG_TICK => {
-            crate::game_log::ee_game_log_tick(a as u32);
-            i64::from(crate::game_log::ee_game_log_on())
-        }
-        // the sim hash: the world's unit chain (`mUnits.mFirst`, a unit's `mTileNode->mNext`), a unit's
-        // `GetChecksum(3)` (EEUnit's 0, EEComplexUnit's the cu body's), the shared random's seed, the inputs
-        EE_AI_NEXT_HOST_SIM_FIRST_UNIT => crate::gamecpp::records::world_units_first() as i64,
-        EE_AI_NEXT_HOST_SIM_NEXT_UNIT => crate::gamecpp::records::unit_tile_next(a as usize) as i64,
-        EE_AI_NEXT_HOST_SIM_CHECKSUM => {
-            if crate::gamecpp::records::rts(a as usize).mObjectKind.mValue
-                >= ee_sim::units::kinds::EE_OBJECT_COMPLEX_UNIT
-            {
-                ee_sim::units::cu_body::game::ee_units_cu_body(
-                    ee_sim::units::cu_life::EE_UNITS_CU_DO_GET_CHECKSUM,
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-                    3,
-                    0,
-                    0,
-                ) as i32 as u32 as i64
-            } else {
-                0
-            }
-        }
-        EE_AI_NEXT_HOST_SIM_SEED => crate::gamecpp::records::physics_obj(physics()).random.seed as i64,
-        EE_AI_NEXT_HOST_SIM_INPUTS => {
-            crate::gamecpp::records::physics_obj(physics()).members.mInputMessagesProcessed as i64
-        }
-        _ => 0,
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The per-unit interface's host (ee_sim::ai units_bind.rs `EE_AI_UNITS_HOST_*`; was EECPNextUnits.cpp's
-// `ee_ai_units_host_cpp`): the world's units by id, a
-// command run as the human's message, the borrowed slot, the manifest's flags, the purchase
-// test, the stance, the gate fit, the resources and the tribute.
-
-use ee_sim::ai::units_bind::case_ops::{EE_AI_UNITS_HOST_EXEC_RUN, EE_AI_UNITS_HOST_SLOT_IS_ME};
-use ee_sim::ai::units_bind::host_ops::EE_AI_UNITS_HOST_GATE_FITS;
-use ee_sim::ai::units_bind::more::{
-    EE_AI_UNITS_HOST_CAN_BUY, EE_AI_UNITS_HOST_FILLS_GARRISON, EE_AI_UNITS_HOST_STANCE,
-};
-use ee_sim::ai::units_bind::world_ops::{
-    EE_AI_UNITS_HOST_ADD_RESOURCE, EE_AI_UNITS_HOST_ADD_TRIBUTE, EE_AI_UNITS_HOST_TAKE_RESOURCE,
-};
-use ee_sim::ai::units_bind::{EeAiUnitsMessage, EE_AI_UNITS_HOST_SEES_ALL, EE_AI_UNITS_HOST_UNIT};
+#[cfg(not(test))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Commands;
 
 /// A command's message as the human's (`EECPUnitsExec`): the record of type `kind` with the values (an integer, a
 /// float, a point; the C++ built the counts 0..5 and 7 only), run from slot `slot` (0: as it is), then freed.
-fn exec(kind: u8, m: &EeAiUnitsMessage, slot: u8) {
-    use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue};
-    if !matches!(m.count, 0..=5 | 7) {
-        return;
+#[cfg(not(test))]
+impl ee_sim::ai::units_command::CommandExecutor for Commands {
+    fn set_diplomacy(&self, order: ee_sim::units::player_diplomacy::WorldStance) {
+        order.apply(crate::gamecpp::minimap::redraw_if_installed);
     }
-    let values: Vec<EeGamecppMrValue> = m.values[..m.count as usize]
-        .iter()
-        .map(|v| match v.kind {
-            2 => EeGamecppMrValue { floats: [v.x, v.y, 0.0], is_float: true, ..EeGamecppMrValue::integer(0) },
-            1 => EeGamecppMrValue::float(v.x),
-            _ => EeGamecppMrValue::integer(v.i),
-        })
-        .collect();
-    let message = new_record(kind, &values);
-    if slot != 0 {
-        crate::physics::set_originating_slot(message, slot);
-    }
-    crate::lle::nemsg::execute(message as usize);
-    crate::lle::nemsg::release(message as usize);
-}
-
-/// The host of the per-unit interface: one operation of units_bind.rs's `EE_AI_UNITS_HOST_*` (0 for an unknown one).
-pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
-    let [a, b, c] = args;
-    let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
-    let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
-    // SAFETY (every arm): the bindings hand live objects of the operation, on the simulation thread
-    unsafe {
-        let world = crate::gamecpp::records::g_world() as *mut c_void;
-        match op {
-            EE_AI_UNITS_HOST_UNIT => {
-                if a > 0 {
-                    crate::rts::world::g_world_unit(a as u32) as i64
-                } else {
-                    0
-                }
-            }
-            EE_AI_UNITS_HOST_EXEC_RUN => {
-                exec(a as u8, &*(out as *const EeAiUnitsMessage), b as u8);
-                0
-            }
-            EE_AI_UNITS_HOST_SLOT_IS_ME => {
-                i64::from(crate::gamecpp::world::ee_gamecpp_world_player_by_slot(world, a as u8) == me)
-            }
-            EE_AI_UNITS_HOST_SEES_ALL => i64::from(ee_cp_engine_sees_all(me)),
-            EE_AI_UNITS_HOST_FILLS_GARRISON => i64::from(ee_cp_engine_fills_garrison(me)),
-            EE_AI_UNITS_HOST_CAN_BUY => i64::from(
-                crate::gamecpp::msg_direct::player_econ(
-                    me as usize,
-                    ee_sim::units::player_econ::EE_UNITS_ECON_CAN_BUY,
-                    0,
-                    a as i32 as i64,
-                    b as i32 as i64,
-                    0,
-                    0.0,
-                    0,
-                ) != 0,
-            ),
-            EE_AI_UNITS_HOST_STANCE => {
-                let id = (*ee_sim::world::player_fields::rts_of(me as u64)).mPlayerID;
-                crate::gamecpp::world::ee_gamecpp_world_set_stance(world, id, a as i32, b as i32);
-                0
-            }
-            // EEDoesWallGateFitOnUnit(a, b, c, units): the units into a fresh vector (the host's scratch vector, read by no one)
-            EE_AI_UNITS_HOST_GATE_FITS => {
-                let (x, y) = {
-                    let t = ee_sim::world::WorldRead::begin();
-                    ee_sim::world::UnitView::of(&t, a as u64).map_or((0, 0), |u| u.tile_xy())
-                };
-                let fits = ee_sim::units::ucn_noted::ee_units_ucn_wall_gate_fit(
-                    x as i32,
-                    y as i32,
-                    b as i32 as i32,
-                    c as i32 as u32,
-                    &mut Vec::new(),
-                );
-                i64::from(fits)
-            }
-            EE_AI_UNITS_HOST_TAKE_RESOURCE => {
-                ee_sim::units::player_kind::ee_units_player_take_resource(
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-                    b as i32,
-                    c as i32,
-                );
-                0
-            }
-            EE_AI_UNITS_HOST_ADD_RESOURCE => {
-                ee_sim::units::player_kind::ee_units_player_add_resource(
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
-                    b as i32,
-                    c as i32,
-                );
-                0
-            }
-            EE_AI_UNITS_HOST_ADD_TRIBUTE => {
-                crate::gamecpp::msg_direct::add_tribute(a as usize, (b >> 32) as i32, b as i32 as i32, c as i32);
-                0
-            }
-            _ => 0,
+    fn execute(
+        &self,
+        owner: &dyn ee_sim::world::game_hooks::GameWorld,
+        m: &Message,
+        slot: u8,
+        shared: &ee_sim::world::game_hooks::SharedWorld,
+    ) {
+        use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue};
+        if !matches!(m.values().len(), 0..=5 | 7) {
+            return;
         }
+        let values: Vec<EeGamecppMrValue> = m
+            .values()
+            .iter()
+            .map(|v| match *v {
+                Value::P(x, y) => {
+                    EeGamecppMrValue { floats: [x, y, 0.0], is_float: true, ..EeGamecppMrValue::integer(0) }
+                }
+                Value::F(x) => EeGamecppMrValue::float(x),
+                Value::I(i) => EeGamecppMrValue::integer(i),
+            })
+            .collect();
+        let message = new_record(m.kind, &values);
+        if slot != 0 {
+            crate::lle::nemsg::set_originating_slot(message, slot);
+        }
+        crate::lle::nemsg::execute(owner, message, shared);
+        crate::lle::nemsg::release(message);
     }
 }
 

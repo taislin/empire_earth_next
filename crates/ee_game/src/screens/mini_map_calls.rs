@@ -34,6 +34,7 @@ pub(crate) enum HudTarget {
 /// mouse, recheck its capture or poll the keyboard after the event was queued.
 pub(crate) fn hud_target(
     c: &mut impl Cpp,
+    map: &ee_sim::app::minimap_state::MiniMap,
     event: ee_iced::MinimapEvent,
     size_fraction: (f32, f32),
     border: f32,
@@ -49,7 +50,9 @@ pub(crate) fn hud_target(
         if event.drag {
             return None;
         }
-        let matrix = MM_ENTRIES.map(|(row, column)| c.mm_pixel_to_map(row, column));
+        // Read all six coefficients from one projection and release the map before querying the tile.
+        let matrix =
+            map.visit(|m| MM_ENTRIES.map(|(row, column)| m.layers.pixel_to_map.m[row as usize][column as usize]))?;
         let (x, y) = flare_tile(&matrix, [local.x, local.y]);
         return c.mm_tile_exists(x, y).then_some(HudTarget::Flare { x, y });
     }
@@ -63,31 +66,23 @@ pub(crate) fn hud_target(
     }))
 }
 
-/// Recompute the bounds and transformation when a map is installed.
-pub(crate) fn update_map(c: &mut impl Cpp, installed: bool) {
-    if !installed {
-        return;
-    }
-    let mut u = EeScreensMiniMapUpdate {
-        width: c.mm_map_width(),
-        height: c.mm_map_height(),
-        size: c.mm_map_size(),
-        ..Default::default()
-    };
-    for (k, (row, column)) in MM_ENTRIES.into_iter().enumerate() {
-        u.map_to_pixel[k] = c.mm_update_map_to_pixel(row, column);
-    }
-    update(&mut u);
-    c.mm_set_bounds(u.bounds[0], u.bounds[1], u.bounds[2], u.bounds[3]);
-    c.mm_set_transformation();
+/// Compute the bounds from the same map sample as the inverse transform.
+fn update_bounds(mut map: EeScreensMiniMapUpdate, matrix: &ee_base::math::types::GeTransformation) -> [f32; 4] {
+    map.map_to_pixel = MM_ENTRIES.map(|(row, column)| matrix.m[row as usize][column as usize]);
+    update(&mut map);
+    map.bounds
 }
 
 #[cfg(not(test))]
 pub(crate) mod ffi {
-    use crate::screens::game_cpp::Ffi;
-
     pub fn ee_screens_mm_update() {
-        super::update_map(&mut Ffi, crate::rts::minimap::installed())
+        let Some((matrix, inverse)) = crate::rts::minimap::with_map(|m| (m.layers.map_to_pixel, m.layers.pixel_to_map))
+        else {
+            return;
+        };
+        let [left, top, right, bottom] = super::update_bounds(crate::screens::uit_direct::map_dimensions(), &matrix);
+        crate::screens::mm_direct::mm_set_bounds(left, top, right, bottom);
+        crate::gamecpp::global_objects::set_minimap_transformation(inverse);
     }
 }
 

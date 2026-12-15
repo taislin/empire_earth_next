@@ -921,13 +921,19 @@ impl ee_sim::geom::physical_walk::Models for CacheReferenceModels<'_> {
 /// inserts directly against the meshes it stored.
 fn verify_store_loaded_differential_collision(model: &CemModel, label: &str) -> (usize, usize) {
     let cache = crate::model_cache::ModelCache::new();
-    let root = cache.store(&model.name, model, &[]).expect("stored");
+    let owner = ee_sim::World::new();
+    let root = cache.store(&owner.shared.collision, &model.name, model, &[]).expect("stored");
     let cid = cache.collision_id(root);
     assert!(!cid.is_null(), "{label}: the store must populate World::collision");
     let reference = CacheReferenceModels(&cache);
-    let hits = ee_sim::world::game_hooks::with_world(|w| {
-        verify_differential_against(w.collision(), cid, &reference, Some(root), |r, h| r.info(h).frame_count(), label)
-    });
+    let hits = verify_differential_against(
+        owner.collision(),
+        cid,
+        &reference,
+        Some(root),
+        |r, h| r.info(h).frame_count(),
+        label,
+    );
     assert_eq!(cache.remove(root), crate::ge::managers::OK);
     hits
 }

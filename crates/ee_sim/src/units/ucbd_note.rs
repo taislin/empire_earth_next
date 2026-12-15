@@ -13,9 +13,8 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 #[cfg(test)]
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// The world a note asks: whether the capture runs, the physics' ticks done, a record written.
+/// Read the completion tick and publish a completed note batch.
 pub trait UcbdWorld {
-    fn stream(&mut self) -> Option<NoteStream<64>>;
     fn ticks(&mut self) -> u32;
     fn record(&mut self, tick: u32, calls: u32, digest: u64);
     fn counts(&mut self, tick: u32, kinds: &[u32; 64]);
@@ -45,12 +44,13 @@ pub trait NoteWorld {
 pub struct Note {
     scope: Option<Active<64>>,
     words: Vec<u32>,
+    owner: Option<game::Sink>,
 }
 
 impl Note {
     /// `EEUCNote theNote(kind)`.
-    pub fn begin<W: UcbdWorld + ?Sized>(w: &mut W, kind: u32) -> Note {
-        let mut n = Note { scope: w.stream().and_then(|stream| stream.enter(true)), words: Vec::new() };
+    pub(super) fn begin(stream: Option<&NoteStream<64>>, kind: u32) -> Note {
+        let mut n = Note { scope: stream.and_then(|stream| stream.enter(true)), words: Vec::new(), owner: None };
         n.i(i64::from(kind));
         n
     }
@@ -172,27 +172,46 @@ impl Note {
     }
 }
 
-#[cfg(not(test))]
-pub(crate) use game::Game as UcbdGame;
-
-#[cfg(not(test))]
 mod game {
     use super::*;
+    use std::sync::Arc;
 
-    /// The capture and the physics' ticks (the notes' world).
-    pub(crate) struct Game;
+    pub(super) struct Sink {
+        recording: Arc<crate::app::capture::Recording>,
+    }
 
-    impl UcbdWorld for Game {
-        fn stream(&mut self) -> Option<NoteStream<64>> {
-            crate::app::capture_record::active()
-                .then(|| crate::units::notes::with(|d| d.class_bodies.get_or_insert_with(Default::default).clone()))
+    impl Note {
+        /// Bind a note to the session that supplied its diagnostics, including
+        /// the clock sampled on return. Disabled sessions never allocate a stream.
+        pub(crate) fn for_session(
+            kind: u32,
+            diagnostics: &crate::units::notes::Diagnostics,
+            recording: &Arc<crate::app::capture::Recording>,
+        ) -> Note {
+            if !recording.active() {
+                return Note::begin(None, kind);
+            }
+            let stream = diagnostics.class_bodies.get_or_init(Default::default);
+            let mut note = Note::begin(Some(stream), kind);
+            if note.is_on() {
+                note.owner = Some(Sink { recording: recording.clone() });
+            }
+            note
         }
+
+        pub(crate) fn commit(mut self) {
+            if let Some(mut owner) = self.owner.take() {
+                self.end(&mut owner);
+            }
+        }
+    }
+
+    impl UcbdWorld for Sink {
         fn ticks(&mut self) -> u32 {
-            // the physics' ticks done (the unit utilities' note host, EEFOFindNewTargetNearOldTarget.cpp)
-            crate::units::uu_cases::views::ticks()
+            self.recording.clock.snapshot().map_or(0, |p| p.mNumTicksDone)
         }
         fn record(&mut self, tick: u32, calls: u32, digest: u64) {
-            let mut r = crate::app::capture_record::Record::new(UCBD);
+            let mut r = crate::app::capture_record::Record::for_recording(UCBD, self.recording.clone());
             r.u32(tick);
             r.u32(calls);
             r.u32(digest as u32);

@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ee_base::math::types::{Ge2DPoint, GeRectangle};
-use ee_sim::world::{UnitView, WorldView};
+use ee_sim::world::UnitView;
 
 use super::host::{self, Call, EeFixtureOp as Op};
 use super::text;
@@ -95,9 +95,15 @@ pub fn lasso(ids: &[i64]) {
 }
 
 /// Runs `f` on the unit `id` of `player`'s list when it is its own complex unit.
-fn with_own_complex<R>(player: u64, id: i64, f: impl FnOnce(&UnitView) -> R) -> Option<R> {
+fn with_own_complex<R>(
+    scope: &ee_sim::world::WorldRead,
+    player: u64,
+    id: i64,
+    f: impl FnOnce(&UnitView) -> R,
+) -> Option<R> {
     let handle = Call::new(Op::PlayerUnit).h(player).i(&[id]).go() as u64;
-    ee_sim::units::unit_geom::with_unit(handle, |u| (u.complex_unit_handle() == handle).then(|| f(u))).flatten()
+    let u = UnitView::of(scope, handle)?;
+    (u.complex_unit_handle() == handle).then(|| f(&u))
 }
 
 /// The handles of the local player's active group (None: no player or group).
@@ -119,30 +125,22 @@ pub fn snapshot() -> String {
     if host::state() & need != need {
         return String::new();
     }
-    let text = host::with_read_lock(|| {
-        // SAFETY: the world's read lock is held
-        let t = crate::gamecpp::records::world_read();
-        let player = WorldView::global(&t)?.current_player()?;
+    let text = host::with_read_lock(|scope| {
+        let player = scope.view()?.current_player()?;
         let handles = active_group()?;
         let mut group = Vec::new();
         let mut kinds = String::new();
         let (mut candidate, mut fallback) = (-1i64, -1i64); // a living unit it may delete; else any living one
         for &h in &handles {
             // what each selected unit is: its class's unit type, a building or not, its training queue's length
-            if let Some(line) = ee_sim::units::unit_geom::with_unit(h, |u| {
-                let class = u.class();
-                let unit_type = class.as_ref().map_or(0, |c| c.unit_type());
-                let building = class.as_ref().is_some_and(|c| c.land_building());
-                let queue = if u.is_complex() { u.build_queue_len() } else { 0 };
-                format!("selinfo {} type {unit_type} building {} queue {queue}\n", u.id(), i32::from(building))
-            }) {
-                kinds.push_str(&line);
-            }
-            let Some((id, living)) =
-                ee_sim::units::unit_geom::with_unit(h, |u| (i64::from(u.id()), u.valid() && u.hit_points() > 0))
-            else {
-                continue;
-            };
+            let Some(u) = UnitView::of(scope.token(), h) else { continue };
+            let class = u.class();
+            let unit_type = class.as_ref().map_or(0, |c| c.unit_type());
+            let building = class.as_ref().is_some_and(|c| c.land_building());
+            let queue = if u.is_complex() { u.build_queue_len() } else { 0 };
+            let id = i64::from(u.id());
+            kinds.push_str(&format!("selinfo {id} type {unit_type} building {} queue {queue}\n", i32::from(building)));
+            let living = u.valid() && u.hit_points() > 0;
             group.push(id);
             if candidate < 0 && living && Call::new(Op::CanDelete).h(h).go() != 0 {
                 candidate = id;
@@ -166,14 +164,14 @@ pub fn snapshot() -> String {
             let mut expected = Vec::new();
             if boxed.mode == 1 {
                 for &id in &boxed.before {
-                    if with_own_complex(player.handle(), id, |u| u.valid()).unwrap_or(false) {
+                    if with_own_complex(scope.token(), player.handle(), id, |u| u.valid()).unwrap_or(false) {
                         expected.push(id);
                     }
                 }
             }
             if boxed.phase == 3 {
                 for &id in &boxed.lasso {
-                    let keep = with_own_complex(player.handle(), id, |u| {
+                    let keep = with_own_complex(scope.token(), player.handle(), id, |u| {
                         u.is_built()
                             && u.class().map_or(0, |c| c.unit_type()) != EE_FIXTURE_TYPE_PATH_POINT
                             && u.valid()
@@ -192,16 +190,17 @@ pub fn snapshot() -> String {
             let mut dead_state = "none";
             if boxed.dead >= 0 {
                 let h = Call::new(Op::PlayerUnit).h(player.handle()).i(&[boxed.dead]).go() as u64;
-                dead_state = ee_sim::units::unit_geom::with_unit(h, |u| {
-                    if !u.valid() {
-                        "invalid"
-                    } else if u.hit_points() <= 0 {
-                        "dying"
-                    } else {
-                        "alive"
-                    }
-                })
-                .unwrap_or("gone");
+                dead_state = UnitView::of(scope.token(), h)
+                    .map(|u| {
+                        if !u.valid() {
+                            "invalid"
+                        } else if u.hit_points() <= 0 {
+                            "dying"
+                        } else {
+                            "alive"
+                        }
+                    })
+                    .unwrap_or("gone");
             }
             let dead_in_lasso = boxed.dead >= 0 && boxed.lasso.contains(&boxed.dead);
             out.push_str(&format!(

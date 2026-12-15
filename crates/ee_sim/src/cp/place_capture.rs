@@ -11,7 +11,8 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use crate::app::capture::{active_recording, Recording};
+use crate::app::capture::Recording;
+use crate::cp::Selection;
 use std::collections::HashSet;
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -76,12 +77,13 @@ fn fields_hash(fields: &EeCpFields) -> u64 {
     capture_record::fnv(FNV_BASIS, bytes)
 }
 
-/// Reads a live player by stable address through the `cp` world boundary.
-fn with_player<R>(player: u64, f: impl FnOnce(&Player) -> R) -> Option<R> {
-    if player == 0 {
-        return None;
-    }
-    crate::cp::cp_world(|w| w.player_id_of_addr(player as usize).and_then(|id| w.player(id)).map(f))
+/// Reads a live player by stable address through `owner`.
+fn with_player_in<R>(
+    owner: &dyn crate::world::game_hooks::GameWorld,
+    player: u64,
+    f: impl FnOnce(&Player) -> R,
+) -> Option<R> {
+    owner.inspect(|w| super::Owner::Installed(player).select_in(w).map(f))
 }
 
 impl EeCpPlaceScope {
@@ -102,8 +104,8 @@ impl EeCpPlaceScope {
         }
     }
     /// The computer player's state (CPEV, at the close): the record's hash, the lists' digest, the town centre tile.
-    fn player_state(&mut self) {
-        let Some((h, lists, town)) = with_player(self.player, |p| {
+    fn player_state(&mut self, world: &dyn crate::world::game_hooks::GameWorld) {
+        let Some((h, lists, town)) = with_player_in(world, self.player, |p| {
             let cp = p.computer()?;
             Some((
                 fields_hash(&cp.fields),
@@ -126,32 +128,54 @@ impl EeCpPlaceScope {
     }
 }
 
-/// Opens a scope of `method` for the computer player `player` (0: none), CPEV when `events`.
-/// `None` when it does not record; close it with [`scope_end`] and the same `events` either way.
-pub fn scope_begin(player: u64, method: u32, events: bool) -> Option<EeCpPlaceScope> {
-    let owner = active_recording()?;
+/// Opens a scope of `method` for the computer player `player` against an explicit simulation owner.
+pub(crate) fn scope_begin_in(
+    world: &dyn crate::world::game_hooks::GameWorld,
+    owner: &Arc<Recording>,
+    player: u64,
+    method: u32,
+    events: bool,
+) -> Option<EeCpPlaceScope> {
     if !owner.with_placement(|scopes| scopes.enter(events, std::thread::current().id()))? {
         return None;
     }
-    let player_id = with_player(player, Player::raw_id).unwrap_or(0xffff_ffff);
-    Some(EeCpPlaceScope { owner, player, events, method, player_id, words: Vec::new() })
+    let player_id = with_player_in(world, player, Player::raw_id).unwrap_or(0xffff_ffff);
+    Some(EeCpPlaceScope { owner: owner.clone(), player, events, method, player_id, words: Vec::new() })
 }
 
-/// Closes a scope: a recording one appends the player's state (CPEV) and commits its record.
-pub fn scope_end(scope: Option<EeCpPlaceScope>, events: bool) {
+/// Opens a scope of `method` for the computer player `player` (0: none), CPEV when `events`.
+/// `None` when it does not record; close it with [`scope_end`] and the same `events` either way.
+pub fn scope_begin(owner: &Arc<Recording>, player: u64, method: u32, events: bool) -> Option<EeCpPlaceScope> {
+    scope_begin_in(&crate::astar::world_view::RegisteredWorld, owner, player, method, events)
+}
+
+pub(crate) fn scope_end_in(
+    world: &dyn crate::world::game_hooks::GameWorld,
+    scope: Option<EeCpPlaceScope>,
+    events: bool,
+) {
     let Some(mut s) = scope else { return };
     debug_assert_eq!(events, s.events);
     s.owner.with_placement(|scopes| scopes.leave(s.events, std::thread::current().id()));
     if s.events {
-        s.player_state();
+        s.player_state(world);
     }
     record(s).commit();
+}
+
+/// Closes a scope: a recording one appends the player's state (CPEV) and commits its record.
+pub fn scope_end(scope: Option<EeCpPlaceScope>, events: bool) {
+    scope_end_in(&crate::astar::world_view::RegisteredWorld, scope, events);
 }
 
 impl EeCpPlaceScope {
     /// A unit's id (`unit` its `RTSUnit*`; 0: none, recorded as 0xfffffffe).
     pub fn record_unit(&mut self, unit: u64) {
-        let id = crate::cp::read_unit(unit, |_, u| u.id()).unwrap_or(0xffff_fffe);
+        self.record_unit_in(&crate::astar::world_view::RegisteredWorld, unit);
+    }
+
+    pub(crate) fn record_unit_in(&mut self, world: &dyn crate::world::game_hooks::GameWorld, unit: u64) {
+        let id = world.inspect(|w| crate::cp::read_unit_in(w, unit, |_, u| u.id())).unwrap_or(0xffff_fffe);
         self.word(id);
     }
 
@@ -162,7 +186,12 @@ impl EeCpPlaceScope {
 
     /// Every resource centre of the computer player `player`: their count and FNV-1a 64.
     pub fn record_centers(&mut self, player: u64) {
-        let Some(digest) = with_player(player, |p| p.computer().map(|cp| centers_digest(cp.fields.lists()))).flatten()
+        self.record_centers_in(&crate::astar::world_view::RegisteredWorld, player);
+    }
+
+    pub(crate) fn record_centers_in(&mut self, world: &dyn crate::world::game_hooks::GameWorld, player: u64) {
+        let Some(digest) =
+            with_player_in(world, player, |p| p.computer().map(|cp| centers_digest(cp.fields.lists()))).flatten()
         else {
             return;
         };
@@ -174,8 +203,7 @@ impl EeCpPlaceScope {
 
 /// Notes the thread that runs the computer players' Update (CPEV records only there): its first call while the
 /// capture is on.
-pub fn ee_cp_capture_thread() {
-    let Some(owner) = active_recording() else { return };
+pub fn ee_cp_capture_thread(owner: &Recording) {
     owner.with_placement(|scopes| {
         scopes.event_thread.get_or_insert_with(|| std::thread::current().id());
     });

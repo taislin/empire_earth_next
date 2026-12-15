@@ -82,6 +82,44 @@ pub fn is_cloaked_enemy(on_map: bool, cloakable: bool, cloaked: bool, same_playe
     on_map && (if cloakable { cloaked } else { false }) && !same_player && owner_at_war
 }
 
+/// The cloak bits live on the complex part, while tile membership and the
+/// allegiance belong to the original unit. Either player can still be staged.
+pub fn cloaked_enemy_in(world: &crate::World, unit: &crate::world::Unit, viewer: u64) -> bool {
+    let Some(viewer) = world.player_by_handle(viewer) else {
+        return false;
+    };
+    let Some(owner) = unit.rts.mPlayer.and_then(|id| crate::world::PlayerView::from_slot_in(world, id)) else {
+        return false;
+    };
+    let same = owner.handle() == viewer.as_handle();
+    let (cloakable, cloaked) = unit
+        .unit
+        .mComplexUnit
+        .and_then(|id| world.units().get(id))
+        .map_or((false, false), |cx| (cx.complex.mIsCloakable, cx.complex.mIsCloaked));
+    is_cloaked_enemy(
+        unit.rts.mTileNode.is_some(),
+        cloakable,
+        cloaked,
+        same,
+        !same && owner.enemy(viewer.raw_id() as usize) != 0,
+    )
+}
+
+#[cfg(not(test))]
+pub(super) fn cloaked_from_viewer(world: &crate::World, unit: &crate::world::Unit) -> bool {
+    crate::world::WorldView::from_world(world)
+        .and_then(|w| w.current_player())
+        .is_some_and(|viewer| cloaked_enemy_in(world, unit, viewer.handle()))
+}
+
+#[cfg(not(test))]
+pub(super) fn cloaked_enemy(unit: u64) -> bool {
+    crate::units::player_units::UnitQuery::Unit(unit)
+        .read(|world, handle| world.units().get_by_handle(handle).is_some_and(|u| cloaked_from_viewer(world, u)))
+        .unwrap_or(false)
+}
+
 /// `EEGetLeadUnitID`: the viewed unit's id, else the selected group's first unit's (None: -1).
 pub fn lead_unit_id(group_first: Option<u32>, viewed: Option<u32>) -> Option<u32> {
     viewed.or(group_first)
@@ -196,6 +234,33 @@ mod tests {
         assert_eq!(resource_index(RESOURCE_FOOD, true, true), 6);
         assert_eq!(resource_index(RESOURCE_FOOD, true, false), 4);
         assert_eq!(resource_index(0, true, false), -1);
+    }
+
+    #[test]
+    fn cloak_checks_follow_the_complex_link_and_staged_owner() {
+        let mut w = crate::World::new();
+        let id = crate::ids::PlayerId::new(2).unwrap();
+        let mut owner = Box::new(crate::world::Player::new());
+        owner.rts.mPlayerID = 2;
+        owner.saved.mEnemies[1] = 1;
+        let owner = w.register_unplaced_player(owner);
+        w.stage_player(id, owner as usize);
+        let mut other = Box::new(crate::world::Player::new());
+        other.rts.mPlayerID = 1;
+        let other = w.register_unplaced_player(other);
+        let mut linked = Box::new(crate::world::Unit::new(true));
+        linked.complex.mIsCloakable = true;
+        linked.complex.mIsCloaked = true;
+        let (key, _) = w.units_mut().insert(linked, true);
+        let mut unit = crate::world::Unit::new(false);
+        unit.unit.mComplexUnit = Some(key);
+        unit.rts.mPlayer = Some(id);
+        unit.rts.mTileNode = crate::ids::TileNodeHandle::from_u64(key.to_raw());
+        assert!(cloaked_enemy_in(&w, &unit, other));
+        assert!(!cloaked_enemy_in(&w, &unit, owner));
+        assert!(!cloaked_enemy_in(&w, &unit, 0));
+        w.units_mut().remove(key);
+        assert!(!cloaked_enemy_in(&w, &unit, other));
     }
 
     #[test]

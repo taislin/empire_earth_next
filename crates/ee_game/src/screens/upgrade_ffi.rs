@@ -80,7 +80,7 @@ impl UpgradeHost for Call<'_> {
             }
             EE_SCREENS_UP_OP_TEXT_GAIN => {
                 *text = super::ui15a_direct::improvement_gain(
-                    super::ui15a_direct::improvement_stats(a),
+                    crate::gamecpp::records::UnitKey::Handle(a as usize),
                     b as i32,
                     improvement.attribute,
                 );

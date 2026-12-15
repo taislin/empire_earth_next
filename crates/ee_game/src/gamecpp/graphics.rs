@@ -83,7 +83,14 @@ pub fn ee_gamecpp_gfx_frame_done(g: *mut c_void) {
 
 /// EEGraphics::HandleMessage: the game's graphics messages (the fades, the letterbox, the scene's start and
 /// release, the UI's redraw, a screenshot, the lock mode, the queue-done signal); the others RTSGraphics'.
-pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_void, p2: *mut c_void) {
+pub fn ee_gamecpp_gfx_handle_message(
+    owner: &crate::sim_world::WorldCell,
+    session: &ee_sim::world::game_hooks::SharedWorld,
+    g: *mut c_void,
+    message: u32,
+    p1: *mut c_void,
+    p2: *mut c_void,
+) {
     let (g, p1, p2) = (g as P, p1 as P, p2 as P);
     match message {
         0x506 => {
@@ -99,13 +106,13 @@ pub fn ee_gamecpp_gfx_handle_message(g: *mut c_void, message: u32, p1: *mut c_vo
             super::render_object::ee_gamecpp_ro_letterbox(true, p1 as u32);
         }
         0x503 => {
-            super::render_object::ee_gamecpp_ro_initialise_scene();
+            super::render_object::ee_gamecpp_ro_initialise_scene(&session.camera);
         }
         0x504 => {
             super::render_object::ee_gamecpp_ro_release_scene();
         }
         0x50b => crate::frame::request_redraw(),
-        0x505 => screenshot(g, p1),
+        0x505 => screenshot(owner, g, p1, session),
         0x501 => {}
         0x502 => {
             if let Some(state) = signals(g) {
@@ -178,7 +185,7 @@ pub fn ee_gamecpp_gfx_restore_surfaces(g: *mut c_void) -> i32 {
 
 /// EEGraphics::SaveScreenShot: the capture rendered into the first free file EE###.bmp (or .jpg), or
 /// EEPostGame-M-D-Y-###.jpg for the post-game map, then the capture signalled done.
-fn screenshot(g: P, id: usize) {
+fn screenshot(owner: &crate::sim_world::WorldCell, g: P, id: usize, session: &ee_sim::world::game_hooks::SharedWorld) {
     let Some(mut capture) = super::render_to::ScreenCapture::get(id) else { return };
     let file = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
     let t = super::time_of_day();
@@ -200,7 +207,7 @@ fn screenshot(g: P, id: usize) {
             break;
         }
     }
-    super::render_to::ee_gamecpp_gfx_render_to(g, &mut capture);
+    super::render_to::ee_gamecpp_gfx_render_to(owner, g, &mut capture, session);
     #[cfg(not(test))]
     {
         let jpg = super::global_objects::with_pref(|p| p.mTakeJPGScreenshots) || capture.post_game;

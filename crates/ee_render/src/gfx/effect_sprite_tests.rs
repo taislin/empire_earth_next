@@ -409,6 +409,7 @@ fn ripple_sits_at_water_level_while_its_tile_is_blocked() {
 
 #[test]
 fn fire_trail_drifts_rises_and_glows() {
+    let _turn = crate::gfx::effect_state::RANDOM_TESTS.lock();
     set_random_seed(1);
     let mut r = EeGfxEffectRecord::new(EE_GFX_EFFECT_KIND_FIRE_TRAIL);
     let mut h = Host { complex: true, ..Default::default() };

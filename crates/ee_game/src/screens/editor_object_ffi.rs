@@ -8,10 +8,10 @@ use crate::screens::game_cpp::{Cpp as _, Ffi};
 
 use crate::screens::ui14a_direct;
 
-struct Host;
+struct Host(&'static crate::sim_world::WorldCell);
 
 fn scenario_object(entry: u32) -> Option<ee_sim::ids::ScenarioElementId> {
-    crate::screens::editor_trigx_ffi::scenario_element(ee_sim::scenario::lists::EE_SCENARIO_LIST_OBJECTS, entry)
+    crate::screens::editor_trigx_ffi::scenario_element(ee_sim::scenario::lists::ScenarioElementKind::Objects, entry)
 }
 
 impl ObjectHost for Host {
@@ -87,25 +87,20 @@ impl ObjectHost for Host {
     }
 
     fn unit_sets(&mut self) -> Vec<(u32, Vec<u8>)> {
-        ee_sim::app::unit_sets::editor_sets()
+        self.0.inspect(std::panic::Location::caller(), ee_sim::app::unit_sets::editor_sets_in)
     }
 
-    fn class_name(&mut self, id: u32) -> Vec<u8> {
-        let name = if id == 0 {
-            EE_SCREENS_SEOB_IDS_ANY_CLASS
-        } else {
-            let token = crate::gamecpp::records::world_read();
-            ee_sim::world::ClassView::by_index(&token, id as usize)
-                .map_or(0, |c| c.unit_class().fields.mNameStringID as u32)
-        };
-        crate::screens::hud_direct::resource_string(name as i64).unwrap_or_default().to_vec()
+    fn object_classes(&mut self) -> Vec<(u32, Vec<u8>)> {
+        let entries = self.0.inspect(std::panic::Location::caller(), |world| {
+            ee_sim::units::uc_rest::ScenarioUnitCatalog::snapshot(world.unit_classes()).objects()
+        });
+        super::editor_sorted::object_classes(entries, |id| {
+            crate::screens::hud_direct::resource_string(id as i64).unwrap_or_default()
+        })
     }
 
-    fn scenario_names(&mut self, kind: u32) -> Vec<String> {
-        let manager = crate::screens::editor_trigx_ffi::scenario_manager();
-        let mut names = Vec::new();
-        ee_sim::scenario::entry::ee_scenario_en_list_names(manager, kind, &mut names);
-        names.into_iter().map(|name| String::from_utf8_lossy(&name).into_owned()).collect()
+    fn scenario_names(&mut self, kind: ee_sim::scenario::lists::NameList) -> Vec<String> {
+        super::editor_trigx_ffi::display_names(kind)
     }
 }
 
@@ -137,15 +132,15 @@ impl SeplHost for Host {
     }
 }
 
-pub(super) struct ObjectPage(Object);
+pub(super) struct ObjectPage(Object, &'static crate::sim_world::WorldCell);
 impl ObjectPage {
-    pub(super) fn new(index: &mut u32, model: SharedEditorModel) -> Self {
-        let object = Object::new(&mut Host, index, model, crate::gamecpp::startup::editor_font_height());
-        Self(object)
+    pub(super) fn new(index: &mut u32, model: SharedEditorModel, owner: &'static crate::sim_world::WorldCell) -> Self {
+        let object = Object::new(&mut Host(owner), index, model, crate::gamecpp::startup::editor_font_height());
+        Self(object, owner)
     }
     pub(super) fn call(&self, what: u32, a: u32, b: u32) -> u32 {
-        let Self(o) = self;
-        let h = &mut Host;
+        let o = &self.0;
+        let h = &mut Host(self.1);
         match what {
             EE_SCREENS_SEOB_CLEAR_UNIT_LIST => o.clear_unit_list(),
             EE_SCREENS_SEOB_DEACTIVATE => o.deactivate(h),
@@ -171,11 +166,11 @@ impl ObjectPage {
     }
 
     pub(super) fn mouse_move(&self, x: f32, y: f32) {
-        self.0.mouse_move(&mut Host, x, y);
+        self.0.mouse_move(&mut Host(self.1), x, y);
     }
 }
 impl Drop for ObjectPage {
     fn drop(&mut self) {
-        self.0.destroy(&mut Host);
+        self.0.destroy(&mut Host(self.1));
     }
 }

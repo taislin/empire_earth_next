@@ -97,10 +97,6 @@ pub const EE_SCREENS_MF_OP_LABEL_DIFFERS: u32 = 35;
 pub const EE_SCREENS_MF_OP_LABEL_SET_TEXT: u32 = 36;
 /// `gWorld.mVictoryEnabled`.
 pub const EE_SCREENS_MF_OP_VICTORY_ENABLED: u32 = 37;
-/// `gWorld.GetNumTeams()`.
-pub const EE_SCREENS_MF_OP_NUM_TEAMS: u32 = 38;
-/// The team a's `mVictoryCondition->GetWonderCountdown(io.n[0])`: the winner (a pointer, 0 for none).
-pub const EE_SCREENS_MF_OP_COUNTDOWN: u32 = 39;
 /// The control a's `SetDisplayMode(b)`.
 pub const EE_SCREENS_MF_OP_SET_MODE: u32 = 40;
 /// The control a's `GetDisplayMode()`.
@@ -322,6 +318,11 @@ pub struct EeScreensMainFormIo {
     pub n: [i64; 2],
 }
 
+pub trait StatusHost: FormHost {
+    /// Winner handles and seconds left for the teams with a countdown.
+    fn wonder_countdowns(&mut self) -> Vec<(i64, u32)>;
+}
+
 pub trait FormHost {
     fn op(&mut self, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64;
     /// The held text = `text`.
@@ -364,7 +365,7 @@ fn um_ceil(value: f32) -> i32 {
 }
 
 /// `EEUIFMainGame::CopyData` (0x264dc4): `UIForm::CopyData`'s result.
-pub fn copy_data(h: &mut impl FormHost) -> i64 {
+pub fn copy_data(h: &mut impl StatusHost) -> i64 {
     // Iced draws the entire overlay. Only the original replay needs damage rectangles.
     #[cfg(test)]
     let view = h.io(EE_SCREENS_MF_OP_VIEW_RECT, 0, 0, EeScreensMainFormIo::default());
@@ -459,7 +460,7 @@ fn preview_wall(h: &mut impl FormHost) {
 }
 
 /// `EEUIFMainGame::RefreshStatus` (0x266a3b).
-pub fn refresh_status(h: &mut impl FormHost) {
+pub fn refresh_status(h: &mut impl StatusHost) {
     // the five resources, set when the label's number differs
     for i in 0..5 {
         let value = h.a(EE_SCREENS_MF_OP_RESOURCE, i) as i32;
@@ -557,16 +558,8 @@ pub fn refresh_status(h: &mut impl FormHost) {
 
 /// The wonder countdowns: each team's winner and time left, shortest first (a stable sort: `std::sort`'s insertion
 /// sort for so few rows), in labels 0xe..0x12; the labels left over hidden.
-fn wonder_countdowns(h: &mut impl FormHost) {
-    let teams = h.a(EE_SCREENS_MF_OP_NUM_TEAMS, 0) as u32;
-    let mut rows: Vec<(i64, u32)> = Vec::new();
-    for t in 0..teams {
-        let mut io = EeScreensMainFormIo::default();
-        let winner = h.op(EE_SCREENS_MF_OP_COUNTDOWN, t as i64, 0, &mut io);
-        if winner != 0 {
-            rows.push((winner, io.n[0] as u32));
-        }
-    }
+fn wonder_countdowns(h: &mut impl StatusHost) {
+    let mut rows = h.wonder_countdowns();
     rows.sort_by_key(|r| r.1);
     let mut row = 0usize;
     let mut control = EE_SCREENS_MF_CTL_WONDER;

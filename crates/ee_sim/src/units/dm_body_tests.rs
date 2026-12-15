@@ -1,78 +1,170 @@
 use super::*;
 use std::collections::BTreeMap;
 
-/// A small world: tiles (x, y) -> their doppelgangers; doppelgangers -> (player, unit, unit type, tile size);
-/// everything else answered from `answers` keyed by (op, a, b) (0 else); every statement recorded.
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    Bind(u64),
+    Value,
+    Coordinate,
+    Flag,
+    New(bool),
+    Loaded(u64, (i64, i64)),
+    Repair(u64),
+    Dispose(u64, bool),
+}
 #[derive(Default)]
 struct World {
     units: BTreeMap<u64, Vec<u64>>,
-    log: Vec<(i32, u64, i64, i64)>,
-    answers: BTreeMap<(i32, u64, i64), i64>,
-    /// tile handle -> its doppelgangers
+    sources: BTreeMap<u64, Source>,
+    reads: std::cell::Cell<usize>,
+    scopes: std::cell::Cell<usize>,
+    log: Vec<Event>,
+    added: Vec<(u64, u64, bool)>,
+    removed: Vec<(u64, [i32; 2], bool)>,
     tiles: BTreeMap<u64, Vec<u64>>,
-    /// doppelganger -> (player, unit, unit type, tile size)
-    dops: BTreeMap<u64, (u64, u64, i64, i64)>,
-    freed: Vec<u64>,
+    dops: BTreeMap<u64, Image>,
+    viewer: Viewer,
+    visible: Option<(u64, i64)>,
     next: u64,
+    size: i64,
+    wonder: bool,
 }
-
 /// tile (x, y)'s handle
 fn tile(x: i64, y: i64) -> u64 {
     1000 + (x as u64) * 100 + y as u64
 }
 
-impl DmHost for World {
-    fn snapshot_units(&mut self, tile: u64) -> Vec<u64> {
+impl ImageManager for World {
+    fn map_tile(&mut self, x: i32, y: i32) -> u64 {
+        self.tile_at(x, y)
+    }
+    fn create_image(&mut self, ImageSource { unit, player }: ImageSource) -> u64 {
+        let info = self.read(|v| v.source(unit));
+        let d = self.allocate(info.complex != 0 || info.size > 1);
+        let image = self.dops.get_mut(&d).unwrap();
+        image.player = player;
+        image.unit = unit;
+        image.size = self.sources[&unit].size;
+        d
+    }
+    fn load_image(&mut self, image: u64, version: (i64, i64)) {
+        self.log.push(Event::Loaded(image, version))
+    }
+    fn read_flag(&mut self) -> (i64, bool) {
+        self.log.push(Event::Flag);
+        (0, true)
+    }
+    fn allocate(&mut self, complex: bool) -> u64 {
+        self.log.push(Event::New(complex));
+        self.next += 1;
+        let d = 500 + self.next;
+        self.dops.insert(d, Image { complex, ..Default::default() });
+        d
+    }
+    fn queue_repair(&mut self, d: u64, tile: u64) {
+        self.log.push(Event::Repair(d));
+        self.dops.get_mut(&d).unwrap().tile = tile;
+    }
+    fn land_building(&self, _: u64) -> bool {
+        false
+    }
+    fn wonder(&self, _: u64) -> bool {
+        self.wonder
+    }
+    fn seen_by(&self, _: u64, _: u64) -> bool {
+        false
+    }
+    fn foundation(&self, _: u64) -> bool {
+        false
+    }
+    fn add_marker(&mut self, image: u64, unit: u64, wall: bool) {
+        self.added.push((image, unit, wall));
+    }
+    fn remove_marker(&mut self, image: u64, at: [i32; 2], wall: bool) {
+        self.removed.push((image, at, wall));
+    }
+}
+impl Records for World {
+    fn tile_at(&self, x: i32, y: i32) -> u64 {
+        let handle = tile(i64::from(x), i64::from(y));
+        if self.tiles.contains_key(&handle) {
+            handle
+        } else {
+            0
+        }
+    }
+    fn snapshot_units(&self, tile: u64) -> Vec<u64> {
         self.units.get(&tile).cloned().unwrap_or_default()
     }
-    fn dm(&mut self, op: i32, a: u64, b: i64, c: i64) -> i64 {
-        self.log.push((op, a, b, c));
-        match op {
-            EE_UNITS_DM_MAP_TILE => {
-                let t = tile(b, c);
-                if self.tiles.contains_key(&t) {
-                    t as i64
-                } else {
-                    0
-                }
-            }
-            EE_UNITS_DM_NUM_DOPPELGANGERS => self.tiles[&a].len() as i64,
-            EE_UNITS_DM_DOPPELGANGER_AT => self.tiles[&a][b as usize] as i64,
-            EE_UNITS_DM_DOPPELGANGER_PLAYER => self.dops[&a].0 as i64,
-            EE_UNITS_DM_DOPPELGANGER_UNIT => self.dops[&a].1 as i64,
-            EE_UNITS_DM_DOPPELGANGER_UNIT_TYPE => self.dops[&a].2,
-            EE_UNITS_DM_DOPPELGANGER_TILE_SIZE => self.dops[&a].3,
-            EE_UNITS_DM_TILE_ADD => {
-                self.tiles.get_mut(&a).unwrap().push(b as u64);
-                0
-            }
-            EE_UNITS_DM_TILE_REMOVE => {
-                self.tiles.get_mut(&a).unwrap().retain(|d| *d != b as u64);
-                0
-            }
-            EE_UNITS_DM_NEW => {
-                self.next += 1;
-                let d = 500 + self.next;
-                self.dops.insert(d, (0, 0, 0, 1));
-                d as i64
-            }
-            EE_UNITS_DM_INITIALIZE => {
-                let size = *self.answers.get(&(EE_UNITS_DM_UNIT_TILE_SIZE, b as u64, 0)).unwrap_or(&1);
-                self.dops.insert(a, (c as u64, b as u64, 0, size));
-                0
-            }
-            EE_UNITS_DM_POOL_DELETE | EE_UNITS_DM_COMPLEX_POOL_DELETE => {
-                self.freed.push(a);
-                0
-            }
-            _ => *self.answers.get(&(op, a, b)).unwrap_or(&0),
+    fn image(&self, d: u64) -> Image {
+        self.dops[&d]
+    }
+    fn source(&self, u: u64) -> Source {
+        self.reads.set(self.reads.get() + 1);
+        self.sources.get(&u).copied().unwrap_or_default()
+    }
+    fn viewer(&self, _: u64) -> Viewer {
+        self.viewer
+    }
+    fn player_at(&self, index: i64) -> u64 {
+        if index == 3 {
+            PLAYER
+        } else {
+            0
         }
+    }
+    fn slot(&self, t: u64, index: usize) -> Option<u64> {
+        self.tiles.get(&t)?.get(index).copied()
+    }
+    fn visibility(&self, t: u64, p: i64) -> i64 {
+        if self.visible == Some((t, p)) {
+            2
+        } else {
+            0
+        }
+    }
+    fn map_size(&self) -> i64 {
+        self.size
+    }
+}
+impl DmHost for World {
+    type View = Self;
+    fn read<R>(&self, f: impl FnOnce(&Self) -> R) -> R {
+        self.scopes.set(self.scopes.get() + 1);
+        f(self)
+    }
+    fn set_file(&mut self, file: u64) -> i64 {
+        self.log.push(Event::Bind(file));
+        if file == 0 {
+            9
+        } else {
+            0
+        }
+    }
+    fn read_coordinate(&mut self) -> (i64, i32) {
+        self.log.push(Event::Coordinate);
+        (0, 0)
+    }
+    fn read_value(&mut self) -> u32 {
+        self.log.push(Event::Value);
+        0
+    }
+    fn link(&mut self, t: u64, d: u64, add: bool) {
+        let list = self.tiles.get_mut(&t).unwrap();
+        if add {
+            list.push(d)
+        } else {
+            list.retain(|&v| v != d)
+        }
+    }
+    fn dispose(&mut self, d: u64) {
+        self.log.push(Event::Dispose(d, self.dops.remove(&d).unwrap().complex))
     }
 }
 
 impl World {
     fn with_tiles(n: i64) -> Self {
-        let mut w = World::default();
+        let mut w = World { size: n, ..Default::default() };
         for x in 0..n {
             for y in 0..n {
                 w.tiles.insert(tile(x, y), Vec::new());
@@ -80,19 +172,13 @@ impl World {
         }
         w
     }
-    fn answer(mut self, op: i32, a: u64, b: i64, value: i64) -> Self {
-        self.answers.insert((op, a, b), value);
-        self
-    }
 }
-
 const PLAYER: u64 = 7;
 
 #[test]
 fn a_doppelganger_covers_its_square_and_an_airports_runways() {
     let mut w = World::with_tiles(12);
-    w.dops.insert(600, (PLAYER, 40, UNIT_TYPE_AIRPORT, 2));
-    w.answers.insert((EE_UNITS_DM_DOPPELGANGER_FACING, 600, 0), 0);
+    w.dops.insert(600, Image { player: PLAYER, unit: 40, kind: UNIT_TYPE_AIRPORT, size: 2, ..Default::default() });
     tiles(&mut w, 600, 1, 1, true, true);
     // 2 x 2 at (1, 1), then 3 runway squares up y
     let covered = w.tiles.values().filter(|v| v.contains(&600)).count();
@@ -105,102 +191,113 @@ fn a_doppelganger_covers_its_square_and_an_airports_runways() {
 #[test]
 fn the_finds_match_player_and_unit() {
     let mut w = World::with_tiles(2);
-    w.dops.insert(600, (PLAYER, 40, 0, 1));
+    w.dops.insert(600, Image { player: PLAYER, unit: 40, size: 1, ..Default::default() });
     w.tiles.get_mut(&tile(0, 0)).unwrap().push(600);
-    w.answers.insert((EE_UNITS_DM_PLAYER_AT, 0, 3), PLAYER as i64);
+
     assert!(has_doppelganger_of(&mut w, tile(0, 0), 40, 3));
     assert!(!has_doppelganger_of(&mut w, tile(0, 0), 41, 3));
     assert!(!has_doppelganger_of(&mut w, 0, 40, 3));
-    assert!(has_doppelganger(&mut w, tile(0, 0), 40));
-    assert_eq!(get_doppelganger(&mut w, tile(0, 0), 40, 3), 600);
-    assert_eq!(get_doppelganger(&mut w, tile(0, 0), 40, 4), 0);
+    assert!(has_doppelganger(&w, tile(0, 0), 40));
+    assert_eq!(get_doppelganger(&w, tile(0, 0), 40, 3), Some(600));
+    assert_eq!(get_doppelganger(&w, tile(0, 0), 40, 4), None);
 }
 
 #[test]
 fn a_shown_tile_frees_the_players_doppelgangers_only() {
-    let mut w =
-        World::with_tiles(3).answer(EE_UNITS_DM_IS_CURRENT, PLAYER, 0, 1).answer(EE_UNITS_DM_IS_COMPLEX, 601, 0, 1);
-    w.dops.insert(600, (PLAYER, 40, 0, 1));
-    w.dops.insert(601, (PLAYER, 41, 0, 1));
-    w.dops.insert(602, (8, 42, 0, 1));
+    let mut w = World::with_tiles(3);
+    w.viewer.current = true;
+    w.dops.insert(600, Image { player: PLAYER, unit: 40, size: 1, ..Default::default() });
+    w.dops.insert(601, Image { player: PLAYER, unit: 41, size: 1, complex: true, at: (1, 1), ..Default::default() });
+    w.dops.insert(602, Image { player: 8, unit: 42, size: 1, ..Default::default() });
     w.tiles.get_mut(&tile(1, 1)).unwrap().extend([600, 602, 601]);
     tile_shown(&mut w, tile(1, 1), 1, 1, PLAYER);
     assert_eq!(w.tiles[&tile(1, 1)], [602]);
-    assert_eq!(w.freed, [600, 601]);
-    assert_eq!(w.log.iter().filter(|e| e.0 == EE_UNITS_DM_MINIMAP_REMOVE).count(), 2);
-    assert!(w.log.iter().any(|e| e.0 == EE_UNITS_DM_COMPLEX_CLEAR && e.1 == 601));
+    assert_eq!(w.log, [Event::Dispose(600, false), Event::Dispose(601, true)]);
+    assert_eq!(w.removed.iter().map(|(d, _, wall)| (*d, *wall)).collect::<Vec<_>>(), [(600, false), (601, false)]);
 }
 
 #[test]
 fn a_hidden_tile_remembers_a_resource_out_of_sight() {
     let unit = 40;
     let t = tile(1, 1);
-    let mut w = World::with_tiles(3)
-        .answer(EE_UNITS_DM_PLAYER_ID, PLAYER, 0, 2)
-        .answer(EE_UNITS_DM_CATEGORY, unit, 0, CATEGORY_RESOURCE)
-        .answer(EE_UNITS_DM_UNIT_TILE, unit, 0, t as i64)
-        .answer(EE_UNITS_DM_HAS_SCALE, unit, 0, 1)
-        .answer(EE_UNITS_DM_UNIT_TILE_XY, unit, 0, 1)
-        .answer(EE_UNITS_DM_UNIT_TILE_XY, unit, 1, 1)
-        .answer(EE_UNITS_DM_IS_CURRENT, PLAYER, 0, 1);
+    let mut w = World::with_tiles(3);
+    w.viewer.id = 2;
+    w.viewer.current = true;
+    w.sources.insert(
+        unit,
+        Source { tile: t, category: CATEGORY_RESOURCE, scaled: true, size: 1, at: (1, 1), ..Default::default() },
+    );
     w.units.insert(t, vec![unit]);
     tile_hidden(&mut w, t, PLAYER);
     assert_eq!(w.tiles[&t].len(), 1);
     let d = w.tiles[&t][0];
-    assert_eq!(w.dops[&d].0, PLAYER);
-    assert!(w.log.iter().any(|e| e.0 == EE_UNITS_DM_MINIMAP_ADD && e.1 == d));
+    assert_eq!(w.dops[&d].player, PLAYER);
+    assert_eq!(w.added, [(d, unit, false)]);
     // seen (visibility 2): nothing
-    let mut w2 =
-        World::with_tiles(3).answer(EE_UNITS_DM_PLAYER_ID, PLAYER, 0, 2).answer(EE_UNITS_DM_TILE_VISIBILITY, t, 2, 2);
+    let mut w2 = World::with_tiles(3);
+    w2.viewer.id = 2;
+    w2.visible = Some((t, 2));
     w2.units.insert(t, vec![unit]);
     tile_hidden(&mut w2, t, PLAYER);
-    assert!(!w2.log.iter().any(|e| e.0 == EE_UNITS_DM_CATEGORY));
+    assert_eq!(w2.reads.get(), 0);
+}
+
+#[test]
+fn visibility_on_the_last_tile_of_a_footprint_uses_the_same_read_scope() {
+    let mut w = World::with_tiles(4);
+    w.viewer.id = 2;
+    w.sources.insert(40, Source { size: 3, at: (1, 1), ..Default::default() });
+    w.visible = Some((tile(3, 3), 2));
+    assert!(!is_out_of_sight(&mut w, 40, PLAYER));
+    assert_eq!(w.scopes.get(), 2);
 }
 
 #[test]
 fn a_cloaked_or_wonder_unit_is_never_out_of_sight() {
     let unit = 40;
-    let mut w = World::with_tiles(3).answer(EE_UNITS_DM_UNIT_COMPLEX, unit, 0, unit as i64).answer(
-        EE_UNITS_DM_IS_CLOAKED,
-        unit,
-        0,
-        1,
-    );
-    assert!(!is_out_of_sight(&mut w, unit, PLAYER));
     let mut w = World::with_tiles(3);
+    w.sources.insert(unit, Source { complex: unit, cloaked: true, ..Default::default() });
+    assert!(!is_out_of_sight(&mut w, unit, PLAYER));
+    w.sources.get_mut(&unit).unwrap().cloaked = false;
+    w.wonder = true;
+    assert!(!is_out_of_sight(&mut w, unit, PLAYER));
+    w.wonder = false;
     assert!(is_out_of_sight(&mut w, unit, PLAYER));
-    // a tile off the map: not out of sight
-    let mut w = World::with_tiles(3).answer(EE_UNITS_DM_UNIT_TILE_XY, unit, 0, 5);
+    w.sources.get_mut(&unit).unwrap().at = (5, 0);
     assert!(!is_out_of_sight(&mut w, unit, PLAYER));
 }
 
 #[test]
 fn an_old_record_is_skipped_by_its_eras_reads() {
+    use Event::*;
+    for minor in [0x18, 0x20, 0x26, 0x27, 0x64, 0x65, 0x80, 0xbc] {
+        let mut w = World::default();
+        assert_eq!(load(&mut w, 9, 0, minor, 44), 0);
+        let mut expected = vec![Bind(9), Value, Coordinate, Coordinate, Coordinate, Value];
+        if minor <= 0x64 {
+            expected.push(Flag)
+        }
+        if minor >= 0x27 {
+            expected.extend([Value, Value])
+        }
+        assert_eq!(w.log, expected);
+    }
     let mut w = World::default();
-    assert_eq!(load(&mut w, 9, 0, 0x20), 0);
-    let reads: Vec<i32> = w.log.iter().skip(1).map(|e| e.0).collect();
-    assert_eq!(reads.len(), 6);
-    let mut w = World::default();
-    assert_eq!(load(&mut w, 9, 0, 0x80), 0);
-    assert_eq!(w.log.len() - 1, 7);
-    // a current record: a new doppelganger, loaded and queued
-    let mut w = World::default().answer(EE_UNITS_DM_FLAG, 0, 0, 1);
-    let d = load(&mut w, 9, 0, 0x118);
+    let d = load(&mut w, 9, 0, 0x118, 44);
+    assert_eq!(w.dops[&d].tile, 44);
     assert_eq!(d, 501);
-    let ops: Vec<i32> = w.log.iter().map(|e| e.0).collect();
-    assert_eq!(&ops[ops.len() - 2..], [EE_UNITS_DM_LOAD, EE_UNITS_DM_RESTORABLE]);
-    assert!(w.log.iter().any(|e| e.0 == EE_UNITS_DM_NEW && e.2 == 1));
+    assert_eq!(w.log, [Bind(9), Flag, New(true), Loaded(d, (0, 0x118)), Repair(d)]);
 }
 
 #[test]
 fn unregistering_frees_the_players_doppelgangers_everywhere() {
-    let mut w = World::with_tiles(2).answer(EE_UNITS_DM_HAS_MAP, 0, 0, 1).answer(EE_UNITS_DM_MAP_SIZE, 0, 0, 2);
-    w.dops.insert(600, (PLAYER, 40, 0, 1));
-    w.dops.insert(601, (8, 41, 0, 1));
+    let mut w = World::with_tiles(2);
+    w.dops.insert(600, Image { player: PLAYER, unit: 40, size: 1, ..Default::default() });
+    w.dops.insert(601, Image { player: 8, unit: 41, size: 1, ..Default::default() });
     w.tiles.get_mut(&tile(1, 0)).unwrap().extend([600, 601]);
     unregister_player(&mut w, PLAYER);
     assert_eq!(w.tiles[&tile(1, 0)], [601]);
-    assert_eq!(w.freed, [600]);
+    assert_eq!(w.log, [Event::Dispose(600, false)]);
 }
 
 #[test]
@@ -235,7 +332,7 @@ fn save_fields_use_one_byte_for_the_flag_and_four_for_each_id() {
 
 #[test]
 fn failed_file_binding_stops_before_reading_or_allocating() {
-    let mut w = World::default().answer(EE_UNITS_DM_SET_FILE, 0, 0, 9);
-    assert_eq!(load(&mut w, 0, 1, 0), 0);
-    assert_eq!(w.log, [(EE_UNITS_DM_SET_FILE, 0, 0, 0)]);
+    let mut w = World::default();
+    assert_eq!(load(&mut w, 0, 1, 0, 44), 0);
+    assert_eq!(w.log, [Event::Bind(0)]);
 }

@@ -466,7 +466,7 @@ mod tests {
     }
 
     fn log(ty: u32) -> Log {
-        let effect = ee_sim::scenario::store::new_element(ee_sim::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+        let effect = ee_sim::scenario::store::new_element(ee_sim::scenario::lists::ScenarioElementKind::Effects);
         ee_sim::scenario::store::with_effect_mut(effect, |e| {
             e.mFields = EeScenarioEffectFields { mType: ty as u32, ..Default::default() };
         });

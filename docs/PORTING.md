@@ -201,7 +201,7 @@ Every worktree's `build/` grows to 10–30 GB, and capture runs reach 18 GB. Sev
 - Delete each capture run as soon as its result is read.
 - Delete `build/rust/debug/incremental` after a rust gate.
 - Remove each fork's worktree after its merge, and each merged lane worktree.
-- Check `df -h` before captures, wontest or `gates.sh`. Under about 15 GB free, wait or clean rather than start one.
+- Check `df -h` before captures, workspace tests or `gates.sh`. Under about 15 GB free, wait or clean rather than start one.
 - Never delete outside your own worktrees. Use literal absolute paths in `rm -rf`.
 
 ## The patterns
@@ -254,14 +254,15 @@ Rust calls back into not-yet-ported C++ through "host" functions: a C++ `switch`
   named a deleted constant compiles as a catch-all binding and swallows every later op. Units round 21 found one
   only that way.
 
-### 6. Test drivers
+### 6. WON and network tests
 
-`tests/` holds about 170 C++ driver programs, most of them WON goldens.
-- **A driver that compiles a production `.inl` or includes a game header:** copy what it pins into tests/ as a frozen
-  copy, as the `*_orig.h` files are, and point the driver at the copy.
-- **A driver whose class is deleted:** write its golden into Rust first (the first sequences, plus every new op or
-  call), then delete the driver and its frozen copies.
-- Otherwise drivers stay. Don't delete them for their own sake.
+Run the Rust tests from the workspace root. The workspace gate includes the WON, Network Engine and TCP crates.
+The focused commands below help isolate failures. `tools/xbuild.py` builds and stages binaries and bundles the macOS
+app. The old C++ test drivers have been retired.
+
+Replay tests supply scripted host responses. Check live dispatch separately with `tools/won_host_coverage.py -v`
+and exercise the lobby in the two-instance LAN gate. When an operation moves to a typed interface, keep any
+replay-only variant under `#[cfg(test)]` and preserve the numbers of recorded operations.
 
 ## The checks
 
@@ -280,25 +281,32 @@ The **full check** before a `main` merge runs all of them.
 | Plain saveload (full check only) | `python -I tools/sim_oracle.py saveload NAME --seeds 2-7 --at 600,1350,2100 --jobs 2 --clean` | 17 of 18 `identical` is normal |
 | Scenarios | `python -I tools/scenario_check.py --jobs 2` | all pass (currently 28/28) |
 | Editor (when editor code changed) | `python -I tools/sim_editor.py` | PASS |
-| WON | `python -I tools/won_host_coverage.py` and `python -I tools/xbuild.py wontest` | PASS; every driver exits 0. WON drivers include game headers, so non-WON changes can break them. |
-| Network | `python -I tools/xbuild.py nettest` and `tcptest` | as the lane's progress file records |
+| WON | `python -I tools/won_host_coverage.py -v` and `cargo test -p ee_won_core -p ee_won_net -p ee_won_lobby -p ee_lobby_api` | `won_host_coverage: PASS` and all tests pass |
+| Network | `cargo test -p ee_net -p ee_net_tcp` | All tests pass. Check `RESULT PASS lan-game` in the live gate too. |
 | Data (when tables, rules or the text compiler changed) | `python -I tools/eedata/eedata.py check` and `cppgate` | PASS |
 | Live gates | `bash tools/gates.sh` | `GATES PASS` (tour, a 2-AI game, a LAN game) |
 | UI tours (when UI input, selection, orders or the editor UI changed) | `fixture_game.py --exercise editor` and `--exercise random-game --box-select --orders --seed 7`, through `tools/harness/slot.py run` | `RESULT PASS` |
-| WON LAN pictures (WON rounds) | `python -I tools/lan_capture_compare.py` | only the known caret and game-name differences |
+| WON LAN pictures (WON rounds) | `python -I tools/lan_capture_compare.py A B` with the baseline and candidate `lan_game.py --out` directories | Inspect any reported lobby differences. Only the blinking caret and the slot digit in the game name should vary. |
+
+The editor gate uses the simulation staged by `tools/build_game.py` in `build/game/`. The expected digest follows
+the current editor model. It retains the modeled controls and drops the old toolkit controls. The map list includes
+Age of AI after the 12 script maps. The player rows gained an engine selector, so the script addresses player 2's
+food cap by its current ID and uses distinct logical IDs for hints and history. Only trigger report line endings
+and the negative NaN spelling on the hidden effect label are normalized in the comparison. Review the raw
+`build/sim_editor/out.txt` before updating the reference.
 
 **Known flakes:** rerun alone once before calling one a failure.
 - `gates.sh`: the tour's read-back time-out or blank capture.
-- wontest under load: `won_persistobj`, `won_auth`, `won_userstatus`, `won_servconn`, and `won_gamespy` when its port is taken.
-- nettest: `ne_client_test`'s transfer-name bytes.
+- Under load, rerun the async WON replay with `cargo test -p ee_won_net --test golden_asyncop` or the Network
+  Engine socket tests with `cargo test -p ee_net -- --test-threads=1`.
 - `scenario_check`'s corrupt case under load.
 - The `space` capture.
 
 **Machine sharing:**
 - Run every live session through `tools/harness/slot.py run --owner <branch> -- ...` (CLAUDE.md, "Harness slots").
-- Check `df -h /c` before captures, wontest or `gates.sh`.
-- After a Rust gate or wontest run, delete your worktree's `build/rust/debug/incremental`, and `build/xbuild` too if
-  you won't run wontest again soon.
+- Check `df -h /c` before captures, workspace tests or `gates.sh`.
+- Keep Cargo output local to the worktree. The Rust gate uses `build/rust`. Reclaim incremental build space only
+  after the gate finishes.
 
 ## Lessons that cost the most
 
@@ -320,8 +328,8 @@ These are the ones that keep coming back:
   rounds that each add one conflict silently. After a merge, rerun the rust gate rather than trusting the link.
 - **Sorts.** MSVC's `std::sort` is not stable above 32 elements. A sort moved to Rust must reproduce today's order,
   ties included, until a re-baseline window.
-- **Text formats.** A text-format change, such as config.yaml's `%YAML 1.2` header, changes WON driver goldens.
-  Re-baseline them in the same round.
+- **Text formats.** A change such as config.yaml's `%YAML 1.2` header can change WON replay output.
+  Inspect each difference and establish its cause before proposing a new reference.
 - **Reading the code.** `__FILE__` reads `C:\EEX\...` because sources are staged under `build/eex`. Don't set
   `EE_ORIG_SRC_ROOT`, and never stage into `C:\`.
 

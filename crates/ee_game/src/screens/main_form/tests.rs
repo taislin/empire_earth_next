@@ -51,6 +51,22 @@ impl Replay {
     }
 }
 
+impl StatusHost for Replay {
+    fn wonder_countdowns(&mut self) -> Vec<(i64, u32)> {
+        // The recording queried each team separately, including those without a winner.
+        const NUM_TEAMS: u32 = 38;
+        const COUNTDOWN: u32 = 39;
+        let count = self.a(NUM_TEAMS, 0) as u32;
+        (0..count)
+            .filter_map(|t| {
+                let mut io = EeScreensMainFormIo::default();
+                let winner = self.op(COUNTDOWN, t.into(), 0, &mut io);
+                (winner != 0).then_some((winner, io.n[0] as u32))
+            })
+            .collect()
+    }
+}
+
 impl FormHost for Replay {
     fn op(&mut self, op: u32, a: i64, b: i64, io: &mut EeScreensMainFormIo) -> i64 {
         let line = self.line;
@@ -112,11 +128,18 @@ fn golden_main_form() {
 /// Every op and its answers from a table (a -1 answers any a; then 0); the held text, the walls previewed.
 #[derive(Default)]
 struct Log {
+    countdowns: Vec<(i64, u32)>,
     ops: Vec<(u32, i64, i64)>,
     answers: Vec<(u32, i64, i64)>,
     text: Vec<u8>,
     walls: Vec<Vec<[i32; 2]>>,
     io: EeScreensMainFormIo,
+}
+
+impl StatusHost for Log {
+    fn wonder_countdowns(&mut self) -> Vec<(i64, u32)> {
+        self.countdowns.clone()
+    }
 }
 
 impl FormHost for Log {
@@ -304,4 +327,24 @@ fn backgrounds_shown_and_hidden() {
     let shown: Vec<i64> = log.ops.iter().filter(|o| o.0 == EE_SCREENS_MF_OP_BACKGROUND).map(|o| o.1).collect();
     assert!(!shown.contains(&0x6b) && !shown.contains(&0x70) && shown.contains(&0x72));
     assert_eq!(shown.len(), 22 - 4 + 4);
+}
+
+#[test]
+fn wonder_rows_keep_match_order_for_ties_and_only_show_the_first_five() {
+    let mut h =
+        Log { countdowns: vec![(10, 99), (77, 42), (13, 42), (15, 7), (16, 81), (17, 0)], ..Default::default() };
+    wonder_countdowns(&mut h);
+    let labels: Vec<_> = h
+        .ops
+        .iter()
+        .filter_map(|&(op, winner, seconds)| (op == EE_SCREENS_MF_OP_TEXT_WONDER).then_some((winner, seconds)))
+        .collect();
+    assert_eq!(labels, [(17, 0), (15, 7), (77, 42), (13, 42), (16, 81)]);
+    h.ops.clear();
+    h.countdowns = vec![(77, 99)];
+    wonder_countdowns(&mut h);
+    assert!(h.ops.contains(&(EE_SCREENS_MF_OP_TEXT_WONDER, 77, 99)));
+    for index in 1..5 {
+        assert!(h.ops.contains(&(EE_SCREENS_MF_OP_SET_MODE, EE_SCREENS_MF_CTL_WONDER + index, EE_SCREENS_MF_HIDDEN)));
+    }
 }

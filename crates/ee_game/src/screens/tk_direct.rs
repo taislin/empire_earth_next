@@ -218,13 +218,6 @@ pub(crate) fn mf_info_set_text(rec: &FormCallHead) {
     crate::iced_ui::hud_model::record_label(crate::iced_ui::hud::CTL_DIALOG_MESSAGE, &text);
 }
 
-pub(crate) fn chat_entry_text_from_dialog(entry: usize, dialog: usize) {
-    if let Some(t) = ee_sim::ids::ScenarioMessageId::from_raw(dialog as u64)
-        .and_then(|id| ee_sim::scenario::store::with_message(id, |msg| msg.mText.bytes_vec()))
-    {
-        crate::screens::chat_log_ffi::ee_screens_chat_entry_set_text(entry, t);
-    }
-}
 /// `ee_scenario_message_free(dialog)` (the message the UI thread was posted).
 pub(crate) fn uim_delete_dialog(dialog: usize) {
     // SAFETY: the posted message, not used again

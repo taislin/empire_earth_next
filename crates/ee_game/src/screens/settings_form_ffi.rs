@@ -5,7 +5,7 @@
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::iced_ui::with_settings;
 use crate::screens::menus::*;
@@ -46,6 +46,19 @@ pub(crate) fn is_in_game() -> bool {
     SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).in_game
 }
 
+/// Keep the catalog of the manager that started dispatch through any
+/// follow-up events, even if an action replaces or closes the manager.
+pub(crate) struct SettingsSession {
+    form: Form,
+    effects: Option<Arc<ee_sim::world::graphic_effects::GraphicEffects>>,
+}
+
+impl SettingsSession {
+    pub(crate) fn new() -> Self {
+        Self { form: Form::model(), effects: super::ui_objects::manager().map(|m| m.session.graphic_effects.clone()) }
+    }
+}
+
 /// One of the settings form's events (`EEScreenEvent::ProcessEvent`): its result; none for another form's. The form
 /// is model-backed: the event runs on the formless host (the model's controls), then the trigger events its
 /// controls fired, each with its control as the event's entity.
@@ -53,7 +66,7 @@ pub(crate) fn dispatch(event: u32) -> Option<i32> {
     if !is_settings_event(event) {
         return None;
     }
-    let mut host = Form(core::ptr::null_mut(), core::ptr::null_mut());
+    let mut host = SettingsSession::new();
     let result = crate::screens::settings_form::dispatch(&mut host, &SETTINGS, event);
     run_fired(&mut host);
     if event == EE_SCREENS_GS_RESTORE_YES {
@@ -65,7 +78,7 @@ pub(crate) fn dispatch(event: u32) -> Option<i32> {
 
 /// The events the model's controls fired (queued as the manager queued them), each run with its control as the
 /// event's entity; at most [`FIRED_LIMIT`] (an event may fire another).
-fn run_fired(host: &mut Form) {
+fn run_fired(host: &mut SettingsSession) {
     for _ in 0..FIRED_LIMIT {
         let Some((event, control)) = with_settings(|m| m.fired.pop_front()) else { break };
         let outer = with_settings(|m| m.entity.replace(control));
@@ -104,7 +117,7 @@ fn build() {
             return;
         }
     };
-    let mut game = Form(core::ptr::null_mut(), core::ptr::null_mut());
+    let mut game = Form::model();
     let specs = crate::screens::settings_model::specs(&db, GS_FORM, &mut |id| game.get(EE_SCREENS_TEXT_STRING, id));
     with_settings(|m| m.build(specs));
 }
@@ -115,10 +128,10 @@ const GS_FORM: u32 = 5;
 /// A control set as a person sets it (the screen's and the fixture's), then the events it fired.
 pub(crate) fn act(control: u32, act: crate::screens::settings_model::SettingsAct) {
     with_settings(|m| m.act(control, act));
-    run_fired(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()));
+    run_fired(&mut SettingsSession::new());
 }
 
-impl SettingsHost for Form {
+impl SettingsHost for SettingsSession {
     fn group(&mut self, _form: Option<u32>, group: u32, enable: bool) {
         with_settings(|m| m.groups.insert(group, enable));
     }
@@ -202,7 +215,7 @@ impl SettingsHost for Form {
         with_settings(|m| m.set_trigger(control, t));
     }
     fn slider_label(&mut self, slider: u32, label: u32, off: Option<u32>) {
-        let off = off.map(|id| self.get(EE_SCREENS_TEXT_STRING, id));
+        let off = off.map(|id| self.form.get(EE_SCREENS_TEXT_STRING, id));
         with_settings(|m| m.set_slider_label(slider, label, off));
     }
     fn music_file(&mut self) -> Vec<u8> {
@@ -212,19 +225,19 @@ impl SettingsHost for Form {
         with_settings(|m| m.music = text.to_vec());
     }
     fn string(&mut self, id: u32) -> Vec<u8> {
-        self.get(EE_SCREENS_TEXT_STRING, id)
+        self.form.get(EE_SCREENS_TEXT_STRING, id)
     }
     fn question(&mut self, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_QUESTION, 0, text);
+        self.form.put(EE_SCREENS_TEXT_QUESTION, 0, text);
     }
     fn pop(&mut self) {
-        self.op(EE_SCREENS_OP_POP, 0, 0, 0, 0);
+        self.form.op(EE_SCREENS_OP_POP, 0, 0, 0, 0);
     }
     fn call(&mut self, op: u32) {
-        self.op(op, 0, 0, 0, 0);
+        self.form.op(op, 0, 0, 0, 0);
     }
     fn call_with(&mut self, op: u32, a: u32, b: u32) -> u32 {
-        self.op(op, a, b, 0, 0)
+        self.form.op(op, a, b, 0, 0)
     }
     fn settings(&mut self, defaults: bool) -> EeScreensSettingsRecord {
         let mut out = EeScreensSettingsRecord::default();
@@ -246,13 +259,13 @@ impl SettingsHost for Form {
             ($($field:ident $member:ident)*) => { $(s.$member = settings.$field;)* };
         }
         settings_fields!(put);
-        crate::gamecpp::preferences::publish_background_audio(s);
+        crate::gamecpp::preferences::publish_settings(s, self.effects.as_deref());
     }
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
-        self.get(which, arg)
+        self.form.get(which, arg)
     }
     fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
-        self.put(which, arg, text);
+        self.form.put(which, arg, text);
     }
     fn modes(&mut self, rasterizer: u32, screen: u32) -> Vec<EeScreensVideoMode> {
         crate::screens::display_modes::modes(&mut crate::screens::game_cpp::Ffi, rasterizer, screen)

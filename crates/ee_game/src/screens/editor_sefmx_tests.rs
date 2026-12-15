@@ -64,16 +64,11 @@ fn new_scroll_makes_one_action() {
 }
 
 #[test]
-fn placement_preview_redraw_and_cargo() {
+fn redraw_and_cargo() {
     let (mut i, mut f) = ([0; 4], [0.0; 4]);
-    for (op, expected) in [
-        (EE_SCREENS_SEFM_OP_PREVIEW_PLACEMENT, EE_SCREENS_SEFMX_PREVIEW_PLACEMENT),
-        (EE_SCREENS_SEFM_OP_REDRAW_ALL, EE_SCREENS_SEFMX_REDRAW_ALL),
-    ] {
-        let mut r = Rec::new(makes);
-        r.run(|x| compose(x, op, [0; 3], &mut i, &mut f));
-        assert_eq!(r.ops(), [expected]);
-    }
+    let mut r = Rec::new(makes);
+    r.run(|x| compose(x, EE_SCREENS_SEFM_OP_REDRAW_ALL, [0; 3], &mut i, &mut f));
+    assert_eq!(r.ops(), [EE_SCREENS_SEFMX_REDRAW_ALL]);
     // placed, no room: the cargo count asked
     let mut r =
         Rec::new(|op, _| (op == EE_SCREENS_SEFMX_UNIT_PLACED || op == EE_SCREENS_SEFMX_UNIT_CARGO_COUNT) as i32);
@@ -119,13 +114,48 @@ fn the_records_text_and_report() {
 }
 
 #[test]
+fn opening_uses_the_editor_camera_during_view_changes() {
+    let camera = ee_sim::world::camera_targets::CameraTargets::default();
+    camera.set_following(true);
+    let mut r = Rec::new(makes);
+    r.run(|x| {
+        open_world(
+            &mut |op, p, i, f| {
+                match op {
+                    EE_SCREENS_SEFMX_SCROLL_EDGES => assert!(!camera.free()),
+                    EE_SCREENS_SEFMX_B529065 => assert!(camera.free()),
+                    EE_SCREENS_SEFMX_B529066_OFF => assert!(camera.following()),
+                    EE_SCREENS_SEFMX_B529068_OFF => assert!(!camera.following()),
+                    _ => {}
+                }
+                x(op, p, i, f)
+            },
+            &camera,
+            0,
+            0,
+        )
+    });
+    assert!(camera.free());
+    assert!(!camera.following());
+}
+
+#[test]
 fn close_restores_the_game_in_order() {
     let mut r = Rec::new(makes);
-    r.run(close);
+    let camera = ee_sim::world::camera_targets::CameraTargets::default();
+    camera.set_free(true);
+    r.run(|x| {
+        close(
+            &mut |op, p, i, f| {
+                assert!(!camera.free());
+                x(op, p, i, f)
+            },
+            &camera,
+        )
+    });
     assert_eq!(
         r.ops(),
         vec![
-            EE_SCREENS_SEFMX_FREE_CAMERA,
             EE_SCREENS_SEFMX_CAMERA_MODE_PREFERRED,
             EE_SCREENS_SEFMX_CAMERA_CHANGED,
             EE_SCREENS_SEFMX_CLEAR_RENDER,
@@ -134,7 +164,7 @@ fn close_restores_the_game_in_order() {
             EE_SCREENS_SEFMX_B529065,
         ]
     );
-    assert_eq!(r.log[0].2[0], 0);
+    assert_eq!(r.log.last().unwrap().2[0], 0);
 }
 
 #[test]

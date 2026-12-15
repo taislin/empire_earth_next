@@ -8,14 +8,20 @@
 //! the original read them. The window events' state (the original's statics: minimised, the saved volumes, the
 //! Control and AltGr keys, an open composition) is [`EventState`].
 
+use super::chat_log::ChatLogEntry;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// The host: one op with up to three arguments (pointers and values as `i64`) and its answer.
 pub trait UiHost {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64;
 
-    /// Release an owned chat payload when the HUD has gone away. Replay hosts carry only numbers.
-    fn discard_chat(&mut self, _entry: usize) {}
+    /// A payload is consumed even if the receiving HUD has closed. Only the
+    /// message host owns chat deliveries, other event hosts have none.
+    fn take_chat(&mut self, _entry: usize) -> Option<ChatLogEntry> {
+        None
+    }
+    fn show_chat(&mut self, _line: &ChatLogEntry) {}
+    fn log_chat(&mut self, _line: ChatLogEntry) {}
 }
 
 // ---- the thread messages' ops (`ee_screenscpp_ui_message`)
@@ -116,14 +122,6 @@ pub const EE_SCREENS_UI_OP_ERROR_CALLBACK: u32 = 45;
 pub const EE_SCREENS_UI_OP_DELETE_FORM: u32 = 46;
 /// `delete` the error dialog's callback data a.
 pub const EE_SCREENS_UI_OP_DELETE_ERROR_DATA: u32 = 47;
-/// The chat log entry a shown on the main game form (`DisplayChat`).
-pub const EE_SCREENS_UI_OP_CHAT_SHOW: u32 = 48;
-/// The chat log entry a's `mType`.
-pub const EE_SCREENS_UI_OP_CHAT_TYPE: u32 = 49;
-/// `EEUIECLEFormManager::AddEntry` of the chat log entry a.
-pub const EE_SCREENS_UI_OP_CHAT_LOG: u32 = 50;
-/// `delete` the chat log entry a.
-pub const EE_SCREENS_UI_OP_DELETE_CHAT: u32 = 51;
 // (52..58: the play-movie (0x41c) and movie-done (0x41d) messages' ops, gone with the movies)
 /// The main game form's `ShowInformation` of the dialog message a.
 pub const EE_SCREENS_UI_OP_SHOW_INFORMATION: u32 = 59;
@@ -385,18 +383,15 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
             h.o(EE_SCREENS_UI_OP_RESUME);
         }
         0x418 => {
-            if !h.has_main() {
-                h.0.discard_chat(p1 as usize);
-                return;
-            }
-            h.lock(SCREENS_UI_LOCK_UI);
-            h.a(EE_SCREENS_UI_OP_CHAT_SHOW, p1);
-            h.unlock(SCREENS_UI_LOCK_UI);
-            if h.a(EE_SCREENS_UI_OP_CHAT_TYPE, p1) != 2 {
-                h.a(EE_SCREENS_UI_OP_CHAT_LOG, p1);
-            }
-            if p1 != 0 {
-                h.a(EE_SCREENS_UI_OP_DELETE_CHAT, p1);
+            let visible = h.has_main();
+            let Some(line) = h.0.take_chat(p1 as usize) else { return };
+            if visible {
+                h.lock(SCREENS_UI_LOCK_UI);
+                h.0.show_chat(&line);
+                h.unlock(SCREENS_UI_LOCK_UI);
+                if line.kind != 2 {
+                    h.0.log_chat(line);
+                }
             }
         }
         0x422 => {

@@ -8,9 +8,7 @@ use std::collections::BTreeMap;
 use crate::arena::Arena;
 use crate::ids::GroupId;
 use crate::units::ag_fields::EeUnitsActiveGroupFields;
-use crate::units::group_obj::{
-    PathRequest, EE_UNITS_GROUP_KIND_ACTIVE, EE_UNITS_GROUP_KIND_SAVED, EE_UNITS_GROUP_KIND_SELECTED,
-};
+use crate::units::group_obj::PathRequest;
 
 /// The kind of a unit group (`EESavedGroup`, `EESelectedGroup`, or `EEActiveGroup`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,26 +17,6 @@ pub enum GroupKind {
     Saved,
     Selected,
     Active,
-}
-
-impl GroupKind {
-    /// Converts the legacy `EE_UNITS_GROUP_KIND_*` byte tag to a [`GroupKind`].
-    pub const fn from_raw(kind: u8) -> Self {
-        match kind {
-            EE_UNITS_GROUP_KIND_SAVED => Self::Saved,
-            EE_UNITS_GROUP_KIND_SELECTED => Self::Selected,
-            _ => Self::Active,
-        }
-    }
-
-    /// Converts this [`GroupKind`] back to its legacy `EE_UNITS_GROUP_KIND_*` byte tag.
-    pub const fn to_raw(self) -> u8 {
-        match self {
-            Self::Saved => EE_UNITS_GROUP_KIND_SAVED,
-            Self::Selected => EE_UNITS_GROUP_KIND_SELECTED,
-            Self::Active => EE_UNITS_GROUP_KIND_ACTIVE,
-        }
-    }
 }
 
 /// Owned unit group stored in [`Groups`].

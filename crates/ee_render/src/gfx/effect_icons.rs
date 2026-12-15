@@ -221,7 +221,7 @@ pub fn marching<H: Effect2DHost>(
                 r.marching.visible = false;
                 return 7;
             }
-            if h.icons_owner() && (selected || h.ghost_units() > 0) {
+            if h.icons_visible(selected) {
                 {
                     lay_out(r, g, h);
                     r.marching.visible = true;

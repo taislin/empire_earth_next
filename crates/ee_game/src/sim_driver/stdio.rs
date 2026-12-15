@@ -2,12 +2,9 @@
 //! On Windows the CRT owns descriptor 2 independently of the process standard
 //! handles. Keep writes and redirection on the same CRT there.
 
-#[cfg(not(test))]
-use crate::gamecpp as gc;
 use std::ffi::CString;
-#[cfg(any(unix, not(test)))]
 use std::io::Write as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// A NUL-ended copy of the text (any NUL in it dropped).
 fn c(text: &str) -> CString {
@@ -160,12 +157,11 @@ pub fn write(stream: i32, bytes: &[u8], flush: bool) {
     let _ = (stream, bytes, flush);
 }
 
-/// HostQuit: the capture and the streams flushed, then the process ended with the code (Windows: TerminateProcess,
+/// HostQuit: flush the standard streams and exit with the code (Windows: TerminateProcess,
 /// so no other thread runs on into the static destructors).
 pub fn quit(code: i32) -> ! {
     #[cfg(not(test))]
     {
-        ee_sim::app::capture::ee_app_capture_flush();
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
     }
@@ -197,12 +193,9 @@ pub const RNG_TRACE_MAX: u64 = 50_000;
 struct RngTrace {
     path: String,
     after_ms: i32,
-    #[cfg_attr(test, allow(dead_code))]
     file: Option<std::fs::File>,
     lines: u64,
 }
-
-static RNG: Mutex<Option<RngTrace>> = Mutex::new(None);
 
 /// One trace line as the C++ printed it (`"%lu %08lx %ld u=%lu"`, then `" %llx"` per frame, then a new line).
 pub fn rng_line(number: u64, seed: u32, ms: i32, unit: u64, frames: &[u64]) -> String {
@@ -214,24 +207,8 @@ pub fn rng_line(number: u64, seed: u32, ms: i32, unit: u64, frames: &[u64]) -> S
     line
 }
 
-/// gURandomTraceHook (ee_base random).
-#[cfg(not(test))]
-mod rng_hook {
-    use ee_base::random::{set_trace_hook, EeURandom, EeURandomTraceHook};
-
-    pub fn set(on: bool) {
-        let hook: EeURandomTraceHook = if on { Some(super::rng_draw) } else { None };
-        set_trace_hook(hook);
-    }
-
-    pub fn seed(r: &EeURandom) -> u32 {
-        r.seed
-    }
-}
-
 /// The exe-relative return addresses of the hook's callers (Windows; none elsewhere, as the C++'s shim of
 /// RtlCaptureStackBackTrace gave), skipping this function and the hook.
-#[cfg(not(test))]
 #[inline(never)]
 fn callers() -> Vec<u64> {
     #[cfg(windows)]
@@ -257,20 +234,9 @@ fn callers() -> Vec<u64> {
     Vec::new()
 }
 
-/// gURandomTraceHook: a draw of any generator; only the physics' stream after the trace's game ms is written.
-#[cfg(not(test))]
+/// The observer runs after the session has advanced its stream and released its lock.
 #[inline(never)]
-fn rng_draw(r: &ee_base::random::EeURandom) {
-    let physics = gc::globals::get!(gPhysics);
-    if physics.is_null() || !std::ptr::eq(crate::rts::physics::random_of(physics as usize), r) {
-        return;
-    }
-    // Only borrow the saved block. The generator is still drawing from
-    // the adjacent random field and must not be reborrowed through physics.
-    let saved = physics.wrapping_byte_add(std::mem::offset_of!(crate::physics::EePhysicsObject, saved));
-    let ms = gc::records::ref_of(saved.cast::<ee_sim::units::physics_save::EeUnitsPhysicsSaved>()).mGameTime;
-    let mut guard = RNG.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(trace) = guard.as_mut() else { return };
+fn rng_draw(trace: &mut RngTrace, stream: &ee_base::random::RandomStream, seed: u32, ms: i32, unit: u64) {
     if ms <= trace.after_ms {
         return;
     }
@@ -278,7 +244,7 @@ fn rng_draw(r: &ee_base::random::EeURandom) {
         match std::fs::File::create(&trace.path) {
             Ok(f) => trace.file = Some(f),
             Err(_) => {
-                rng_hook::set(false);
+                stream.set_trace(None);
                 return;
             }
         }
@@ -286,12 +252,10 @@ fn rng_draw(r: &ee_base::random::EeURandom) {
     trace.lines += 1;
     if trace.lines > RNG_TRACE_MAX {
         trace.file = None;
-        rng_hook::set(false);
+        stream.set_trace(None);
         return;
     }
-    let stepping = crate::gamecpp::globals::get!(gPhysicsSteppingUnit) as usize;
-    let unit = if stepping != 0 { gc::unit_id(stepping) as u64 } else { 0 };
-    let mut line = rng_line(trace.lines, rng_hook::seed(r), ms, unit, &callers());
+    let mut line = rng_line(trace.lines, seed, ms, unit, &callers());
     if cfg!(windows) {
         line.insert(line.len() - 1, char::from(13u8)); // the C++'s text-mode FILE wrote CR LF
     }
@@ -300,12 +264,17 @@ fn rng_draw(r: &ee_base::random::EeURandom) {
     }
 }
 
-/// HostRngTrace: the trace from game ms `ms` into the file.
-pub fn rng_trace(ms: i32, path: &str) {
-    *RNG.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(RngTrace { path: path.to_string(), after_ms: ms, file: None, lines: 0 });
-    #[cfg(not(test))]
-    rng_hook::set(true);
+/// Attach only to the physics stream for this game. Do not keep the game alive.
+pub fn rng_trace(shared: &Arc<ee_sim::world::game_hooks::SharedWorld>, ms: i32, path: &str) {
+    let trace = Mutex::new(RngTrace { path: path.to_owned(), after_ms: ms, file: None, lines: 0 });
+    let owner = Arc::downgrade(shared);
+    shared.random.set_trace(Some(Arc::new(move |stream, seed| {
+        let Some(game) = owner.upgrade() else { return };
+        let Some(clock) = game.clock.snapshot() else { return };
+        let unit = game.stepping_unit.load(std::sync::atomic::Ordering::Relaxed);
+        let mut trace = trace.lock().unwrap_or_else(|e| e.into_inner());
+        rng_draw(&mut trace, stream, seed, clock.mGameTime, u64::from(unit));
+    })));
 }
 
 #[cfg(test)]
@@ -320,10 +289,25 @@ mod tests {
 
     #[test]
     fn rng_trace_records_the_settings() {
-        rng_trace(600, "x.txt");
-        let g = RNG.lock().unwrap();
-        let t = g.as_ref().unwrap();
-        assert_eq!((t.after_ms, t.path.as_str(), t.lines), (600, "x.txt", 0));
+        let path = std::env::temp_dir().join(format!("ee-rng-trace-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let game = Arc::new(ee_sim::world::game_hooks::SharedWorld::default());
+        let other = ee_sim::world::game_hooks::SharedWorld::default();
+        rng_trace(&game, 600, path.to_str().unwrap());
+        game.clock.publish();
+        game.clock.update(|s| s.mGameTime = 600);
+        game.random.generate();
+        assert!(!path.exists());
+        game.clock.update(|s| s.mGameTime = 601);
+        other.random.generate();
+        assert!(!path.exists());
+        game.stepping_unit.store(15, std::sync::atomic::Ordering::Relaxed);
+        game.random.generate();
+        game.random.set_trace(None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.starts_with(&format!("1 {:08x} 601 u=15", game.random.seed())));
     }
 
     #[test]

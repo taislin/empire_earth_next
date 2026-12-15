@@ -1,10 +1,5 @@
-//! `EEMap`'s sight, cliffs, terrain painting, water colours, out-of-synch checksum and tile count (src/Empire
-//! Earth/Map/EEMap.cpp) over a host of the map's C++ parts: the tiles (their terrain types are virtual C++ calls),
-//! the terrain tables, the players' sight and the mini map, and the terrain mesh (ee_ge's object, read and edited
-//! directly by the C ABI's host, [`crate::map_ffi`]).
-//!
-//! The C++ keeps the map's lifetime, its tile and visibility arrays, the region tables, the texture loads
-//! (`SetTileTerrain`), the save and the pick lines. Every float is computed as the C++ did (RUST_PLAN 2.1).
+//! Terrain edits and checksum use the game's map data. Nearby sight changes run entirely
+//! in simulation, updating the player's visibility before the local minimap and terrain.
 #![allow(clippy::unnecessary_cast)]
 // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 // the negated float tests are the C++'s (a NaN takes the same branch)
@@ -71,10 +66,14 @@ pub trait MapHost {
     fn texture_set(&mut self, x: u32, y: u32) -> u32;
     fn valid_tile(&mut self, x: u32, y: u32) -> bool;
     fn valid_point(&mut self, x: u32, y: u32) -> bool;
-    fn water_tile(&mut self, x: u32, y: u32) -> bool;
     fn space_tile(&mut self, x: u32, y: u32) -> bool;
     fn set_color_set(&mut self, x: u32, y: u32, set: u32);
     fn set_water_color_set(&mut self, x: u32, y: u32);
+}
+
+/// The simulation's sight changes, separated from terrain painting and asset loading.
+pub(crate) trait SightMap {
+    fn valid_water_tile(&mut self, x: u32, y: u32) -> bool;
     /// the mesh's `ReferenceTile` (`on`) or `DereferenceTile`
     fn reference_tile(&mut self, x: u32, y: u32, on: bool);
 
@@ -84,7 +83,7 @@ pub trait MapHost {
     /// whether the local player sees through the player's sight (its own, or shared: an ally sharing it)
     fn local_sees(&mut self, shared: bool) -> bool;
     /// `EEGetTilesNearPoint((x, y, 0), radius)`
-    fn tiles_near(&mut self, x: f32, y: f32, radius: f32, out: &mut Vec<(i32, i32)>);
+    fn tiles_near(&mut self, x: f32, y: f32, radius: f32, out: &mut Vec<[i32; 2]>);
     /// the player's `Add/RemoveSharedSightAt` (`shared`) or `Add/RemoveOwnSightAt`
     fn sight_at(&mut self, x: i32, y: i32, add: bool, shared: bool);
     /// `gMiniMap->CountCellOn` (`on`) or `CountCellOff`
@@ -165,15 +164,15 @@ pub fn fill_base_terrain(h: &mut impl MapHost, d: &EeAppMapDims) {
 
 /// `AddSight` (`add`) / `RemoveSight`: the player's own or shared sight of the mesh-flagged tiles near a point; the
 /// mini map's counts and the mesh's references too when the local player sees through it.
-pub fn sight(h: &mut impl MapHost, x: f32, y: f32, radius: f32, shared: bool, add: bool) {
+pub(crate) fn sight(h: &mut impl SightMap, x: f32, y: f32, radius: f32, shared: bool, add: bool) {
     if !h.sight_enabled() {
         return;
     }
     let visible = h.local_sees(shared);
     let mut tiles = Vec::new();
     h.tiles_near(x, y, radius, &mut tiles);
-    for (tx, ty) in tiles {
-        if !h.valid_tile(u(tx), u(ty)) || !h.water_tile(u(tx), u(ty)) {
+    for [tx, ty] in tiles {
+        if !h.valid_water_tile(u(tx), u(ty)) {
             continue;
         }
         h.sight_at(tx, ty, add, shared);

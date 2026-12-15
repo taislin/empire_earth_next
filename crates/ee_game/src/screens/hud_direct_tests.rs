@@ -51,15 +51,16 @@ fn wide_strings_read_and_assign_in_place() {
     assert!(CppWide::null().bytes().is_empty());
 }
 
-fn head(text: &str) -> FormCallHead {
-    let mut call = FormCallHead::default();
+fn head<'a>(scope: &'a crate::sim_world::WorldScope, text: &str) -> FormCallHead<'a> {
+    let mut call = FormCallHead::new(scope);
     call.text.assign_bytes(text.as_bytes());
     call
 }
 
 #[test]
 fn call_text_is_copied_before_the_next_operation() {
-    let mut h = head("first");
+    let scope = crate::sim_world::WorldScope::read();
+    let mut h = head(&scope, "first");
     let line = h.text.bytes().to_vec();
     h.text.assign_bytes(b"second\0ignored");
     assert_eq!(line, b"first");
@@ -68,21 +69,23 @@ fn call_text_is_copied_before_the_next_operation() {
 
 #[test]
 fn cursor_snapshot_preserves_the_previous_target() {
-    let null = core::ptr::null_mut();
-    let mut read = EeScreensCursorRead::new(null, null, null);
-    let previous = read;
+    let token = ee_sim::world::WorldRead::unpublished();
+    let mut read = EeScreensCursorRead::empty(&token);
+    let previous = read.target;
     let mut item = 0u8;
     let target = core::ptr::from_mut(&mut item).cast::<c_void>();
     read.target = target;
-    assert!(previous.target.is_null());
+    assert!(previous.is_null());
     assert_eq!(read.target, target);
 }
 
 #[test]
 fn nested_form_actions_own_independent_buffers() {
-    let mut outer = head("first");
+    let scope = crate::sim_world::WorldScope::read();
+    let mut outer = head(&scope, "first");
     {
-        let mut inner = head("second");
+        let scope = crate::sim_world::WorldScope::read();
+        let mut inner = head(&scope, "second");
         let replacement = "abc".repeat(512);
         inner.text.with_wide(|text| text.assign_bytes(replacement.as_bytes()));
         assert_eq!(outer.text.bytes(), b"first");
@@ -94,7 +97,8 @@ fn nested_form_actions_own_independent_buffers() {
 
 #[test]
 fn a_string_op_falls_through_for_a_missing_string() {
-    let mut h = head("kept");
+    let scope = crate::sim_world::WorldScope::read();
+    let mut h = head(&scope, "kept");
     let mut io = EeScreensMainFormIo::default();
     let missing = (0..=u16::MAX).find(|&i| ee_base::util::strings::resource_string(i).is_none()).unwrap();
     assert_eq!(main_form(&mut h, EE_SCREENS_MF_OP_TEXT_STRING, missing as i64, 0, &mut io), None);
@@ -106,7 +110,8 @@ fn a_string_op_falls_through_for_a_missing_string() {
 
 #[test]
 fn the_toolkit_ops_answer_zero_without_a_form() {
-    let mut h = head("");
+    let scope = crate::sim_world::WorldScope::read();
+    let mut h = head(&scope, "");
     let mut io = EeScreensMainFormIo::default();
     for op in [
         EE_SCREENS_MF_OP_LABEL_INT,
@@ -127,7 +132,8 @@ fn the_toolkit_ops_answer_zero_without_a_form() {
 
 #[test]
 fn the_view_rectangle_is_zero_before_the_viewport_is_registered() {
-    let mut h = head("");
+    let scope = crate::sim_world::WorldScope::read();
+    let mut h = head(&scope, "");
     let mut io = EeScreensMainFormIo::default();
     io.f[..4].fill(9.0);
     // SAFETY: h holds a live text record and no form is required for the viewport.
@@ -138,12 +144,8 @@ fn the_view_rectangle_is_zero_before_the_viewport_is_registered() {
 #[test]
 fn the_cursor_reads_answer_zero_without_units() {
     use crate::screens::cursor::*;
-    let read = EeScreensCursorRead {
-        player: core::ptr::null_mut(),
-        group: core::ptr::null_mut(),
-        first: core::ptr::null_mut(),
-        target: core::ptr::null_mut(),
-    };
+    let token = ee_sim::world::WorldRead::unpublished();
+    let read = EeScreensCursorRead::empty(&token);
     let mut f = [1.0f32; 3];
     for op in [
         EE_SCREENS_CURSOR_OP_FIRST,
@@ -232,10 +234,11 @@ fn the_status_box_fields_and_formats() {
 fn the_main_game_events_ops_on_the_form_record() {
     use crate::screens::main_form_fields::*;
     use crate::screens::main_game::*;
-    let form = crate::screens::world_form::register_hud(crate::screens::world_form::FormSpec {
-        form_id: crate::iced_ui::FORM_MAIN_GAME,
-        ..Default::default()
-    });
+    let form = crate::screens::world_form::register_hud(
+        crate::screens::world_form::FormSpec { form_id: crate::iced_ui::FORM_MAIN_GAME, ..Default::default() },
+        crate::sim_world::cell(),
+        Default::default(),
+    );
     with_fields(form as usize, |fields| fields.mUIState = 6);
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_UI_STATE, 0), Some(6));
     assert_eq!(main_game(form, EE_SCREENS_GAME_MG_CURSOR_LOCK, 1), Some(0));

@@ -15,6 +15,16 @@ pub const EASY: u32 = 0;
 pub const MEDIUM: u32 = 1;
 pub const HARD: u32 = 2;
 
+/// Copy just the difficulty input needed after the game's cost capture.
+#[derive(Clone, Copy)]
+pub(crate) struct CostScale(Option<f32>);
+
+impl CostScale {
+    pub(crate) fn apply(self, cost: i32) -> i32 {
+        self.0.map_or(cost, |factor| float_to_long(factor * cost as f32) as i32).max(0)
+    }
+}
+
 impl EeCpFields {
     /// `GetAttackDelayModifier` 0x2eafc: easy or hard's percent / 100, else 1.
     pub fn attack_delay_modifier(&self) -> f32 {
@@ -77,12 +87,13 @@ impl EeCpFields {
     }
     /// `ScaleCost` 0x2eace: scaled by the unit cost modifier while cheating, never below 0.
     pub fn scale_cost(&self, cost: i32) -> i32 {
-        let mut r = cost;
-        if self.mIsCheating {
-            r = float_to_long(self.unit_cost_modifier() * cost as f32) as i32;
-        }
-        r.max(0)
+        self.cost_scale().apply(cost)
     }
+
+    pub(crate) fn cost_scale(&self) -> CostScale {
+        CostScale(self.mIsCheating.then(|| self.unit_cost_modifier()))
+    }
+
     /// `SetDMAttackFrequencyModifier` 0x3ec9d: the difficulty's slot.
     pub fn set_dm_attack_frequency_modifier(&mut self, v: f32) {
         match self.mDifficulty {

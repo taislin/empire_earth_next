@@ -5,9 +5,32 @@ struct Replay {
     ops: Vec<[i64; 5]>,
     at: usize,
     line: usize,
+    chat_key: Option<i64>,
 }
 
 impl UiHost for Replay {
+    fn take_chat(&mut self, key: usize) -> Option<ChatLogEntry> {
+        // Delivery now owns one line. Recover its type (49) and verify the
+        // matching delete (51). Keep lock, display, unlock and log in order.
+        let key = key as i64;
+        assert!(self.chat_key.replace(key).is_none());
+        if self.at == self.ops.len() {
+            return None;
+        }
+        let [op, entry, b, c, kind] = self.ops.remove(self.at + 3);
+        assert_eq!([op, entry, b, c], [49, key, 0, 0], "line {}", self.line);
+        assert_eq!(self.ops.pop(), Some([51, key, 0, 0, 0]), "line {}", self.line);
+        Some(ChatLogEntry { kind: kind.try_into().unwrap(), ..Default::default() })
+    }
+
+    fn show_chat(&mut self, _: &ChatLogEntry) {
+        self.op(48, self.chat_key.unwrap(), 0, 0);
+    }
+
+    fn log_chat(&mut self, _: ChatLogEntry) {
+        self.op(50, self.chat_key.unwrap(), 0, 0);
+    }
+
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         let want = self.ops.get(self.at).copied().unwrap_or_else(|| panic!("line {}: extra op {op}", self.line));
         assert_eq!([op as i64, a, b, c], want[..4], "line {}: op {}", self.line, self.at);
@@ -118,9 +141,12 @@ fn golden_ui_thread() {
         if !event && matches!(head[1], "1031" | "1034" | "1090" | "1091") {
             recorded = splash_by_id(recorded);
         }
-        let mut h = Replay { ops: recorded, at: 0, line: k + 1 };
+        let mut h = Replay { ops: recorded, at: 0, line: k + 1, chat_key: None };
         if !event {
             handle_message(&mut h, head[1].parse().unwrap(), head[2].parse().unwrap(), head[3].parse().unwrap());
+            if head[1] == "1048" {
+                assert_eq!(h.chat_key, Some(head[2].parse().unwrap()));
+            }
             messages += 1;
         } else {
             let mut text = unhex(head[5]);

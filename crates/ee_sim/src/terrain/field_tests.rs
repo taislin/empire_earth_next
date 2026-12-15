@@ -206,3 +206,11 @@ fn a_seeded_field_computes_its_fractal_once() {
     drop(f);
     assert_eq!(Arc::strong_count(&log), 1);
 }
+
+#[test]
+fn terrain_keeps_its_callers_colour_seed() {
+    let capture = TerrainField::new(1);
+    let live = TerrainField::new(1234);
+    assert_eq!(capture.fractal_seed(), 1);
+    assert_eq!(live.fractal_seed(), 1234);
+}

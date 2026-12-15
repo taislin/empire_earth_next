@@ -102,33 +102,35 @@ pub(crate) fn record_of<S: crate::units::store::StoreLookup + ?Sized>(
     store.get(id).filter(|r| r.object == object)
 }
 
-/// The kinds of countdown (`ee_units_step_countdown`'s `which`).
-pub const EE_UNITS_STEP_RELOAD: u32 = 1;
-pub const EE_UNITS_STEP_TARGET_SEARCH: u32 = 2;
+/// Both timers read the same unit before any callback can change it. Each
+/// timer contributes separately to USCK, even when no write is needed.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CombatWrites {
+    pub reload: Option<i64>,
+    pub target_search: Option<i64>,
+}
 
-/// `UpdateReloadTimer` (`which` 1) / `UpdateTargetSearchTimer` (2) over the store: the new timer, `None` for no
-/// write. `member` is the C++ member's value.
-pub fn step_countdown<S: crate::units::store::StoreLookup + ?Sized>(
+pub(super) fn combat_countdowns<S: crate::units::store::StoreLookup + ?Sized>(
     store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
-    which: u32,
-    member: i64,
+    reload: i64,
+    target_search: i64,
     tick_ms: i64,
-) -> Option<i64> {
-    let timer = match record_of(store, id, object) {
+) -> CombatWrites {
+    let (reload, target_search) = match record_of(store, id, object) {
         Some(r) => {
-            let v = if which == EE_UNITS_STEP_RELOAD { r.reload_timer } else { r.target_search_timer };
-            reads.mismatches += u32::from(v != member);
-            v
+            reads.mismatches += u32::from(r.reload_timer != reload);
+            reads.mismatches += u32::from(r.target_search_timer != target_search);
+            (r.reload_timer, r.target_search_timer)
         }
         None => {
-            reads.unrecorded += 1;
-            member
+            reads.unrecorded += 2;
+            (reload, target_search)
         }
     };
-    countdown(timer, tick_ms)
+    CombatWrites { reload: countdown(reload, tick_ms), target_search: countdown(target_search, tick_ms) }
 }
 
 /// `UpdateHealSearchTimer` over the store (`member` the C++ member's value).
@@ -179,31 +181,31 @@ pub fn step_power<S: crate::units::store::StoreLookup + ?Sized>(
     }
 }
 
-/// Refresh the mirrored record and count its differences under the same world borrow.
-pub(crate) fn with_step_store<R>(f: impl FnOnce(&mut crate::units::store::StoreCtx<'_>, &mut Reads) -> R) -> R {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.with_unit_store_ctx(|store, diagnostics| f(store, &mut diagnostics.reads))
-    })
+/// Unit identity, diagnostics and the mutable store belong to one transaction.
+/// A step must finish before any gameplay callbacks can run.
+pub(super) struct UnitStep<'w> {
+    pub world: &'w mut crate::World,
+    pub handle: u64,
+    pub key: Option<crate::ids::UnitId>,
+    pub id: u32,
+    pub capture: bool,
 }
-/// `RegeneratePower` over the store (`member_*`: the unit members, used when the unit has no record).
-#[allow(clippy::too_many_arguments)]
-pub fn store_step_power(
-    id: u32,
-    object: u64,
-    member_power: i64,
-    member_timer: i64,
-    member_built: bool,
-    member_land_building: bool,
-    inp: &EeUnitsPowerIn,
-) -> EeUnitsPowerOut {
-    let member = EeUnitRecord {
-        power: member_power,
-        power_regen_timer: member_timer,
-        built: u8::from(member_built),
-        land_building: u8::from(member_land_building),
-        ..Default::default()
-    };
-    crate::units::step::with_step_store(|s, reads| step_power(s, reads, id, object, &member, inp))
+
+impl<'w> UnitStep<'w> {
+    pub(super) fn new(world: &'w mut crate::World, handle: u64, capture: bool) -> Self {
+        let key = world.units().id_of_handle(handle);
+        let id = key.and_then(|id| world.units().get(id)).map_or(0, |u| u.rts.mUnitID);
+        Self { world, handle, key, id, capture }
+    }
+
+    pub(super) fn for_tick(world: &'w mut crate::World, handle: u64) -> Self {
+        let capture = world.shared.recording.active();
+        Self::new(world, handle, capture)
+    }
+
+    pub(super) fn live<R>(handle: u64, apply: impl FnOnce(UnitStep<'_>) -> R) -> R {
+        crate::world::game_hooks::with_world_mut(|world| apply(UnitStep::for_tick(world, handle)))
+    }
 }
 
 // ---- the eleventh round: the rotting countdowns, the camouflage timers, the cloak fade
@@ -269,32 +271,30 @@ pub fn step_resources_rotting<S: crate::units::store::StoreLookup + ?Sized>(
     resources_rot(time, amount, tick_ms)
 }
 
-/// The camouflage decision's events (`EeUnitsCamoEvent::code`), in the order the C++ applies them: a mini map move,
-/// made only when the unit is then a cloaked enemy of the local player (`EEIsCloakedEnemyOf`, the C++'s test at the
-/// event), from nowhere to its tile (`SHOW`) or back (`HIDE`); the chain setters; the camouflaged bit; the two timers'
-/// writes (`value`).
-pub const EE_UNITS_CAMO_SHOW: u32 = 1;
-pub const EE_UNITS_CAMO_HIDE: u32 = 2;
-pub const EE_UNITS_CAMO_CLOAKABLE_OFF: u32 = 3;
-pub const EE_UNITS_CAMO_CLOAKABLE_ON: u32 = 4;
-pub const EE_UNITS_CAMO_CLOAKED_OFF: u32 = 5;
-pub const EE_UNITS_CAMO_CLOAKED_ON: u32 = 6;
-pub const EE_UNITS_CAMO_CAMOUFLAGED_OFF: u32 = 7;
-pub const EE_UNITS_CAMO_CAMOUFLAGED_ON: u32 = 8;
-pub const EE_UNITS_CAMO_SET_TIMER: u32 = 9;
-pub const EE_UNITS_CAMO_SET_SECOND: u32 = 10;
-/// The most events one call makes (two blocks of five).
-pub const EE_UNITS_CAMO_MAX_EVENTS: usize = 16;
-
-/// One event of the camouflage decision.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EeUnitsCamoEvent {
-    pub code: u32,
-    pub value: u32,
+/// Changes applied in sequence. The minimap visibility check happens when
+/// the event runs, so it sees any earlier changes to the cloak chains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CamouflageEvent {
+    MapVisible(bool),
+    Cloakable(bool),
+    Cloaked(bool),
+    Camouflaged(bool),
+    Timer(u32),
+    SecondTimer(u32),
 }
 
-fn ev(code: u32, value: u32) -> EeUnitsCamoEvent {
-    EeUnitsCamoEvent { code, value }
+impl CamouflageEvent {
+    /// Original USTM capture words. Only a timer writes a second word.
+    pub(crate) fn note_words(self) -> (u32, Option<u32>) {
+        match self {
+            Self::MapVisible(show) => (if show { 1 } else { 2 }, None),
+            Self::Cloakable(on) => (3 + u32::from(on), None),
+            Self::Cloaked(on) => (5 + u32::from(on), None),
+            Self::Camouflaged(on) => (7 + u32::from(on), None),
+            Self::Timer(value) => (9, Some(value)),
+            Self::SecondTimer(value) => (10, Some(value)),
+        }
+    }
 }
 
 /// The original's `long theTime = <unsigned long> - gPhysics->mTickTimeMs` in the Windows build's 32-bit `long`s
@@ -304,19 +304,19 @@ fn left(timer: u32, tick_ms: i64) -> i32 {
 }
 
 /// The losing of the camouflage without vital buildings (both blocks' first branch).
-fn drop_camouflage(out: &mut Vec<EeUnitsCamoEvent>) {
-    out.push(ev(EE_UNITS_CAMO_SHOW, 0));
-    out.push(ev(EE_UNITS_CAMO_CLOAKABLE_OFF, 0));
-    out.push(ev(EE_UNITS_CAMO_CLOAKED_OFF, 0));
-    out.push(ev(EE_UNITS_CAMO_SET_TIMER, 0));
-    out.push(ev(EE_UNITS_CAMO_SET_SECOND, 0));
+fn drop_camouflage(out: &mut Vec<CamouflageEvent>) {
+    out.push(CamouflageEvent::MapVisible(true));
+    out.push(CamouflageEvent::Cloakable(false));
+    out.push(CamouflageEvent::Cloaked(false));
+    out.push(CamouflageEvent::Timer(0));
+    out.push(CamouflageEvent::SecondTimer(0));
 }
 
 /// `EEUnitClass::UpdateCamouflageTimer`'s timers (0x63978b's first part): the camouflage timer (its top bit the
 /// camouflaged flag) counts down to the unit's camouflage, the second timer (`mU32C`) to its end; a player without
 /// vital buildings loses both. `no_vital`: `mNumVitalBuildings < 1` (no event changes it). Returns the events in the
 /// C++'s statement order.
-pub fn camouflage(timer: u32, second: u32, no_vital: bool, tick_ms: i64) -> Vec<EeUnitsCamoEvent> {
+pub fn camouflage(timer: u32, second: u32, no_vital: bool, tick_ms: i64) -> Vec<CamouflageEvent> {
     let mut out = Vec::new();
     let mut second = second;
     let remaining = timer & 0x7fff_ffff;
@@ -327,15 +327,15 @@ pub fn camouflage(timer: u32, second: u32, no_vital: bool, tick_ms: i64) -> Vec<
         } else {
             let t = left(remaining, tick_ms);
             if t > 0 {
-                out.push(ev(EE_UNITS_CAMO_SET_TIMER, t as u32));
-                out.push(ev(EE_UNITS_CAMO_CAMOUFLAGED_OFF, 0));
+                out.push(CamouflageEvent::Timer(t as u32));
+                out.push(CamouflageEvent::Camouflaged(false));
             } else {
-                out.push(ev(EE_UNITS_CAMO_SET_TIMER, 0));
-                out.push(ev(EE_UNITS_CAMO_CAMOUFLAGED_ON, 0));
-                out.push(ev(EE_UNITS_CAMO_CLOAKABLE_ON, 0));
-                out.push(ev(EE_UNITS_CAMO_CLOAKED_ON, 0));
-                out.push(ev(EE_UNITS_CAMO_SET_SECOND, 0));
-                out.push(ev(EE_UNITS_CAMO_HIDE, 0));
+                out.push(CamouflageEvent::Timer(0));
+                out.push(CamouflageEvent::Camouflaged(true));
+                out.push(CamouflageEvent::Cloakable(true));
+                out.push(CamouflageEvent::Cloaked(true));
+                out.push(CamouflageEvent::SecondTimer(0));
+                out.push(CamouflageEvent::MapVisible(false));
                 second = 0;
             }
         }
@@ -346,12 +346,12 @@ pub fn camouflage(timer: u32, second: u32, no_vital: bool, tick_ms: i64) -> Vec<
         } else {
             let t = left(second, tick_ms);
             if t > 0 {
-                out.push(ev(EE_UNITS_CAMO_SET_SECOND, t as u32));
+                out.push(CamouflageEvent::SecondTimer(t as u32));
             } else {
-                out.push(ev(EE_UNITS_CAMO_SHOW, 0));
-                out.push(ev(EE_UNITS_CAMO_SET_SECOND, 0));
-                out.push(ev(EE_UNITS_CAMO_CLOAKABLE_OFF, 0));
-                out.push(ev(EE_UNITS_CAMO_CLOAKED_OFF, 0));
+                out.push(CamouflageEvent::MapVisible(true));
+                out.push(CamouflageEvent::SecondTimer(0));
+                out.push(CamouflageEvent::Cloakable(false));
+                out.push(CamouflageEvent::Cloaked(false));
             }
         }
     }
@@ -409,7 +409,7 @@ pub fn step_camouflage<S: crate::units::store::StoreLookup + ?Sized>(
     second: u32,
     no_vital: bool,
     tick_ms: i64,
-) -> Vec<EeUnitsCamoEvent> {
+) -> Vec<CamouflageEvent> {
     let timer = match record_of(store, id, object) {
         Some(r) => {
             reads.mismatches += u32::from(r.camouflage_timer != i64::from(member_timer));
@@ -423,29 +423,9 @@ pub fn step_camouflage<S: crate::units::store::StoreLookup + ?Sized>(
     camouflage(timer, second, no_vital, tick_ms)
 }
 
-/// `UpdateCamouflageTimer`'s timers over the store.
-pub fn store_step_camouflage(
-    id: u32,
-    object: u64,
-    member_timer: u32,
-    second: u32,
-    no_vital: bool,
-    tick_ms: i64,
-) -> Vec<EeUnitsCamoEvent> {
-    crate::units::step::with_step_store(|s, reads| {
-        step_camouflage(s, reads, id, object, member_timer, second, no_vital, tick_ms)
-    })
-}
-
-/// `UpdateCamouflageTimer`'s cloak opacity (the pulse test and the game time handed in).
-pub fn ee_units_step_cloak_fade(opacity: f32, cloaked: u8, tick_time: f32, pulse: u8, game_time: i64) -> f32 {
-    cloak_fade(opacity, cloaked != 0, tick_time, pulse != 0, game_time)
-}
-
 #[cfg(test)]
 mod round11_tests {
     use super::*;
-    use crate::units::store::Store;
 
     #[test]
     fn resources_rot_by_whole_four_seconds() {
@@ -458,7 +438,8 @@ mod round11_tests {
 
     #[test]
     fn the_rotting_leaves_read_the_record() {
-        let mut s = Store::new();
+        let mut world = crate::World::new();
+        let (mut s, _) = world.unit_store_parts();
         s.insert(EeUnitRecord {
             id: 3,
             object: 0x30,
@@ -475,8 +456,13 @@ mod round11_tests {
         assert_eq!(step_resources_rotting(&mut s, &mut reads, 3, 0x30, 1000, 7, 3125), (125, Some(6)));
     }
 
-    fn codes(v: &[EeUnitsCamoEvent]) -> Vec<(u32, u32)> {
-        v.iter().map(|e| (e.code, e.value)).collect()
+    fn codes(v: &[CamouflageEvent]) -> Vec<(u32, u32)> {
+        v.iter()
+            .map(|e| {
+                let (code, value) = e.note_words();
+                (code, value.unwrap_or_default())
+            })
+            .collect()
     }
 
     #[test]
@@ -529,12 +515,16 @@ mod round11_tests {
 
     #[test]
     fn the_camouflage_leaf_reads_the_record() {
-        let mut s = Store::new();
+        let mut world = crate::World::new();
+        let (mut s, _) = world.unit_store_parts();
         s.insert(EeUnitRecord { id: 5, object: 0x50, camouflage_timer: 1000, ..Default::default() });
         let mut reads = Reads::default();
         assert_eq!(codes(&step_camouflage(&mut s, &mut reads, 5, 0x50, 1000, 0, false, 125)), vec![(9, 875), (7, 0)]);
         assert_eq!((reads.mismatches, reads.unrecorded), (0, 0));
-        let events = store_step_camouflage(9, 0x90, 1000, 0, true, 125);
+        let mut world = crate::World::new();
+        let events = world
+            .with_unit_store_ctx(|s, d| step_camouflage(s, &mut d.unit_notes().reads, 9, 0x90, 1000, 0, true, 125));
+        assert_eq!(world.shared.recording.unit_notes().reads.unrecorded, 1);
         assert_eq!(events.len(), 5);
     }
 }
@@ -542,11 +532,11 @@ mod round11_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::store::Store;
 
     #[test]
     fn the_store_leaves_read_the_record_and_count_differences() {
-        let mut s = Store::new();
+        let mut world = crate::World::new();
+        let (mut s, _) = world.unit_store_parts();
         s.insert(EeUnitRecord {
             id: 7,
             object: 0x70,
@@ -559,22 +549,60 @@ mod tests {
             ..Default::default()
         });
         let mut reads = Reads::default();
-        assert_eq!(step_countdown(&mut s, &mut reads, 7, 0x70, EE_UNITS_STEP_RELOAD, 500, 125), Some(375));
-        assert_eq!(step_countdown(&mut s, &mut reads, 7, 0x70, EE_UNITS_STEP_TARGET_SEARCH, 0, 125), None);
+        let writes = CombatWrites { reload: Some(375), target_search: None };
+        assert_eq!(combat_countdowns(&mut s, &mut reads, 7, 0x70, 500, 0, 125), writes);
         assert_eq!((reads.mismatches, reads.unrecorded), (0, 0));
-        // the record's value wins over a member that differs, and the difference is counted
-        assert_eq!(step_countdown(&mut s, &mut reads, 7, 0x70, EE_UNITS_STEP_RELOAD, 900, 125), Some(375));
+        assert_eq!(combat_countdowns(&mut s, &mut reads, 7, 0x70, 900, 0, 125), writes);
         assert_eq!(reads.mismatches, 1);
-        // another object under the id, or no record: the member's value
-        assert_eq!(step_countdown(&mut s, &mut reads, 7, 0x99, EE_UNITS_STEP_RELOAD, 900, 125), Some(775));
-        assert_eq!(step_countdown(&mut s, &mut reads, 8, 0x80, EE_UNITS_STEP_RELOAD, 50, 125), Some(0));
-        assert_eq!(reads.unrecorded, 2);
+        // A recycled ID or a missing record falls back to both live members.
+        assert_eq!(
+            combat_countdowns(&mut s, &mut reads, 7, 0x99, 900, 100, 125),
+            CombatWrites { reload: Some(775), target_search: Some(0) }
+        );
+        assert_eq!(
+            combat_countdowns(&mut s, &mut reads, 8, 0x80, 50, 0, 125),
+            CombatWrites { reload: Some(0), target_search: None }
+        );
+        assert_eq!(reads.unrecorded, 4);
         assert_eq!(step_heal(&mut s, &mut reads, 7, 0x70, 1.0, 125.0), Some(1.0 - 125.0 / 1000.0));
         let inp = EeUnitsPowerIn { regeneration: 5, max_power: 100, in_cinematic: 0, interval: 5000, tick_ms: 125 };
         let member = EeUnitRecord { power: 10, power_regen_timer: 100, built: 1, ..Default::default() };
         let o = step_power(&mut s, &mut reads, 7, 0x70, &member, &inp);
         assert_eq!((o.write, o.set_power, o.power, o.regen_timer), (1, 1, 15, 5000));
         assert_eq!(reads.mismatches, 1);
+    }
+
+    #[test]
+    fn combat_timers_share_one_record_refresh() {
+        struct Probe {
+            record: EeUnitRecord,
+            reads: usize,
+        }
+        impl crate::units::store::StoreLookup for Probe {
+            fn get(&mut self, id: u32) -> Option<&EeUnitRecord> {
+                self.reads += 1;
+                (self.record.id == id).then_some(&self.record)
+            }
+            fn by_object(&mut self, _: u64) -> Option<&EeUnitRecord> {
+                unreachable!()
+            }
+        }
+        let mut probe = Probe {
+            record: EeUnitRecord {
+                id: 7,
+                object: 0x70,
+                reload_timer: 0,
+                target_search_timer: 350,
+                ..Default::default()
+            },
+            reads: 0,
+        };
+        let mut reads = Reads::default();
+        assert_eq!(
+            combat_countdowns(&mut probe, &mut reads, 7, 0x70, 125, 0, 100),
+            CombatWrites { reload: None, target_search: Some(250) }
+        );
+        assert_eq!((probe.reads, reads.mismatches, reads.unrecorded), (1, 2, 0));
     }
 
     #[test]

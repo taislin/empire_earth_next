@@ -4,10 +4,8 @@
 
 use crate::scenario::fields::*;
 use crate::scenario::ftol;
-use crate::scenario::stream::{
-    EeScenarioEntry, Seq, Stream, EE_SCENARIO_ENTRIES_CONDITIONS as CONDITIONS, EE_SCENARIO_ENTRIES_EFFECTS as EFFECTS,
-};
-
+use crate::scenario::stream::{EeScenarioEntry, Seq, Stream};
+use crate::scenario::trigger_members::TriggerList;
 /// The effect's string slots (`EESMEffect`'s members; the C++ hands them in this order).
 pub const EE_SCENARIO_EFFECT_NAME: u32 = 0;
 pub const EE_SCENARIO_EFFECT_TEXT: u32 = 1;
@@ -21,9 +19,8 @@ pub const EE_SCENARIO_EFFECT_DESCRIPTION: u32 = 7;
 pub const EE_SCENARIO_CONDITION_NAME: u32 = 0;
 pub const EE_SCENARIO_CONDITION_TEXT: u32 = 1;
 pub const EE_SCENARIO_CONDITION_CHAT_TEXT: u32 = 2;
-/// The object's string slot and the id list slot of the effect (`mObjects`) and the object (`mUnits`).
+/// The object name precedes its unit IDs.
 pub const EE_SCENARIO_OBJECT_NAME: u32 = 0;
-pub const EE_SCENARIO_LIST_IDS: u32 = 0;
 
 /// `major > 0 || minor >= version` (the saves' tests; `major <= 0` is `major == 0` unsigned).
 fn from(major: u32, minor: u32, version: u32) -> bool {
@@ -103,7 +100,7 @@ pub fn effect_load<S: Stream>(s: &mut S, f: &mut EeScenarioEffectFields, major: 
     q.float(&mut f.mFloatValue);
     q.long(&mut f.mIntValue1);
     q.long(&mut f.mIntValue2);
-    q.list_replace(EE_SCENARIO_LIST_IDS);
+    q.list_replace();
     q.ulong(&mut f.mULD0);
     q.ulong(&mut f.mTargetObject);
     q.ulong(&mut f.mAIToggle);
@@ -182,7 +179,7 @@ pub fn effect_save<S: Stream>(s: &mut S, f: &EeScenarioEffectFields, major: u32,
     q.put_float(f.mFloatValue);
     q.put_long(f.mIntValue1);
     q.put_long(f.mIntValue2);
-    q.put_list(EE_SCENARIO_LIST_IDS);
+    q.put_list();
     q.put_ulong(f.mULD0);
     q.put_ulong(f.mTargetObject);
     q.put_ulong(f.mAIToggle);
@@ -279,7 +276,7 @@ pub fn object_load<S: Stream>(s: &mut S, f: &mut EeScenarioObjectFields, major: 
             if !q.ok() {
                 break;
             }
-            q.s.list_push(EE_SCENARIO_LIST_IDS, unit);
+            q.s.list_push(unit);
             i += 1;
         }
     }
@@ -322,7 +319,7 @@ pub fn object_load<S: Stream>(s: &mut S, f: &mut EeScenarioObjectFields, major: 
 pub fn object_save<S: Stream>(s: &mut S, f: &EeScenarioObjectFields, minor: u32) -> i32 {
     let mut q = Seq::new(s);
     q.put_string(EE_SCENARIO_OBJECT_NAME);
-    q.put_list(EE_SCENARIO_LIST_IDS);
+    q.put_list();
     q.put_bool(f.mIsSelectOnMap);
     q.put_ulong(f.mOwner);
     q.put_ulong(f.mFamily);
@@ -393,7 +390,7 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
         if r != 0 {
             return r;
         }
-        q.s.entry_set(CONDITIONS, i, EeScenarioEntry { first: not as u32, op: op as i32, value });
+        q.s.entry_set(TriggerList::Conditions, i, EeScenarioEntry { first: not as u32, op: op as i32, value });
         i += 1;
     }
     let mut r = q.s.read_ulong(&mut count);
@@ -413,7 +410,7 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
             if r != 0 {
                 return r;
             }
-            q.s.entry_set(EFFECTS, i, EeScenarioEntry { first: delay, op: op as i32, value });
+            q.s.entry_set(TriggerList::Effects, i, EeScenarioEntry { first: delay, op: op as i32, value });
             i += 1;
         }
     }
@@ -422,7 +419,12 @@ pub fn trigger_load<S: Stream>(s: &mut S, f: &mut EeScenarioTriggerFields) -> i3
 
 /// `EESMTrigger::Save`: the settings, the condition entries (NOT flag, operator, index), the effect entries (delay,
 /// operator, index); the effects' count is written only after no error.
-pub fn trigger_save<S: Stream>(s: &mut S, f: &EeScenarioTriggerFields) -> i32 {
+pub fn trigger_save<S: Stream>(
+    s: &mut S,
+    f: &EeScenarioTriggerFields,
+    conditions: &[EeScenarioEntry],
+    effects: &[EeScenarioEntry],
+) -> i32 {
     let mut q = Seq::new(s);
     q.put_string(0);
     q.put_string(1);
@@ -433,50 +435,23 @@ pub fn trigger_save<S: Stream>(s: &mut S, f: &EeScenarioTriggerFields) -> i32 {
     q.put_ulong(f.mConditionDuration);
     q.put_ulong(f.mConditionStartTime);
     q.put_ulong(f.mID);
-    let count = q.s.entry_count(CONDITIONS);
-    q.put_ulong(count);
-    if q.ok() {
-        let mut i: u32 = 0;
-        while i < q.s.entry_count(CONDITIONS) {
-            let e = q.s.entry_at(CONDITIONS, i);
-            q.r = q.s.write_bool(e.first != 0);
-            if q.r == 0 {
-                q.r = q.s.write_ulong(e.op as u32);
-            }
-            if q.r != 0 {
-                break;
-            }
-            q.r = q.s.write_ulong(e.value);
-            if q.r != 0 {
-                break;
-            }
-            i += 1;
+    q.put_ulong(conditions.len() as u32);
+    for e in conditions {
+        q.put_bool(e.first != 0);
+        q.put_ulong(e.op as u32);
+        q.put_ulong(e.value);
+        if !q.ok() {
+            return q.r;
         }
     }
-    if q.r != 0 {
-        return q.r;
-    }
-    let count = q.s.entry_count(EFFECTS);
-    q.r = q.s.write_ulong(count);
-    if q.r != 0 {
-        return q.r;
-    }
-    let mut i: u32 = 0;
-    while i < q.s.entry_count(EFFECTS) {
-        let e = q.s.entry_at(EFFECTS, i);
-        let mut r = q.s.write_ulong(e.first);
-        if r == 0 {
-            r = q.s.write_ulong(e.op as u32);
+    q.put_ulong(effects.len() as u32);
+    for e in effects {
+        q.put_ulong(e.first);
+        q.put_ulong(e.op as u32);
+        q.put_ulong(e.value);
+        if !q.ok() {
+            return q.r;
         }
-        if r != 0 {
-            return r;
-        }
-        r = q.s.write_ulong(e.value);
-        if r != 0 {
-            return r;
-        }
-        q.r = r;
-        i += 1;
     }
     q.r
 }
@@ -667,12 +642,12 @@ pub fn scan_manager_effects(
         fn save_string(&mut self, _: u32) -> i32 {
             ee_base::fs::status::FAILED
         }
-        fn list_clear(&mut self, _: u32) {}
-        fn list_push(&mut self, _: u32, _: u32) {}
-        fn list_count(&mut self, _: u32) -> u32 {
+        fn list_clear(&mut self) {}
+        fn list_push(&mut self, _: u32) {}
+        fn list_count(&mut self) -> u32 {
             0
         }
-        fn list_at(&mut self, _: u32, _: u32) -> u32 {
+        fn list_at(&mut self, _: u32) -> u32 {
             0
         }
         fn element_load(&mut self, kind: crate::scenario::stream::ScenarioElementKind) -> i32 {
@@ -770,16 +745,16 @@ mod tests {
         let f = effect_sample();
         let mut b = Bytes::default();
         b.strings = (0..8).map(|i| format!("s{i}").into_bytes()).collect();
-        b.lists = vec![vec![3, 1, 4]];
+        b.ids = vec![3, 1, 4];
         assert_eq!(effect_save(&mut b, &f, 0, 0x100), 0);
         // 8 strings of 3+4 bytes, 48 longs and floats, 12 bools, the list's count and 3 ids
         assert_eq!(b.data.len(), 8 * 7 + 48 * 4 + 12 + 4 * 4);
         let mut r = Bytes::over(b.data.clone());
-        r.lists = vec![vec![9, 9]];
+        r.ids = vec![9, 9];
         let mut g = effect_defaults();
         assert_eq!(effect_load(&mut r, &mut g, 0, 0x100), 0);
         assert_eq!(g, f);
-        assert_eq!(r.lists[0], vec![3, 1, 4]);
+        assert_eq!(r.ids, vec![3, 1, 4]);
         assert_eq!(r.strings[7], b"s7");
         assert_eq!(r.at, r.data.len());
     }
@@ -788,18 +763,15 @@ mod tests {
     fn effect_versions_and_fix_ups() {
         let f = effect_sample();
         let mut b = Bytes::default();
-        b.lists = vec![vec![]];
         // before 0x14 neither the civ points nor the byte after Uses Place Area are written
         assert_eq!(effect_save(&mut b, &f, 0, 0x10), 0);
         let mut full = Bytes::default();
-        full.lists = vec![vec![]];
         effect_save(&mut full, &f, 0, 0x100);
         assert_eq!(full.data.len() - b.data.len(), 5);
         // an old file's attribute after Construction Complete moves up 3; the player action 13 down 2
         let mut g = f;
         g.mPlayerAction = 13;
         let mut c = Bytes::default();
-        c.lists = vec![vec![]];
         effect_save(&mut c, &g, 1, 0);
         let mut r = Bytes::over(c.data.clone());
         let mut h = effect_defaults();
@@ -816,7 +788,6 @@ mod tests {
         let mut g = effect_sample();
         g.mPlayerAction = 50;
         let mut c = Bytes::default();
-        c.lists = vec![vec![]];
         effect_save(&mut c, &g, 0, 0x100);
         // cut inside the trigger state, after the player action
         let cut = 8 * 7 + 4 * 10;
@@ -856,22 +827,20 @@ mod tests {
         f.mL64 = 9;
         let mut b = Bytes::default();
         b.strings = vec![b"obj".to_vec()];
-        b.lists = vec![vec![11, 12]];
+        b.ids = vec![11, 12];
         assert_eq!(object_save(&mut b, &f, 0x100), 0);
         let mut r = Bytes::over(b.data.clone());
-        r.lists = vec![vec![10]];
+        r.ids = vec![10];
         let mut g = object_defaults();
         assert_eq!(object_load(&mut r, &mut g, 1, 0x100), 0);
         assert_eq!(g, f);
-        assert_eq!(r.lists[0], vec![10, 11, 12]);
+        assert_eq!(r.ids, vec![10, 11, 12]);
         // before 0x15: no parent, no percent flag, and the attribute moves up 3
         let mut old = Bytes::default();
         old.strings = vec![b"obj".to_vec()];
-        old.lists = vec![vec![]];
         object_save(&mut old, &f, 0x14);
         assert_eq!(b.data.len() - old.data.len(), 4 + 1 + 8);
         let mut r = Bytes::over(old.data.clone());
-        r.lists = vec![vec![]];
         let mut g = object_defaults();
         assert_eq!(object_load(&mut r, &mut g, 0, 0x14), 0);
         assert_eq!((g.mParent, g.mAttribute, g.mIsAttributePercent), (0, 20, false));
@@ -890,8 +859,9 @@ mod tests {
         let mut b = Bytes::default();
         b.strings = vec![b"t".to_vec(), Vec::new()];
         let e = |first, op, value| EeScenarioEntry { first, op, value };
-        b.entries = [vec![e(1, 1, 4), e(0, 0, 0xffff_ffff)], vec![e(30, 2, 1), e(0, 0, 2)]];
-        assert_eq!(trigger_save(&mut b, &f), 0);
+        let conditions = [e(1, 1, 4), e(0, 0, 0xffff_ffff)];
+        let effects = [e(30, 2, 1), e(0, 0, 2)];
+        assert_eq!(trigger_save(&mut b, &f, &conditions, &effects), 0);
         // 2 strings (6 + 5), 4 bools, 3 numbers, 2 counts, 2 conditions of 9 bytes, 2 effects of 12
         assert_eq!(b.data.len(), 11 + 4 + 12 + 8 + 18 + 24);
         let mut r = Bytes::over(b.data.clone());
@@ -989,12 +959,12 @@ mod tests {
                 let bytes = self.strings.get(slot as usize).map_or(&[][..], Vec::as_slice);
                 crate::wide_text::WideText::from_bytes(bytes).save(self.mem)
             }
-            fn list_clear(&mut self, _: u32) {}
-            fn list_push(&mut self, _: u32, _: u32) {}
-            fn list_count(&mut self, _: u32) -> u32 {
+            fn list_clear(&mut self) {}
+            fn list_push(&mut self, _: u32) {}
+            fn list_count(&mut self) -> u32 {
                 0
             }
-            fn list_at(&mut self, _: u32, _: u32) -> u32 {
+            fn list_at(&mut self, _: u32) -> u32 {
                 0
             }
         }

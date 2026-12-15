@@ -146,20 +146,28 @@ impl hud::HudHost for LiveHudHost<'_> {
 #[cfg(not(test))]
 pub(super) fn live_minimap((fw, fh): (f32, f32), rect_w: f32, rect_h: f32) -> hud::MinimapSnapshot {
     let (w, h) = (fw.round().max(1.0) as u32, fh.round().max(1.0) as u32);
-    let flare = super::super::minimap_flare::current(w, h, rect_w, rect_h);
-    // When the wgpu renderer is active, the graphics thread feeds the zero-readback GPU minimap view once per
-    // frame (`rts::frame::poll_gpu_minimap`), so skip redundant CPU compositing on the UI thread.
-    if crate::rts::frame::is_wgpu_engine() {
-        return hud::MinimapSnapshot { flare, ..Default::default() };
-    }
-    match crate::screens::mm_direct::minimap_snapshot(w, h, rect_w, rect_h) {
+    // GPU frames already receive their minimap pixels from the renderer.
+    let cpu = !crate::rts::frame::is_wgpu_engine();
+    let (point, snapshot) = crate::screens::ui_objects::manager()
+        .and_then(|manager| {
+            let session = &manager.session;
+            session.minimap.visit(|map| {
+                let point = crate::screens::mini_map::signal_point(map, session.camera.free());
+                let snapshot = cpu.then(|| crate::screens::mm_direct::minimap_snapshot(map, w, h, rect_w, rect_h));
+                (point, snapshot)
+            })
+        })
+        .unwrap_or_default();
+    // Release the map before acquiring the sprite lock.
+    let flare = super::super::minimap_flare::current(point, w, h, rect_w, rect_h);
+    match snapshot {
         Some((width, height, pixels, camera_lines)) => hud::MinimapSnapshot {
             source: hud::MinimapSource::CpuPixels { width, height, pixels },
             camera_lines,
             show_camera_lines: true,
             flare,
         },
-        None => hud::MinimapSnapshot::default(),
+        None => hud::MinimapSnapshot { flare, ..Default::default() },
     }
 }
 
@@ -195,8 +203,8 @@ pub(crate) fn dispatch_hud_action(action: hud::Action) {
             super::super::hud_model::dispatch_command(control, right_button, shift);
         }
         hud::Action::SelectIdle { unit, shift } => {
-            let mut host = crate::screens::menus_ffi::Form::model();
-            unit.select(&mut host, shift);
+            let Some(manager) = crate::screens::ui_objects::manager() else { return };
+            crate::screens::hot_keys_ffi::select_idle(manager.owner, unit, shift, &manager.session.camera);
         }
         hud::Action::SavedGroup { group, click } => {
             let Some(saved) = mailbox(|m| m.hud.saved_groups.get(group as usize).copied()) else { return };
@@ -209,8 +217,9 @@ pub(crate) fn dispatch_hud_action(action: hud::Action) {
             );
         }
         hud::Action::CancelPortrait { top } => {
+            let Some(manager) = crate::screens::ui_objects::manager() else { return };
             if let Some(id) = mailbox(|m| m.hud.portrait.unit_id) {
-                crate::screens::portrait_ffi::cancel_hud(id, top);
+                crate::screens::portrait_ffi::cancel_hud(manager.owner, id, top);
             }
         }
         hud::Action::Upgrade { control, right_button } => {
@@ -223,7 +232,10 @@ pub(crate) fn dispatch_hud_action(action: hud::Action) {
         }
         hud::Action::Minimap { event, size_fraction, border } => {
             use crate::screens::mini_map_calls::{hud_target, HudTarget};
-            let Some(target) = hud_target(&mut crate::screens::game_cpp::Ffi, event, size_fraction, border) else {
+            let Some(manager) = crate::screens::ui_objects::manager() else { return };
+            let Some(target) =
+                hud_target(&mut crate::screens::game_cpp::Ffi, &manager.session.minimap, event, size_fraction, border)
+            else {
                 return;
             };
             match target {

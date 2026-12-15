@@ -5,78 +5,16 @@
 //! - MAPC: one of EEMap's terrain edits entered from outside the map; when the outermost one returns, its kind and
 //!   arguments and an FNV-1a of the map around its rectangle (the tiles' terrain types, the mesh's tiles, points and
 //!   normals). Nested edits record nothing.
-//! - MAPS: after a sight change (AddSight 0, RemoveSight 1): its arguments and an FNV-1a of the tiles near the point
-//!   (each tile's visibility words and the mesh tile's reference count).
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use std::cell::Cell;
 
-use ee_sim::app::capture;
 use ee_sim::terrain::TerrainField;
-use ee_sim::units::uu_tiles::tiles_near_point;
 use ee_sim::world::{Map, MapView};
 
-const FNV_BASIS: u64 = 0xcbf29ce484222325;
-
-/// The FNV-1a of the C++ capture (`Fnv`, `FnvValue`).
-#[derive(Clone, Copy)]
-pub struct Fnv(pub u64);
-
-impl Default for Fnv {
-    fn default() -> Self {
-        Fnv(FNV_BASIS)
-    }
-}
-
-impl Fnv {
-    pub fn bytes(&mut self, data: &[u8]) {
-        for &b in data {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100000001b3);
-        }
-    }
-    pub fn u8(&mut self, v: u8) {
-        self.bytes(&[v]);
-    }
-    pub fn u16(&mut self, v: u16) {
-        self.bytes(&v.to_le_bytes());
-    }
-    pub fn i32(&mut self, v: i32) {
-        self.bytes(&v.to_le_bytes());
-    }
-    pub fn u32(&mut self, v: u32) {
-        self.bytes(&v.to_le_bytes());
-    }
-    pub fn f32(&mut self, v: f32) {
-        self.bytes(&v.to_le_bytes());
-    }
-}
-
-/// A record's payload being written (the C++'s `U32`, `I32`, `F32`, `Hash64`).
-#[derive(Default)]
-pub struct Payload(pub Vec<u8>);
-
-impl Payload {
-    pub fn u32(&mut self, v: u32) -> &mut Self {
-        self.0.extend_from_slice(&v.to_le_bytes());
-        self
-    }
-    pub fn i32(&mut self, v: i32) -> &mut Self {
-        self.0.extend_from_slice(&v.to_le_bytes());
-        self
-    }
-    pub fn f32(&mut self, v: f32) -> &mut Self {
-        self.0.extend_from_slice(&v.to_le_bytes());
-        self
-    }
-    pub fn hash64(&mut self, v: u64) -> &mut Self {
-        self.u32(v as u32).u32((v >> 32) as u32)
-    }
-}
-
-/// The capture's tag of a four-letter name (`EECaptureTag`).
-pub fn tag(name: &[u8; 4]) -> u32 {
-    u32::from_le_bytes(*name)
-}
+#[cfg(test)]
+use ee_sim::app::capture_record::FNV_BASIS;
+pub use ee_sim::app::capture_record::{tag, Fnv, Payload};
 
 /// The mesh's cell (the C++ passes a `long` where the mesh takes an `unsigned long`).
 fn cell(v: i64) -> u32 {
@@ -141,7 +79,8 @@ pub fn ee_app_capture_map_enter() -> bool {
 /// MAPC records the outermost edit. The edited map need not be the world's active map.
 pub(crate) fn capture_map_leave(outer: bool, map: Option<&Map>, kind: u32, args: [i32; 6], rect: [i32; 4]) {
     DEPTH.with(|d| d.set(d.get() - 1));
-    if !outer || !capture::ee_app_capture_active() {
+    let Some(recording) = map.and_then(Map::recording) else { return };
+    if !outer || !recording.active() {
         return;
     }
     let view = map.map(MapView::from_map);
@@ -152,34 +91,7 @@ pub(crate) fn capture_map_leave(outer: bool, map: Option<&Map>, kind: u32, args:
         r.i32(a as i32);
     }
     r.hash64(map_rect_hash(view, terrain, rect.map(|v| v as i64)));
-    capture::commit(tag(b"MAPC"), &r.0);
-}
-
-/// MAPS reads visibility and terrain from the same active map.
-pub(crate) fn capture_sight(kind: u32, player: u32, x: f32, y: f32, radius: f32, shared: bool, map: &Map) {
-    if !capture::ee_app_capture_active() {
-        return;
-    }
-    let terrain = &map.terrain;
-    let map = MapView::from_map(map);
-    let mut tiles = Vec::new();
-    tiles_near_point(x, y, radius, &mut tiles);
-    let words = map.visibility_words();
-    let mut h = Fnv::default();
-    for &[tx, ty] in &tiles {
-        h.i32(tx);
-        h.i32(ty);
-        let Some(tile) = map.tile(tx as i64, ty as i64) else { continue };
-        for w in 0..words {
-            h.u32(tile.visibility_word(w).unwrap_or(0));
-        }
-        if terrain.is_valid_tile(cell(tx as i64), cell(ty as i64)) {
-            h.u16(terrain.tile(cell(tx as i64), cell(ty as i64)).reference_count);
-        }
-    }
-    let mut r = Payload::default();
-    r.u32(kind).u32(player).f32(x).f32(y).f32(radius).u32(shared as u32).u32(tiles.len() as u32).hash64(h.0);
-    capture::commit(tag(b"MAPS"), &r.0);
+    recording.commit(tag(b"MAPC"), &r.0);
 }
 
 #[cfg(test)]

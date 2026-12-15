@@ -14,7 +14,7 @@ use std::sync::Mutex;
 #[cfg(not(test))]
 use crate::ai::CpHandle;
 #[cfg(not(test))]
-use crate::world::view::WorldView;
+use crate::world::view::PlayerView;
 
 /// The owning world shares the trace session with registered players and Lua hosts.
 /// A new game clears statistics while keeping the binding logger and switches.
@@ -58,31 +58,63 @@ pub fn line(time: u32, player: u32, manager: &[u8], event: &[u8], text: &[u8], c
     l
 }
 
-/// `EECPTraceOut(player, event, "%s", text)`: the line of the computer player `player` (its `EEPlayer*`).
+/// Error diagnostics also need the player and timestamp when tracing is off.
+/// Sample them alongside the trace resources, then release the token before I/O.
 #[cfg(not(test))]
-pub(crate) fn trace_out(player: CpHandle, manager: Option<&str>, event: &[u8], text: &[u8]) -> bool {
-    let Some((time, id, caps, current)) = crate::ai::ai_world_read(|t| {
-        let time = WorldView::global(t).map_or(0, |w| w.game_time()) as u32;
-        crate::ai::player_view(t, player).and_then(|p| {
+pub(super) struct TraceSample {
+    pub time: u32,
+    pub id: u32,
+    output: Option<TraceOutput>,
+}
+
+#[cfg(not(test))]
+struct TraceOutput {
+    caps: [i32; 5],
+    current: &'static str,
+    log: std::sync::Arc<crate::world::game_log::GameLog>,
+}
+
+#[cfg(not(test))]
+impl TraceSample {
+    pub(super) fn capture(player: CpHandle) -> Self {
+        player.read_world(|t| {
+            let input = super::units_bind::BindingWorld::new(t, player);
+            Self::from_player(input.time() as u32, input.player_view())
+        })
+    }
+
+    pub(super) fn from_player(time: u32, player: Option<PlayerView<'_>>) -> Self {
+        let id = player.map_or(0, |p| p.id());
+        let output = player.and_then(|p| {
             let session = p.player().ai_session();
             if !super::personality::trace_on(session) {
                 return None;
             }
-            let all: [i32; 7] = p.player().saved.mResourceCaps;
-            let caps = [all[2] as i32, all[3] as i32, all[4] as i32, all[5] as i32, all[6] as i32];
-            Some((time, p.id(), caps, session.traces.manager()))
-        })
-    }) else {
-        return false;
-    };
-    let mut l = line(time, id, manager.unwrap_or(current).as_bytes(), event, text, caps);
-    // the C++'s "%s" of the line stops at a NUL (the callers' texts have none)
-    if let Some(end) = l.iter().position(|&c| c == 0) {
-        l.truncate(end);
+            let all = p.player().saved.mResourceCaps;
+            let caps = [all[2], all[3], all[4], all[5], all[6]];
+            Some(TraceOutput { caps, current: session.traces.manager(), log: session.shared.log.clone() })
+        });
+        Self { time, id, output }
     }
-    let c = std::ffi::CString::new(l).unwrap_or_default();
-    super::next_game::debug_and_log(player, &c);
-    true
+
+    pub(super) fn write(self, manager: Option<&str>, event: &[u8], text: &[u8]) -> bool {
+        let Some(TraceOutput { caps, current, log }) = self.output else { return false };
+        let mut l = line(self.time, self.id, manager.unwrap_or(current).as_bytes(), event, text, caps);
+        // the C++'s "%s" of the line stops at a NUL (the callers' texts have none)
+        if let Some(end) = l.iter().position(|&c| c == 0) {
+            l.truncate(end);
+        }
+        let c = std::ffi::CString::new(l).unwrap_or_default();
+        super::next_game::debug_out(&c);
+        log.line(c.to_bytes());
+        true
+    }
+}
+
+/// `EECPTraceOut(player, event, "%s", text)`: the line of the computer player `player` (its `EEPlayer*`).
+#[cfg(not(test))]
+pub(crate) fn trace_out(player: CpHandle, manager: Option<&str>, event: &[u8], text: &[u8]) -> bool {
+    TraceSample::capture(player).write(manager, event, text)
 }
 
 #[cfg(test)]
